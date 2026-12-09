@@ -310,7 +310,6 @@ pub(crate) struct Body {
     pub swept: Option<Aabb>,
     pub inverse_mass: f32,
     pub inverse_inertia: Mat3,
-    pub proxy: Option<usize>,
     local_inverse_inertia: Mat3,
 }
 
@@ -354,7 +353,6 @@ impl Body {
             swept: None,
             inverse_mass: 0.0,
             inverse_inertia: Mat3::from_diagonal(Vec3::ZERO),
-            proxy: None,
             local_inverse_inertia: Mat3::from_diagonal(Vec3::ZERO),
         };
         body.rebuild(world);

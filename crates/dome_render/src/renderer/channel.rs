@@ -100,14 +100,7 @@ impl Renderer {
                 plan.mark_cell(index);
             }
         }
-        let instances = self
-            .instance_buffer
-            .buffer()
-            .binding(0, self.instance_buffer.buffer().size());
-        let buffers = self
-            .batch_bases
-            .buffer()
-            .binding(0, (records.len().max(1) as u64) * BATCH_BYTES);
+        let base_bytes = (records.len().max(1) as u64) * BATCH_BYTES;
         let workgroups = [total.div_ceil(WORKGROUP), 1, 1];
         submission.clear(
             self.depth_arguments.buffer(),
@@ -134,6 +127,7 @@ impl Renderer {
         {
             let mut compute =
                 submission.timed_compute("cull", timings.map(|held| held.pass("cull")));
+            let instances = groups::instances_binding(&self.instance_buffer);
             if lighting {
                 let group = self.light_clusters.bind_group(
                     0,
@@ -169,15 +163,16 @@ impl Renderer {
                 visible: self
                     .depth_visible
                     .buffer()
-                    .binding(0, u64::from(slots) * INDEX_BYTES),
+                    .binding(0, u64::from(slots).max(1) * INDEX_BYTES),
                 arguments: self.depth_arguments.buffer().binding(0, argument_bytes),
+                statistics: self.statistics.region(STATISTICS_DEPTH),
             };
             let depth_cull = if depth_history {
                 hzb.history_cull(
                     &self.cull,
                     &self.hzb_sampler,
                     instances,
-                    buffers,
+                    groups::bases_binding(&self.batch_bases, base_bytes),
                     depth_target,
                 )
             } else {
@@ -185,7 +180,7 @@ impl Renderer {
                     &self.cull,
                     &self.hzb_sampler,
                     instances,
-                    buffers,
+                    groups::bases_binding(&self.batch_bases, base_bytes),
                     depth_target,
                 )
             };
@@ -198,19 +193,20 @@ impl Renderer {
                     &self.cull,
                     &self.hzb_sampler,
                     instances,
-                    buffers,
+                    groups::bases_binding(&self.batch_bases, base_bytes),
                     CullTarget {
                         view: self
                             .shadow_views
                             .binding(u64::from(cascade) * VIEW_BYTES, VIEW_BYTES),
                         visible: self.shadow_visible.buffer().binding(
                             u64::from(cascade) * u64::from(slots) * INDEX_BYTES,
-                            u64::from(slots) * INDEX_BYTES,
+                            u64::from(slots).max(1) * INDEX_BYTES,
                         ),
                         arguments: self
                             .shadow_arguments
                             .buffer()
                             .binding(u64::from(cascade) * self.shadow_span, argument_bytes),
+                        statistics: self.statistics.region(STATISTICS_CASCADE + cascade),
                     },
                 );
                 compute.dispatch(&self.cull, &group, workgroups);
@@ -222,11 +218,12 @@ impl Renderer {
                     &self.cull,
                     &self.hzb_sampler,
                     instances,
-                    buffers,
+                    groups::bases_binding(&self.batch_bases, base_bytes),
                     CullTarget {
                         view: self.point_shadows.view(cell),
                         visible: self.point_shadows.visible_view(cell),
                         arguments: self.point_shadows.argument_view(cell),
+                        statistics: self.statistics.region(STATISTICS_CELL + cell),
                     },
                 );
                 compute.dispatch(&self.cull, &group, workgroups);
@@ -235,95 +232,25 @@ impl Renderer {
         if lighting {
             self.cluster = Some((cluster_view, points.to_vec()));
         }
-        let materials_binding = self
-            .material_records
-            .buffer()
-            .binding(0, self.material_bytes());
-        let palette = self.palettes.binding();
-        let geometry_scene = crate::batch::geometry_scene(
-            &self.depth,
-            &crate::batch::GeometryScene {
-                palette,
-                materials: materials_binding,
-                instances,
-            },
-        );
-        let draw_scene = crate::batch::draw_scene(
-            &self.draw,
-            &crate::batch::DrawScene {
-                light: self.light.binding(0, LIGHT_BYTES),
-                cascades: self
-                    .cascades
-                    .binding(0, u64::from(CASCADE_COUNT) * CASCADE_BYTES),
-                materials: materials_binding,
-                palette,
-                heads: self.transparency.heads(),
-                nodes: self.transparency.nodes(),
-                settings: self.transparency.settings(),
-                probes: self.probes.record(probe_count),
-                lighting: self.lighting.buffer().binding(0, self.lighting_capacity),
-                point_light: self
-                    .point_light
-                    .buffer()
-                    .binding(0, self.point_light.buffer().size()),
-                instances,
-                motion: self.temporality.record(),
-                control: self.transparency.control(),
-            },
-            &self.shading,
-            (&self.shadow_map, &self.shadow_sampler),
-            (self.point_shadows.atlas(), self.point_shadows.sampler()),
-            (self.probes.textures(), self.probes.samplers()),
-        );
+        let geometry_scene = self.geometry_group();
+        let draw_scene = self.lit_group(probe_count);
         let pages = self.materials.page_count();
         let tables = (0..pages)
-            .map(|page| {
-                crate::batch::table(
-                    &self.depth,
-                    self.materials.textures(page),
-                    self.materials.samplers(page),
-                )
-            })
+            .map(|page| self.page_group(page))
             .collect::<Vec<_>>();
-        let visible_bytes = u64::from(slots.max(1)) * INDEX_BYTES;
-        let depth_view_group = crate::batch::view_group(
-            &self.depth,
-            self.views.binding(VIEW_BYTES, VIEW_BYTES),
-            self.depth_visible.buffer().binding(0, visible_bytes),
-        );
+        let depth_view_group = self.depth_view_group(slots);
         let cascade_view_groups = (0..CASCADE_COUNT)
-            .map(|cascade| {
-                crate::batch::view_group(
-                    &self.depth,
-                    self.shadow_views
-                        .binding(u64::from(cascade) * VIEW_BYTES, VIEW_BYTES),
-                    self.shadow_visible.buffer().binding(
-                        u64::from(cascade) * u64::from(slots) * INDEX_BYTES,
-                        visible_bytes,
-                    ),
-                )
-            })
+            .map(|cascade| self.cascade_view_group(cascade, slots))
             .collect::<Vec<_>>();
-        let cell_view_groups = self
-            .point_shadows
-            .cells()
+        let cells = self.point_shadows.cells().to_vec();
+        let cell_view_groups = cells
             .iter()
-            .map(|cell| {
-                crate::batch::view_group(
-                    &self.depth,
-                    self.point_shadows.view(*cell),
-                    self.point_shadows.visible_view(*cell),
-                )
-            })
+            .map(|cell| self.cell_view_group(*cell))
             .collect::<Vec<_>>();
-        let main_view_group = crate::batch::view_group(
-            &self.draw,
-            self.views.binding(0, VIEW_BYTES),
-            self.main_visible.buffer().binding(0, visible_bytes),
-        );
+        let main_view_group = self.lit_view_group(slots);
         let batch_groups = batches
             .iter()
-            .map(|batch| crate::batch::batch_group(&self.depth, &self.meshes, batch.mesh))
+            .map(|batch| self.batch_group(batch.id, batch.mesh))
             .collect::<Vec<_>>();
         let batched = |at: usize, batch: &Batch| {
             [
@@ -377,18 +304,24 @@ impl Renderer {
         {
             let mut compute =
                 submission.timed_compute("visibility", timings.map(|held| held.pass("visibility")));
+            let instances = groups::instances_binding(&self.instance_buffer);
+            let hzb = self
+                .hzb
+                .as_ref()
+                .expect("a rendered frame owns its depth pyramid");
             let main_cull = hzb.current_cull(
                 &self.cull,
                 &self.hzb_sampler,
                 instances,
-                buffers,
+                groups::bases_binding(&self.batch_bases, base_bytes),
                 CullTarget {
                     view: self.views.binding(0, VIEW_BYTES),
                     visible: self
                         .main_visible
                         .buffer()
-                        .binding(0, u64::from(slots) * INDEX_BYTES),
+                        .binding(0, u64::from(slots).max(1) * INDEX_BYTES),
                     arguments: self.main_arguments.buffer().binding(0, argument_bytes),
+                    statistics: self.statistics.region(STATISTICS_DRAW),
                 },
             );
             compute.dispatch(&self.cull, &main_cull, workgroups);
@@ -474,6 +407,8 @@ impl Renderer {
                 },
             );
         }
+        let line = self.line_group.clone();
+        let sky_groups = self.sky_groups();
         self.transparency.prepare(submission);
         submission.render(
             Pass::new(
@@ -508,12 +443,12 @@ impl Renderer {
                     ));
                 }
                 if sky {
-                    render.draw(Draw::new(&self.sky, &self.sky_groups, SKY_VERTICES));
+                    render.draw(Draw::new(&self.sky, &sky_groups, SKY_VERTICES));
                 }
-                if !self.line_groups.is_empty() {
+                if let Some(line_group) = &line {
                     render.draw(Draw::new(
                         &self.line_pipeline,
-                        &self.line_groups,
+                        std::slice::from_ref(line_group),
                         self.line_vertices,
                     ));
                 }

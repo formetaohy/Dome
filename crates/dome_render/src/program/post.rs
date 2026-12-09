@@ -17,6 +17,23 @@ const TRANSPARENCY_RESOLVE: GraphicsShader = GraphicsShader {
     tables: None,
 };
 
+const CAPTURE_RESOLVE: GraphicsShader = GraphicsShader {
+    label: "capture_resolve",
+    source: shader!(transparency_resolve),
+    vertex: "vertex",
+    fragment: "capturing",
+    bindings: &[
+        BindingSpec::storage(0, RESOLVE_SETTINGS),
+        BindingSpec::writable_storage(0, RESOLVE_HEADS),
+        BindingSpec::storage(0, RESOLVE_NODES),
+        BindingSpec::depth_texture(0, RESOLVE_DEPTH),
+        BindingSpec::sampled_texture(1, RESOLVE_SOURCE),
+        BindingSpec::filtering_sampler(1, RESOLVE_FILTER),
+    ],
+    targets: 1,
+    tables: None,
+};
+
 const BLOOM_EXTRACT: GraphicsShader = GraphicsShader {
     label: "bloom_extract",
     source: shader!(bloom_extract),
@@ -110,6 +127,9 @@ const TEMPORAL_RESOLVE: GraphicsShader = GraphicsShader {
 
 pub(crate) fn transparency_resolve() -> &'static GraphicsShader {
     &TRANSPARENCY_RESOLVE
+}
+pub(crate) fn capture_resolve() -> &'static GraphicsShader {
+    &CAPTURE_RESOLVE
 }
 pub(crate) fn bloom_extract() -> &'static GraphicsShader {
     &BLOOM_EXTRACT

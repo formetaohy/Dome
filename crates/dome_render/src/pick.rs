@@ -154,18 +154,19 @@ impl Picker {
         let instances = resources
             .instances
             .binding(0, self.entities.len().max(1) as u64 * INSTANCE_BYTES);
-        let scene = crate::batch::geometry_scene(
+        let scene = crate::batch::GeometryScene {
+            palette: resources.palette,
+            materials: resources.materials,
+            instances,
+        };
+        let scene = crate::batch::group(resources.depth, 0, &scene.entries());
+        let view = crate::batch::group(
             resources.depth,
-            &crate::batch::GeometryScene {
-                palette: resources.palette,
-                materials: resources.materials,
-                instances,
-            },
-        );
-        let view = crate::batch::view_group(
-            resources.depth,
-            self.view.binding(0, VIEW_BYTES),
-            resources.visible.binding(0, resources.visible.size()),
+            2,
+            &crate::batch::view_entries(
+                self.view.binding(0, VIEW_BYTES),
+                resources.visible.binding(0, resources.visible.size()),
+            ),
         );
         let batches = self
             .batches
@@ -177,10 +178,10 @@ impl Picker {
                     blended: batch.blended,
                     two_sided: batch.two_sided,
                     indices: resources.meshes.index_binding(geometry),
-                    batch_group: crate::batch::batch_group(
+                    batch_group: crate::batch::group(
                         resources.depth,
-                        resources.meshes,
-                        batch.mesh,
+                        3,
+                        &crate::batch::batch_entries(resources.meshes, batch.mesh),
                     ),
                     table: resources.tables[batch.page as usize].clone(),
                 }

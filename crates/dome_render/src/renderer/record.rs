@@ -266,7 +266,7 @@ impl Renderer {
         self.transparency.adapt(&self.device, &self.queue);
         let debug = world.resource::<Lines>().filter(|lines| !lines.is_empty());
         let line_segments = debug.map_or(0, Lines::len);
-        self.line_groups.clear();
+        self.line_group = None;
         if let Some(lines) = debug {
             let bytes = line_segments as u64 * DEBUG_LINE_BYTES;
             self.line_records.fit(&self.device, &self.queue, bytes);
@@ -280,16 +280,7 @@ impl Renderer {
             self.line_records
                 .buffer()
                 .write(&self.queue, bytemuck::cast_slice(&self.line_staging));
-            self.line_groups.push(self.line_pipeline.bind_group(
-                0,
-                &[
-                    Binding::buffer(program::LINE_VIEW, self.views.binding(0, VIEW_BYTES)),
-                    Binding::buffer(
-                        program::LINE_SEGMENTS,
-                        self.line_records.buffer().binding(0, bytes),
-                    ),
-                ],
-            ));
+            self.line_group = Some(self.line_group(bytes));
         }
         self.line_vertices = line_segments as u32 * crate::abi::LINE_VERTICES;
         FrameShared {

@@ -28,6 +28,7 @@ pub(crate) const SHADOW_VIEW: u32 = CUBE_FACES;
 const PROBE_WIDTH: u32 = PROBE_RESOLUTION * CUBE_FACES;
 pub(crate) const PANORAMA_WIDTH: u32 = PROBE_RESOLUTION * 4;
 pub(crate) const PANORAMA_HEIGHT: u32 = PROBE_RESOLUTION * 2;
+const SLOTS: usize = 3;
 const VIEW_BYTES: u64 = size_of::<ViewRecord>() as u64;
 const SKY_BYTES: u64 = size_of::<SkyRecord>() as u64;
 const INDEX_BYTES: u64 = size_of::<u32>() as u64;
@@ -47,6 +48,11 @@ const FACE_CLUSTER_BYTES: u64 = FACE_CLUSTERS as u64 * CLUSTER_BYTES;
 const NEAR: f32 = 0.05;
 const FAR: f32 = 1_000.0;
 const WIDE: f32 = std::f32::consts::FRAC_PI_2;
+const PIXELS: u32 = PROBE_WIDTH * PROBE_RESOLUTION;
+
+pub(crate) fn view_count() -> u32 {
+    VIEWS
+}
 
 const FACES_OF: [(Vec3, Vec3); CUBE_FACES as usize] = [
     (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0)),
@@ -125,8 +131,14 @@ pub(crate) struct Pending {
     pub(crate) request: BakeRequest,
 }
 
+struct Slot {
+    panorama: Texture,
+    pending: Option<Pending>,
+}
+
 pub(crate) struct Captures {
     pub(crate) atlas: Texture,
+    pub(crate) resolved: Texture,
     pub(crate) depth: Texture,
     pub(crate) shadow: Texture,
     pub(crate) shadow_sampler: Sampler,
@@ -146,15 +158,16 @@ pub(crate) struct Captures {
     pub(crate) point_light: Growing,
     pub(crate) lighting: Growing,
     pub(crate) convert: GraphicsPipeline,
+    pub(crate) resolve: GraphicsPipeline,
     pub(crate) sampler: Sampler,
-    slots: u32,
+    slots: Vec<Slot>,
     ids: u32,
+    slots_span: u32,
     point_bytes: u64,
     sky_span: u64,
     cluster_span: u64,
     visible_span: u64,
     argument_span: u64,
-    pending: Option<Pending>,
     results: Vec<Capture>,
     claims: HashMap<Entity, Transform>,
 }
@@ -177,10 +190,36 @@ impl Captures {
                 pad0: 0.0,
             }),
         );
+        let settings = GpuBuffer::new(device, "dome capture settings", SETTINGS_BYTES, storage);
+        settings.write(
+            &queue,
+            bytemuck::bytes_of(&TransparentSetupRecord {
+                width: PROBE_WIDTH,
+                height: PROBE_RESOLUTION,
+                ratio: FAR / (NEAR - FAR),
+                near: NEAR,
+            }),
+        );
+        let pool = crate::pool::Pool::new(device);
+        let slots = (0..SLOTS)
+            .map(|_| Slot {
+                panorama: panorama(device),
+                pending: None,
+            })
+            .collect::<Vec<_>>();
         Self {
             atlas: Texture::new(
                 device,
                 "dome capture faces",
+                PROBE_WIDTH,
+                PROBE_RESOLUTION,
+                1,
+                TextureFormat::Rgba16Float,
+                attachment,
+            ),
+            resolved: Texture::new(
+                device,
+                "dome capture resolved",
                 PROBE_WIDTH,
                 PROBE_RESOLUTION,
                 1,
@@ -242,14 +281,14 @@ impl Captures {
                 storage | BufferUsages::INDIRECT,
             ),
             bases: Growing::new(device, "dome capture bases", storage),
-            pool: crate::pool::Pool::new(device),
+            pool,
             heads: GpuBuffer::new(
                 device,
                 "dome capture heads",
-                u64::from(PROBE_WIDTH) * u64::from(PROBE_RESOLUTION) * WORD_BYTES,
+                u64::from(PIXELS) * WORD_BYTES,
                 storage,
             ),
-            settings: GpuBuffer::new(device, "dome capture settings", SETTINGS_BYTES, storage),
+            settings,
             motion: GpuBuffer::new(device, "dome capture motion", MOTION_BYTES, storage),
             age: HashMap::new(),
             clock: 0,
@@ -261,8 +300,15 @@ impl Captures {
                 &[ColorTarget::opaque(TextureFormat::Rgba16Float)],
                 PipelineState::SCREEN,
             ),
-            slots: 0,
+            resolve: GraphicsPipeline::new(
+                device,
+                program::capture_resolve(),
+                &[ColorTarget::opaque(TextureFormat::Rgba16Float)],
+                PipelineState::SCREEN,
+            ),
+            slots,
             ids: 0,
+            slots_span: 0,
             point_bytes: 0,
             sky_span,
             cluster_span: FACE_CLUSTER_BYTES,
@@ -280,7 +326,6 @@ impl Captures {
                 },
             ),
             results: Vec::new(),
-            pending: None,
             claims: HashMap::new(),
         }
     }
@@ -303,29 +348,44 @@ impl Captures {
         });
     }
 
-    pub(crate) fn pending(&self) -> Option<&Pending> {
-        self.pending.as_ref()
+    pub(crate) fn free(&self) -> Option<usize> {
+        self.slots.iter().position(|slot| slot.pending.is_none())
     }
 
-    pub(crate) fn pending_mut(&mut self) -> Option<&mut Pending> {
-        self.pending.as_mut()
+    pub(crate) fn slot_count(&self) -> usize {
+        self.slots.len()
     }
 
-    pub(crate) fn begin(&mut self, pending: Pending) {
+    pub(crate) fn occupied(&self) -> bool {
+        self.slots.iter().any(|slot| slot.pending.is_some())
+    }
+
+    pub(crate) fn panorama(&self, slot: usize) -> Texture {
+        self.slots[slot].panorama.clone()
+    }
+
+    pub(crate) fn pending(&mut self, slot: usize) -> Option<&mut Pending> {
+        self.slots[slot].pending.as_mut()
+    }
+
+    pub(crate) fn begin(&mut self, slot: usize, pending: Pending) {
         assert!(
-            self.pending.is_none(),
-            "a capture submits one bake before its probe settles",
+            self.slots[slot].pending.is_none(),
+            "a capture renders into the slot it settles",
         );
         let held = pending
             .probe
             .captured
             .expect("a capture claims the pose it bakes");
-        self.claims.insert(pending.entity, held);
-        self.pending = Some(pending);
+        assert!(
+            self.claims.insert(pending.entity, held).is_none(),
+            "a capture renders the probe it claims once",
+        );
+        self.slots[slot].pending = Some(pending);
     }
 
-    pub(crate) fn settle(&mut self, baked: Baked, sampler: &Sampler) {
-        let pending = self
+    pub(crate) fn settle(&mut self, slot: usize, baked: Baked, sampler: &Sampler) {
+        let pending = self.slots[slot]
             .pending
             .take()
             .expect("a settled capture answers the bake it submitted");
@@ -345,18 +405,6 @@ impl Captures {
             probe: pending.probe,
             environment,
         });
-    }
-
-    pub(crate) fn panorama(&self, device: &Device) -> Texture {
-        Texture::new(
-            device,
-            "dome capture panorama",
-            PANORAMA_WIDTH,
-            PANORAMA_HEIGHT,
-            1,
-            TextureFormat::Rgba16Float,
-            TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
-        )
     }
 
     pub(crate) fn setup(&self) -> BufferBinding<'_> {
@@ -381,7 +429,7 @@ impl Captures {
         let offset = u64::from(view) * self.visible_span;
         self.visible
             .buffer()
-            .binding(offset, u64::from(self.slots) * INDEX_BYTES)
+            .binding(offset, u64::from(self.slots_span).max(1) * INDEX_BYTES)
     }
 
     pub(crate) fn argument_view(&self, view: u32) -> BufferBinding<'_> {
@@ -475,12 +523,14 @@ impl Captures {
 
     pub(crate) fn prepare(&mut self, frame: &CaptureFrame<'_>) {
         let alignment = frame.device.binding_alignment().max(WORD_BYTES);
+        self.pool.ensure(&frame.device, &frame.queue, PIXELS);
         self.sky_span = crate::span::padded(alignment, SKY_BYTES);
         self.cluster_span = crate::span::padded(alignment, FACE_CLUSTER_BYTES);
         self.point_bytes = (frame.points.len() as u64 * POINT_LIGHT_BYTES).max(POINT_LIGHT_BYTES);
-        self.slots = frame.slots.max(1);
+        self.slots_span = frame.slots.max(1);
         self.ids = frame.records.len() as u32;
-        self.visible_span = crate::span::padded(alignment, u64::from(self.slots) * INDEX_BYTES);
+        self.visible_span =
+            crate::span::padded(alignment, u64::from(self.slots_span) * INDEX_BYTES);
         self.argument_span =
             crate::span::padded(alignment, u64::from(self.ids.max(1)) * ARGUMENT_BYTES);
         self.point_light
@@ -505,15 +555,6 @@ impl Captures {
                 .buffer()
                 .write(&frame.queue, bytemuck::cast_slice(frame.points));
         }
-        self.settings.write(
-            &frame.queue,
-            bytemuck::bytes_of(&TransparentSetupRecord {
-                width: PROBE_WIDTH,
-                height: PROBE_RESOLUTION,
-                ratio: FAR / (NEAR - FAR),
-                near: NEAR,
-            }),
-        );
         let camera = Camera::new(WIDE, NEAR, FAR);
         let instances = frame.instances;
         let axes = FACES_OF.map(|(forward, up)| {
@@ -609,6 +650,18 @@ impl Captures {
     pub(crate) fn view_count(&self) -> u32 {
         VIEWS
     }
+}
+
+fn panorama(device: &Device) -> Texture {
+    Texture::new(
+        device,
+        "dome capture panorama",
+        PANORAMA_WIDTH,
+        PANORAMA_HEIGHT,
+        1,
+        TextureFormat::Rgba16Float,
+        TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
+    )
 }
 
 fn face_view(frame: &CaptureFrame<'_>, forward: Vec3, up: Vec3) -> View {

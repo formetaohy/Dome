@@ -25,6 +25,7 @@ pub struct Probe<'a> {
     filter: CollisionFilter,
     skip: &'a [Entity],
     manifolds: Vec<Manifold>,
+    candidates: Vec<Entity>,
 }
 
 impl<'a> Probe<'a> {
@@ -38,6 +39,7 @@ impl<'a> Probe<'a> {
             filter,
             skip,
             manifolds: Vec::new(),
+            candidates: Vec::new(),
         }
     }
 
@@ -63,12 +65,12 @@ impl<'a> Probe<'a> {
             reach,
             swept: Aabb::new(held.min - margin, held.max + margin),
         };
-        let mut index = crate::index::indexed(world);
-        let mut candidates = Vec::new();
-        index.overlap(query.swept, &mut candidates);
-        crate::index::restore(world, index);
+        let mut candidates = std::mem::take(&mut self.candidates);
+        crate::broad::with_broad(world, |broad, _| {
+            broad.overlap(query.swept, &mut candidates)
+        });
         let mut best: Option<ShapeHit> = None;
-        for entity in candidates {
+        for entity in candidates.iter().copied() {
             let Some(collider) = world.get::<Collider>(entity) else {
                 continue;
             };
@@ -102,6 +104,7 @@ impl<'a> Probe<'a> {
                 best = Some(held);
             }
         }
+        self.candidates = candidates;
         best
     }
 

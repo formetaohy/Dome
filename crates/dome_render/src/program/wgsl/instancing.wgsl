@@ -354,6 +354,7 @@ fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance:
 }
 struct FragmentIn {
     @builtin(front_facing) facing: bool,
+    @builtin(position) position: vec4<f32>,
     @location(0) world: vec4<f32>,
     @location(1) surface: vec4<f32>,
     @location(2) shaded: vec4<f32>,
@@ -782,8 +783,8 @@ fn shaded(input: FragmentIn) -> Shaded {
         let setup = settings[0u];
         let width = f32(setup.width);
         let height = f32(setup.height);
-        let pixel_x = u32(min(max(floor(screen.x * width), 0.0), width - 1.0));
-        let pixel_y = u32(min(max(floor(screen.y * height), 0.0), height - 1.0));
+        let pixel_x = u32(clamp(input.position.x, 0.0, width - 1.0));
+        let pixel_y = u32(clamp(input.position.y, 0.0, height - 1.0));
         let pixel = pixel_y * setup.width + pixel_x;
         let slot = atomicAdd(&control[OIT_CURSOR_WORD], 1u);
         if slot < atomicLoad(&control[OIT_CAPACITY_WORD]) {

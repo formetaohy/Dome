@@ -2,6 +2,7 @@ use crate::Gravity;
 use crate::Joint;
 use crate::assembly;
 use crate::body::{Body, BodyKind};
+use crate::broad::Broad;
 use crate::contact::{self, Manifold};
 use crate::contacts;
 use crate::contacts::Contacts;
@@ -28,8 +29,6 @@ pub fn step(world: &mut World, step: dome_time::Step) {
     simulation.run(world, gravity, delta, &mut collisions);
     world.insert_resource(simulation);
     world.insert_resource(collisions);
-    let index = crate::index::indexed(world);
-    crate::index::restore(world, index);
 }
 #[derive(Default)]
 pub(crate) struct Simulation {
@@ -62,9 +61,13 @@ impl Simulation {
     fn run(&mut self, world: &mut World, gravity: Vec3, delta: f32, collisions: &mut Collisions) {
         let mut joints = std::mem::take(&mut self.sources);
         assembly::joints(world, &mut joints);
-        self.table.sync(world, &joints, delta);
+        let mut broad = world.remove_resource::<Broad>().unwrap_or_default();
+        broad.sync(world);
+        self.table.sync(world, &mut broad, &joints, delta);
         if self.table.bodies().is_empty() {
             collisions.settle(&[]);
+            broad.sync(world);
+            world.insert_resource(broad);
             self.sources = joints;
             return;
         }
@@ -117,8 +120,8 @@ impl Simulation {
             &mut self.adjacency,
             &mut self.pending,
         );
-        self.table.advance(gravity, delta);
-        self.table.pairs();
+        self.table.advance(gravity, delta, &mut broad);
+        self.table.pairs(&mut broad);
         self.jointed.clear();
         for (entity, joint) in &joints {
             if !joint.collide() {
@@ -126,10 +129,10 @@ impl Simulation {
             }
         }
         self.jointed.sort_unstable();
-        let (bodies, broad) = self.table.split();
+        let (bodies, pairs) = self.table.split();
         collide(
             bodies,
-            broad,
+            pairs,
             &self.jointed,
             collisions.touching(),
             gravity,
@@ -276,6 +279,8 @@ impl Simulation {
         for body in self.table.bodies_mut() {
             body.sync(world);
         }
+        broad.sync(world);
+        world.insert_resource(broad);
         self.sources = joints;
     }
 

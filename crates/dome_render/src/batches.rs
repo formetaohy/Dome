@@ -155,7 +155,6 @@ impl Batches {
                 blended: slot.identity.blended,
                 two_sided: slot.identity.two_sided,
                 page: slot.identity.page,
-                count: slot.count,
             });
             if !slot.identity.blended {
                 self.depth = position as u32 + 1;

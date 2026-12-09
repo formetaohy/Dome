@@ -9,13 +9,14 @@ mod identity;
 mod pipeline;
 mod query;
 mod readback;
+mod resident;
 mod sampler;
 mod shader;
 mod surface;
 mod table;
 mod texture;
 
-pub use binding::{BindGroup, BindGroupLayout, Binding, Resource};
+pub use binding::{BindGroup, BindGroupLayout, Binding, Resource, ResourceKey};
 pub use buffer::{BufferBinding, BufferRange, BufferUsages, GpuBuffer};
 pub use command::{
     ColorAttachment, ColorLoad, Count, DepthLoad, DepthOps, Draw, Pass, Render, Scissor,
@@ -30,6 +31,7 @@ pub use pipeline::{
 };
 pub use query::{PassTime, PassTimestamps, Timestamps, Timing};
 pub use readback::{Readback, Readbacks};
+pub use resident::Resident;
 pub use sampler::{AddressMode, CompareFunction, FilterMode, MipFilter, Sampler, SamplerDesc};
 pub use shader::{
     BindingKind, BindingSpec, ComputeShader, GraphicsShader, SAMPLER_TABLE_EXTENT,

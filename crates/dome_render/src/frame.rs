@@ -21,7 +21,6 @@ pub(crate) struct Batch {
     pub(crate) blended: bool,
     pub(crate) two_sided: bool,
     pub(crate) page: u32,
-    pub(crate) count: u32,
 }
 
 pub(crate) struct Screen {

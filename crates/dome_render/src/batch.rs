@@ -12,6 +12,16 @@ pub(crate) struct GeometryScene<'a> {
     pub(crate) instances: BufferBinding<'a>,
 }
 
+impl<'a> GeometryScene<'a> {
+    pub(crate) fn entries(&self) -> [Binding<'a>; 3] {
+        [
+            Binding::buffer(program::SCENE_PALETTE, self.palette),
+            Binding::buffer(program::SCENE_MATERIALS, self.materials),
+            Binding::buffer(program::SCENE_INSTANCES, self.instances),
+        ]
+    }
+}
+
 pub(crate) struct DrawScene<'a> {
     pub(crate) light: BufferBinding<'a>,
     pub(crate) cascades: BufferBinding<'a>,
@@ -28,41 +38,28 @@ pub(crate) struct DrawScene<'a> {
     pub(crate) control: BufferBinding<'a>,
 }
 
-pub(crate) fn geometry_scene(pipeline: &GraphicsPipeline, scene: &GeometryScene<'_>) -> BindGroup {
-    pipeline.bind_group(
-        0,
-        &[
-            Binding::buffer(program::SCENE_PALETTE, scene.palette),
-            Binding::buffer(program::SCENE_MATERIALS, scene.materials),
-            Binding::buffer(program::SCENE_INSTANCES, scene.instances),
-        ],
-    )
-}
-
-pub(crate) fn draw_scene(
-    pipeline: &GraphicsPipeline,
-    scene: &DrawScene<'_>,
-    shading: &Shading,
-    shadow: (&Texture, &Sampler),
-    point_shadow: (&Texture, &Sampler),
-    probe_tables: (&TextureTable, &SamplerTable),
-) -> BindGroup {
-    pipeline.bind_group(
-        0,
-        &[
-            Binding::buffer(program::DRAW_LIGHT, scene.light),
-            Binding::buffer(program::DRAW_CASCADES, scene.cascades),
-            Binding::buffer(program::DRAW_MATERIALS, scene.materials),
-            Binding::buffer(program::DRAW_PALETTE, scene.palette),
-            Binding::buffer(program::DRAW_HEADS, scene.heads),
-            Binding::buffer(program::DRAW_NODES, scene.nodes),
-            Binding::buffer(program::DRAW_SETTINGS, scene.settings),
-            Binding::buffer(program::DRAW_PROBES, scene.probes),
-            Binding::buffer(program::DRAW_LIGHTS, scene.lighting),
-            Binding::buffer(program::DRAW_POINT_LIGHTS, scene.point_light),
-            Binding::buffer(program::DRAW_INSTANCES, scene.instances),
-            Binding::buffer(program::DRAW_MOTION, scene.motion),
-            Binding::buffer(program::DRAW_CONTROL, scene.control),
+impl<'a> DrawScene<'a> {
+    pub(crate) fn entries(
+        &self,
+        shading: &'a Shading,
+        shadow: (&'a Texture, &'a Sampler),
+        point_shadow: (&'a Texture, &'a Sampler),
+        probes: (&'a TextureTable, &'a SamplerTable),
+    ) -> [Binding<'a>; 23] {
+        [
+            Binding::buffer(program::DRAW_LIGHT, self.light),
+            Binding::buffer(program::DRAW_CASCADES, self.cascades),
+            Binding::buffer(program::DRAW_MATERIALS, self.materials),
+            Binding::buffer(program::DRAW_PALETTE, self.palette),
+            Binding::buffer(program::DRAW_HEADS, self.heads),
+            Binding::buffer(program::DRAW_NODES, self.nodes),
+            Binding::buffer(program::DRAW_SETTINGS, self.settings),
+            Binding::buffer(program::DRAW_PROBES, self.probes),
+            Binding::buffer(program::DRAW_LIGHTS, self.lighting),
+            Binding::buffer(program::DRAW_POINT_LIGHTS, self.point_light),
+            Binding::buffer(program::DRAW_INSTANCES, self.instances),
+            Binding::buffer(program::DRAW_MOTION, self.motion),
+            Binding::buffer(program::DRAW_CONTROL, self.control),
             Binding::texture(program::SHADOW_SHADOW, shadow.0),
             Binding::sampler(program::SHADOW_SAMPLER, shadow.1),
             Binding::texture(program::SHADE_RADIANCE, shading.radiance()),
@@ -71,51 +68,43 @@ pub(crate) fn draw_scene(
             Binding::sampler(program::SHADE_BRDF_SAMPLER, shading.brdf_sampler()),
             Binding::texture(program::POINT_SHADOW_TEXTURE, point_shadow.0),
             Binding::sampler(program::POINT_SHADOW_SAMPLER, point_shadow.1),
-            Binding::texture_table(program::PROBE_TEXTURES, probe_tables.0),
-            Binding::sampler_table(program::PROBE_SAMPLERS, probe_tables.1),
-        ],
-    )
+            Binding::texture_table(program::PROBE_TEXTURES, probes.0),
+            Binding::sampler_table(program::PROBE_SAMPLERS, probes.1),
+        ]
+    }
 }
 
-pub(crate) fn view_group(
-    pipeline: &GraphicsPipeline,
-    view: BufferBinding<'_>,
-    visible: BufferBinding<'_>,
-) -> BindGroup {
-    pipeline.bind_group(
-        2,
-        &[
-            Binding::buffer(program::VIEW_VIEW, view),
-            Binding::buffer(program::VIEW_VISIBLE, visible),
-        ],
-    )
+pub(crate) fn view_entries<'a>(
+    view: BufferBinding<'a>,
+    visible: BufferBinding<'a>,
+) -> [Binding<'a>; 2] {
+    [
+        Binding::buffer(program::VIEW_VIEW, view),
+        Binding::buffer(program::VIEW_VISIBLE, visible),
+    ]
 }
 
-pub(crate) fn batch_group(
-    pipeline: &GraphicsPipeline,
-    meshes: &MeshLibrary,
+pub(crate) fn batch_entries<'a>(
+    meshes: &'a MeshLibrary,
     mesh: crate::mesh::Mesh,
-) -> BindGroup {
+) -> [Binding<'a>; 2] {
     let geometry = meshes.geometry(mesh);
-    pipeline.bind_group(
-        3,
-        &[
-            Binding::buffer(program::BATCH_VERTICES, meshes.vertex_binding(geometry)),
-            Binding::buffer(program::BATCH_SKINS, meshes.skin_binding(geometry)),
-        ],
-    )
+    [
+        Binding::buffer(program::BATCH_VERTICES, meshes.vertex_binding(geometry)),
+        Binding::buffer(program::BATCH_SKINS, meshes.skin_binding(geometry)),
+    ]
 }
 
-pub(crate) fn table(
-    pipeline: &GraphicsPipeline,
-    textures: &TextureTable,
-    samplers: &SamplerTable,
-) -> BindGroup {
-    pipeline.bind_group(
-        1,
-        &[
-            Binding::texture_table(program::TABLE_TEXTURES, textures),
-            Binding::sampler_table(program::TABLE_SAMPLERS, samplers),
-        ],
-    )
+pub(crate) fn table_entries<'a>(
+    textures: &'a TextureTable,
+    samplers: &'a SamplerTable,
+) -> [Binding<'a>; 2] {
+    [
+        Binding::texture_table(program::TABLE_TEXTURES, textures),
+        Binding::sampler_table(program::TABLE_SAMPLERS, samplers),
+    ]
+}
+
+pub(crate) fn group(pipeline: &GraphicsPipeline, index: u32, entries: &[Binding<'_>]) -> BindGroup {
+    pipeline.bind_group(index, entries)
 }

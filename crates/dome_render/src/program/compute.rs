@@ -13,6 +13,7 @@ const CULL: ComputeShader = ComputeShader {
         BindingSpec::unfilterable_texture(0, CULL_HZB),
         BindingSpec::non_filtering_sampler(0, CULL_FILTER),
         BindingSpec::storage(0, CULL_BASES),
+        BindingSpec::writable_storage(0, CULL_STATS),
     ],
     workgroup: WORKGROUP,
 };

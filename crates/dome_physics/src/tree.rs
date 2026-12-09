@@ -96,10 +96,6 @@ impl Tree {
         self.climb(sibling);
     }
 
-    pub(crate) fn reindex(&mut self, leaf: usize, proxy: u32) {
-        self.nodes[leaf].left = proxy as usize;
-    }
-
     pub(crate) fn refresh(&mut self, leaf: &mut usize, proxy: u32, aabb: Aabb) -> bool {
         if covers(self.nodes[*leaf].aabb, aabb) {
             return false;

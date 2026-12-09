@@ -29,6 +29,7 @@ mod shadow;
 mod shadow_view;
 mod skin;
 mod span;
+mod statistics;
 mod stats;
 mod temporality;
 mod transparency;

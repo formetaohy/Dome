@@ -1,5 +1,5 @@
 use crate::body::{Body, under_body};
-use crate::tree::Tree;
+use crate::broad::Broad;
 use crate::{Collider, Joint, RigidBody};
 use dome_ecs::{Entity, Parent, World};
 use dome_math::{Aabb, Vec3};
@@ -16,18 +16,20 @@ struct Slot {
 pub(crate) struct Table {
     bodies: Vec<Body>,
     slots: Vec<Slot>,
-    tree: Tree,
     partners: Vec<Vec<u32>>,
     active: Vec<bool>,
+    dirty: Vec<bool>,
+    wandering: Vec<bool>,
     queries: Vec<u32>,
     pairs: Vec<(u32, u32)>,
     spare: Vec<u32>,
-    found: Vec<u32>,
-    stack: Vec<usize>,
+    found: Vec<Entity>,
     stale: Vec<Entity>,
     teleported: Vec<Entity>,
     rebuilt: Vec<Entity>,
     joint_ends: Vec<Entity>,
+    touched: Vec<Entity>,
+    scanned: bool,
 }
 
 impl Default for Table {
@@ -41,18 +43,20 @@ impl Table {
         Self {
             bodies: Vec::new(),
             slots: Vec::new(),
-            tree: Tree::new(),
             partners: Vec::new(),
             active: Vec::new(),
+            dirty: Vec::new(),
+            wandering: Vec::new(),
             queries: Vec::new(),
             pairs: Vec::new(),
             spare: Vec::new(),
             found: Vec::new(),
-            stack: Vec::new(),
             stale: Vec::new(),
             teleported: Vec::new(),
             rebuilt: Vec::new(),
             joint_ends: Vec::new(),
+            touched: Vec::new(),
+            scanned: false,
         }
     }
 
@@ -78,22 +82,59 @@ impl Table {
             .then_some(slot.body as usize)
     }
 
-    pub(crate) fn sync(&mut self, world: &World, joints: &[(Entity, Joint)], delta: f32) {
+    pub(crate) fn sync(
+        &mut self,
+        world: &World,
+        broad: &mut Broad,
+        joints: &[(Entity, Joint)],
+        delta: f32,
+    ) {
         self.teleported.clear();
         self.rebuilt.clear();
         self.sort_joint_ends(joints);
-        self.prune(world);
-        self.discover(world, joints);
-        for at in 0..self.bodies.len() {
-            let refresh = self.bodies[at].refresh(world, delta);
-            if refresh.rebuilt() {
-                self.rebuilt.push(self.bodies[at].entity);
-                self.rebuild(at, world);
-            }
-            if refresh.teleported() {
-                self.teleported.push(self.bodies[at].entity);
+        self.collect(world, broad, joints);
+        for index in 0..self.touched.len() {
+            let entity = self.touched[index];
+            if let Some(at) = self.index(entity)
+                && !self.alive(at, world)
+            {
+                self.drop_body(at, broad);
             }
         }
+        for index in 0..self.touched.len() {
+            self.discover(world, self.touched[index], broad);
+        }
+        for index in 0..self.touched.len() {
+            if let Some(at) = self.index(self.touched[index]) {
+                self.dirty[at] = true;
+            }
+        }
+        for at in 0..self.bodies.len() {
+            if !self.dirty[at] {
+                continue;
+            }
+            self.dirty[at] = false;
+            self.refresh(at, world, delta, broad);
+        }
+    }
+
+    fn collect(&mut self, world: &World, broad: &mut Broad, joints: &[(Entity, Joint)]) {
+        self.touched.clear();
+        self.touched.extend_from_slice(broad.shared());
+        broad.release();
+        if !self.scanned {
+            self.scanned = true;
+            self.touched
+                .extend(world.iter::<RigidBody>().map(|(entity, _)| entity));
+            self.touched
+                .extend(world.iter::<Collider>().map(|(entity, _)| entity));
+        }
+        for (entity, held) in joints {
+            self.touched.push(*entity);
+            self.touched.push(held.other());
+        }
+        self.touched.sort_unstable();
+        self.touched.dedup();
     }
 
     fn sort_joint_ends(&mut self, joints: &[(Entity, Joint)]) {
@@ -106,25 +147,17 @@ impl Table {
         self.joint_ends.dedup();
     }
 
-    fn prune(&mut self, world: &World) {
-        let mut at = 0;
-        while at < self.bodies.len() {
-            if self.alive(at, world) {
-                at += 1;
-            } else {
-                self.drop_body(at);
-            }
-        }
-    }
-
     fn alive(&self, at: usize, world: &World) -> bool {
         let entity = self.bodies[at].entity;
         world.is_alive(entity)
             && (self.bodies[at].root_held(world) || self.joint_ends.binary_search(&entity).is_ok())
     }
 
-    fn discover(&mut self, world: &World, joints: &[(Entity, Joint)]) {
-        for (entity, _) in world.iter::<RigidBody>() {
+    fn discover(&mut self, world: &World, entity: Entity, broad: &mut Broad) {
+        if !world.is_alive(entity) {
+            return;
+        }
+        if world.contains::<RigidBody>(entity) {
             match self.index(entity) {
                 Some(at) => assert!(
                     self.bodies[at].entity == entity,
@@ -141,36 +174,13 @@ impl Table {
                 }
             }
         }
-        for (entity, _) in world.iter::<Collider>() {
-            if self.index(entity).is_some() {
-                continue;
-            }
-            let root = root_of(world, entity);
-            match self.index(root) {
-                Some(at) => self.rebuild(at, world),
-                None => self.push(Body::assemble(world, root)),
-            }
+        if !world.contains::<Collider>(entity) || self.index(entity).is_some() {
+            return;
         }
-        for (entity, held) in joints {
-            for side in [*entity, held.other()] {
-                match self.index(side) {
-                    Some(at) => assert!(
-                        self.bodies[at].entity == side,
-                        "the joint of entity {} names the part of entity {}",
-                        entity.index(),
-                        side.index(),
-                    ),
-                    None => {
-                        assert!(
-                            !under_body(world, side),
-                            "the joint of entity {} names the part of entity {}",
-                            entity.index(),
-                            side.index(),
-                        );
-                        self.push(Body::assemble(world, side));
-                    }
-                }
-            }
+        let root = root_of(world, entity);
+        match self.index(root) {
+            Some(at) => self.rebuild(at, world, broad),
+            None => self.push(Body::assemble(world, root)),
         }
     }
 
@@ -178,18 +188,17 @@ impl Table {
         self.bodies.push(body);
         self.partners.push(Vec::new());
         self.active.push(false);
+        self.dirty.push(true);
+        self.wandering.push(true);
         let at = self.bodies.len() - 1;
         self.link(at);
     }
 
-    fn drop_body(&mut self, at: usize) {
+    fn drop_body(&mut self, at: usize, broad: &mut Broad) {
         self.bodies[at].refresh_reaches();
         let covered = self.bodies[at].aabb();
-        if let Some(proxy) = self.bodies[at].proxy.take() {
-            self.tree.remove(proxy);
-        }
         if let Some(covered) = covered {
-            self.wake_neighbours(covered, at);
+            self.wake_neighbours(covered, at, broad);
         }
         self.unlink(at);
         let dropped = std::mem::take(&mut self.partners[at]);
@@ -213,19 +222,20 @@ impl Table {
         self.bodies.swap_remove(at);
         self.partners.swap_remove(at);
         self.active.swap_remove(at);
+        self.dirty.swap_remove(at);
+        self.wandering.swap_remove(at);
         if at != last {
             self.link(at);
-            if let Some(proxy) = self.bodies[at].proxy {
-                self.tree.reindex(proxy, at as u32);
-            }
         }
     }
 
-    fn wake_neighbours(&mut self, covered: Aabb, skip: usize) {
+    fn wake_neighbours(&mut self, covered: Aabb, skip: usize, broad: &mut Broad) {
         let mut found = std::mem::take(&mut self.found);
-        self.tree.query(covered, &mut found, &mut self.stack);
-        for other in &found {
-            let other = *other as usize;
+        broad.overlap(covered, &mut found);
+        for entity in found.iter().copied() {
+            let Some(other) = self.index(entity) else {
+                continue;
+            };
             if other == skip {
                 continue;
             }
@@ -237,17 +247,13 @@ impl Table {
         self.found = found;
     }
 
-    fn rebuild(&mut self, at: usize, world: &World) {
+    fn rebuild(&mut self, at: usize, world: &World, broad: &mut Broad) {
         let reported = self.bodies[at].swept;
         self.bodies[at].refresh_reaches();
         let moved = self.bodies[at].aabb();
         let mut stale = std::mem::take(&mut self.stale);
         stale.clear();
         stale.extend(self.bodies[at].nodes.iter().map(|node| node.entity));
-        if let Some(proxy) = self.bodies[at].proxy {
-            self.tree.remove(proxy);
-            self.bodies[at].proxy = None;
-        }
         self.bodies[at].rebuild(world);
         self.bodies[at].refresh_reaches();
         let rebuilt = self.bodies[at].aabb();
@@ -264,13 +270,25 @@ impl Table {
         self.link(at);
         self.bodies[at].wake();
         self.stale = stale;
+        self.wandering[at] = true;
         let covered = reported
             .into_iter()
             .chain(moved)
             .chain(rebuilt)
             .reduce(Aabb::union);
         if let Some(covered) = covered {
-            self.wake_neighbours(covered, at);
+            self.wake_neighbours(covered, at, broad);
+        }
+    }
+
+    fn refresh(&mut self, at: usize, world: &World, delta: f32, broad: &mut Broad) {
+        let refresh = self.bodies[at].refresh(world, delta);
+        if refresh.rebuilt() {
+            self.rebuilt.push(self.bodies[at].entity);
+            self.rebuild(at, world, broad);
+        }
+        if refresh.teleported() {
+            self.teleported.push(self.bodies[at].entity);
         }
     }
 
@@ -322,63 +340,48 @@ impl Table {
         }
     }
 
-    pub(crate) fn advance(&mut self, gravity: Vec3, delta: f32) {
+    pub(crate) fn advance(&mut self, gravity: Vec3, delta: f32, broad: &mut Broad) {
         self.queries.clear();
         for at in 0..self.bodies.len() {
             let swept = self.bodies[at].swept_aabb(gravity, delta);
-            let mut grown = None;
-            let mut refreshed = false;
-            match (swept, self.bodies[at].proxy) {
-                (Some((aabb, _)), Some(mut proxy)) => {
-                    refreshed = self.tree.refresh(&mut proxy, at as u32, aabb);
-                    self.bodies[at].proxy = Some(proxy);
-                    if refreshed {
-                        grown = Some(aabb);
-                    }
-                }
-                (Some((aabb, _)), None) => {
-                    let proxy = self.tree.insert(aabb, at as u32);
-                    self.bodies[at].proxy = Some(proxy);
-                    refreshed = true;
-                    grown = Some(aabb);
-                }
-                (None, Some(proxy)) => {
-                    self.tree.remove(proxy);
-                    self.bodies[at].proxy = None;
-                    refreshed = true;
-                }
-                (None, None) => {}
-            }
-            if let Some(covered) = grown
-                && !self.bodies[at].active()
-            {
-                self.wake_neighbours(covered, at);
-            }
             let active = self.bodies[at].swept.is_some()
                 && (self.bodies[at].moving() || self.bodies[at].senses());
-            if active != self.active[at] || (active && refreshed) {
+            let wandered = std::mem::replace(&mut self.wandering[at], false);
+            if let Some((aabb, travel)) = swept {
+                let margin = Vec3::splat(travel.linear.length() + travel.angular);
+                for index in 0..self.bodies[at].parts.len() {
+                    let entity = self.bodies[at].parts[index].entity;
+                    let reach = self.bodies[at].reaches()[index].aabb;
+                    if let Some(handle) = broad.handle(entity) {
+                        broad.sweep(handle, Aabb::new(reach.min - margin, reach.max + margin));
+                    }
+                }
+                if wandered || (!active && self.bodies[at].moved()) {
+                    self.wake_neighbours(aabb, at, broad);
+                }
+            }
+            if active || self.active[at] {
                 self.queries.push(at as u32);
             }
             self.active[at] = active;
         }
     }
 
-    pub(crate) fn pairs(&mut self) {
+    pub(crate) fn pairs(&mut self, broad: &mut Broad) {
         for index in 0..self.queries.len() {
             let at = self.queries[index] as usize;
-            self.refresh_pairs(at);
+            self.refresh_pairs(at, broad);
         }
         self.queries.clear();
         self.flatten();
         #[cfg(debug_assertions)]
-        self.check_pairs();
+        self.check_pairs(broad);
     }
 
     #[cfg(debug_assertions)]
-    fn check_pairs(&mut self) {
+    fn check_pairs(&mut self, broad: &mut Broad) {
         let mut expected = Vec::new();
         let mut found = Vec::new();
-        let mut stack = Vec::new();
         for at in 0..self.bodies.len() {
             let Some(swept) = self.bodies[at].swept else {
                 continue;
@@ -386,9 +389,11 @@ impl Table {
             if !self.active[at] {
                 continue;
             }
-            self.tree.query(fat(swept), &mut found, &mut stack);
-            for other in &found {
-                let other = *other as usize;
+            broad.overlap(fat(swept), &mut found);
+            for entity in found.iter().copied() {
+                let Some(other) = self.index(entity) else {
+                    continue;
+                };
                 let Some(other_swept) = self.bodies[other].swept else {
                     continue;
                 };
@@ -424,7 +429,7 @@ impl Table {
         self.pairs = actual;
     }
 
-    fn refresh_pairs(&mut self, at: usize) {
+    fn refresh_pairs(&mut self, at: usize, broad: &mut Broad) {
         let held = std::mem::take(&mut self.partners[at]);
         let mut kept = std::mem::take(&mut self.spare);
         kept.clear();
@@ -438,9 +443,11 @@ impl Table {
         }
         if let Some(swept) = self.bodies[at].swept {
             let mut found = std::mem::take(&mut self.found);
-            self.tree.query(fat(swept), &mut found, &mut self.stack);
-            for other in &found {
-                let other = *other as usize;
+            broad.overlap(fat(swept), &mut found);
+            for entity in found.iter().copied() {
+                let Some(other) = self.index(entity) else {
+                    continue;
+                };
                 if other == at || (!self.active[at] && !self.active[other]) {
                     continue;
                 }

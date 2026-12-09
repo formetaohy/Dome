@@ -1,0 +1,304 @@
+use super::*;
+use dome_gpu::{BindGroup, Binding, BufferBinding, Resident};
+
+pub(super) fn instances_binding(buffer: &Growing) -> BufferBinding<'_> {
+    let held = buffer.buffer();
+    held.binding(0, held.size())
+}
+
+pub(super) fn bases_binding(buffer: &Growing, bytes: u64) -> BufferBinding<'_> {
+    buffer.buffer().binding(0, bytes)
+}
+
+pub(super) struct Slots {
+    held: Vec<Resident>,
+}
+
+impl Slots {
+    fn new() -> Self {
+        Self { held: Vec::new() }
+    }
+
+    pub(super) fn at(&mut self, index: u32) -> &mut Resident {
+        let at = index as usize;
+        if self.held.len() <= at {
+            self.held.resize_with(at + 1, Resident::default);
+        }
+        &mut self.held[at]
+    }
+}
+
+pub(super) struct Groups {
+    geometry: Resident,
+    lit: Resident,
+    captured: Resident,
+    pages: Slots,
+    depth_view: Resident,
+    lit_view: Resident,
+    cascade_views: Slots,
+    cell_views: Slots,
+    capture_views: Slots,
+    batches: Slots,
+    conversion: Resident,
+    atlas: Resident,
+    resolve_data: Resident,
+    resolve_source: Resident,
+    sky_view: Resident,
+    lines: Resident,
+}
+
+impl Groups {
+    pub(super) fn new() -> Self {
+        Self {
+            geometry: Resident::default(),
+            lit: Resident::default(),
+            captured: Resident::default(),
+            pages: Slots::new(),
+            depth_view: Resident::default(),
+            lit_view: Resident::default(),
+            cascade_views: Slots::new(),
+            cell_views: Slots::new(),
+            capture_views: Slots::new(),
+            batches: Slots::new(),
+            conversion: Resident::default(),
+            atlas: Resident::default(),
+            resolve_data: Resident::default(),
+            resolve_source: Resident::default(),
+            sky_view: Resident::default(),
+            lines: Resident::default(),
+        }
+    }
+}
+
+impl Renderer {
+    pub(super) fn geometry_group(&mut self) -> BindGroup {
+        let material_bytes = self.material_bytes();
+        let entries = crate::batch::GeometryScene {
+            palette: self.palettes.binding(),
+            materials: self.material_records.buffer().binding(0, material_bytes),
+            instances: instances_binding(&self.instance_buffer),
+        }
+        .entries();
+        let layout = self.depth.group_layout(0);
+        self.groups
+            .geometry
+            .resolve(layout, &entries, || self.depth.bind_group(0, &entries))
+    }
+
+    pub(super) fn lit_group(&mut self, probe_count: u32) -> BindGroup {
+        let material_bytes = self.material_bytes();
+        let scene = crate::batch::DrawScene {
+            light: self.light.binding(0, LIGHT_BYTES),
+            cascades: self
+                .cascades
+                .binding(0, u64::from(CASCADE_COUNT) * CASCADE_BYTES),
+            materials: self.material_records.buffer().binding(0, material_bytes),
+            palette: self.palettes.binding(),
+            heads: self.transparency.heads(),
+            nodes: self.transparency.nodes(),
+            settings: self.transparency.settings(),
+            probes: self.probes.record(probe_count),
+            lighting: self.lighting.buffer().binding(0, self.lighting_capacity),
+            point_light: self
+                .point_light
+                .buffer()
+                .binding(0, self.point_light.buffer().size()),
+            instances: instances_binding(&self.instance_buffer),
+            motion: self.temporality.record(),
+            control: self.transparency.control(),
+        };
+        let entries = scene.entries(
+            &self.shading,
+            (&self.shadow_map, &self.shadow_sampler),
+            (self.point_shadows.atlas(), self.point_shadows.sampler()),
+            (self.probes.textures(), self.probes.samplers()),
+        );
+        let layout = self.draw.group_layout(0);
+        self.groups
+            .lit
+            .resolve(layout, &entries, || self.draw.bind_group(0, &entries))
+    }
+
+    pub(super) fn captured_group(&mut self, probe_count: u32) -> BindGroup {
+        let material_bytes = self.material_bytes();
+        let scene = crate::batch::DrawScene {
+            light: self.light.binding(0, LIGHT_BYTES),
+            cascades: self.captures.cascades(),
+            materials: self.material_records.buffer().binding(0, material_bytes),
+            palette: self.palettes.binding(),
+            heads: self.captures.heads_view(),
+            nodes: self.captures.nodes(),
+            settings: self.captures.settings_view(),
+            probes: self.probes.record(probe_count),
+            lighting: self.captures.lighting(),
+            point_light: self.captures.point_lights(),
+            instances: instances_binding(&self.instance_buffer),
+            motion: self.captures.motion_view(),
+            control: self.captures.control(),
+        };
+        let entries = scene.entries(
+            &self.shading,
+            (&self.captures.shadow, &self.captures.shadow_sampler),
+            (self.point_shadows.atlas(), self.point_shadows.sampler()),
+            (self.probes.textures(), self.probes.samplers()),
+        );
+        let layout = self.capture_draw.group_layout(0);
+        self.groups.captured.resolve(layout, &entries, || {
+            self.capture_draw.bind_group(0, &entries)
+        })
+    }
+
+    pub(super) fn page_group(&mut self, page: u32) -> BindGroup {
+        let entries = crate::batch::table_entries(
+            self.materials.textures(page),
+            self.materials.samplers(page),
+        );
+        let layout = self.depth.group_layout(1);
+        let resident = self.groups.pages.at(page);
+        resident.resolve(layout, &entries, || self.depth.bind_group(1, &entries))
+    }
+
+    pub(super) fn depth_view_group(&mut self, slots: u32) -> BindGroup {
+        let bytes = u64::from(slots.max(1)) * INDEX_BYTES;
+        let entries = crate::batch::view_entries(
+            self.views.binding(VIEW_BYTES, VIEW_BYTES),
+            self.depth_visible.buffer().binding(0, bytes),
+        );
+        let layout = self.depth.group_layout(2);
+        self.groups
+            .depth_view
+            .resolve(layout, &entries, || self.depth.bind_group(2, &entries))
+    }
+
+    pub(super) fn lit_view_group(&mut self, slots: u32) -> BindGroup {
+        let bytes = u64::from(slots.max(1)) * INDEX_BYTES;
+        let entries = crate::batch::view_entries(
+            self.views.binding(0, VIEW_BYTES),
+            self.main_visible.buffer().binding(0, bytes),
+        );
+        let layout = self.draw.group_layout(2);
+        self.groups
+            .lit_view
+            .resolve(layout, &entries, || self.draw.bind_group(2, &entries))
+    }
+
+    pub(super) fn cascade_view_group(&mut self, cascade: u32, slots: u32) -> BindGroup {
+        let bytes = u64::from(slots.max(1)) * INDEX_BYTES;
+        let entries = crate::batch::view_entries(
+            self.shadow_views
+                .binding(u64::from(cascade) * VIEW_BYTES, VIEW_BYTES),
+            self.shadow_visible
+                .buffer()
+                .binding(u64::from(cascade) * u64::from(slots) * INDEX_BYTES, bytes),
+        );
+        let layout = self.depth.group_layout(2);
+        let resident = self.groups.cascade_views.at(cascade);
+        resident.resolve(layout, &entries, || self.depth.bind_group(2, &entries))
+    }
+
+    pub(super) fn cell_view_group(&mut self, cell: u32) -> BindGroup {
+        let entries = crate::batch::view_entries(
+            self.point_shadows.view(cell),
+            self.point_shadows.visible_view(cell),
+        );
+        let layout = self.depth.group_layout(2);
+        let resident = self.groups.cell_views.at(cell);
+        resident.resolve(layout, &entries, || self.depth.bind_group(2, &entries))
+    }
+
+    pub(super) fn capture_view_group(&mut self, view: u32) -> BindGroup {
+        let entries =
+            crate::batch::view_entries(self.captures.view(view), self.captures.visible_view(view));
+        let layout = self.capture_draw.group_layout(2);
+        let resident = self.groups.capture_views.at(view);
+        resident.resolve(layout, &entries, || {
+            self.capture_draw.bind_group(2, &entries)
+        })
+    }
+
+    pub(super) fn batch_group(&mut self, id: u32, mesh: crate::mesh::Mesh) -> BindGroup {
+        let entries = crate::batch::batch_entries(&self.meshes, mesh);
+        let layout = self.depth.group_layout(3);
+        let resident = self.groups.batches.at(id);
+        resident.resolve(layout, &entries, || self.depth.bind_group(3, &entries))
+    }
+
+    pub(super) fn conversion_group(&mut self) -> BindGroup {
+        let entries = [Binding::buffer(
+            program::CAPTURE_SETUP,
+            self.captures.setup(),
+        )];
+        let layout = self.captures.convert.group_layout(0);
+        self.groups.conversion.resolve(layout, &entries, || {
+            self.captures.convert.bind_group(0, &entries)
+        })
+    }
+
+    pub(super) fn atlas_group(&mut self, source: &Texture) -> BindGroup {
+        let entries = [
+            Binding::texture(program::CAPTURE_ATLAS, source),
+            Binding::sampler(program::CAPTURE_SAMPLER, &self.captures.sampler),
+        ];
+        let layout = self.captures.convert.group_layout(1);
+        self.groups.atlas.resolve(layout, &entries, || {
+            self.captures.convert.bind_group(1, &entries)
+        })
+    }
+
+    pub(super) fn capture_resolve_data(&mut self) -> BindGroup {
+        let entries = [
+            Binding::buffer(program::RESOLVE_SETTINGS, self.captures.settings_view()),
+            Binding::buffer(program::RESOLVE_HEADS, self.captures.heads_view()),
+            Binding::buffer(program::RESOLVE_NODES, self.captures.nodes()),
+            Binding::texture(program::RESOLVE_DEPTH, &self.captures.depth),
+        ];
+        let layout = self.captures.resolve.group_layout(0);
+        self.groups.resolve_data.resolve(layout, &entries, || {
+            self.captures.resolve.bind_group(0, &entries)
+        })
+    }
+
+    pub(super) fn capture_resolve_source(&mut self) -> BindGroup {
+        let entries = [
+            Binding::texture(program::RESOLVE_SOURCE, &self.captures.atlas),
+            Binding::sampler(program::RESOLVE_FILTER, &self.captures.sampler),
+        ];
+        let layout = self.captures.resolve.group_layout(1);
+        self.groups.resolve_source.resolve(layout, &entries, || {
+            self.captures.resolve.bind_group(1, &entries)
+        })
+    }
+
+    pub(super) fn sky_view_group(&mut self) -> BindGroup {
+        let entries = [Binding::buffer(
+            program::SKY_VIEW,
+            self.sky_record.binding(0, SKY_BYTES),
+        )];
+        let layout = self.sky.group_layout(0);
+        self.groups
+            .sky_view
+            .resolve(layout, &entries, || self.sky.bind_group(0, &entries))
+    }
+
+    pub(super) fn sky_shade_group(&self) -> BindGroup {
+        self.sky_shade.clone()
+    }
+
+    pub(super) fn sky_groups(&mut self) -> [BindGroup; 2] {
+        [self.sky_view_group(), self.sky_shade_group()]
+    }
+
+    pub(super) fn line_group(&mut self, bytes: u64) -> BindGroup {
+        let entries = [
+            Binding::buffer(program::LINE_VIEW, self.views.binding(0, VIEW_BYTES)),
+            Binding::buffer(
+                program::LINE_SEGMENTS,
+                self.line_records.buffer().binding(0, bytes),
+            ),
+        ];
+        let layout = self.line_pipeline.group_layout(0);
+        self.groups.lines.resolve(layout, &entries, || {
+            self.line_pipeline.bind_group(0, &entries)
+        })
+    }
+}

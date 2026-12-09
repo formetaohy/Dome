@@ -31,8 +31,8 @@ pub fn raycast(
         "a ray of reach {max_distance} reaches nowhere",
     );
     let direction = direction.normalize();
-    let mut index = crate::index::indexed(world);
-    let candidates = index.ray(origin, direction, max_distance);
+    let candidates =
+        crate::broad::with_broad(world, |broad, _| broad.ray(origin, direction, max_distance));
     let mut best: Option<RayHit> = None;
     for (entity, bound) in candidates {
         if best.is_some_and(|held| bound > held.distance) {
@@ -92,7 +92,6 @@ pub fn raycast(
             normal,
         });
     }
-    crate::index::restore(world, index);
     best
 }
 

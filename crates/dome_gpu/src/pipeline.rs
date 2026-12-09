@@ -308,11 +308,11 @@ impl GraphicsPipeline {
         self.depth
     }
 
-    pub(crate) fn group_layout(&self, group: u32) -> ResourceId {
+    pub fn group_layout(&self, group: u32) -> ResourceId {
         self.layout.groups[group as usize].id
     }
 
-    pub(crate) fn group_count(&self) -> u32 {
+    pub fn group_count(&self) -> u32 {
         self.layout.groups.len() as u32
     }
 }
@@ -385,11 +385,11 @@ impl ComputePipeline {
         &self.device
     }
 
-    pub(crate) fn group_layout(&self, group: u32) -> ResourceId {
+    pub fn group_layout(&self, group: u32) -> ResourceId {
         self.layout.groups[group as usize].id
     }
 
-    pub(crate) fn group_count(&self) -> u32 {
+    pub fn group_count(&self) -> u32 {
         self.layout.groups.len() as u32
     }
 }

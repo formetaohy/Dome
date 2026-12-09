@@ -64,6 +64,9 @@ impl Renderer {
         rotation: Mat4,
         intensity: f32,
     ) {
+        let Some(slot) = self.captures.free() else {
+            return;
+        };
         let Some(probe) = probe else {
             return;
         };
@@ -84,15 +87,12 @@ impl Renderer {
             points: inputs.points,
         });
         let mut submission = Submission::new(&self.device, "dome capture");
-        let instances = self
-            .instance_buffer
-            .buffer()
-            .binding(0, u64::from(inputs.instances.max(1)) * INSTANCE_BYTES);
         if inputs.opaque > 0 {
             let hzb = self
                 .hzb
                 .as_ref()
                 .expect("a captured scene culls against the depth pyramid of its frame");
+            let instances = super::groups::instances_binding(&self.instance_buffer);
             let culled = inputs.instances.div_ceil(WORKGROUP);
             for view in 0..self.captures.view_count() {
                 submission.clear(
@@ -109,6 +109,7 @@ impl Renderer {
                         view: self.captures.view(view),
                         visible: self.captures.visible_view(view),
                         arguments: self.captures.argument_view(view),
+                        statistics: self.statistics.region(self.capture_statistics + view),
                     },
                 );
                 submission.dispatch(&self.cull, &group, [culled, 1, 1]);
@@ -138,80 +139,27 @@ impl Renderer {
                 );
             }
         }
-        let materials = self
-            .material_records
-            .buffer()
-            .binding(0, self.material_bytes());
-        let palette = self.palettes.binding();
-        let geometry_scene = crate::batch::geometry_scene(
-            &self.shadow,
-            &crate::batch::GeometryScene {
-                palette,
-                materials,
-                instances,
-            },
-        );
-        let capture_scene = crate::batch::draw_scene(
-            &self.capture_draw,
-            &crate::batch::DrawScene {
-                light: self.light.binding(0, LIGHT_BYTES),
-                cascades: self.captures.cascades(),
-                materials,
-                palette,
-                heads: self.captures.heads_view(),
-                nodes: self.captures.nodes(),
-                settings: self.captures.settings_view(),
-                probes: self.probes.record(inputs.probe_count),
-                lighting: self.captures.lighting(),
-                point_light: self.captures.point_lights(),
-                instances,
-                motion: self.captures.motion_view(),
-                control: self.captures.control(),
-            },
-            &self.shading,
-            (&self.captures.shadow, &self.captures.shadow_sampler),
-            (self.point_shadows.atlas(), self.point_shadows.sampler()),
-            (self.probes.textures(), self.probes.samplers()),
-        );
+        let geometry_scene = self.geometry_group();
+        let capture_scene = self.captured_group(inputs.probe_count);
         let pages = self.materials.page_count();
         let tables = (0..pages)
-            .map(|page| {
-                crate::batch::table(
-                    &self.capture_draw,
-                    self.materials.textures(page),
-                    self.materials.samplers(page),
-                )
-            })
+            .map(|page| self.page_group(page))
             .collect::<Vec<_>>();
         let face_view_groups = (0..crate::abi::CUBE_FACES)
-            .map(|face| {
-                crate::batch::view_group(
-                    &self.capture_draw,
-                    self.captures.view(face),
-                    self.captures.visible_view(face),
-                )
-            })
+            .map(|face| self.capture_view_group(face))
             .collect::<Vec<_>>();
-        let shadow_view_group = crate::batch::view_group(
-            &self.shadow,
-            self.captures.view(crate::capture::SHADOW_VIEW),
-            self.captures.visible_view(crate::capture::SHADOW_VIEW),
-        );
+        let shadow_view_group = self.capture_view_group(crate::capture::SHADOW_VIEW);
         let batch_groups = inputs
             .batches
             .iter()
-            .map(|batch| crate::batch::batch_group(&self.shadow, &self.meshes, batch.mesh))
+            .map(|batch| self.batch_group(batch.id, batch.mesh))
             .collect::<Vec<_>>();
-        if inputs.opaque > 0 {
+        let opaque = inputs.batches.len().min(inputs.opaque as usize);
+        if opaque > 0 {
             submission.render(
                 Pass::depth_only("capture shadow", &self.captures.shadow),
                 |render| {
-                    for (at, batch) in inputs
-                        .batches
-                        .iter()
-                        .enumerate()
-                        .take(inputs.opaque as usize)
-                    {
+                    for (at, batch) in inputs.batches.iter().enumerate().take(opaque) {
                         let geometry = self.meshes.geometry(batch.mesh);
                         let pipeline = if batch.two_sided {
                             &self.shadow_two_sided
@@ -233,6 +181,8 @@ impl Renderer {
                 },
             );
         }
+        submission.clear(&self.captures.heads, 0, self.captures.heads.size());
+        self.captures.pool.reset(&mut submission);
         {
             let opaque = inputs.batches.len().min(inputs.opaque as usize);
             submission.render(
@@ -278,27 +228,46 @@ impl Renderer {
                                 .viewport(viewport),
                             );
                         }
+                        for (at, batch) in inputs.batches.iter().enumerate().skip(opaque) {
+                            let geometry = self.meshes.geometry(batch.mesh);
+                            let pipeline = if batch.two_sided {
+                                &self.capture_blended_two_sided
+                            } else {
+                                &self.capture_blended
+                            };
+                            render.draw(
+                                Draw::indirect(
+                                    pipeline,
+                                    &[
+                                        capture_scene.clone(),
+                                        tables[batch.page as usize].clone(),
+                                        face_view_groups[face as usize].clone(),
+                                        batch_groups[at].clone(),
+                                    ],
+                                    self.meshes.index_binding(geometry),
+                                    self.captures.arguments(face, batch.id),
+                                )
+                                .viewport(viewport),
+                            );
+                        }
                     }
                 },
             );
         }
-        let convert = [
-            self.captures.convert.bind_group(
-                0,
-                &[Binding::buffer(
-                    program::CAPTURE_SETUP,
-                    self.captures.setup(),
-                )],
+        let resolve = [self.capture_resolve_data(), self.capture_resolve_source()];
+        submission.render(
+            Pass::new(
+                "capture transparency",
+                &self.captures.resolved,
+                [0.0, 0.0, 0.0, 1.0],
             ),
-            self.captures.convert.bind_group(
-                1,
-                &[
-                    Binding::texture(program::CAPTURE_ATLAS, &self.captures.atlas),
-                    Binding::sampler(program::CAPTURE_SAMPLER, &self.captures.sampler),
-                ],
-            ),
-        ];
-        let panorama = self.captures.panorama(&self.device);
+            |render| {
+                render.draw(Draw::new(&self.captures.resolve, &resolve, SKY_VERTICES));
+            },
+        );
+        let panorama = self.captures.panorama(slot);
+        let resolved = self.captures.resolved.clone();
+        let convert = [self.conversion_group(), self.atlas_group(&resolved)];
         submission.render(
             Pass::new("capture panorama", &panorama, [0.0, 0.0, 0.0, 1.0]),
             |render| {
@@ -316,38 +285,39 @@ impl Renderer {
         marker.captured(probe.transform);
         self.damage.covered(probe.entity);
         self.captures.stamp(probe.entity);
-        self.captures.begin(crate::capture::Pending {
-            entity: probe.entity,
-            probe: marker,
-            intensity: probe.environment.intensity,
-            background: probe.environment.background,
-            blend: probe.environment.blend,
-            panorama,
-            request,
-        });
+        self.captures.begin(
+            slot,
+            crate::capture::Pending {
+                entity: probe.entity,
+                probe: marker,
+                intensity: probe.environment.intensity,
+                background: probe.environment.background,
+                blend: probe.environment.blend,
+                panorama,
+                request,
+            },
+        );
     }
 
     pub(super) fn settle_captures(&mut self) {
-        let baked = {
-            let Some(request) = self
-                .captures
-                .pending_mut()
-                .map(|pending| &mut pending.request)
-            else {
-                return;
+        for slot in 0..self.captures.slot_count() {
+            let baked = {
+                let Some(pending) = self.captures.pending(slot) else {
+                    continue;
+                };
+                let Some(job) = pending.request.job() else {
+                    continue;
+                };
+                let baked = self.baker.take(job);
+                if baked.is_some() {
+                    pending.request.claim();
+                }
+                baked
             };
-            let Some(job) = request.job() else {
-                return;
+            let Some(baked) = baked else {
+                continue;
             };
-            let baked = self.baker.take(job);
-            if baked.is_some() {
-                request.claim();
-            }
-            baked
-        };
-        let Some(baked) = baked else {
-            return;
-        };
-        self.captures.settle(baked, self.shading.sampler());
+            self.captures.settle(slot, baked, self.shading.sampler());
+        }
     }
 }

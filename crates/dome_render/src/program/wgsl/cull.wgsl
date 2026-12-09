@@ -5,6 +5,7 @@
 @group(0) @binding(CULL_HZB) var hzb: texture_2d<f32>;
 @group(0) @binding(CULL_FILTER) var hzb_sampler: sampler;
 @group(0) @binding(CULL_BASES) var<storage, read> batches: array<Batch>;
+@group(0) @binding(CULL_STATS) var<storage, read_write> counted: array<atomic<u32>>;
 
 fn inside(plane: vec4<f32>, sphere: vec4<f32>) -> bool {
     return plane.x * sphere.x + plane.y * sphere.y + plane.z * sphere.z + plane.w > -sphere.w;
@@ -107,7 +108,10 @@ fn compute(@builtin(global_invocation_id) global: vec3<u32>) {
                 if slot == 0u {
                     atomicStore(&arguments[batch * ARGUMENT_WORDS], batches[batch].index_count);
                     atomicStore(&arguments[batch * ARGUMENT_WORDS + 4u], batches[batch].base);
+                    atomicAdd(&counted[0], 1u);
                 }
+                atomicAdd(&counted[1], 1u);
+                atomicAdd(&counted[2], batches[batch].index_count / 3u);
                 visible[batches[batch].base + slot] = index;
             }
         }

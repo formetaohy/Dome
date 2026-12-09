@@ -62,7 +62,7 @@ impl<'a> Binding<'a> {
         }
     }
 
-    pub(crate) fn key(&self) -> ResourceKey {
+    pub fn key(&self) -> ResourceKey {
         match self.resource {
             Resource::Buffer(binding) => ResourceKey::Buffer(binding.range()),
             Resource::Texture(texture) => ResourceKey::Texture(texture.identity()),
@@ -78,7 +78,7 @@ impl<'a> Binding<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum ResourceKey {
+pub enum ResourceKey {
     Buffer(BufferRange),
     Texture(ResourceId),
     Sampler(ResourceId),

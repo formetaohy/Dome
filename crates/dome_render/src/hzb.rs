@@ -16,6 +16,7 @@ pub(crate) struct CullTarget<'a> {
     pub(crate) view: BufferBinding<'a>,
     pub(crate) visible: BufferBinding<'a>,
     pub(crate) arguments: BufferBinding<'a>,
+    pub(crate) statistics: BufferBinding<'a>,
 }
 
 pub(crate) struct Pyramid {
@@ -89,6 +90,7 @@ impl Pyramid {
                 Binding::texture(program::CULL_HZB, &self.texture),
                 Binding::sampler(program::CULL_FILTER, sampler),
                 Binding::buffer(program::CULL_BASES, bases),
+                Binding::buffer(program::CULL_STATS, target.statistics),
             ],
         )
     }

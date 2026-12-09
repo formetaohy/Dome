@@ -305,9 +305,7 @@ fn depart(
         let held = Solid::new(position, rotation, shape.clone());
         let reach = held.shape.aabb(position, rotation);
         let mut deepest: Option<(f32, Vec3)> = None;
-        let mut index = crate::index::indexed(world);
-        index.overlap(reach, &mut candidates);
-        crate::index::restore(world, index);
+        crate::broad::with_broad(world, |broad, _| broad.overlap(reach, &mut candidates));
         for entity in candidates.iter().copied() {
             let Some(collider) = world.get::<Collider>(entity) else {
                 continue;

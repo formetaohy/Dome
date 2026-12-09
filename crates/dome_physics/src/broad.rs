@@ -1,0 +1,240 @@
+use crate::Collider;
+use crate::tree::Tree;
+use dome_ecs::{Entity, World};
+use dome_math::{Aabb, Vec3};
+
+const VACANT: u32 = u32::MAX;
+
+#[derive(Clone, Copy)]
+struct Slot {
+    generation: u32,
+    handle: u32,
+}
+
+struct Leaf {
+    entity: Entity,
+    aabb: Aabb,
+    node: usize,
+}
+
+pub(crate) struct Broad {
+    leaves: Vec<Option<Leaf>>,
+    free: Vec<u32>,
+    slots: Vec<Slot>,
+    tree: Tree,
+    drained: Vec<Entity>,
+    shared: Vec<Entity>,
+    stamps: Vec<Option<(u32, u64)>>,
+    epoch: u64,
+    found: Vec<u32>,
+    hits: Vec<(u32, f32)>,
+    stack: Vec<usize>,
+    scanned: bool,
+}
+
+impl Default for Broad {
+    fn default() -> Self {
+        Self {
+            leaves: Vec::new(),
+            free: Vec::new(),
+            slots: Vec::new(),
+            tree: Tree::new(),
+            drained: Vec::new(),
+            shared: Vec::new(),
+            stamps: Vec::new(),
+            epoch: 0,
+            found: Vec::new(),
+            hits: Vec::new(),
+            stack: Vec::new(),
+            scanned: false,
+        }
+    }
+}
+
+impl Broad {
+    pub(crate) fn sync(&mut self, world: &mut World) {
+        let mut order = std::mem::take(&mut self.drained);
+        order.clear();
+        world.mutations(&mut order);
+        if !self.scanned {
+            self.scanned = true;
+            order.extend(world.iter::<Collider>().map(|(entity, _)| entity));
+            order.sort_unstable();
+            order.dedup();
+        }
+        self.epoch = self.epoch.wrapping_add(1);
+        for entity in order.iter().copied() {
+            self.share(entity);
+            self.upsert(world, entity);
+        }
+        self.drained = order;
+    }
+
+    pub(crate) fn shared(&self) -> &[Entity] {
+        &self.shared
+    }
+
+    pub(crate) fn release(&mut self) {
+        self.shared.clear();
+    }
+
+    pub(crate) fn handle(&self, entity: Entity) -> Option<u32> {
+        let slot = self.slots.get(entity.index() as usize)?;
+        (slot.generation == entity.generation() && slot.handle != VACANT).then_some(slot.handle)
+    }
+
+    pub(crate) fn sweep(&mut self, handle: u32, aabb: Aabb) -> bool {
+        let at = handle as usize;
+        let Some(mut node) = self.leaves[at].as_ref().map(|leaf| leaf.node) else {
+            return false;
+        };
+        if !self.tree.refresh(&mut node, handle, aabb) {
+            return false;
+        }
+        let leaf = self.leaves[at]
+            .as_mut()
+            .expect("a swept proxy names the collider it sweeps");
+        leaf.node = node;
+        true
+    }
+
+    pub(crate) fn overlap(&mut self, aabb: Aabb, out: &mut Vec<Entity>) {
+        out.clear();
+        let mut found = std::mem::take(&mut self.found);
+        let mut stack = std::mem::take(&mut self.stack);
+        self.tree.query(aabb, &mut found, &mut stack);
+        for handle in found.drain(..) {
+            out.push(self.entity(handle));
+        }
+        found.clear();
+        self.found = found;
+        self.stack = stack;
+    }
+
+    pub(crate) fn ray(&mut self, origin: Vec3, direction: Vec3, reach: f32) -> Vec<(Entity, f32)> {
+        let mut found = std::mem::take(&mut self.hits);
+        let mut stack = std::mem::take(&mut self.stack);
+        self.tree
+            .ray(origin, direction, reach, &mut found, &mut stack);
+        let mut hits: Vec<(Entity, f32)> = found
+            .drain(..)
+            .map(|(handle, distance)| (self.entity(handle), distance))
+            .collect();
+        hits.sort_unstable_by(|left, right| {
+            left.1
+                .total_cmp(&right.1)
+                .then_with(|| left.0.cmp(&right.0))
+        });
+        self.hits = found;
+        self.stack = stack;
+        hits
+    }
+
+    fn entity(&self, handle: u32) -> Entity {
+        self.leaves[handle as usize]
+            .as_ref()
+            .expect("a tree leaf names the collider it holds")
+            .entity
+    }
+
+    fn share(&mut self, entity: Entity) {
+        let index = entity.index() as usize;
+        if self.stamps.len() <= index {
+            self.stamps.resize(index + 1, None);
+        }
+        let stamp = Some((entity.generation(), self.epoch));
+        if self.stamps[index] == stamp {
+            return;
+        }
+        self.stamps[index] = stamp;
+        self.shared.push(entity);
+    }
+
+    fn upsert(&mut self, world: &World, entity: Entity) {
+        let held = self.handle(entity);
+        let Some(collider) = world
+            .get::<Collider>(entity)
+            .filter(|_| world.is_alive(entity))
+        else {
+            if let Some(handle) = held {
+                self.remove(handle);
+            }
+            return;
+        };
+        let (center, turn, scale) = crate::cast::pose(world, entity, collider);
+        let aabb = collider.shape().scaled(scale).aabb(center, turn);
+        match held {
+            Some(handle) => {
+                let at = handle as usize;
+                let leaf = self.leaves[at]
+                    .as_mut()
+                    .expect("an indexed collider holds the leaf it names");
+                if leaf.aabb == aabb {
+                    return;
+                }
+                leaf.aabb = aabb;
+                let mut node = leaf.node;
+                if self.tree.refresh(&mut node, handle, aabb) {
+                    let leaf = self.leaves[at]
+                        .as_mut()
+                        .expect("a refreshed collider holds the leaf it names");
+                    leaf.node = node;
+                }
+            }
+            None => {
+                let handle = match self.free.pop() {
+                    Some(handle) => handle,
+                    None => {
+                        self.leaves.push(None);
+                        self.leaves.len() as u32 - 1
+                    }
+                };
+                let node = self.tree.insert(aabb, handle);
+                self.leaves[handle as usize] = Some(Leaf { entity, aabb, node });
+                self.write(entity, handle);
+            }
+        }
+    }
+
+    fn remove(&mut self, handle: u32) {
+        let at = handle as usize;
+        let Some(leaf) = self.leaves[at].take() else {
+            return;
+        };
+        self.tree.remove(leaf.node);
+        let slot = leaf.entity.index() as usize;
+        if self
+            .slots
+            .get(slot)
+            .is_some_and(|held| held.handle == handle)
+        {
+            self.slots[slot].handle = VACANT;
+        }
+        self.free.push(handle);
+    }
+
+    fn write(&mut self, entity: Entity, handle: u32) {
+        let index = entity.index() as usize;
+        if self.slots.len() <= index {
+            self.slots.resize(
+                index + 1,
+                Slot {
+                    generation: 0,
+                    handle: VACANT,
+                },
+            );
+        }
+        self.slots[index] = Slot {
+            generation: entity.generation(),
+            handle,
+        };
+    }
+}
+
+pub(crate) fn with_broad<T>(world: &mut World, run: impl FnOnce(&mut Broad, &World) -> T) -> T {
+    let mut broad = world.remove_resource::<Broad>().unwrap_or_default();
+    broad.sync(world);
+    let out = run(&mut broad, world);
+    world.insert_resource(broad);
+    out
+}

@@ -41,6 +41,15 @@ struct FragmentOut {
 
 @fragment
 fn fragment(in: VertexOut) -> FragmentOut {
+    return resolved(in);
+}
+
+@fragment
+fn capturing(in: VertexOut) -> @location(0) vec4f {
+    return resolved(in).lit;
+}
+
+fn resolved(in: VertexOut) -> FragmentOut {
     let pixel = vec2u(vec2f(in.position.x, in.position.y));
     let at = pixel.x + pixel.y * setup.width;
     let ratio = setup.ratio;

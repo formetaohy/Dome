@@ -1,6 +1,7 @@
 mod bounds;
 mod capture;
 mod channel;
+mod groups;
 mod pass;
 mod scene;
 mod scratch;
@@ -8,6 +9,7 @@ mod scratch;
 mod record;
 
 use channel::ChannelFrame;
+use groups::Groups;
 use record::{FrameRecord, FrameShared};
 use scene::Collection;
 use scratch::Scratch;
@@ -50,6 +52,7 @@ use crate::shadow::{self, Cascade, CascadeKey, Travel};
 use crate::shadow_view::{ShadowPlan, ShadowViews};
 use crate::skin::Skin;
 use crate::span;
+use crate::statistics::Statistics;
 use crate::stats::FrameStats;
 use crate::temporality::{Frame, Pose, Temporality};
 use crate::transparency::Transparency;
@@ -83,27 +86,33 @@ const SKY_BYTES: u64 = size_of::<SkyRecord>() as u64;
 const SKY_VERTICES: u32 = 3;
 const CLEAR_VERTICES: u32 = 3;
 const CASCADE_COUNT: u32 = SHADOW_CASCADES;
+const STATISTICS_DRAW: u32 = 0;
+const STATISTICS_DEPTH: u32 = 1;
+const STATISTICS_CASCADE: u32 = 2;
+const STATISTICS_CELL: u32 = STATISTICS_CASCADE + CASCADE_COUNT;
 
 #[derive(Clone, Copy)]
-struct Counts {
+struct Queued {
+    frame: u64,
     width: u32,
     height: u32,
-    draws: u32,
     batches: u32,
-    instances: u32,
-    triangles: u64,
 }
 
-fn stats_of(passes: Vec<dome_gpu::PassTime>, frame: u64, counts: Counts) -> FrameStats {
+fn stats_of(
+    passes: Vec<dome_gpu::PassTime>,
+    queued: Queued,
+    counts: crate::statistics::Counts,
+) -> FrameStats {
     FrameStats {
-        frame,
-        width: counts.width,
-        height: counts.height,
+        frame: queued.frame,
+        width: queued.width,
+        height: queued.height,
         passes,
         draws: counts.draws,
-        batches: counts.batches,
+        batches: queued.batches,
         instances: counts.instances,
-        triangles: counts.triangles,
+        triangles: u64::from(counts.triangles),
     }
 }
 
@@ -135,15 +144,15 @@ pub struct Renderer {
     draw_two_sided: GraphicsPipeline,
     capture_draw: GraphicsPipeline,
     capture_draw_two_sided: GraphicsPipeline,
+    capture_blended: GraphicsPipeline,
+    capture_blended_two_sided: GraphicsPipeline,
     transparent_draw: GraphicsPipeline,
     transparent_draw_two_sided: GraphicsPipeline,
     scene_depth: Option<Texture>,
     sky: GraphicsPipeline,
     capture_sky: GraphicsPipeline,
-    sky_view: BindGroup,
     sky_record: GpuBuffer,
     sky_shade: BindGroup,
-    sky_groups: [BindGroup; 2],
     line_pipeline: GraphicsPipeline,
     post: Post,
     shadow: GraphicsPipeline,
@@ -193,7 +202,7 @@ pub struct Renderer {
     palettes: Palettes,
     line_records: Growing,
     line_staging: Vec<DebugLineRecord>,
-    line_groups: Vec<BindGroup>,
+    line_group: Option<BindGroup>,
     line_vertices: u32,
     picker: Picker,
     pick_frame: Option<PickFrame>,
@@ -203,6 +212,7 @@ pub struct Renderer {
     transparency: Transparency,
     temporality: Temporality,
     scratch: Scratch,
+    groups: Groups,
     spheres: Vec<(Entity, (Vec3, f32))>,
     damage: Damage,
     material_shadow: Vec<u32>,
@@ -212,7 +222,10 @@ pub struct Renderer {
     retired: Vec<(u64, Retired)>,
     timestamps: Option<Timestamps>,
     profiling: bool,
-    pending: VecDeque<(u64, Counts)>,
+    queued: VecDeque<Queued>,
+    timing: Option<(u64, Vec<dome_gpu::PassTime>)>,
+    statistics: Statistics,
+    capture_statistics: u32,
     frame: u64,
 }
 
@@ -278,6 +291,18 @@ impl Renderer {
             program::capturing(tables),
             &[ColorTarget::opaque(TextureFormat::Rgba16Float)],
             PipelineState::DEPTH_WRITE,
+        );
+        let capture_blended = GraphicsPipeline::new(
+            &device,
+            program::capturing(tables),
+            &[ColorTarget::silent(TextureFormat::Rgba16Float)],
+            PipelineState::TRANSPARENT.culled(Culling::Back),
+        );
+        let capture_blended_two_sided = GraphicsPipeline::new(
+            &device,
+            program::capturing(tables),
+            &[ColorTarget::silent(TextureFormat::Rgba16Float)],
+            PipelineState::TRANSPARENT,
         );
         let transparent_draw = GraphicsPipeline::new(
             &device,
@@ -376,21 +401,16 @@ impl Renderer {
         let captures = Captures::new(context);
         let point_shadows = PointShadows::new(&device);
         let point_rows = point_shadows.rows();
+        let capture_statistics = STATISTICS_CELL + point_rows * crate::abi::POINT_SHADOW_FACES;
+        let statistics =
+            Statistics::new(&device, capture_statistics + crate::capture::view_count());
         let sky_record = GpuBuffer::new(
             &device,
             "dome sky",
             SKY_BYTES,
             BufferUsages::STORAGE | BufferUsages::COPY_DST,
         );
-        let sky_view = sky.bind_group(
-            0,
-            &[Binding::buffer(
-                program::SKY_VIEW,
-                sky_record.binding(0, SKY_BYTES),
-            )],
-        );
         let sky_shade = shading.sky(&sky);
-        let sky_groups = [sky_view.clone(), sky_shade.clone()];
         let cull = ComputePipeline::new(&device, program::culling());
         let light_clusters = ComputePipeline::new(&device, program::clustering());
         let post = Post::new(&device, format);
@@ -441,15 +461,15 @@ impl Renderer {
             draw_two_sided,
             capture_draw,
             capture_draw_two_sided,
+            capture_blended,
+            capture_blended_two_sided,
             transparent_draw,
             transparent_draw_two_sided,
             scene_depth: None,
             sky,
             capture_sky,
-            sky_view,
             sky_record,
             sky_shade,
-            sky_groups,
             line_pipeline,
             post,
             shadow,
@@ -503,7 +523,7 @@ impl Renderer {
             palettes: Palettes::new(),
             line_records: Growing::new(&device, "dome debug lines", storage),
             line_staging: Vec::new(),
-            line_groups: Vec::new(),
+            line_group: None,
             line_vertices: 0,
             picker,
             pick_frame: None,
@@ -513,6 +533,7 @@ impl Renderer {
             transparency: Transparency::new(&device),
             temporality: Temporality::new(&device),
             scratch: Scratch::default(),
+            groups: Groups::new(),
             spheres: Vec::new(),
             damage: Damage::default(),
             material_shadow: Vec::new(),
@@ -525,7 +546,10 @@ impl Renderer {
             retired: Vec::new(),
             timestamps,
             profiling: false,
-            pending: VecDeque::new(),
+            queued: VecDeque::new(),
+            timing: None,
+            statistics,
+            capture_statistics,
             frame: 0,
         }
     }
@@ -539,44 +563,40 @@ impl Renderer {
             return;
         }
         self.profiling = profiling;
-        self.pending.clear();
+        self.queued.clear();
+        self.timing = None;
+        self.statistics.discard();
         if let Some(held) = &self.timestamps {
             held.discard();
         }
     }
 
     pub fn take_stats(&mut self) -> Option<FrameStats> {
-        let timings = self.timestamps.as_ref()?;
-        let (frame, passes) = timings
-            .take(&self.queue)
-            .unwrap_or_else(|failure| panic!("{failure}"))?;
-        let (held, counts) = self
-            .pending
+        if self.timing.is_none() {
+            let timings = self.timestamps.as_ref()?;
+            self.timing = timings
+                .take(&self.queue)
+                .unwrap_or_else(|failure| panic!("{failure}"));
+        }
+        let (frame, _) = self.timing.as_ref()?;
+        let (counted, counts) = self.statistics.take()?;
+        assert_eq!(
+            counted, *frame,
+            "a profiled frame reads back the draws of the frame it queued",
+        );
+        let (frame, passes) = self
+            .timing
+            .take()
+            .expect("a profiled frame reads one frame of passes at a time");
+        let queued = self
+            .queued
             .pop_front()
             .expect("a profiled frame holds the counts its passes belong to");
         assert_eq!(
-            held, frame,
+            queued.frame, frame,
             "a profiled frame reads back the passes of the frame it queued",
         );
-        Some(stats_of(passes, frame, counts))
-    }
-
-    fn counts(&self, collection: &Collection<'_>, draws: u32, width: u32, height: u32) -> Counts {
-        let triangles = collection
-            .batches
-            .iter()
-            .map(|batch| {
-                u64::from(self.meshes.geometry(batch.mesh).index_count / 3) * u64::from(batch.count)
-            })
-            .sum();
-        Counts {
-            width,
-            height,
-            draws,
-            batches: collection.batches.len() as u32,
-            instances: collection.total,
-            triangles,
-        }
+        Some(stats_of(passes, queued, counts))
     }
 
     fn commit(
@@ -584,7 +604,7 @@ impl Renderer {
         mut submission: Submission,
         timings: Option<&Timestamps>,
         surface: Option<SurfaceFrame>,
-        counts: Counts,
+        queued: Queued,
         drawn: u64,
     ) {
         if let Some(frame) = surface {
@@ -592,6 +612,7 @@ impl Renderer {
         }
         if let Some(held) = timings {
             held.resolve(&mut submission, drawn);
+            self.statistics.copy(&mut submission, drawn);
         }
         let index = submission
             .submit(&self.queue)
@@ -599,7 +620,8 @@ impl Renderer {
         self.transparency.submitted(&index);
         if let Some(held) = timings {
             held.submitted(&index);
-            self.pending.push_back((drawn, counts));
+            self.statistics.submitted(&index);
+            self.queued.push_back(queued);
         }
         self.frame = drawn;
         self.issue(index);
@@ -627,7 +649,6 @@ impl Renderer {
             return;
         }
         self.sky_shade = self.shading.sky(&self.sky);
-        self.sky_groups = [self.sky_view.clone(), self.sky_shade.clone()];
         self.ambient = identity;
     }
 
@@ -923,7 +944,7 @@ impl Renderer {
             self.palettes.base(),
             self.palettes.previous_base(),
         );
-        let probe = if self.captures.pending().is_some() {
+        let probe = if self.captures.free().is_none() {
             None
         } else {
             self.stale_probe(world)
@@ -976,6 +997,7 @@ impl Renderer {
         }
         let depth = self.scene_depth(texture.width(), texture.height());
         let mut submission = Submission::new(&self.device, "dome frame");
+        self.statistics.reset(&mut submission);
         if collection.total == 0 {
             self.main_ids.clear();
             self.picker.stage(&[], &[]);
@@ -985,7 +1007,8 @@ impl Renderer {
                 width: texture.width(),
                 height: texture.height(),
             });
-            let sky_groups = &self.sky_groups;
+            let sky_groups = self.sky_groups();
+            let line = self.line_group.clone();
             self.transparency.prepare(&mut submission);
             submission.render(
                 Pass::new("sky", self.post.hdr(), [clear[0], clear[1], clear[2], 0.0])
@@ -994,12 +1017,12 @@ impl Renderer {
                     .timed(timings.map(|held| held.pass("sky"))),
                 |render| {
                     if sky {
-                        render.draw(Draw::new(&self.sky, sky_groups, SKY_VERTICES));
+                        render.draw(Draw::new(&self.sky, &sky_groups, SKY_VERTICES));
                     }
-                    if !self.line_groups.is_empty() {
+                    if let Some(line_group) = &line {
                         render.draw(Draw::new(
                             &self.line_pipeline,
-                            &self.line_groups,
+                            std::slice::from_ref(line_group),
                             self.line_vertices,
                         ));
                     }
@@ -1027,9 +1050,13 @@ impl Renderer {
                 timings,
             );
             self.transparency.feedback(&mut submission);
-            let draws = submission.draws();
-            let counts = self.counts(&collection, draws, width, height);
-            self.commit(submission, timings, surface, counts, drawn);
+            let queued = Queued {
+                frame: drawn,
+                width,
+                height,
+                batches: 0,
+            };
+            self.commit(submission, timings, surface, queued, drawn);
             self.timestamps = clock;
             self.palettes.finish();
             self.temporality.finish(pose);
@@ -1112,9 +1139,13 @@ impl Renderer {
             timings,
         );
         self.transparency.feedback(&mut submission);
-        let draws = submission.draws();
-        let counts = self.counts(&collection, draws, width, height);
-        self.commit(submission, timings, surface, counts, drawn);
+        let queued = Queued {
+            frame: drawn,
+            width,
+            height,
+            batches: collection.batches.len() as u32,
+        };
+        self.commit(submission, timings, surface, queued, drawn);
         self.timestamps = clock;
         self.palettes.finish();
         self.temporality.finish(pose);
@@ -1142,7 +1173,7 @@ impl Renderer {
     }
 
     pub fn capturing(&self) -> bool {
-        self.captures.pending().is_some()
+        self.captures.occupied()
     }
 
     fn material_bytes(&self) -> u64 {
@@ -1163,10 +1194,13 @@ impl Renderer {
         let pages = self.materials.page_count();
         let tables = (0..pages)
             .map(|page| {
-                crate::batch::table(
+                crate::batch::group(
                     &self.depth,
-                    self.materials.textures(page),
-                    self.materials.samplers(page),
+                    1,
+                    &crate::batch::table_entries(
+                        self.materials.textures(page),
+                        self.materials.samplers(page),
+                    ),
                 )
             })
             .collect::<Vec<_>>();
