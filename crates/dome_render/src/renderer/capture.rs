@@ -32,8 +32,10 @@ impl Renderer {
             let Some(environment) = world.get::<Environment>(entity) else {
                 continue;
             };
-            let stale = probe.stale(*transform) && !self.captures.claimed(entity, *transform);
-            if !stale && !self.damage.pending(entity) {
+            if self.captures.in_flight(entity) {
+                continue;
+            }
+            if !probe.stale(*transform) && !self.damage.pending(entity) {
                 continue;
             }
             let age = self.captures.age_of(entity).unwrap_or(0);
@@ -148,6 +150,9 @@ impl Renderer {
         let face_view_groups = (0..crate::abi::CUBE_FACES)
             .map(|face| self.capture_view_group(face))
             .collect::<Vec<_>>();
+        let face_sky_groups = (0..crate::abi::CUBE_FACES)
+            .map(|face| self.capture_sky_group(face))
+            .collect::<Vec<_>>();
         let shadow_view_group = self.capture_view_group(crate::capture::SHADOW_VIEW);
         let batch_groups = inputs
             .batches
@@ -197,10 +202,7 @@ impl Renderer {
                             crate::capture::PROBE_RESOLUTION as f32,
                         );
                         let sky = [
-                            self.sky.bind_group(
-                                0,
-                                &[Binding::buffer(program::SKY_VIEW, self.captures.sky(face))],
-                            ),
+                            face_sky_groups[face as usize].clone(),
                             self.sky_shade.clone(),
                         ];
                         render.draw(

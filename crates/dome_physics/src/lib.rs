@@ -27,6 +27,7 @@ mod segment;
 mod shape;
 mod solid;
 mod solver;
+mod sparse;
 mod step;
 mod table;
 mod touch;

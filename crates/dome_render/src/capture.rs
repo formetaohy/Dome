@@ -334,10 +334,8 @@ impl Captures {
         std::mem::take(&mut self.results)
     }
 
-    pub(crate) fn claimed(&self, entity: Entity, transform: Transform) -> bool {
-        self.claims
-            .get(&entity)
-            .is_some_and(|held| *held == transform)
+    pub(crate) fn in_flight(&self, entity: Entity) -> bool {
+        self.claims.contains_key(&entity)
     }
 
     pub(crate) fn release_claims(&mut self, world: &World) {

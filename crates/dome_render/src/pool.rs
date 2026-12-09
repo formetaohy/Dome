@@ -1,6 +1,6 @@
 use crate::abi::{
-    OIT_CONTROL_WORDS, OIT_GROWTH, OIT_NODES_MAX, OIT_NODES_MIN, OIT_POOL_PIXELS,
-    OIT_SHRINK_DIVISOR, OIT_SHRINK_FRAMES, OitNodeRecord,
+    OIT_CONTROL_WORDS, OIT_GROWTH, OIT_NODES_MAX, OIT_POOL_PIXELS, OIT_SHRINK_DIVISOR,
+    OIT_SHRINK_FRAMES, OitNodeRecord,
 };
 use dome_gpu::{
     BufferBinding, BufferUsages, Device, GpuBuffer, Queue, Readbacks, Submission, SubmissionIndex,
@@ -135,7 +135,6 @@ fn ceiling_of(device: &Device) -> u32 {
 fn floor_of(device: &Device, pixels: u32) -> u32 {
     pixels
         .saturating_mul(OIT_POOL_PIXELS)
-        .clamp(OIT_NODES_MIN, OIT_NODES_MAX)
         .min(ceiling_of(device))
         .max(1)
 }

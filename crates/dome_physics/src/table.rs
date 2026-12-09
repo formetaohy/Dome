@@ -1,5 +1,6 @@
 use crate::body::{Body, under_body};
 use crate::broad::Broad;
+use crate::sparse::Sparse;
 use crate::{Collider, Joint, RigidBody};
 use dome_ecs::{Entity, Parent, World};
 use dome_math::{Aabb, Vec3};
@@ -16,13 +17,12 @@ struct Slot {
 pub(crate) struct Table {
     bodies: Vec<Body>,
     slots: Vec<Slot>,
-    partners: Vec<Vec<u32>>,
+    partners: Vec<Sparse>,
     active: Vec<bool>,
     dirty: Vec<bool>,
     wandering: Vec<bool>,
     queries: Vec<u32>,
     pairs: Vec<(u32, u32)>,
-    spare: Vec<u32>,
     found: Vec<Entity>,
     stale: Vec<Entity>,
     teleported: Vec<Entity>,
@@ -49,7 +49,6 @@ impl Table {
             wandering: Vec::new(),
             queries: Vec::new(),
             pairs: Vec::new(),
-            spare: Vec::new(),
             found: Vec::new(),
             stale: Vec::new(),
             teleported: Vec::new(),
@@ -186,7 +185,7 @@ impl Table {
 
     fn push(&mut self, body: Body) {
         self.bodies.push(body);
-        self.partners.push(Vec::new());
+        self.partners.push(Sparse::default());
         self.active.push(false);
         self.dirty.push(true);
         self.wandering.push(true);
@@ -202,20 +201,20 @@ impl Table {
         }
         self.unlink(at);
         let dropped = std::mem::take(&mut self.partners[at]);
-        for other in &dropped {
-            remove_sorted(&mut self.partners[*other as usize], at as u32, &self.bodies);
+        for other in dropped.iter() {
+            self.partners[other as usize].remove(at as u32);
         }
         let last = self.bodies.len() - 1;
         if at != last {
-            let moved_key = self.bodies[last].entity.index();
             let moved = std::mem::take(&mut self.partners[last]);
-            for other in &moved {
-                replace_sorted(
-                    &mut self.partners[*other as usize],
-                    moved_key,
-                    at as u32,
-                    &self.bodies,
+            for other in moved.iter() {
+                assert!(
+                    other != at as u32,
+                    "the broad phase pairs body {last} with the body {at} it replaces",
                 );
+                let held = &mut self.partners[other as usize];
+                held.remove(last as u32);
+                held.insert(at as u32);
             }
             self.partners[last] = moved;
         }
@@ -343,22 +342,30 @@ impl Table {
     pub(crate) fn advance(&mut self, gravity: Vec3, delta: f32, broad: &mut Broad) {
         self.queries.clear();
         for at in 0..self.bodies.len() {
-            let swept = self.bodies[at].swept_aabb(gravity, delta);
-            let active = self.bodies[at].swept.is_some()
-                && (self.bodies[at].moving() || self.bodies[at].senses());
             let wandered = std::mem::replace(&mut self.wandering[at], false);
-            if let Some((aabb, travel)) = swept {
-                let margin = Vec3::splat(travel.linear.length() + travel.angular);
-                for index in 0..self.bodies[at].parts.len() {
-                    let entity = self.bodies[at].parts[index].entity;
-                    let reach = self.bodies[at].reaches()[index].aabb;
-                    if let Some(handle) = broad.handle(entity) {
-                        broad.sweep(handle, Aabb::new(reach.min - margin, reach.max + margin));
+            let moving = self.bodies[at].moving();
+            let active = self.bodies[at].swept.is_some() && (moving || self.bodies[at].senses());
+            if wandered
+                || moving
+                || self.bodies[at].swept.is_none()
+                || !self.bodies[at].reaches_current()
+            {
+                let swept = self.bodies[at].swept_aabb(gravity, delta);
+                if let Some((aabb, travel)) = swept {
+                    let margin = Vec3::splat(travel.linear.length() + travel.angular);
+                    for index in 0..self.bodies[at].parts.len() {
+                        let entity = self.bodies[at].parts[index].entity;
+                        let reach = self.bodies[at].reaches()[index].aabb;
+                        if let Some(handle) = broad.handle(entity) {
+                            broad.sweep(handle, Aabb::new(reach.min - margin, reach.max + margin));
+                        }
+                    }
+                    if wandered || (!active && self.bodies[at].moved()) {
+                        self.wake_neighbours(aabb, at, broad);
                     }
                 }
-                if wandered || (!active && self.bodies[at].moved()) {
-                    self.wake_neighbours(aabb, at, broad);
-                }
+            } else {
+                self.bodies[at].rest();
             }
             if active || self.active[at] {
                 self.queries.push(at as u32);
@@ -430,47 +437,34 @@ impl Table {
     }
 
     fn refresh_pairs(&mut self, at: usize, broad: &mut Broad) {
-        let held = std::mem::take(&mut self.partners[at]);
-        let mut kept = std::mem::take(&mut self.spare);
-        kept.clear();
-        for other in &held {
-            let other = *other as usize;
+        let mut index = 0;
+        while index < self.partners[at].len() {
+            let other = self.partners[at].at(index) as usize;
             if self.live(at, other) {
-                kept.push(other as u32);
-            } else {
-                remove_sorted(&mut self.partners[other], at as u32, &self.bodies);
+                index += 1;
+                continue;
             }
+            self.partners[at].remove(other as u32);
+            self.partners[other].remove(at as u32);
         }
-        if let Some(swept) = self.bodies[at].swept {
-            let mut found = std::mem::take(&mut self.found);
-            broad.overlap(fat(swept), &mut found);
-            for entity in found.iter().copied() {
-                let Some(other) = self.index(entity) else {
-                    continue;
-                };
-                if other == at || (!self.active[at] && !self.active[other]) {
-                    continue;
-                }
-                let key = self.bodies[other].entity.index();
-                match kept
-                    .binary_search_by(|held| self.bodies[*held as usize].entity.index().cmp(&key))
-                {
-                    Ok(_) => {}
-                    Err(position) => {
-                        kept.insert(position, other as u32);
-                        insert_sorted(
-                            &mut self.partners[other],
-                            at as u32,
-                            self.bodies[at].entity.index(),
-                            &self.bodies,
-                        );
-                    }
-                }
+        let Some(swept) = self.bodies[at].swept else {
+            return;
+        };
+        let mut found = std::mem::take(&mut self.found);
+        broad.overlap(fat(swept), &mut found);
+        for entity in found.iter().copied() {
+            let Some(other) = self.index(entity) else {
+                continue;
+            };
+            if other == at || (!self.active[at] && !self.active[other]) {
+                continue;
             }
-            self.found = found;
+            if !self.partners[at].insert(other as u32) {
+                continue;
+            }
+            self.partners[other].insert(at as u32);
         }
-        self.partners[at] = kept;
-        self.spare = held;
+        self.found = found;
     }
 
     fn live(&self, at: usize, other: usize) -> bool {
@@ -487,13 +481,14 @@ impl Table {
         self.pairs.clear();
         for at in 0..self.bodies.len() {
             let entity = self.bodies[at].entity;
-            let partners = &self.partners[at];
-            for other in partners {
-                if entity < self.bodies[*other as usize].entity {
-                    self.pairs.push((at as u32, *other));
+            for other in self.partners[at].iter() {
+                if entity < self.bodies[other as usize].entity {
+                    self.pairs.push((at as u32, other));
                 }
             }
         }
+        self.pairs
+            .sort_unstable_by_key(|(at, other)| (*at, self.bodies[*other as usize].entity));
     }
 
     pub(crate) fn split(&mut self) -> (&[Body], &[(u32, u32)]) {
@@ -501,26 +496,6 @@ impl Table {
     }
 }
 
-fn insert_sorted(list: &mut Vec<u32>, body: u32, key: u32, bodies: &[Body]) {
-    match list.binary_search_by(|held| bodies[*held as usize].entity.index().cmp(&key)) {
-        Ok(_) => {}
-        Err(at) => list.insert(at, body),
-    }
-}
-
-fn remove_sorted(list: &mut Vec<u32>, body: u32, bodies: &[Body]) {
-    let key = bodies[body as usize].entity.index();
-    if let Ok(at) = list.binary_search_by(|held| bodies[*held as usize].entity.index().cmp(&key)) {
-        list.remove(at);
-    }
-}
-
-fn replace_sorted(list: &mut [u32], from: u32, to: u32, bodies: &[Body]) {
-    match list.binary_search_by(|held| bodies[*held as usize].entity.index().cmp(&from)) {
-        Ok(at) => list[at] = to,
-        Err(_) => panic!("the broad phase links no body of entity index {from}"),
-    }
-}
 fn near(held: Aabb, other: Aabb) -> bool {
     fat(held).intersects(fat(other))
 }

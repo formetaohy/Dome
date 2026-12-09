@@ -113,20 +113,23 @@ impl Readback {
         matches!(self.stage, Stage::Staged)
     }
 
-    pub fn take(&mut self) -> Result<Option<Vec<u8>>, GpuFailure> {
+    pub fn ready(&mut self) -> Result<bool, GpuFailure> {
         if !matches!(self.stage, Stage::Mapped { .. }) {
-            return Ok(None);
+            return Ok(false);
         }
         self.device
             .native()
             .poll(wgpu::PollType::Poll)
             .map_err(|error| self.device.raise(format!("a readback polls: {error}")))?;
-        let done = self
+        Ok(self
             .mapped
             .lock()
             .expect("a readback mapping is never poisoned")
-            .is_some();
-        if !done {
+            .is_some())
+    }
+
+    pub fn take(&mut self) -> Result<Option<Vec<u8>>, GpuFailure> {
+        if !self.ready()? {
             return Ok(None);
         }
         let result = self
@@ -254,14 +257,16 @@ impl Readbacks {
         }
     }
 
-    pub fn discard(&mut self) {
-        let mut pending = Vec::new();
-        for mut readback in self.queue.drain(..) {
-            match readback.take() {
-                Ok(_) => self.free.push(readback),
-                Err(_) => pending.push(readback),
-            }
+    pub fn front_ready(&mut self) -> bool {
+        match self.queue.front_mut() {
+            Some(readback) => readback
+                .ready()
+                .unwrap_or_else(|failure| panic!("{failure}")),
+            None => false,
         }
-        self.queue.extend(pending);
+    }
+
+    pub fn discard(&mut self) {
+        self.queue.clear();
     }
 }

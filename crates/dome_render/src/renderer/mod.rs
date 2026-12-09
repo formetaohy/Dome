@@ -49,7 +49,7 @@ use crate::probe::Probes;
 use crate::program;
 use crate::shading::Shading;
 use crate::shadow::{self, Cascade, CascadeKey, Travel};
-use crate::shadow_view::{ShadowPlan, ShadowViews};
+use crate::shadow_view::{Due, ShadowPlan, ShadowViews};
 use crate::skin::Skin;
 use crate::span;
 use crate::statistics::Statistics;
@@ -223,7 +223,6 @@ pub struct Renderer {
     timestamps: Option<Timestamps>,
     profiling: bool,
     queued: VecDeque<Queued>,
-    timing: Option<(u64, Vec<dome_gpu::PassTime>)>,
     statistics: Statistics,
     capture_statistics: u32,
     frame: u64,
@@ -547,7 +546,6 @@ impl Renderer {
             timestamps,
             profiling: false,
             queued: VecDeque::new(),
-            timing: None,
             statistics,
             capture_statistics,
             frame: 0,
@@ -563,40 +561,43 @@ impl Renderer {
             return;
         }
         self.profiling = profiling;
-        self.queued.clear();
-        self.timing = None;
-        self.statistics.discard();
         if let Some(held) = &self.timestamps {
             held.discard();
         }
     }
 
     pub fn take_stats(&mut self) -> Option<FrameStats> {
-        if self.timing.is_none() {
-            let timings = self.timestamps.as_ref()?;
-            self.timing = timings
-                .take(&self.queue)
-                .unwrap_or_else(|failure| panic!("{failure}"));
-        }
-        let (frame, _) = self.timing.as_ref()?;
-        let (counted, counts) = self.statistics.take()?;
-        assert_eq!(
-            counted, *frame,
-            "a profiled frame reads back the draws of the frame it queued",
-        );
-        let (frame, passes) = self
-            .timing
+        let frame = self.statistics.ready_frame()?;
+        let passes = self.passes_of(frame)?;
+        let (counted, counts) = self
+            .statistics
             .take()
-            .expect("a profiled frame reads one frame of passes at a time");
+            .expect("a readied sample collects the counts it copied");
+        assert_eq!(
+            counted, frame,
+            "a sample reads back the counts of the frame it queued",
+        );
         let queued = self
             .queued
             .pop_front()
-            .expect("a profiled frame holds the counts its passes belong to");
+            .expect("a sampled frame holds the passes its counts belong to");
         assert_eq!(
             queued.frame, frame,
-            "a profiled frame reads back the passes of the frame it queued",
+            "a sample reads back the passes of the frame it queued",
         );
         Some(stats_of(passes, queued, counts))
+    }
+
+    fn passes_of(&self, frame: u64) -> Option<Vec<dome_gpu::PassTime>> {
+        let Some(timings) = self.timestamps.as_ref() else {
+            return Some(Vec::new());
+        };
+        if !self.profiling {
+            return Some(Vec::new());
+        }
+        timings
+            .take_frame(&self.queue, frame)
+            .unwrap_or_else(|failure| panic!("{failure}"))
     }
 
     fn commit(
@@ -612,17 +613,17 @@ impl Renderer {
         }
         if let Some(held) = timings {
             held.resolve(&mut submission, drawn);
-            self.statistics.copy(&mut submission, drawn);
         }
+        self.statistics.copy(&mut submission, drawn);
         let index = submission
             .submit(&self.queue)
             .unwrap_or_else(|failure| panic!("{failure}"));
         self.transparency.submitted(&index);
         if let Some(held) = timings {
             held.submitted(&index);
-            self.statistics.submitted(&index);
-            self.queued.push_back(queued);
         }
+        self.statistics.submitted(&index);
+        self.queued.push_back(queued);
         self.frame = drawn;
         self.issue(index);
     }
@@ -1090,6 +1091,7 @@ impl Renderer {
             &mut submission,
             ChannelFrame {
                 clear,
+                frame: drawn,
                 collection: &collection,
                 cluster_bytes,
                 cluster_x,

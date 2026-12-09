@@ -53,10 +53,17 @@ impl ShadowPlan {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Due {
+    Clean,
+    Casters,
+    Pose,
+}
+
 pub(crate) struct ShadowView<K> {
     key: Option<K>,
     planes: [Vec4; 6],
-    dirty: bool,
+    due: Due,
 }
 
 impl<K: PartialEq> ShadowView<K> {
@@ -64,20 +71,20 @@ impl<K: PartialEq> ShadowView<K> {
         Self {
             key: None,
             planes: [Vec4::ZERO; 6],
-            dirty: true,
+            due: Due::Pose,
         }
     }
 
-    fn plan(&mut self, key: K, clip: Mat4, swept: &[(Vec3, f32)]) -> bool {
+    fn plan(&mut self, key: K, clip: Mat4, swept: &[(Vec3, f32)]) -> Due {
         if self.key.as_ref() != Some(&key) {
             self.key = Some(key);
             self.planes = View::of(clip).planes;
-            self.dirty = true;
+            self.due = Due::Pose;
         }
-        if !self.dirty && swept.iter().any(|held| circles(&self.planes, *held)) {
-            self.dirty = true;
+        if self.due != Due::Pose && swept.iter().any(|held| circles(&self.planes, *held)) {
+            self.due = Due::Casters;
         }
-        self.dirty
+        self.due
     }
 }
 
@@ -100,15 +107,15 @@ impl<K: PartialEq> ShadowViews<K> {
 
     pub(crate) fn invalidate(&mut self) {
         for view in &mut self.views {
-            view.dirty = true;
+            view.due = Due::Casters;
         }
     }
 
     pub(crate) fn invalidate_at(&mut self, index: usize) {
-        self.views[index].dirty = true;
+        self.views[index].due = Due::Casters;
     }
 
-    pub(crate) fn plan(&mut self, index: usize, key: K, clip: Mat4, swept: &[(Vec3, f32)]) -> bool {
+    pub(crate) fn plan(&mut self, index: usize, key: K, clip: Mat4, swept: &[(Vec3, f32)]) -> Due {
         self.views[index].plan(key, clip, swept)
     }
 
@@ -119,12 +126,8 @@ impl<K: PartialEq> ShadowViews<K> {
         self.views.get(index).and_then(|view| view.key)
     }
 
-    pub(crate) fn dirty(&self, index: usize) -> bool {
-        self.views[index].dirty
-    }
-
     pub(crate) fn redraw(&mut self, index: usize) {
-        self.views[index].dirty = false;
+        self.views[index].due = Due::Clean;
     }
 }
 

@@ -209,14 +209,30 @@ impl Timestamps {
         self.begin();
     }
 
-    pub fn take(&self, queue: &Queue) -> Result<Option<(u64, Vec<PassTime>)>, GpuFailure> {
+    pub fn take_frame(
+        &self,
+        queue: &Queue,
+        frame: u64,
+    ) -> Result<Option<Vec<PassTime>>, GpuFailure> {
         assert!(
             self.device.same(queue.device()),
             "a queue reads the timestamps of another device"
         );
-        let Some(_) = self.frames.borrow().front() else {
-            return Ok(None);
-        };
+        loop {
+            let Some(front) = self.frames.borrow().front().map(|held| held.frame) else {
+                return Ok(Some(Vec::new()));
+            };
+            if front == frame {
+                break;
+            }
+            if front > frame {
+                return Ok(Some(Vec::new()));
+            }
+            if self.readbacks.borrow_mut().take().is_none() {
+                return Ok(None);
+            }
+            self.frames.borrow_mut().pop_front();
+        }
         let Some(ticks) = self.readbacks.borrow_mut().take() else {
             return Ok(None);
         };
@@ -240,7 +256,7 @@ impl Timestamps {
                 seconds: (last - first) as f64 * period / NANOS_PER_SECOND,
             });
         }
-        Ok(Some((held.frame, times)))
+        Ok(Some(times))
     }
 
     fn claim(&self) -> u32 {

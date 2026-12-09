@@ -3,7 +3,7 @@ use crate::abi::{ARGUMENT_WORDS, PointLightRecord, ViewRecord};
 pub(crate) use crate::abi::{POINT_SHADOW_CASTERS, POINT_SHADOW_FACES};
 use crate::frame::record_of_view;
 use crate::growing::Growing;
-use crate::shadow_view::ShadowViews;
+use crate::shadow_view::{Due, ShadowPlan, ShadowViews};
 use crate::view::View;
 use dome_gpu::{
     AddressMode, BufferBinding, BufferUsages, CompareFunction, Device, FilterMode, GpuBuffer,
@@ -53,7 +53,14 @@ pub(crate) struct PointShadows {
     visible_span: u64,
     argument_span: u64,
     cells: Vec<u32>,
+    places: Vec<u32>,
     cache: ShadowViews<Mat4>,
+    due: Vec<Due>,
+    adopted: Vec<bool>,
+    redrawn_at: Vec<u64>,
+    claimed: Vec<bool>,
+    deferred: Vec<(u64, u32)>,
+    rows_due: Vec<(u64, usize)>,
 }
 
 impl PointShadows {
@@ -97,7 +104,14 @@ impl PointShadows {
             visible_span: 0,
             argument_span: 0,
             cells: Vec::new(),
+            places: Vec::new(),
             cache: ShadowViews::new(),
+            due: Vec::new(),
+            adopted: vec![false; rows as usize],
+            redrawn_at: Vec::new(),
+            claimed: Vec::new(),
+            deferred: Vec::new(),
+            rows_due: Vec::new(),
         }
     }
 
@@ -115,6 +129,17 @@ impl PointShadows {
         self.slots = slots;
         self.ids = ids;
         self.cache.resize(cells_of(self.rows));
+        let cells = cells_of(self.rows);
+        self.due.clear();
+        self.due.resize(cells, Due::Clean);
+        self.claimed.clear();
+        self.claimed.resize(cells, false);
+        self.redrawn_at.resize(cells, 0);
+        self.adopted.clear();
+        self.adopted.resize(self.rows as usize, false);
+        for slot in adopted {
+            self.adopted[*slot as usize] = true;
+        }
         if lost {
             self.cache.invalidate();
         }
@@ -128,20 +153,23 @@ impl PointShadows {
         self.visible_span = (u64::from(slots) * INDEX_BYTES).next_multiple_of(alignment);
         self.argument_span =
             (u64::from(self.ids.max(1)) * ARGUMENT_BYTES).next_multiple_of(alignment);
-        let cells = u64::from(self.rows) * u64::from(POINT_SHADOW_FACES);
-        let laid = self.visible.fit(device, queue, cells * self.visible_span);
+        let laid = self
+            .visible
+            .fit(device, queue, cells as u64 * self.visible_span);
         let relaid = self
             .arguments
-            .fit(device, queue, cells * self.argument_span);
+            .fit(device, queue, cells as u64 * self.argument_span);
         if laid || relaid {
             self.cache.invalidate();
         }
         self.view_records.clear();
         self.view_records.resize(
-            cells as usize,
+            cells,
             record_of_view(&View::of(Mat4::IDENTITY), 0, Vec3::ZERO, Vec3::Z, 0),
         );
         self.cells.clear();
+        self.places.clear();
+        self.places.resize(cells, 0);
         for (slot, light) in casting {
             assert!(
                 *slot < self.rows,
@@ -163,12 +191,86 @@ impl PointShadows {
                     palette_base,
                 );
                 self.view_records[cell as usize] = record;
-                self.cache.plan(cell as usize, clip, clip, swept);
+                self.due[cell as usize] = self.cache.plan(cell as usize, clip, clip, swept);
+                self.places[cell as usize] = self.cells.len() as u32;
                 self.cells.push(cell);
             }
         }
         self.views
             .write(queue, bytemuck::cast_slice(&self.view_records));
+    }
+
+    pub(crate) fn schedule(&mut self, plan: &mut ShadowPlan, budget: u32) {
+        self.claimed.fill(false);
+        self.deferred.clear();
+        self.rows_due.clear();
+        let mut left = budget;
+        for index in 0..self.cells.len() {
+            let cell = self.cells[index];
+            let row = (cell / POINT_SHADOW_FACES) as usize;
+            let due = self.due[cell as usize];
+            if due == Due::Clean {
+                continue;
+            }
+            if self.redrawn_at[cell as usize] == 0 || self.adopted[row] {
+                self.claimed[cell as usize] = true;
+                plan.mark_cell(index);
+                continue;
+            }
+            match due {
+                Due::Pose => {
+                    if self.rows_due.iter().any(|(_, held)| *held == row) {
+                        continue;
+                    }
+                    let oldest = self.oldest_of(row);
+                    self.rows_due.push((oldest, row));
+                }
+                Due::Casters | Due::Clean => {
+                    self.deferred
+                        .push((self.redrawn_at[cell as usize], index as u32));
+                }
+            }
+        }
+        let mut rows = std::mem::take(&mut self.rows_due);
+        rows.sort_unstable();
+        for (_, row) in rows.drain(..) {
+            if left < POINT_SHADOW_FACES {
+                continue;
+            }
+            let mut claimed = 0;
+            for face in 0..POINT_SHADOW_FACES as usize {
+                let cell = row * POINT_SHADOW_FACES as usize + face;
+                if self.claimed[cell] {
+                    continue;
+                }
+                self.claimed[cell] = true;
+                plan.mark_cell(self.places[cell] as usize);
+                claimed += 1;
+            }
+            left -= claimed;
+        }
+        self.rows_due = rows;
+        let mut deferred = std::mem::take(&mut self.deferred);
+        deferred.sort_unstable();
+        for (_, index) in deferred.drain(..) {
+            if left == 0 {
+                break;
+            }
+            let cell = self.cells[index as usize] as usize;
+            if self.claimed[cell] {
+                continue;
+            }
+            self.claimed[cell] = true;
+            plan.mark_cell(index as usize);
+            left -= 1;
+        }
+        self.deferred = deferred;
+    }
+
+    fn oldest_of(&self, row: usize) -> u64 {
+        let base = row * POINT_SHADOW_FACES as usize;
+        let span = &self.redrawn_at[base..base + POINT_SHADOW_FACES as usize];
+        span.iter().copied().min().unwrap_or(0)
     }
 
     pub(crate) fn arguments_buffer(&self) -> &GpuBuffer {
@@ -195,12 +297,9 @@ impl PointShadows {
         &self.cells
     }
 
-    pub(crate) fn dirty(&self, cell: u32) -> bool {
-        self.cache.dirty(cell as usize)
-    }
-
-    pub(crate) fn redrawn(&mut self, cell: u32) {
+    pub(crate) fn redrawn(&mut self, cell: u32, frame: u64) {
         self.cache.redraw(cell as usize);
+        self.redrawn_at[cell as usize] = frame;
     }
 
     pub(crate) fn view(&self, cell: u32) -> BufferBinding<'_> {
@@ -265,4 +364,9 @@ pub(crate) fn capacity(device: &Device) -> u32 {
 const _: () = assert!(
     POINT_SHADOW_SIDE.is_multiple_of(2),
     "a point shadow face holds whole texel pairs",
+);
+
+const _: () = assert!(
+    crate::abi::POINT_SHADOW_REDRAWS >= POINT_SHADOW_FACES,
+    "a point shadow budget redraws every face of the light it refreshes",
 );

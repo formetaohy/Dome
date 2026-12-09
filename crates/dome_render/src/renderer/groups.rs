@@ -44,6 +44,7 @@ pub(super) struct Groups {
     resolve_data: Resident,
     resolve_source: Resident,
     sky_view: Resident,
+    capture_skies: Slots,
     lines: Resident,
 }
 
@@ -65,6 +66,7 @@ impl Groups {
             resolve_data: Resident::default(),
             resolve_source: Resident::default(),
             sky_view: Resident::default(),
+            capture_skies: Slots::new(),
             lines: Resident::default(),
         }
     }
@@ -266,6 +268,15 @@ impl Renderer {
         let layout = self.captures.resolve.group_layout(1);
         self.groups.resolve_source.resolve(layout, &entries, || {
             self.captures.resolve.bind_group(1, &entries)
+        })
+    }
+
+    pub(super) fn capture_sky_group(&mut self, face: u32) -> BindGroup {
+        let entries = [Binding::buffer(program::SKY_VIEW, self.captures.sky(face))];
+        let layout = self.capture_sky.group_layout(0);
+        let resident = self.groups.capture_skies.at(face);
+        resident.resolve(layout, &entries, || {
+            self.capture_sky.bind_group(0, &entries)
         })
     }
 

@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) struct ChannelFrame<'a> {
     pub(super) clear: [f32; 4],
+    pub(super) frame: u64,
     pub(super) collection: &'a Collection<'a>,
     pub(super) cluster_bytes: u64,
     pub(super) cluster_x: u32,
@@ -24,6 +25,7 @@ impl Renderer {
     ) {
         let ChannelFrame {
             clear,
+            frame,
             collection,
             cluster_bytes,
             cluster_x,
@@ -76,6 +78,7 @@ impl Renderer {
             if self
                 .cascade_shadows
                 .plan(cascade, held.key, held.clip, collection.swept)
+                != Due::Clean
             {
                 plan.mark_cascade(cascade);
             }
@@ -94,12 +97,8 @@ impl Renderer {
                 lost,
             },
         );
-        for index in 0..self.point_shadows.cells().len() {
-            let cell = self.point_shadows.cells()[index];
-            if self.point_shadows.dirty(cell) {
-                plan.mark_cell(index);
-            }
-        }
+        self.point_shadows
+            .schedule(&mut plan, crate::abi::POINT_SHADOW_REDRAWS);
         let base_bytes = (records.len().max(1) as u64) * BATCH_BYTES;
         let workgroups = [total.div_ceil(WORKGROUP), 1, 1];
         submission.clear(
@@ -461,7 +460,7 @@ impl Renderer {
         }
         for index in 0..plan.cells().len() {
             let cell = self.point_shadows.cells()[plan.cells()[index] as usize];
-            self.point_shadows.redrawn(cell);
+            self.point_shadows.redrawn(cell, frame);
         }
         self.shadow_plan = plan;
     }

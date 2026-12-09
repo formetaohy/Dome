@@ -67,9 +67,16 @@ impl Statistics {
         self.readbacks.submitted(index);
     }
 
-    pub(crate) fn discard(&mut self) {
-        self.readbacks.drain();
-        self.frames.clear();
+    pub(crate) fn ready_frame(&mut self) -> Option<u64> {
+        if !self.readbacks.front_ready() {
+            return None;
+        }
+        Some(
+            self.frames
+                .front()
+                .copied()
+                .expect("a collected readback answers the frame that copied it"),
+        )
     }
 
     pub(crate) fn take(&mut self) -> Option<(u64, Counts)> {

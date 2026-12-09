@@ -632,6 +632,14 @@ impl Body {
         self.reach_pose = Some(pose);
     }
 
+    pub(crate) fn reaches_current(&self) -> bool {
+        self.reach_pose == Some((self.position, self.rotation))
+    }
+
+    pub(crate) fn rest(&mut self) {
+        self.travel = Travel::STILL;
+    }
+
     pub(crate) fn reaches(&self) -> &[Reach] {
         assert_eq!(
             self.reaches.len(),
