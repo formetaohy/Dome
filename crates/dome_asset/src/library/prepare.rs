@@ -6,7 +6,6 @@ use dome_audio::Sound;
 use dome_gltf::Model;
 use dome_image::Image;
 use dome_image::Radiance;
-use dome_math::Mat4;
 use dome_render::environment::Panorama;
 use dome_render::{AddressMode, FilterMode, MipFilter, SamplerDesc, SkinVertexRecord, Vertex};
 use dome_scene::AnimationEntry;
@@ -395,8 +394,10 @@ pub(super) fn skin_data(entry: &SkinEntry, model: &Model) -> Result<SkinData, St
             held.inverse_binds.len(),
         ));
     }
-    let inverse_binds: Arc<[Mat4]> = Arc::from(held.inverse_binds.clone());
-    Ok(SkinData::new(entry.asset.joints().to_vec(), inverse_binds))
+    let inverse_binds = held.inverse_binds.iter().copied();
+    Ok(SkinData::new(
+        entry.asset.joints().iter().cloned().zip(inverse_binds),
+    ))
 }
 
 pub(super) fn animation_data(entry: &AnimationEntry, model: &Model) -> Result<Arc<Clip>, String> {

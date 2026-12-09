@@ -11,7 +11,6 @@ use crate::nodes::Nodes;
 use crate::reference::{ImageId, ModelId, NodeId};
 use crate::scene::{FORMAT, Scene};
 use crate::shape::Shape;
-use crate::skin::{SkinAsset, SkinEntry};
 use crate::sound::SoundEntry;
 use crate::value::Value;
 use dome_math::{Vec2, Vec3};
@@ -64,10 +63,6 @@ pub(crate) fn document(
     };
     let meshes = meshes(scene.need("meshes")?, what)?;
     let materials = materials(scene.need("materials")?, what)?;
-    let skins = match scene.take("skins") {
-        Some(value) => skins(value, what)?,
-        None => Vec::new(),
-    };
     let animations = match scene.take("animations") {
         Some(value) => animations(value, what)?,
         None => Vec::new(),
@@ -96,7 +91,7 @@ pub(crate) fn document(
         environments: Arc::new(crate::table::Table::from(environments)),
         meshes: Arc::new(crate::table::Table::from(meshes)),
         materials: Arc::new(crate::table::Table::from(materials)),
-        skins: Arc::new(crate::table::Table::from(skins)),
+        skins: Arc::new(crate::table::Table::new()),
         animations: Arc::new(crate::table::Table::from(animations)),
         graphs: Arc::new(crate::table::Table::from(graphs)),
         nodes: Nodes::from(nodes),
@@ -384,46 +379,6 @@ fn vertex(value: Toml, what: &str) -> Result<Vertex, String> {
         uv,
         uv1,
     })
-}
-
-fn skins(value: Toml, what: &str) -> Result<Vec<SkinEntry>, String> {
-    value
-        .array_items(&format!("the skins of {what}"))?
-        .into_iter()
-        .enumerate()
-        .map(|(index, item)| skin(item, &format!("skin {index} of {what}")))
-        .collect()
-}
-
-fn skin(value: Toml, what: &str) -> Result<SkinEntry, String> {
-    let mut fields = Fields::of(value, what)?;
-    let id = fields
-        .need("id")?
-        .string_value(&format!("the id of {what}"))?;
-    let model = ModelId::new(checked(
-        fields
-            .need("model")?
-            .string_value(&format!("the model of {what}"))?,
-        ReferenceKind::Model,
-    )?);
-    let index = index_count(fields.need("skin")?, &format!("the skin of {what}"))?;
-    let joints = fields
-        .need("joints")?
-        .array_items(&format!("the joints of {what}"))?
-        .into_iter()
-        .enumerate()
-        .map(|(at, joint)| {
-            Ok(NodeId::new(checked(
-                joint.string_value(&format!("joint {at} of {what}"))?,
-                ReferenceKind::Node,
-            )?))
-        })
-        .collect::<Result<Vec<NodeId>, String>>()?;
-    fields.done()?;
-    if joints.is_empty() {
-        return Err(format!("the skin asset {model} {index} names no joint",));
-    }
-    Ok(SkinEntry::new(id, SkinAsset::model(model, index, joints)))
 }
 
 fn animations(value: Toml, what: &str) -> Result<Vec<AnimationEntry>, String> {

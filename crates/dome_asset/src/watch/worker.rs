@@ -117,7 +117,6 @@ impl Worker {
             };
             match self.requests.recv_timeout(timeout) {
                 Ok(Message::Set(desired)) => self.set(desired),
-                Ok(Message::Adopt(path)) => self.adopt(&path),
                 Ok(Message::Event(event)) => self.observe(event),
                 Ok(Message::Flush(flushed)) => {
                     let _ = flushed.send(());
@@ -254,19 +253,6 @@ impl Worker {
                     self.watch_errors.push(message);
                 }
             }
-        }
-    }
-
-    fn adopt(&mut self, path: &Path) {
-        self.dirty.remove(path);
-        let mut moved = false;
-        if let Some(tracked) = self.files.get_mut(path) {
-            let before = tracked.digest;
-            tracked.refresh(path);
-            moved = matches!(tracked.kind, Kind::Model(_)) && tracked.digest != before;
-        }
-        if moved {
-            self.reexpand();
         }
     }
 

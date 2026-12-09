@@ -10,16 +10,24 @@ pub struct SkinAsset {
 }
 
 impl SkinAsset {
-    pub fn model(model: ModelId, skin: u32, joints: Vec<NodeId>) -> Self {
+    pub fn project(
+        model: ModelId,
+        skin: u32,
+        joint_count: u32,
+        node_of: impl FnMut(u32) -> Result<NodeId, String>,
+    ) -> Result<Self, String> {
         assert!(
-            !joints.is_empty(),
-            "the skin asset {model} {skin} names no joint",
+            joint_count > 0,
+            "the skin asset {model} {skin} projects a model skin of no joint",
         );
-        Self {
+        let joints = (0..joint_count)
+            .map(node_of)
+            .collect::<Result<Vec<NodeId>, String>>()?;
+        Ok(Self {
             model,
             skin,
             joints,
-        }
+        })
     }
 
     pub fn model_of(&self) -> &ModelId {
@@ -62,34 +70,41 @@ impl SkinEntry {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkinJoint {
+    node: NodeId,
+    inverse_bind: Mat4,
+}
+
+impl SkinJoint {
+    pub fn node(&self) -> &NodeId {
+        &self.node
+    }
+
+    pub fn inverse_bind(&self) -> Mat4 {
+        self.inverse_bind
+    }
+}
+
 #[derive(Clone)]
 pub struct SkinData {
-    joints: Vec<NodeId>,
-    inverse_binds: Arc<[Mat4]>,
+    joints: Arc<[SkinJoint]>,
 }
 
 impl SkinData {
-    pub fn new(joints: Vec<NodeId>, inverse_binds: Arc<[Mat4]>) -> Self {
+    pub fn new(joints: impl IntoIterator<Item = (NodeId, Mat4)>) -> Self {
+        let joints = joints
+            .into_iter()
+            .map(|(node, inverse_bind)| SkinJoint { node, inverse_bind })
+            .collect::<Vec<SkinJoint>>();
         assert!(!joints.is_empty(), "a skin of no joint deforms no vertex",);
-        assert_eq!(
-            joints.len(),
-            inverse_binds.len(),
-            "a skin holds {} joints for {} inverse bind matrices",
-            joints.len(),
-            inverse_binds.len(),
-        );
         Self {
-            joints,
-            inverse_binds,
+            joints: joints.into(),
         }
     }
 
-    pub fn joints(&self) -> &[NodeId] {
+    pub fn joints(&self) -> &[SkinJoint] {
         &self.joints
-    }
-
-    pub fn inverse_binds(&self) -> &[Mat4] {
-        &self.inverse_binds
     }
 }
 

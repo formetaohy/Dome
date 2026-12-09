@@ -102,14 +102,10 @@ impl Transparency {
     }
 
     pub(crate) fn adapt(&mut self, device: &Device, queue: &Queue) {
-        let Some(screen) = self.screen.as_ref() else {
+        if self.screen.is_none() {
             return;
-        };
-        self.pool.adapt(device, queue, screen.width * screen.height);
-    }
-
-    pub(crate) fn capacity(&self) -> u32 {
-        self.pool.capacity()
+        }
+        self.pool.adapt(device, queue);
     }
 
     pub(crate) fn prepare(&mut self, submission: &mut Submission) {
@@ -145,10 +141,6 @@ impl Transparency {
 
     pub(crate) fn control(&self) -> BufferBinding<'_> {
         self.pool.control()
-    }
-
-    pub(crate) fn control_buffer(&self) -> Option<&GpuBuffer> {
-        (self.pool.capacity() > 0).then(|| self.pool.control_buffer())
     }
 
     pub(crate) fn resolve(

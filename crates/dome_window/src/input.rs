@@ -188,7 +188,6 @@ impl Input {
                     self.touches.clear();
                     self.modifiers = ModifiersState::empty();
                     self.preedit = None;
-                    self.resume();
                 }
             }
             Event::Touch {

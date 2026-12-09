@@ -65,6 +65,17 @@ impl<'a> Timing<'a> {
             end: Some(end),
         }
     }
+
+    pub fn whole(&self) -> PassTimestamps<'a> {
+        let start = self.timestamps.spans.borrow()[self.at].start.get();
+        let end = self.timestamps.claim();
+        self.timestamps.spans.borrow()[self.at].end.set(Some(end));
+        PassTimestamps {
+            set: &self.timestamps.set,
+            start: Some(start),
+            end: Some(end),
+        }
+    }
 }
 
 struct Span {

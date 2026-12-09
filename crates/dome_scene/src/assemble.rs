@@ -62,7 +62,7 @@ impl Scene {
     ) -> Result<(), String> {
         let id = String::from(entry.id());
         if let Some(at) = E::held(self).index_of(&id) {
-            if self.asset_owner(kind, &id) == Some(source) && E::held(self)[at] == entry {
+            if E::held(self)[at] == entry {
                 return Ok(());
             }
             return Err(format!(

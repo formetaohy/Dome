@@ -49,9 +49,14 @@ pub(super) fn mesh() -> MeshData {
 }
 
 pub(super) fn skin(entry: &SkinEntry) -> SkinData {
-    let joints = entry.asset.joints().to_vec();
-    let inverse_binds = vec![Mat4::IDENTITY; joints.len()];
-    SkinData::new(joints, inverse_binds.into())
+    SkinData::new(
+        entry
+            .asset
+            .joints()
+            .iter()
+            .cloned()
+            .map(|joint| (joint, Mat4::IDENTITY)),
+    )
 }
 
 pub(super) fn animation(scene: &Scene, entry: &AnimationEntry) -> Arc<Clip> {

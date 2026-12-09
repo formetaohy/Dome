@@ -83,15 +83,11 @@ impl<K: PartialEq> ShadowView<K> {
 
 pub(crate) struct ShadowViews<K> {
     views: Vec<ShadowView<K>>,
-    redrawn: u32,
 }
 
 impl<K: PartialEq> ShadowViews<K> {
     pub(crate) fn new() -> Self {
-        Self {
-            views: Vec::new(),
-            redrawn: 0,
-        }
+        Self { views: Vec::new() }
     }
 
     pub(crate) fn resize(&mut self, count: usize) {
@@ -112,10 +108,6 @@ impl<K: PartialEq> ShadowViews<K> {
         self.views[index].dirty = true;
     }
 
-    pub(crate) fn begin(&mut self) {
-        self.redrawn = 0;
-    }
-
     pub(crate) fn plan(&mut self, index: usize, key: K, clip: Mat4, swept: &[(Vec3, f32)]) -> bool {
         self.views[index].plan(key, clip, swept)
     }
@@ -133,11 +125,6 @@ impl<K: PartialEq> ShadowViews<K> {
 
     pub(crate) fn redraw(&mut self, index: usize) {
         self.views[index].dirty = false;
-        self.redrawn += 1;
-    }
-
-    pub(crate) fn redrawn(&self) -> u32 {
-        self.redrawn
     }
 }
 

@@ -27,16 +27,6 @@ impl Image {
         Err(format!("{what} holds neither a PNG nor a JPEG image"))
     }
 
-    pub fn measure(bytes: &[u8], what: &str) -> Result<(u32, u32), String> {
-        if bytes.starts_with(&PNG) {
-            return measure(bytes, what);
-        }
-        if bytes.starts_with(&JPEG) {
-            return crate::jpeg::measure(bytes, what);
-        }
-        Err(format!("{what} holds neither a PNG nor a JPEG image"))
-    }
-
     pub(crate) fn from_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Self {
         Self {
             width,
@@ -159,24 +149,4 @@ impl Image {
     pub fn shared(&self) -> std::sync::Arc<[u8]> {
         std::sync::Arc::clone(&self.rgba)
     }
-}
-
-pub fn measure(bytes: &[u8], what: &str) -> Result<(u32, u32), String> {
-    if !bytes.starts_with(&PNG) {
-        return Err(format!("{what} holds no portably networked graphic"));
-    }
-    let body = &bytes[PNG.len()..];
-    if body.len() < 8 {
-        return Err(format!("{what} ends inside a chunk header"));
-    }
-    let length = u32::from_be_bytes(body[0..4].try_into().unwrap()) as usize;
-    if &body[4..8] != b"IHDR" {
-        return Err(format!("{what} holds no header"));
-    }
-    let end = length
-        .checked_add(8)
-        .filter(|end| *end <= body.len())
-        .ok_or_else(|| format!("{what} ends inside its header chunk"))?;
-    let header = header::parse(&body[8..end], what)?;
-    Ok((header.width, header.height))
 }

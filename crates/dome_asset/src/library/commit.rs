@@ -227,9 +227,11 @@ impl Batch {
         if self.progress_environment(library, renderer, budget) {
             return true;
         }
-        if let Some(item) = self
-            .materials
-            .pop_front_if(|item| material_ready(library, item))
+        if self.textures.is_empty()
+            && self.upload.is_none()
+            && let Some(item) = self
+                .materials
+                .pop_front_if(|item| material_ready(library, item))
         {
             let id = item.entry.id.clone();
             let committed = library.commit_material(renderer, &item, &self.samplers);
@@ -610,11 +612,8 @@ impl Library {
         };
         let (mesh, failure) = match mesh {
             Ok(mesh) => (mesh, None),
-            Err(error) => match self.meshes.get_mut(&item.entry.id) {
-                Some(held) => {
-                    held.fingerprint = item.fingerprint;
-                    return Some(error.to_string());
-                }
+            Err(error) => match self.meshes.get(&item.entry.id) {
+                Some(_) => return Some(error.to_string()),
                 None => (None, Some(error.to_string())),
             },
         };

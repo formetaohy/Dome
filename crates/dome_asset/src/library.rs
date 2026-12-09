@@ -506,7 +506,7 @@ impl Assets for Library {
         if let Some(held) = self.skins.get(id) {
             return held.data.clone();
         }
-        SkinData::new(vec![NodeId::new(node)], Arc::from([Mat4::IDENTITY]))
+        SkinData::new([(NodeId::new(node), Mat4::IDENTITY)])
     }
 
     fn mesh_shape(&self, id: &str) -> Arc<TriangleMesh> {

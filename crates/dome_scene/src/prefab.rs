@@ -241,7 +241,7 @@ fn remap_overrides(
         }
         if !ReferenceKind::ALL
             .iter()
-            .any(|kind| template.holds_reference(*kind, id))
+            .any(|kind| instance_owned(*kind) && template.holds_reference(*kind, id))
         {
             continue;
         }
@@ -253,6 +253,17 @@ fn remap_overrides(
         })?;
     }
     Ok(())
+}
+
+fn instance_owned(kind: ReferenceKind) -> bool {
+    matches!(
+        kind,
+        ReferenceKind::Node
+            | ReferenceKind::Skin
+            | ReferenceKind::Animation
+            | ReferenceKind::Graph
+            | ReferenceKind::AudioBus
+    )
 }
 
 fn rebound(

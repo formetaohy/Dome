@@ -16,6 +16,7 @@ pub(crate) struct Pool {
     control: GpuBuffer,
     readback: Readback,
     capacity: u32,
+    floor: u32,
     quiet: u32,
     inflight: bool,
     staged: bool,
@@ -29,6 +30,7 @@ impl Pool {
             control: GpuBuffer::new(device, "dome oit control", CONTROL_BYTES, usage),
             readback: Readback::new(device, "dome oit feedback", FEEDBACK_BYTES),
             capacity: 0,
+            floor: floor_of(device, 0),
             quiet: 0,
             inflight: false,
             staged: false,
@@ -36,10 +38,10 @@ impl Pool {
     }
 
     pub(crate) fn ensure(&mut self, device: &Device, queue: &Queue, pixels: u32) {
-        if self.capacity > 0 {
-            return;
+        self.floor = floor_of(device, pixels);
+        if self.capacity < self.floor {
+            self.rebuild(device, queue, self.floor);
         }
-        self.rebuild(device, queue, floor_of(device, pixels));
     }
 
     pub(crate) fn nodes(&self) -> BufferBinding<'_> {
@@ -48,14 +50,6 @@ impl Pool {
 
     pub(crate) fn control(&self) -> BufferBinding<'_> {
         self.control.binding(0, CONTROL_BYTES)
-    }
-
-    pub(crate) fn control_buffer(&self) -> &GpuBuffer {
-        &self.control
-    }
-
-    pub(crate) fn capacity(&self) -> u32 {
-        self.capacity
     }
 
     pub(crate) fn reset(&self, submission: &mut Submission) {
@@ -79,7 +73,7 @@ impl Pool {
         }
     }
 
-    pub(crate) fn adapt(&mut self, device: &Device, queue: &Queue, pixels: u32) {
+    pub(crate) fn adapt(&mut self, device: &Device, queue: &Queue) {
         if !self.inflight {
             return;
         }
@@ -98,12 +92,11 @@ impl Pool {
                 .unwrap(),
         );
         if overflow > 0 {
-            let ceiling = ceiling_of(device);
             let grown = self
                 .capacity
                 .saturating_mul(OIT_GROWTH)
-                .min(ceiling)
-                .max(floor_of(device, pixels));
+                .min(ceiling_of(device))
+                .max(self.floor);
             if grown > self.capacity {
                 self.rebuild(device, queue, grown);
             }
@@ -117,7 +110,7 @@ impl Pool {
         }
         if self.quiet >= OIT_SHRINK_FRAMES {
             self.quiet = 0;
-            let shrunk = (self.capacity / OIT_GROWTH).max(floor_of(device, pixels));
+            let shrunk = (self.capacity / OIT_GROWTH).max(self.floor);
             if shrunk < self.capacity {
                 self.rebuild(device, queue, shrunk);
             }

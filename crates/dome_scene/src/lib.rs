@@ -50,7 +50,7 @@ pub use reference::{
 pub use scene::Scene;
 pub use scene_value::SceneValue;
 pub use shape::Shape;
-pub use skin::{SkinAsset, SkinData, SkinEntry};
+pub use skin::{SkinAsset, SkinData, SkinEntry, SkinJoint};
 pub use sound::SoundEntry;
 pub use value::{Effect, Value};
 

@@ -421,7 +421,8 @@ impl Captures {
         self.slots = frame.slots.max(1);
         self.ids = frame.bases.len() as u32;
         self.visible_span = crate::span::padded(alignment, u64::from(self.slots) * INDEX_BYTES);
-        self.argument_span = crate::span::padded(alignment, u64::from(self.ids) * ARGUMENT_BYTES);
+        self.argument_span =
+            crate::span::padded(alignment, u64::from(self.ids.max(1)) * ARGUMENT_BYTES);
         self.point_light
             .fit(&frame.device, &frame.queue, self.point_bytes);
         self.bases.fit(

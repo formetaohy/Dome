@@ -244,7 +244,6 @@ impl Renderer {
         }
         self.post
             .ensure(&self.device, &self.queue, texture.width(), texture.height());
-        self.transparency.adapt(&self.device, &self.queue);
         self.transparency.ensure(
             &self.device,
             &self.queue,
@@ -253,6 +252,7 @@ impl Renderer {
             camera.far / (camera.near - camera.far),
             camera.near,
         );
+        self.transparency.adapt(&self.device, &self.queue);
         let debug = world.resource::<Lines>().filter(|lines| !lines.is_empty());
         let line_segments = debug.map_or(0, Lines::len);
         self.line_groups.clear();
@@ -281,7 +281,6 @@ impl Renderer {
             ));
         }
         self.line_vertices = line_segments as u32 * crate::abi::LINE_VERTICES;
-        self.shadow_texels = cascades.map(|cascade| cascade.texel);
         FrameShared {
             travel,
             sky: sky.is_some(),

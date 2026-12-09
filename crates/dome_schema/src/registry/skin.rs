@@ -10,7 +10,6 @@ use dome_scene::field::Axis;
 use dome_scene::{ComponentSpec, Reach, ReferenceKind};
 use dome_scene::{Effect, Value};
 use dome_toml::{Fields, Toml};
-use std::sync::Arc;
 
 static RUNTIME_FIELDS: &[&str] = &[];
 
@@ -62,10 +61,8 @@ impl SceneComponent for SkinRef {
         let joints = data
             .joints()
             .iter()
-            .map(|joint| nodes.entity(joint.as_str()))
-            .collect::<Vec<_>>();
-        let inverse_binds = Arc::from(data.inverse_binds());
-        world.insert(entity, Skin::new(self.skin.as_str(), joints, inverse_binds));
+            .map(|joint| (nodes.entity(joint.node().as_str()), joint.inverse_bind()));
+        world.insert(entity, Skin::new(self.skin.as_str(), joints));
     }
 
     fn validate(&self, scene: &Scene, node: &str) -> Result<(), String> {

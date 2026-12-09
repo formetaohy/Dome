@@ -116,7 +116,6 @@ impl PointShadows {
         self.slots = slots;
         self.ids = arguments.ids();
         self.cache.resize(cells_of(self.rows));
-        self.cache.begin();
         if lost {
             self.cache.invalidate();
         }
@@ -128,7 +127,8 @@ impl PointShadows {
         }
         let alignment = device.binding_alignment().max(WORD_BYTES);
         self.visible_span = (u64::from(slots) * INDEX_BYTES).next_multiple_of(alignment);
-        self.argument_span = (u64::from(self.ids) * ARGUMENT_BYTES).next_multiple_of(alignment);
+        self.argument_span =
+            (u64::from(self.ids.max(1)) * ARGUMENT_BYTES).next_multiple_of(alignment);
         let cells = u64::from(self.rows) * u64::from(POINT_SHADOW_FACES);
         let laid = self.visible.fit(device, queue, cells * self.visible_span);
         let relaid = self
@@ -213,10 +213,6 @@ impl PointShadows {
 
     pub(crate) fn redrawn(&mut self, cell: u32) {
         self.cache.redraw(cell as usize);
-    }
-
-    pub(crate) fn redraws(&self) -> u32 {
-        self.cache.redrawn()
     }
 
     pub(crate) fn view(&self, cell: u32) -> BufferBinding<'_> {

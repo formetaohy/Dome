@@ -254,33 +254,25 @@ impl MeshLibrary {
             Some(index) => index,
             None => {
                 self.slots.push(Slot {
-                    generation: 0,
+                    generation: 1,
                     geometry: None,
                 });
                 self.slots.len() as u32 - 1
             }
         };
         self.cancel(index);
-        let slot = &mut self.slots[index as usize];
-        slot.generation += 1;
-        let generation = slot.generation;
+        let generation = self.slots[index as usize].generation;
         self.stage(index, vertices, indices, skin);
         Ok(Mesh { index, generation })
     }
 
     pub(crate) fn remove(&mut self, mesh: Mesh) {
-        assert!(
-            self.slots
-                .get(mesh.index as usize)
-                .is_some_and(|slot| slot.generation == mesh.generation),
-            "mesh {} holds no geometry",
-            mesh.index,
-        );
+        self.checked(mesh);
         self.cancel(mesh.index);
         if let Some(geometry) = self.slots[mesh.index as usize].geometry.take() {
             self.return_spans(geometry);
         }
-        self.free.push(mesh.index);
+        self.retire(mesh.index);
     }
 
     pub(crate) fn update(
@@ -304,13 +296,7 @@ impl MeshLibrary {
                 "a skinned mesh of no vertex names no geometry",
             );
         }
-        assert!(
-            self.slots
-                .get(mesh.index as usize)
-                .is_some_and(|slot| slot.generation == mesh.generation),
-            "mesh {} holds no geometry",
-            mesh.index,
-        );
+        self.checked(mesh);
         self.validate(
             &self.vertex_arena.clone(),
             &self.skin_arena.clone(),
@@ -322,6 +308,19 @@ impl MeshLibrary {
         self.cancel(mesh.index);
         self.stage(mesh.index, vertices, indices, skin);
         Ok(())
+    }
+
+    fn checked(&self, mesh: Mesh) -> &Slot {
+        self.slots
+            .get(mesh.index as usize)
+            .filter(|slot| slot.generation == mesh.generation)
+            .unwrap_or_else(|| panic!("mesh {} holds no geometry", mesh.index))
+    }
+
+    fn retire(&mut self, index: u32) {
+        let slot = &mut self.slots[index as usize];
+        slot.generation = slot.generation.wrapping_add(1);
+        self.free.push(index);
     }
 
     fn stage(
@@ -607,10 +606,9 @@ impl MeshLibrary {
     }
 
     pub(crate) fn geometry(&self, mesh: Mesh) -> &Geometry {
-        self.slots
-            .get(mesh.index as usize)
-            .filter(|slot| slot.generation == mesh.generation)
-            .and_then(|slot| slot.geometry.as_ref())
+        self.checked(mesh)
+            .geometry
+            .as_ref()
             .unwrap_or_else(|| panic!("mesh {} holds no geometry", mesh.index))
     }
 

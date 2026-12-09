@@ -38,7 +38,6 @@ impl Renderer {
         eye: Vec3,
         scratch: &'a mut Scratch,
     ) -> Collection<'a> {
-        let material_shadow = std::mem::take(&mut self.material_shadow);
         let Renderer {
             instances,
             meshes,
@@ -46,6 +45,7 @@ impl Renderer {
             palettes,
             point_slot,
             batches,
+            material_shadow,
             ..
         } = self;
         let Scratch {
@@ -124,29 +124,22 @@ impl Renderer {
                 geometry.joint_bound.saturating_sub(1),
                 skin.joints().len(),
             );
-            assert_eq!(
-                skin.joints().len(),
-                skin.inverse_binds().len(),
-                "a skin holds {} joints for {} inverse bind matrices",
-                skin.joints().len(),
-                skin.inverse_binds().len(),
-            );
             joints.clear();
             let mut stamp = Stamp::new()
                 .transform(source.transform)
                 .point(geometry.center)
                 .reach(geometry.radius);
-            for (joint, bind) in skin.joints().iter().zip(skin.inverse_binds()) {
-                let held = joint_transform(world, *joint, phase);
-                stamp = stamp.transform(held).matrix(*bind);
-                joints.push(held);
+            for joint in skin.joints() {
+                let held = joint_transform(world, joint.entity(), phase);
+                stamp = stamp.transform(held).matrix(joint.inverse_bind());
+                joints.push((held, joint.inverse_bind()));
             }
             let (skinning, bounds) = match palettes.try_reuse(entity, joints.len() as u32, stamp) {
                 Some(posed) => (posed.skinning, posed.bounds),
                 None => {
                     let inverse = source.transform.matrix().inverse();
                     palette.clear();
-                    for (held, bind) in joints.iter().zip(skin.inverse_binds()) {
+                    for (held, bind) in joints.iter() {
                         palette.push(inverse * held.matrix() * *bind);
                     }
                     let bounds = skinned_bounds(geometry, source.transform, palette);

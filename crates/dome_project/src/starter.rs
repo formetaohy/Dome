@@ -7,7 +7,6 @@ models = []
 images = []
 sounds = []
 environments = []
-skins = []
 animations = []
 graphs = []
 

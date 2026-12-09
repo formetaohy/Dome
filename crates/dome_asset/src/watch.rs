@@ -59,7 +59,6 @@ impl Kind {
 
 enum Message {
     Set(BTreeMap<PathBuf, Kind>),
-    Adopt(PathBuf),
     Event(notify::Result<Event>),
     Flush(Sender<()>),
     Stop,
@@ -117,10 +116,6 @@ impl Watch {
             desired.insert(root.asset(&model.path), Kind::Model(model.id.clone()));
         }
         self.send(Message::Set(desired));
-    }
-
-    pub fn adopt(&mut self, path: &Path) {
-        self.send(Message::Adopt(path.to_path_buf()));
     }
 
     pub fn changed(&mut self) -> Option<Report> {

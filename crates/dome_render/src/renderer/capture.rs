@@ -114,10 +114,10 @@ impl Renderer {
                 );
             }
         }
-        let materials = self.material_records.buffer().binding(
-            0,
-            self.materials.records().len().max(1) as u64 * MATERIAL_BYTES,
-        );
+        let materials = self
+            .material_records
+            .buffer()
+            .binding(0, self.material_bytes());
         let palette = self.palettes.binding();
         let geometry_scene = crate::batch::geometry_scene(
             &self.shadow,
@@ -275,7 +275,7 @@ impl Renderer {
         submission.render(Pass::new(&panorama, [0.0, 0.0, 0.0, 1.0]), |render| {
             render.draw(Draw::new(&self.captures.convert, &convert, 3));
         });
-        self.submitted = Some(submission.submit(&self.queue));
+        self.issue(submission.submit(&self.queue));
         let sampler = self.shading.sampler().clone();
         let request = self.bake(&panorama, &sampler);
         let mut marker = probe.probe;

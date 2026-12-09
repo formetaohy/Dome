@@ -178,14 +178,12 @@ impl<'a> Probe<'a> {
                 continue;
             };
             if best.is_none_or(|(held, _, _)| distance < held) {
-                best = Some((
-                    distance * mesh_scale,
-                    center + turn.rotate_vec3(point * mesh_scale),
-                    turn.rotate_vec3(normal),
-                ));
+                best = Some((distance, turn.rotate_vec3(point), turn.rotate_vec3(normal)));
             }
         }
-        best
+        best.map(|(distance, point, normal)| {
+            (distance * mesh_scale, center + point * mesh_scale, normal)
+        })
     }
 
     fn penetration(

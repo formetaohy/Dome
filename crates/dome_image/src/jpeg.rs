@@ -37,17 +37,6 @@ pub(crate) fn decode(bytes: &[u8], what: &str) -> Result<Image, String> {
     Ok(Image::from_rgba(width, height, rgba))
 }
 
-pub(crate) fn measure(bytes: &[u8], what: &str) -> Result<(u32, u32), String> {
-    let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
-    decoder
-        .read_info()
-        .map_err(|error| format!("{what} decodes no JPEG image: {error}"))?;
-    let info = decoder
-        .info()
-        .ok_or_else(|| format!("{what} holds no JPEG header"))?;
-    Ok((u32::from(info.width), u32::from(info.height)))
-}
-
 type Header<'a> = (
     jpeg_decoder::Decoder<Cursor<&'a [u8]>>,
     jpeg_decoder::ImageInfo,

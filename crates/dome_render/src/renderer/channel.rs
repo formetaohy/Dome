@@ -78,7 +78,6 @@ impl Renderer {
         let mut plan = std::mem::take(&mut self.shadow_plan);
         plan.begin();
         self.cascade_shadows.resize(CASCADE_COUNT as usize);
-        self.cascade_shadows.begin();
         if lost {
             self.cascade_shadows.invalidate();
         }
@@ -216,12 +215,11 @@ impl Renderer {
         }
         if lighting {
             self.cluster = Some((cluster_view, points.to_vec()));
-            self.cluster_builds = self.cluster_builds.wrapping_add(1);
         }
         let materials_binding = self
             .material_records
             .buffer()
-            .binding(0, self.materials.records().len() as u64 * MATERIAL_BYTES);
+            .binding(0, self.material_bytes());
         let palette = self.palettes.binding();
         let geometry_scene = crate::batch::geometry_scene(
             &self.depth,
@@ -501,14 +499,6 @@ impl Renderer {
             self.point_shadows.redrawn(cell);
         }
         self.shadow_plan = plan;
-    }
-
-    pub fn redrawn_shadows(&self) -> u32 {
-        self.cascade_shadows.redrawn() + self.point_shadows.redraws()
-    }
-
-    pub fn shadow_cascade_texels(&self) -> [f32; CASCADE_COUNT as usize] {
-        self.shadow_texels
     }
 }
 

@@ -43,7 +43,6 @@ use crate::palette::Palettes;
 use crate::pick::{Pick, PickFrame, PickResources, Picker};
 use crate::point_shadow::{PointShadowFrame, PointShadows};
 use crate::point_slot::PointSlot;
-use crate::pool::CONTROL_BYTES;
 use crate::post::Post;
 use crate::probe::Probes;
 use crate::program;
@@ -60,7 +59,7 @@ use dome_ecs::{Entity, World};
 use dome_gpu::{
     AddressMode, BindGroup, Binding, BufferUsages, ColorTarget, CompareFunction, ComputePipeline,
     Culling, DepthOps, Device, Draw, FilterMode, Gpu, GpuBuffer, GraphicsPipeline, MipFilter, Pass,
-    PipelineState, Queue, Readback, ResourceId, Sampler, SamplerDesc, Submission, SubmissionIndex,
+    PipelineState, Queue, ResourceId, Sampler, SamplerDesc, Submission, SubmissionIndex,
     SurfaceFrame, Texture, TextureFormat, TextureUsages, Timestamps, Viewport,
 };
 use dome_math::{Mat4, Transform, Vec2, Vec3};
@@ -76,7 +75,6 @@ const MATERIAL_BYTES: u64 = size_of::<MaterialRecord>() as u64;
 const POINT_LIGHT_BYTES: u64 = size_of::<PointLightRecord>() as u64;
 const CLUSTER_BYTES: u64 = LIGHT_STRIDE as u64 * WORD_BYTES;
 const ARGUMENT_BYTES: u64 = (ARGUMENT_WORDS * 4) as u64;
-const ARGUMENT_USIZE: usize = ARGUMENT_BYTES as usize;
 const WORD_BYTES: u64 = 4;
 const MESH_UPLOAD_BYTES: u64 = 8 << 20;
 const JOINT_BYTES: u64 = size_of::<JointRecord>() as u64;
@@ -166,7 +164,6 @@ pub struct Renderer {
     material_records: Growing,
     shadow_map: Texture,
     shadow_side: u32,
-    shadow_texels: [f32; CASCADE_COUNT as usize],
     views: GpuBuffer,
     shadow_views: GpuBuffer,
     light: GpuBuffer,
@@ -193,7 +190,6 @@ pub struct Renderer {
     lighting: Growing,
     lighting_capacity: u64,
     cluster: Option<(ViewRecord, Vec<PointLightRecord>)>,
-    cluster_builds: u32,
     palettes: Palettes,
     line_records: Growing,
     line_staging: Vec<DebugLineRecord>,
@@ -202,8 +198,6 @@ pub struct Renderer {
     picker: Picker,
     pick_frame: Option<PickFrame>,
     pick_result: Option<Pick>,
-    visibility: Option<(Vec<u32>, Readback)>,
-    dropped: Option<Readback>,
     point_shadows: PointShadows,
     point_slot: PointSlot,
     transparency: Transparency,
@@ -215,8 +209,8 @@ pub struct Renderer {
     material_shadow: Vec<u32>,
     probes: Probes,
     interpolation: f32,
-    submitted: Option<SubmissionIndex>,
-    retired: Vec<(SubmissionIndex, Retired)>,
+    frames: VecDeque<(u64, SubmissionIndex)>,
+    retired: Vec<(u64, Retired)>,
     timestamps: Option<Timestamps>,
     profiling: bool,
     pending: VecDeque<(u64, Counts)>,
@@ -476,7 +470,6 @@ impl Renderer {
             material_records: Growing::new(&device, "dome material records", storage),
             shadow_map,
             shadow_side: 1,
-            shadow_texels: [0.0; CASCADE_COUNT as usize],
             views,
             shadow_views,
             light,
@@ -502,7 +495,6 @@ impl Renderer {
             lighting,
             lighting_capacity: 0,
             cluster: None,
-            cluster_builds: 0,
             palettes: Palettes::new(),
             line_records: Growing::new(&device, "dome debug lines", storage),
             line_staging: Vec::new(),
@@ -511,8 +503,6 @@ impl Renderer {
             picker,
             pick_frame: None,
             pick_result: None,
-            visibility: None,
-            dropped: None,
             point_shadows,
             point_slot: PointSlot::new(point_rows),
             transparency: Transparency::new(&device),
@@ -527,7 +517,7 @@ impl Renderer {
             captures,
             queue,
             device,
-            submitted: None,
+            frames: VecDeque::new(),
             retired: Vec::new(),
             timestamps,
             profiling: false,
@@ -605,8 +595,15 @@ impl Renderer {
             held.submitted();
             self.pending.push_back((drawn, counts));
         }
-        self.submitted = Some(index);
         self.frame = drawn;
+        self.issue(index);
+    }
+
+    fn issue(&mut self, index: SubmissionIndex) {
+        match self.frames.back_mut() {
+            Some(held) if held.0 == self.frame => held.1 = index,
+            _ => self.frames.push_back((self.frame, index)),
+        }
     }
 
     pub fn set_interpolation(&mut self, phase: f32) {
@@ -658,35 +655,44 @@ impl Renderer {
     }
 
     pub fn retire_mesh(&mut self, mesh: Mesh) {
-        match self.submitted.clone() {
-            Some(submission) => self.retired.push((submission, Retired::Mesh(mesh))),
+        match self.frames.back().map(|(frame, _)| *frame) {
+            Some(frame) => self.retired.push((frame, Retired::Mesh(mesh))),
             None => self.meshes.remove(mesh),
         }
         self.pick_frame = None;
     }
 
     pub fn retire_material(&mut self, material: Material) {
-        match self.submitted.clone() {
-            Some(submission) => self.retired.push((submission, Retired::Material(material))),
+        match self.frames.back().map(|(frame, _)| *frame) {
+            Some(frame) => self.retired.push((frame, Retired::Material(material))),
             None => self.materials.remove(material),
         }
         self.pick_frame = None;
     }
 
     fn release_retired(&mut self) {
-        let mut ready = 0;
-        while ready < self.retired.len() {
-            let submission = self.retired[ready].0.clone();
+        let mut released = None;
+        while let Some((frame, index)) = self.frames.front() {
             let complete = self
                 .queue
-                .complete(submission)
+                .complete(index.clone())
                 .unwrap_or_else(|failure| panic!("{failure}"));
             if !complete {
                 break;
             }
-            ready += 1;
+            released = Some(*frame);
+            self.frames.pop_front();
         }
-        for (_, resource) in self.retired.drain(..ready) {
+        let Some(released) = released else {
+            return;
+        };
+        let mut kept = 0;
+        while kept < self.retired.len() {
+            if self.retired[kept].0 > released {
+                kept += 1;
+                continue;
+            }
+            let (_, resource) = self.retired.swap_remove(kept);
             match resource {
                 Retired::Mesh(mesh) => self.meshes.remove(mesh),
                 Retired::Material(material) => self.materials.remove(material),
@@ -856,7 +862,6 @@ impl Renderer {
         self.release_retired();
         self.progress_mesh_uploads(MESH_UPLOAD_BYTES);
         self.flush_materials();
-        self.cluster_builds = 0;
         self.settle_captures();
         let drawn = self.frame.wrapping_add(1);
         let clock = self.timestamps.take();
@@ -1138,6 +1143,10 @@ impl Renderer {
         self.captures.pending().is_some()
     }
 
+    fn material_bytes(&self) -> u64 {
+        self.materials.records().len().max(1) as u64 * MATERIAL_BYTES
+    }
+
     pub fn pick(&mut self, point: Vec2) {
         let Some(frame) = self.pick_frame.as_ref() else {
             self.pick_result = Some(Pick::Stale);
@@ -1148,6 +1157,7 @@ impl Renderer {
             return;
         }
         self.pick_result = None;
+        let materials = self.material_bytes();
         let pages = self.materials.page_count();
         let tables = (0..pages)
             .map(|page| {
@@ -1164,10 +1174,7 @@ impl Renderer {
             arguments: self.main_arguments.buffer(),
             meshes: &self.meshes,
             palette: self.palettes.binding(),
-            materials: self
-                .material_records
-                .buffer()
-                .binding(0, self.materials.records().len() as u64 * MATERIAL_BYTES),
+            materials: self.material_records.buffer().binding(0, materials),
             tables: &tables,
             depth: &self.depth,
             depth_two_sided: &self.depth_two_sided,
@@ -1181,69 +1188,6 @@ impl Renderer {
             return Some(result);
         }
         self.picker.take()
-    }
-
-    pub fn visible_instances(&mut self) -> Option<u32> {
-        if self.main_ids.is_empty() {
-            return Some(0);
-        }
-        if self.visibility.is_none() {
-            let bytes = u64::from(self.arguments.ids()).max(1) * ARGUMENT_BYTES;
-            let mut readback = Readback::new(&self.device, "dome visibility readback", bytes);
-            let mut submission = Submission::new(&self.device, "dome visibility");
-            readback.copy(&mut submission, self.main_arguments.buffer(), bytes);
-            submission.submit(&self.queue);
-            readback.begin();
-            self.visibility = Some((self.main_ids.clone(), readback));
-            return None;
-        }
-        let (_, readback) = self
-            .visibility
-            .as_mut()
-            .expect("a visibility request holds");
-        let bytes = readback
-            .take()
-            .unwrap_or_else(|failure| panic!("{failure}"))?;
-        let (ids, _) = self.visibility.take().expect("a visibility request holds");
-        let arguments = bytes.as_chunks::<ARGUMENT_USIZE>().0;
-        Some(
-            ids.iter()
-                .map(|id| u32::from_ne_bytes(arguments[*id as usize][4..8].try_into().unwrap()))
-                .sum(),
-        )
-    }
-
-    pub fn rebuilt_light_clusters(&self) -> u32 {
-        self.cluster_builds
-    }
-
-    pub fn transparent_pool_capacity(&self) -> u32 {
-        self.transparency.capacity()
-    }
-
-    pub fn dropped_transparent_fragments(&mut self) -> Option<u32> {
-        let Some(control) = self.transparency.control_buffer() else {
-            return Some(0);
-        };
-        if self.dropped.is_none() {
-            let mut readback = Readback::new(&self.device, "dome dropped readback", CONTROL_BYTES);
-            let mut submission = Submission::new(&self.device, "dome dropped");
-            readback.copy(&mut submission, control, CONTROL_BYTES);
-            submission.submit(&self.queue);
-            readback.begin();
-            self.dropped = Some(readback);
-            return None;
-        }
-        let readback = self.dropped.as_mut().expect("a dropped request holds");
-        let bytes = readback
-            .take()
-            .unwrap_or_else(|failure| panic!("{failure}"))?;
-        self.dropped = None;
-        Some(u32::from_ne_bytes(
-            bytes[WORD_BYTES as usize..2 * WORD_BYTES as usize]
-                .try_into()
-                .unwrap(),
-        ))
     }
 }
 

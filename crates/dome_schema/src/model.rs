@@ -165,12 +165,14 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
         .iter()
         .map(|index| {
             let held = &held.skins[*index];
-            let joints = held
-                .joints
-                .iter()
-                .map(|joint| {
+            let asset = SkinAsset::project(
+                model_id.clone(),
+                index_u32(*index, "skins"),
+                index_u32(held.joints.len(), "joints"),
+                |at| {
+                    let joint = held.joints[at as usize];
                     node_ids
-                        .get(joint)
+                        .get(&joint)
                         .cloned()
                         .map(NodeId::new)
                         .ok_or_else(|| {
@@ -179,11 +181,11 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
                                 model.path.display(),
                             )
                         })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+                },
+            )?;
             Ok(SkinEntry::new(
                 format!("{}_skin_{index}", instance.id),
-                SkinAsset::model(model_id.clone(), index_u32(*index, "skins"), joints),
+                asset,
             ))
         })
         .collect::<Result<Vec<_>, String>>()?;

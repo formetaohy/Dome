@@ -55,6 +55,6 @@ pub use mesh::{GeometryError, Mesh};
 pub use pick::Pick;
 pub use point_shadow::POINT_SHADOW_SIDE;
 pub use renderer::{Renderer, Target};
-pub use skin::Skin;
+pub use skin::{Joint, Skin};
 pub use stats::FrameStats;
 pub use view::View;

@@ -2,7 +2,7 @@ use crate::program;
 use dome_gpu::{
     BindGroup, Binding, BufferBinding, BufferUsages, ComputePipeline, Device, Draw, GpuBuffer,
     GraphicsPipeline, Pass, Queue, Sampler, Submission, Texture, TextureFormat, TextureUsages,
-    Timestamps, Timing,
+    Timestamps,
 };
 use std::mem::size_of;
 
@@ -116,8 +116,14 @@ impl Hzb {
             ),
         ];
         let span = timings.map(|held| held.open("hzb"));
-        let begin = span.as_ref().map(Timing::begin);
-        submission.render(Pass::new(&self.texture, CLEAR).timed(begin), |render| {
+        let timing = span.as_ref().map(|held| {
+            if self.reductions.is_empty() {
+                held.whole()
+            } else {
+                held.begin()
+            }
+        });
+        submission.render(Pass::new(&self.texture, CLEAR).timed(timing), |render| {
             render.draw(Draw::new(base_pipeline, &base, FULLSCREEN_VERTICES));
         });
         let shared = reduce_pipeline.bind_group(

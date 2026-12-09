@@ -445,11 +445,15 @@ fn phase_of(name: &str) -> Option<TouchPhase> {
 
 pub fn state_digest(world: &World) -> u64 {
     let mut hash = OFFSET;
-    for (entity, transform) in world.iter::<Transform>() {
+    let mut transforms = world.iter::<Transform>().collect::<Vec<_>>();
+    transforms.sort_unstable_by_key(|(entity, _)| *entity);
+    for (entity, transform) in transforms {
         feed_entity(&mut hash, entity);
         feed_transform(&mut hash, transform);
     }
-    for (entity, body) in world.iter::<RigidBody>() {
+    let mut bodies = world.iter::<RigidBody>().collect::<Vec<_>>();
+    bodies.sort_unstable_by_key(|(entity, _)| *entity);
+    for (entity, body) in bodies {
         feed_entity(&mut hash, entity);
         for value in [
             body.linear_velocity().x,
