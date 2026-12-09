@@ -345,6 +345,11 @@ record!(AtlasRecord {
     pad0: f32,
 });
 
+record!(CubeFacesRecord {
+    argument_words: u32,
+    slot_words: u32,
+});
+
 record!(AtmosphereRecord {
     rayleigh: Fvec4,
     mie: Fvec4,

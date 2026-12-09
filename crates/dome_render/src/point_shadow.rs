@@ -1,5 +1,5 @@
 pub use crate::abi::POINT_SHADOW_SIDE;
-use crate::abi::{ARGUMENT_WORDS, PointLightRecord, ViewRecord};
+use crate::abi::{ARGUMENT_WORDS, CubeFacesRecord, PointLightRecord, ViewRecord};
 pub(crate) use crate::abi::{POINT_SHADOW_CASTERS, POINT_SHADOW_FACES};
 use crate::frame::record_of_view;
 use crate::growing::Growing;
@@ -46,6 +46,7 @@ pub(crate) struct PointShadows {
     views: GpuBuffer,
     visible: Growing,
     arguments: Growing,
+    faces: GpuBuffer,
     view_records: Vec<ViewRecord>,
     rows: u32,
     slots: u32,
@@ -61,6 +62,7 @@ pub(crate) struct PointShadows {
     claimed: Vec<bool>,
     deferred: Vec<(u64, u32)>,
     rows_due: Vec<(u64, usize)>,
+    claimed_rows: Vec<u32>,
 }
 
 impl PointShadows {
@@ -98,6 +100,12 @@ impl PointShadows {
                 BufferUsages::STORAGE | BufferUsages::INDIRECT | BufferUsages::COPY_DST,
             ),
             view_records: Vec::new(),
+            faces: GpuBuffer::new(
+                device,
+                "dome point shadow faces",
+                size_of::<CubeFacesRecord>() as u64,
+                BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            ),
             rows,
             slots: 0,
             ids: 0,
@@ -112,6 +120,7 @@ impl PointShadows {
             claimed: Vec::new(),
             deferred: Vec::new(),
             rows_due: Vec::new(),
+            claimed_rows: Vec::new(),
         }
     }
 
@@ -198,6 +207,13 @@ impl PointShadows {
         }
         self.views
             .write(queue, bytemuck::cast_slice(&self.view_records));
+        self.faces.write(
+            queue,
+            bytemuck::bytes_of(&CubeFacesRecord {
+                argument_words: (self.argument_span / WORD_BYTES) as u32,
+                slot_words: (self.visible_span / WORD_BYTES) as u32,
+            }),
+        );
     }
 
     pub(crate) fn schedule(&mut self, plan: &mut ShadowPlan, budget: u32) {
@@ -265,6 +281,15 @@ impl PointShadows {
             left -= 1;
         }
         self.deferred = deferred;
+        self.claimed_rows.clear();
+        self.claimed_rows.extend(
+            self.claimed
+                .iter()
+                .enumerate()
+                .filter(|(_, held)| **held)
+                .map(|(cell, _)| (cell / POINT_SHADOW_FACES as usize) as u32),
+        );
+        self.claimed_rows.dedup();
     }
 
     fn oldest_of(&self, row: usize) -> u64 {
@@ -275,10 +300,6 @@ impl PointShadows {
 
     pub(crate) fn arguments_buffer(&self) -> &GpuBuffer {
         self.arguments.buffer()
-    }
-
-    pub(crate) fn argument_span(&self) -> u64 {
-        self.argument_span
     }
 
     pub(crate) fn atlas(&self) -> &Texture {
@@ -297,6 +318,41 @@ impl PointShadows {
         &self.cells
     }
 
+    pub(crate) fn claimed_rows(&self) -> &[u32] {
+        &self.claimed_rows
+    }
+
+    fn face_count() -> u64 {
+        u64::from(POINT_SHADOW_FACES)
+    }
+
+    pub(crate) fn faces(&self) -> BufferBinding<'_> {
+        self.faces.binding(0, size_of::<CubeFacesRecord>() as u64)
+    }
+
+    pub(crate) fn cube_views(&self, row: u32) -> BufferBinding<'_> {
+        let span = Self::face_count() * VIEW_BYTES;
+        self.views.binding(u64::from(row) * span, span)
+    }
+
+    pub(crate) fn cube_visible(&self, row: u32) -> BufferBinding<'_> {
+        let span = Self::face_count() * self.visible_span;
+        self.visible.buffer().binding(u64::from(row) * span, span)
+    }
+
+    pub(crate) fn cube_arguments(&self, row: u32) -> BufferBinding<'_> {
+        let span = Self::face_count() * self.argument_span;
+        self.arguments.buffer().binding(u64::from(row) * span, span)
+    }
+
+    pub(crate) fn row_arguments_offset(&self, row: u32) -> u64 {
+        u64::from(row) * Self::face_count() * self.argument_span
+    }
+
+    pub(crate) fn row_arguments_bytes(&self) -> u64 {
+        Self::face_count() * self.argument_span
+    }
+
     pub(crate) fn redrawn(&mut self, cell: u32, frame: u64) {
         self.cache.redraw(cell as usize);
         self.redrawn_at[cell as usize] = frame;
@@ -310,13 +366,6 @@ impl PointShadows {
         self.visible.buffer().binding(
             u64::from(cell) * self.visible_span,
             u64::from(self.slots).max(1) * INDEX_BYTES,
-        )
-    }
-
-    pub(crate) fn argument_view(&self, cell: u32) -> BufferBinding<'_> {
-        self.arguments.buffer().binding(
-            u64::from(cell) * self.argument_span,
-            (u64::from(self.ids).max(1) * ARGUMENT_BYTES).min(self.argument_span),
         )
     }
 

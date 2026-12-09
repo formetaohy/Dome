@@ -809,6 +809,10 @@ impl App {
         let frame_span = config.frame_delta.unwrap_or_else(|| Elapsed::from(step));
         let started = Instant::now();
         let mut frame = 0u64;
+        let replayed = self
+            .replay
+            .as_ref()
+            .map(|journal| journal.steps().len() as u64);
         let mut screenshot = None;
         loop {
             match session.events.condition() {
@@ -834,7 +838,9 @@ impl App {
                 .0;
             self.sync_debug();
             frame += 1;
-            let last = exit || config.frames.is_some_and(|frames| frame >= frames);
+            let last = exit
+                || replayed.is_some_and(|steps| self.replayed as u64 >= steps)
+                || config.frames.is_some_and(|frames| frame >= frames);
             if let Some(png) =
                 session.draw_headless(&mut self.world, clear, config.screenshot && last)
             {
@@ -1032,16 +1038,17 @@ impl App {
             .resource::<Audio>()
             .map_or(0, dome_audio::Audio::underruns);
         let mut line = format!(
-            "frame {} {}x{} gpu {:.2}ms draws {} batches {} instances {} triangles {} starved {}",
+            "frame {} {}x{} gpu {:.2}ms batches {} starved {} | main {} | depth {} | shadow {} | capture {}",
             stats.frame,
             stats.width,
             stats.height,
             stats.gpu_seconds() * 1e3,
-            stats.draws,
             stats.batches,
-            stats.instances,
-            stats.triangles,
             starved,
+            stats.main,
+            stats.depth,
+            stats.shadow,
+            stats.capture,
         );
         for pass in &stats.passes {
             line.push_str(&format!(" {} {:.2}ms", pass.label, pass.seconds * 1e3));

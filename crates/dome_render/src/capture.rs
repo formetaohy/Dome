@@ -137,6 +137,7 @@ struct Slot {
 }
 
 pub(crate) struct Captures {
+    pub(crate) device: Device,
     pub(crate) atlas: Texture,
     pub(crate) resolved: Texture,
     pub(crate) depth: Texture,
@@ -208,6 +209,7 @@ impl Captures {
             })
             .collect::<Vec<_>>();
         Self {
+            device: device.clone(),
             atlas: Texture::new(
                 device,
                 "dome capture faces",
@@ -398,6 +400,7 @@ impl Captures {
         environment.background = pending.background;
         environment.local = true;
         environment.blend = pending.blend;
+        self.slots[slot].panorama = panorama(&self.device);
         self.results.push(Capture {
             entity: pending.entity,
             probe: pending.probe,

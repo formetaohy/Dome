@@ -10,7 +10,6 @@ use crate::playing::{End, MISSING_BEATS, Params, Playing, Seized, Stopping, Voic
 use crate::source::Source;
 use crate::spatial::{self, Listener};
 use dome_ecs::{Entity, World};
-use dome_math::Transform;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -32,6 +31,7 @@ pub struct Audio {
     paused: bool,
     sent: Option<(f32, bool)>,
     layout: Arc<Layout>,
+    described: Arc<Layout>,
     bus_entities: Vec<Entity>,
     buses: Vec<BusParams>,
     scratch: Vec<BusParams>,
@@ -65,9 +65,10 @@ impl Audio {
             paused: false,
             sent: None,
             layout: Arc::new(Layout::master()),
+            described: Arc::new(Layout::master()),
             bus_entities: Vec::new(),
             buses: vec![BusParams::default()],
-            scratch: Vec::new(),
+            scratch: vec![BusParams::default()],
             queue: Vec::new(),
             stale: Vec::new(),
             fingerprint: 0,
@@ -140,10 +141,10 @@ impl Audio {
     }
 
     pub fn buses(&self) -> impl Iterator<Item = BusState<'_>> + '_ {
-        self.layout
+        self.described
             .buses()
             .iter()
-            .zip(&self.buses)
+            .zip(&self.scratch)
             .filter(|(bus, _)| !bus.id().is_empty())
             .map(|(bus, params)| BusState {
                 id: bus.id(),
@@ -233,22 +234,27 @@ impl Audio {
         let empty = world.count::<AudioBus>() == 0;
         let mut rebuilt = std::mem::take(&mut self.reopen);
         if empty {
-            let synthetic = !self.layout.synthetic();
+            let synthetic = !self.described.synthetic();
             if synthetic {
-                self.layout = Arc::new(Layout::master());
+                self.described = Arc::new(Layout::master());
                 self.bus_entities.clear();
             }
             rebuilt |= synthetic;
-        } else if self.layout.synthetic() || fingerprint != self.fingerprint {
+        } else if self.described.synthetic() || fingerprint != self.fingerprint {
             let (layout, entities) = graph::compile(world);
-            self.layout = Arc::new(layout);
+            self.described = Arc::new(layout);
             self.bus_entities = entities;
             rebuilt = true;
         } else {
-            graph::entities(world, &self.layout, &mut self.bus_entities);
+            graph::entities(world, &self.described, &mut self.bus_entities);
         }
         self.fingerprint = fingerprint;
-        graph::params(world, &self.layout, &self.bus_entities, &mut self.scratch);
+        graph::params(
+            world,
+            &self.described,
+            &self.bus_entities,
+            &mut self.scratch,
+        );
         if rebuilt {
             self.pending = Pending::Layout;
         } else if self.pending != Pending::Layout && self.scratch != self.buses {
@@ -257,7 +263,7 @@ impl Audio {
         let accepted = match self.pending {
             Pending::Synced => return,
             Pending::Layout => {
-                let layout = Arc::clone(&self.layout);
+                let layout = Arc::clone(&self.described);
                 let params = Arc::new(self.scratch.clone());
                 self.send_with(|| Command::Layout { layout, params })
             }
@@ -268,9 +274,16 @@ impl Audio {
         };
         if accepted {
             std::mem::swap(&mut self.scratch, &mut self.buses);
+            if self.pending == Pending::Layout {
+                self.layout = Arc::clone(&self.described);
+            }
             self.pending = Pending::Synced;
             self.revision = self.revision.wrapping_add(1);
         }
+    }
+
+    fn settled(&self) -> bool {
+        self.pending != Pending::Layout
     }
 
     fn send_with(&self, build: impl FnOnce() -> Command) -> bool {
@@ -292,7 +305,7 @@ impl Audio {
             "the audio source of entity {} starts a second voice",
             entity.index(),
         );
-        if !source.bus().is_empty() && self.layout.index(source.bus()).is_none() {
+        if !source.bus().is_empty() && self.described.index(source.bus()).is_none() {
             panic!(
                 "the audio source of entity {} plays through the bus {}, which the mixer does not hold",
                 entity.index(),
@@ -586,6 +599,9 @@ impl Audio {
     }
 
     fn route(&mut self, entity: Entity, voice: Voice, source: &AudioSource) {
+        if !self.settled() {
+            return;
+        }
         if self
             .voices
             .playing
@@ -594,7 +610,7 @@ impl Audio {
         {
             return;
         }
-        if !source.bus().is_empty() && self.layout.index(source.bus()).is_none() {
+        if !source.bus().is_empty() && self.described.index(source.bus()).is_none() {
             panic!(
                 "the audio source of entity {} plays through the bus {}, which the mixer does not hold",
                 entity.index(),
@@ -680,6 +696,7 @@ pub fn sync(world: &mut World, phase: f32) {
             .map(|(entity, source)| (std::cmp::Reverse(source.priority()), entity)),
     );
     queue.sort_unstable();
+    let routing = audio.settled();
     for (.., entity) in queue.drain(..) {
         let Some(source) = world.get::<AudioSource>(entity) else {
             continue;
@@ -689,8 +706,7 @@ pub fn sync(world: &mut World, phase: f32) {
             continue;
         }
         let position = source.spatial().then(|| {
-            world
-                .get::<Transform>(entity)
+            dome_ecs::pose(world, entity, phase)
                 .map(|transform| transform.translation)
                 .unwrap_or_else(|| {
                     panic!(
@@ -708,6 +724,9 @@ pub fn sync(world: &mut World, phase: f32) {
             source.spatial(),
         );
         let params = Params { gain, pan, cutoff };
+        if !routing {
+            break;
+        }
         let held = audio
             .voices
             .suspended

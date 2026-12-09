@@ -115,12 +115,11 @@ impl Renderer {
                 );
             }
         }
-        for index in 0..plan.cells().len() {
-            let cell = self.point_shadows.cells()[plan.cells()[index] as usize];
+        for row in self.point_shadows.claimed_rows() {
             submission.clear(
                 self.point_shadows.arguments_buffer(),
-                u64::from(cell) * self.point_shadows.argument_span(),
-                argument_bytes,
+                self.point_shadows.row_arguments_offset(*row),
+                self.point_shadows.row_arguments_bytes(),
             );
         }
         {
@@ -210,22 +209,36 @@ impl Renderer {
                 );
                 compute.dispatch(&self.cull, &group, workgroups);
             }
-            for index in 0..plan.cells().len() {
-                let at = plan.cells()[index] as usize;
-                let cell = self.point_shadows.cells()[at];
-                let group = hzb.current_cull(
-                    &self.cull,
-                    &self.hzb_sampler,
-                    instances,
-                    groups::bases_binding(&self.batch_bases, base_bytes),
-                    CullTarget {
-                        view: self.point_shadows.view(cell),
-                        visible: self.point_shadows.visible_view(cell),
-                        arguments: self.point_shadows.argument_view(cell),
-                        statistics: self.statistics.region(STATISTICS_CELL + cell),
-                    },
+            for row in self.point_shadows.claimed_rows() {
+                let row = *row;
+                let group = self.cube_cull.bind_group(
+                    0,
+                    &[
+                        Binding::buffer(
+                            program::CUBE_CULL_VIEW,
+                            self.point_shadows.cube_views(row),
+                        ),
+                        Binding::buffer(program::CUBE_CULL_INSTANCES, instances),
+                        Binding::buffer(
+                            program::CUBE_CULL_VISIBLE,
+                            self.point_shadows.cube_visible(row),
+                        ),
+                        Binding::buffer(
+                            program::CUBE_CULL_ARGUMENTS,
+                            self.point_shadows.cube_arguments(row),
+                        ),
+                        Binding::buffer(
+                            program::CUBE_CULL_BASES,
+                            groups::bases_binding(&self.batch_bases, base_bytes),
+                        ),
+                        Binding::buffer(
+                            program::CUBE_CULL_STATS,
+                            self.statistics.region(STATISTICS_CELL + row),
+                        ),
+                        Binding::buffer(program::CUBE_CULL_LAYOUT, self.point_shadows.faces()),
+                    ],
                 );
-                compute.dispatch(&self.cull, &group, workgroups);
+                compute.dispatch(&self.cube_cull, &group, workgroups);
             }
         }
         if lighting {

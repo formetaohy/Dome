@@ -1,8 +1,9 @@
 use crate::body::Body;
-use crate::contact::{MANIFOLD_POINTS, Manifold};
+use crate::contact::MANIFOLD_POINTS;
 use crate::contacts::Contacts;
+use crate::detection::{Detected, Pair, Poses};
 use arrayvec::ArrayVec;
-use dome_math::{Quat, Vec3};
+use dome_math::Vec3;
 
 pub(crate) const SUBSTEPS: usize = 8;
 pub(crate) const SOLVE_ITERATIONS: usize = 4;
@@ -13,10 +14,7 @@ const RESTITUTION_VELOCITY: f32 = 1.0;
 const CACHE_ALIGNMENT: f32 = 0.98;
 
 pub(crate) struct Contact {
-    pub first: usize,
-    pub second: usize,
-    pub first_part: usize,
-    pub second_part: usize,
+    pub pair: Pair,
     pub part: u32,
     pub normal: Vec3,
     pub friction: f32,
@@ -24,8 +22,7 @@ pub(crate) struct Contact {
     pub roll_radius: f32,
     pub restitution: f32,
     pub points: ArrayVec<ContactPoint, MANIFOLD_POINTS>,
-    pub pose_first: (Vec3, Quat),
-    pub pose_second: (Vec3, Quat),
+    pub poses: Poses,
     bounce: Option<Bounce>,
 }
 
@@ -56,42 +53,38 @@ impl ContactPoint {
 }
 
 impl Contact {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn revived(
-        first: usize,
-        second: usize,
-        first_part: usize,
-        second_part: usize,
+        pair: Pair,
         part: u32,
         normal: Vec3,
-        friction: f32,
-        rolling: f32,
-        roll_radius: f32,
-        restitution: f32,
+        poses: Poses,
         points: ArrayVec<ContactPoint, MANIFOLD_POINTS>,
-        pose_first: (Vec3, Quat),
-        pose_second: (Vec3, Quat),
+        bodies: &[Body],
     ) -> Self {
+        let held = &bodies[pair.first];
+        let other = &bodies[pair.second];
+        let held_collider = &held.parts[pair.first_part].collider;
+        let other_collider = &other.parts[pair.second_part].collider;
+        let (rolling, roll_radius) = rolling_pair(
+            held_collider,
+            other_collider,
+            &held.parts[pair.first_part].shape,
+            &other.parts[pair.second_part].shape,
+        );
         Self {
-            first,
-            second,
-            first_part,
-            second_part,
+            pair,
             part,
             normal,
-            friction,
+            friction: (held_collider.friction() * other_collider.friction()).sqrt(),
             rolling,
             roll_radius,
-            restitution,
+            restitution: held_collider
+                .restitution()
+                .max(other_collider.restitution()),
             points,
-            pose_first,
-            pose_second,
+            poses,
             bounce: None,
         }
-    }
-
-    pub(crate) fn key(&self) -> (usize, usize, usize, usize) {
-        (self.first, self.second, self.first_part, self.second_part)
     }
 
     pub(crate) fn transfer(&mut self, stale: &Contact) {
@@ -121,8 +114,8 @@ impl Contact {
     }
 
     fn separation(&self, bodies: &[Body], point: &ContactPoint) -> f32 {
-        let first = &bodies[self.first];
-        let second = &bodies[self.second];
+        let first = &bodies[self.pair.first];
+        let second = &bodies[self.pair.second];
         let offset_first = first.rotation.rotate_vec3(point.local_first);
         let offset_second = second.rotation.rotate_vec3(point.local_second);
         (second.position + offset_second - first.position - offset_first).dot(self.normal)
@@ -140,45 +133,26 @@ impl Contact {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn contact(
-    first: usize,
-    second: usize,
-    first_part: usize,
-    second_part: usize,
-    manifold: Manifold,
-    bodies: &[Body],
-    first_pose: (Vec3, Quat),
-    second_pose: (Vec3, Quat),
-    held_contacts: &mut Contacts,
-) -> Contact {
-    let held_body = &bodies[first];
-    let other = &bodies[second];
+pub(crate) fn contact(detected: Detected, bodies: &[Body], held: &mut Contacts) -> Contact {
+    let pair = detected.pair;
+    let held_body = &bodies[pair.first];
+    let other = &bodies[pair.second];
     let ordered = held_body.entity <= other.entity;
     let lead_rotation = if ordered {
         held_body.rotation
     } else {
         other.rotation
     };
-    let mut contact = fresh(
-        first,
-        second,
-        first_part,
-        second_part,
-        manifold,
-        bodies,
-        first_pose,
-        second_pose,
-    );
+    let mut contact = fresh(detected, bodies);
     let pair = crate::contacts::pair_key(
         held_body.entity,
         other.entity,
-        held_body.parts[first_part].entity,
-        other.parts[second_part].entity,
+        held_body.parts[pair.first_part].entity,
+        other.parts[pair.second_part].entity,
     );
     for point in &mut contact.points {
         let Some((normal, tangent, normal_impulse, tangent_impulse)) =
-            held_contacts.take_impulse(pair, point.feature, lead_rotation, !ordered)
+            held.take_impulse(pair, point.feature, lead_rotation, !ordered)
         else {
             continue;
         };
@@ -192,33 +166,14 @@ pub(crate) fn contact(
     contact
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn fresh(
-    first: usize,
-    second: usize,
-    first_part: usize,
-    second_part: usize,
-    manifold: Manifold,
-    bodies: &[Body],
-    first_pose: (Vec3, Quat),
-    second_pose: (Vec3, Quat),
-) -> Contact {
-    let held = &bodies[first];
-    let other = &bodies[second];
-    let held_collider = &held.parts[first_part].collider;
-    let other_collider = &other.parts[second_part].collider;
-    let friction = (held_collider.friction() * other_collider.friction()).sqrt();
-    let (rolling, roll_radius) = rolling_pair(
-        held_collider,
-        other_collider,
-        &held.parts[first_part].shape,
-        &other.parts[second_part].shape,
-    );
-    let restitution = held_collider
-        .restitution()
-        .max(other_collider.restitution());
-    let tangent = tangent_basis(manifold.normal);
+pub(crate) fn fresh(detected: Detected, bodies: &[Body]) -> Contact {
+    let Detected {
+        pair,
+        poses,
+        manifold,
+    } = detected;
     let part = manifold.part;
+    let tangent = tangent_basis(manifold.normal);
     let points: ArrayVec<ContactPoint, MANIFOLD_POINTS> = manifold
         .points
         .into_iter()
@@ -229,14 +184,16 @@ pub(crate) fn fresh(
                 "a manifold point of feature {:x} escapes the part {part} its manifold carries",
                 point.feature,
             );
-            let local_first = first_pose
+            let local_first = poses
+                .first
                 .1
                 .inverse()
-                .rotate_vec3(point.position - first_pose.0);
-            let local_second = second_pose
+                .rotate_vec3(point.position - poses.first.0);
+            let local_second = poses
+                .second
                 .1
                 .inverse()
-                .rotate_vec3(point.position - second_pose.0);
+                .rotate_vec3(point.position - poses.second.0);
             ContactPoint {
                 feature: point.feature,
                 local_first,
@@ -250,22 +207,7 @@ pub(crate) fn fresh(
             }
         })
         .collect();
-    Contact {
-        first,
-        second,
-        first_part,
-        second_part,
-        part,
-        normal: manifold.normal,
-        friction,
-        rolling,
-        roll_radius,
-        restitution,
-        points,
-        pose_first: first_pose,
-        pose_second: second_pose,
-        bounce: None,
-    }
+    Contact::revived(pair, part, manifold.normal, poses, points, bodies)
 }
 
 pub(crate) fn rolling_pair(
@@ -283,7 +225,7 @@ pub(crate) fn rolling_pair(
 impl Contact {
     pub(crate) fn prepare_masses(&mut self, bodies: &[Body]) {
         let normal = self.normal;
-        let (first, second) = (&bodies[self.first], &bodies[self.second]);
+        let (first, second) = (&bodies[self.pair.first], &bodies[self.pair.second]);
         for point in &mut self.points {
             let offset_first = first.rotation.rotate_vec3(point.local_first);
             let offset_second = second.rotation.rotate_vec3(point.local_second);
@@ -306,7 +248,7 @@ pub(crate) fn prepare(bodies: &[Body], contacts: &mut [Contact]) {
         contact.prepare_masses(bodies);
         let normal = contact.normal;
         let restitution = contact.restitution;
-        let (first, second) = (&bodies[contact.first], &bodies[contact.second]);
+        let (first, second) = (&bodies[contact.pair.first], &bodies[contact.pair.second]);
         let mut centroid = (Vec3::ZERO, Vec3::ZERO);
         let mut approach = f32::INFINITY;
         for point in &contact.points {
@@ -336,7 +278,7 @@ pub(crate) fn warm_start(bodies: &mut [Body], contacts: &mut [Contact]) {
         if resting(bodies, contact) {
             continue;
         }
-        let (first, second) = (contact.first, contact.second);
+        let (first, second) = (contact.pair.first, contact.pair.second);
         let normal = contact.normal;
         for index in 0..contact.points.len() {
             let separation = {
@@ -370,8 +312,8 @@ pub(crate) fn impact(bodies: &mut [Body], contacts: &mut [Contact], delta: f32) 
             continue;
         }
         let normal = contact.normal;
-        let first = &bodies[contact.first];
-        let second = &bodies[contact.second];
+        let first = &bodies[contact.pair.first];
+        let second = &bodies[contact.pair.second];
         let count = contact.points.len() as f32;
         let mut offset_first = Vec3::ZERO;
         let mut offset_second = Vec3::ZERO;
@@ -404,7 +346,7 @@ pub(crate) fn impact(bodies: &mut [Body], contacts: &mut [Contact], delta: f32) 
         for point in &mut contact.points {
             point.normal_impulse += share;
         }
-        let (first, second) = pair_mut(bodies, contact.first, contact.second);
+        let (first, second) = pair_mut(bodies, contact.pair.first, contact.pair.second);
         first.apply_impulse(offset_first, normal * -impulse);
         second.apply_impulse(offset_second, normal * impulse);
     }
@@ -415,7 +357,7 @@ pub(crate) fn solve(bodies: &mut [Body], contacts: &mut [Contact], delta: f32, f
         if resting(bodies, contact) {
             continue;
         }
-        let (first, second) = (contact.first, contact.second);
+        let (first, second) = (contact.pair.first, contact.pair.second);
         let normal = contact.normal;
         let friction = contact.friction;
         for step in 0..contact.points.len() {
@@ -484,7 +426,7 @@ fn roll(bodies: &mut [Body], contact: &Contact) {
         return;
     }
     let limit = contact.rolling * normal * contact.roll_radius;
-    let (first, second) = pair_mut(bodies, contact.first, contact.second);
+    let (first, second) = pair_mut(bodies, contact.pair.first, contact.pair.second);
     let relative = second.angular_velocity() - first.angular_velocity();
     for axis in tangent_basis(contact.normal)
         .into_iter()
@@ -530,7 +472,7 @@ pub(crate) fn bounce(bodies: &mut [Body], contacts: &[Contact]) {
         if !touching {
             continue;
         }
-        let (first, second) = pair_mut(bodies, contact.first, contact.second);
+        let (first, second) = pair_mut(bodies, contact.pair.first, contact.pair.second);
         let velocity = (second.point_velocity(bounce.offset_second)
             - first.point_velocity(bounce.offset_first))
         .dot(contact.normal);
@@ -550,8 +492,8 @@ pub(crate) fn separate(bodies: &mut [Body], contacts: &[Contact], budget: f32) {
         }
         let normal = contact.normal;
         for point in &contact.points {
-            let first = &bodies[contact.first];
-            let second = &bodies[contact.second];
+            let first = &bodies[contact.pair.first];
+            let second = &bodies[contact.pair.second];
             let offset_first = first.rotation.rotate_vec3(point.local_first);
             let offset_second = second.rotation.rotate_vec3(point.local_second);
             let separation = (second.position + offset_second - first.position - offset_first)
@@ -570,7 +512,7 @@ pub(crate) fn separate(bodies: &mut [Body], contacts: &[Contact], budget: f32) {
             if reach > budget {
                 impulse *= budget / reach;
             }
-            let (first, second) = pair_mut(bodies, contact.first, contact.second);
+            let (first, second) = pair_mut(bodies, contact.pair.first, contact.pair.second);
             first.apply_position_impulse(offset_first, normal * -impulse);
             second.apply_position_impulse(offset_second, normal * impulse);
         }
@@ -584,11 +526,11 @@ pub(crate) fn errors(bodies: &[Body], contacts: &[Contact], error: &mut [f32]) {
     for contact in contacts {
         for point in &contact.points {
             let separation = contact.separation(bodies, point);
-            if separation < error[contact.first] {
-                error[contact.first] = separation;
+            if separation < error[contact.pair.first] {
+                error[contact.pair.first] = separation;
             }
-            if separation < error[contact.second] {
-                error[contact.second] = separation;
+            if separation < error[contact.pair.second] {
+                error[contact.pair.second] = separation;
             }
         }
     }
@@ -637,7 +579,7 @@ pub(crate) fn tangent_basis(normal: Vec3) -> [Vec3; 2] {
 }
 
 fn resting(bodies: &[Body], contact: &Contact) -> bool {
-    !bodies[contact.first].active() && !bodies[contact.second].active()
+    !bodies[contact.pair.first].active() && !bodies[contact.pair.second].active()
 }
 
 pub(crate) fn pair_mut<T>(items: &mut [T], first: usize, second: usize) -> (&mut T, &mut T) {

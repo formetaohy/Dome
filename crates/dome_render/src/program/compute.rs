@@ -30,9 +30,28 @@ const CLUSTER: ComputeShader = ComputeShader {
     workgroup: WORKGROUP,
 };
 
+const CUBE_CULL: ComputeShader = ComputeShader {
+    label: "cube cull",
+    source: shader!(cull),
+    entry: "cube",
+    bindings: &[
+        BindingSpec::storage(0, CUBE_CULL_VIEW),
+        BindingSpec::storage(0, CUBE_CULL_INSTANCES),
+        BindingSpec::writable_storage(0, CUBE_CULL_VISIBLE),
+        BindingSpec::writable_storage(0, CUBE_CULL_ARGUMENTS),
+        BindingSpec::storage(0, CUBE_CULL_BASES),
+        BindingSpec::writable_storage(0, CUBE_CULL_STATS),
+        BindingSpec::storage(0, CUBE_CULL_LAYOUT),
+    ],
+    workgroup: WORKGROUP,
+};
+
 pub(crate) fn culling() -> &'static ComputeShader {
     &CULL
 }
 pub(crate) fn clustering() -> &'static ComputeShader {
     &CLUSTER
+}
+pub(crate) fn cube_culling() -> &'static ComputeShader {
+    &CUBE_CULL
 }

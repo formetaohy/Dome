@@ -1,0 +1,248 @@
+use super::*;
+
+impl Renderer {
+    pub fn set_interpolation(&mut self, phase: f32) {
+        assert!(
+            phase.is_finite() && (0.0..=1.0).contains(&phase),
+            "a rendered frame interpolates at {phase} outside the span of its fixed step",
+        );
+        self.interpolation = phase;
+    }
+
+    pub(super) fn refresh_ambient(&mut self, environment: Option<&Environment>) {
+        self.shading.follow(environment);
+        let identity = self.shading.identity();
+        if self.ambient == identity {
+            return;
+        }
+        self.sky_shade = self.shading.sky(&self.sky);
+        self.ambient = identity;
+    }
+
+    pub fn mesh(
+        &mut self,
+        vertices: &[crate::abi::Vertex],
+        indices: &[u32],
+    ) -> Result<Mesh, GeometryError> {
+        self.meshes.add(vertices, indices)
+    }
+
+    pub fn skinned_mesh(
+        &mut self,
+        vertices: &[crate::abi::Vertex],
+        indices: &[u32],
+        skin: &[SkinVertexRecord],
+    ) -> Result<Mesh, GeometryError> {
+        self.meshes.add_skinned(vertices, indices, skin)
+    }
+
+    pub fn progress_mesh_uploads(&mut self, budget: u64) {
+        let (_, updated) = self.meshes.advance(&self.queue, budget);
+        if updated > 0 {
+            self.shadow_stale = true;
+            self.pick_frame = None;
+        }
+    }
+
+    pub fn mesh_uploaded(&self, mesh: Mesh) -> bool {
+        self.meshes.published(mesh)
+    }
+
+    pub fn retire_mesh(&mut self, mesh: Mesh) {
+        match self.frames.back().map(|(frame, _)| *frame) {
+            Some(frame) => self.retired.push((frame, Retired::Mesh(mesh))),
+            None => self.meshes.remove(mesh),
+        }
+        self.pick_frame = None;
+    }
+
+    pub fn retire_material(&mut self, material: Material) {
+        match self.frames.back().map(|(frame, _)| *frame) {
+            Some(frame) => self.retired.push((frame, Retired::Material(material))),
+            None => self.materials.remove(material),
+        }
+        self.pick_frame = None;
+    }
+
+    pub(super) fn release_retired(&mut self) {
+        let mut released = None;
+        while let Some((frame, index)) = self.frames.front() {
+            let complete = self
+                .queue
+                .complete(index.clone())
+                .unwrap_or_else(|failure| panic!("{failure}"));
+            if !complete {
+                break;
+            }
+            released = Some(*frame);
+            self.frames.pop_front();
+        }
+        let Some(released) = released else {
+            return;
+        };
+        let mut kept = 0;
+        while kept < self.retired.len() {
+            if self.retired[kept].0 > released {
+                kept += 1;
+                continue;
+            }
+            let (_, resource) = self.retired.swap_remove(kept);
+            match resource {
+                Retired::Mesh(mesh) => self.meshes.remove(mesh),
+                Retired::Material(material) => self.materials.remove(material),
+            }
+        }
+    }
+
+    pub fn update_mesh(
+        &mut self,
+        mesh: Mesh,
+        vertices: &[crate::abi::Vertex],
+        indices: &[u32],
+    ) -> Result<(), GeometryError> {
+        self.meshes.update(mesh, vertices, indices, None)
+    }
+
+    pub fn update_skinned_mesh(
+        &mut self,
+        mesh: Mesh,
+        vertices: &[crate::abi::Vertex],
+        indices: &[u32],
+        skin: &[SkinVertexRecord],
+    ) -> Result<(), GeometryError> {
+        assert_eq!(
+            vertices.len(),
+            skin.len(),
+            "a mesh of {} vertices holds {} skin weights",
+            vertices.len(),
+            skin.len(),
+        );
+        assert!(
+            !skin.is_empty(),
+            "a skinned mesh of no vertex names no geometry",
+        );
+        self.meshes.update(mesh, vertices, indices, Some(skin))
+    }
+
+    pub fn texture(
+        &self,
+        label: &str,
+        width: u32,
+        height: u32,
+        mip_levels: u32,
+        format: TextureFormat,
+        usages: TextureUsages,
+    ) -> Texture {
+        Texture::new(
+            &self.device,
+            label,
+            width,
+            height,
+            mip_levels,
+            format,
+            usages,
+        )
+    }
+
+    pub fn max_texture_side(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d
+    }
+
+    pub fn write_texture(&self, texture: &Texture, levels: &[&[u8]]) {
+        texture.write_levels(&self.queue, levels);
+    }
+
+    pub fn write_texture_rows(
+        &self,
+        texture: &Texture,
+        level: u32,
+        first_row: u32,
+        rows: u32,
+        pixels: &[u8],
+    ) {
+        texture.write_level_rows(&self.queue, level, first_row, rows, pixels);
+    }
+
+    pub fn sampler(&self, desc: SamplerDesc) -> Sampler {
+        Sampler::new(&self.device, desc)
+    }
+
+    pub fn bake(&mut self, panorama: &Texture, sampler: &Sampler) -> BakeRequest {
+        BakeRequest::new(self.baker.submit(panorama, sampler))
+    }
+
+    pub fn atmosphere(&mut self, atmosphere: &Atmosphere) -> AtmospherePanorama {
+        self.atmospheres.bake(atmosphere)
+    }
+
+    pub fn take_baked(&mut self, request: &mut BakeRequest) -> Option<Baked> {
+        let job = request.job()?;
+        let baked = self.baker.take(job)?;
+        request.claim();
+        Some(baked)
+    }
+
+    pub fn wait_baked(&mut self, request: BakeRequest) -> Baked {
+        let mut job = request
+            .take()
+            .expect("an environment bake waits for a request it holds");
+        self.baker.wait(&mut job)
+    }
+
+    pub fn material(&mut self, desc: MaterialDesc) -> Material {
+        self.pick_frame = None;
+        self.materials.add(desc)
+    }
+
+    pub fn update_material(&mut self, material: Material, desc: MaterialDesc) {
+        self.pick_frame = None;
+        self.materials.set(material, desc);
+    }
+
+    pub(super) fn scene_depth(&mut self, width: u32, height: u32) -> Texture {
+        if let Some(held) = &self.scene_depth
+            && held.width() == width
+            && held.height() == height
+        {
+            return held.clone();
+        }
+        let depth = Texture::new(
+            &self.device,
+            "dome scene depth",
+            width,
+            height,
+            1,
+            TextureFormat::Depth32Float,
+            TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+        );
+        self.scene_depth = Some(depth.clone());
+        depth
+    }
+
+    pub(super) fn flush_materials(&mut self) {
+        self.materials.take_shadow_dirty(&mut self.material_shadow);
+        self.material_shadow.sort_unstable();
+        self.material_shadow.dedup();
+        let Some(dirty) = self.materials.take_dirty() else {
+            return;
+        };
+        let records = self.materials.records();
+        if records.is_empty() {
+            return;
+        }
+        self.material_records.fit(
+            &self.device,
+            &self.queue,
+            records.len() as u64 * MATERIAL_BYTES,
+        );
+        self.material_records.buffer().write_at(
+            &self.queue,
+            u64::from(dirty.start) * MATERIAL_BYTES,
+            bytemuck::cast_slice(&records[dirty.start as usize..dirty.end as usize]),
+        );
+    }
+
+    pub(super) fn material_bytes(&self) -> u64 {
+        self.materials.records().len().max(1) as u64 * MATERIAL_BYTES
+    }
+}

@@ -1,3 +1,4 @@
+use crate::stats::Workload;
 use dome_gpu::{
     BufferBinding, BufferUsages, Device, GpuBuffer, Readbacks, Submission, SubmissionIndex,
 };
@@ -7,15 +8,9 @@ const WORDS: u64 = 4;
 const WORD_BYTES: u64 = 4;
 const REGION_BYTES: u64 = WORDS * WORD_BYTES;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Counts {
-    pub draws: u32,
-    pub instances: u32,
-    pub triangles: u32,
-}
-
 pub(crate) struct Statistics {
     regions: GpuBuffer,
+    count: u32,
     span: u64,
     readbacks: Readbacks,
     frames: VecDeque<u64>,
@@ -35,6 +30,7 @@ impl Statistics {
                 u64::from(regions) * span,
                 BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
             ),
+            count: regions,
             span,
             readbacks: Readbacks::new(device),
             frames: VecDeque::new(),
@@ -42,12 +38,13 @@ impl Statistics {
     }
 
     pub(crate) fn region(&self, index: u32) -> BufferBinding<'_> {
-        let offset = u64::from(index) * self.span;
         assert!(
-            offset + REGION_BYTES <= self.regions.size(),
-            "a counted view names region {index} of a buffer that holds its own",
+            index < self.count,
+            "a counted view names region {index} of the {} a frame holds",
+            self.count,
         );
-        self.regions.binding(offset, REGION_BYTES)
+        self.regions
+            .binding(u64::from(index) * self.span, REGION_BYTES)
     }
 
     pub(crate) fn reset(&self, submission: &mut Submission) {
@@ -55,10 +52,9 @@ impl Statistics {
     }
 
     pub(crate) fn copy(&mut self, submission: &mut Submission, frame: u64) {
-        let mut readback = self
-            .readbacks
-            .acquire("dome statistics readback", REGION_BYTES);
-        readback.copy(submission, &self.regions, REGION_BYTES);
+        let size = self.regions.size();
+        let mut readback = self.readbacks.acquire("dome statistics readback", size);
+        readback.copy(submission, &self.regions, size);
         self.readbacks.submit(readback);
         self.frames.push_back(frame);
     }
@@ -79,26 +75,31 @@ impl Statistics {
         )
     }
 
-    pub(crate) fn take(&mut self) -> Option<(u64, Counts)> {
+    pub(crate) fn take(&mut self) -> Option<(u64, Vec<Workload>)> {
         let bytes = self.readbacks.take()?;
         let frame = self
             .frames
             .pop_front()
             .expect("a collected readback answers the frame that copied it");
-        let word = |at: usize| {
-            u32::from_ne_bytes(
-                bytes[at * WORD_BYTES as usize..(at + 1) * WORD_BYTES as usize]
-                    .try_into()
-                    .expect("a counted word spans four bytes"),
-            )
-        };
-        Some((
-            frame,
-            Counts {
-                draws: word(0),
-                instances: word(1),
-                triangles: word(2),
-            },
-        ))
+        let stride = self.span as usize;
+        let counted = (0..self.count as usize)
+            .map(|region| {
+                let base = region * stride;
+                let word = |at: usize| {
+                    u32::from_ne_bytes(
+                        bytes[base + at * WORD_BYTES as usize
+                            ..base + (at + 1) * WORD_BYTES as usize]
+                            .try_into()
+                            .expect("a counted word spans four bytes"),
+                    )
+                };
+                Workload {
+                    draws: word(0),
+                    instances: word(1),
+                    triangles: u64::from(word(2)),
+                }
+            })
+            .collect();
+        Some((frame, counted))
     }
 }

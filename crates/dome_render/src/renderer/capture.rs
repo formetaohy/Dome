@@ -192,7 +192,7 @@ impl Renderer {
             let opaque = inputs.batches.len().min(inputs.opaque as usize);
             submission.render(
                 Pass::new("capture atlas", &self.captures.atlas, [0.0, 0.0, 0.0, 1.0])
-                    .depth(&self.captures.depth, DepthOps::CLEAR),
+                    .depth(&self.captures.depth, DepthOps::CLEAR_STORED),
                 |render| {
                     for face in 0..crate::abi::CUBE_FACES {
                         let viewport = Viewport::new(

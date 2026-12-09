@@ -8,6 +8,7 @@ mod collider;
 mod contact;
 mod contacts;
 mod debug;
+mod detection;
 mod event;
 mod feature;
 mod filter;

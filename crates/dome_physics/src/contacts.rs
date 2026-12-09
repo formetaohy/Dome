@@ -1,6 +1,7 @@
 use crate::Shape;
 use crate::body::{Body, BodyKind};
 use crate::contact::MANIFOLD_POINTS;
+use crate::detection::{Pair, Poses};
 use crate::solver::{self, Contact, ContactPoint};
 use arrayvec::ArrayVec;
 use dome_ecs::Entity;
@@ -36,8 +37,7 @@ pub(crate) struct Held {
     pair: PairKey,
     first_shape: Shape,
     second_shape: Shape,
-    pose_first: (Vec3, Quat),
-    pose_second: (Vec3, Quat),
+    poses: Poses,
     manifolds: Vec<Manifold>,
 }
 
@@ -92,49 +92,44 @@ impl Contacts {
         if contact.points.is_empty() {
             return;
         }
-        let first = &bodies[contact.first];
-        let second = &bodies[contact.second];
-        let pair = pair_key(
+        let pair = contact.pair;
+        let first = &bodies[pair.first];
+        let second = &bodies[pair.second];
+        let key = pair_key(
             first.entity,
             second.entity,
-            first.parts[contact.first_part].entity,
-            second.parts[contact.second_part].entity,
+            first.parts[pair.first_part].entity,
+            second.parts[pair.second_part].entity,
         );
         let ordered = first.entity <= second.entity;
         let manifold = manifold_of(contact, ordered);
-        match self.next.binary_search_by(|held| held.pair.cmp(&pair)) {
+        let poses = if ordered {
+            contact.poses
+        } else {
+            contact.poses.turned()
+        };
+        match self.next.binary_search_by(|held| held.pair.cmp(&key)) {
             Ok(at) => {
                 let held = &mut self.next[at];
-                let (pose_first, pose_second) = if ordered {
-                    (contact.pose_first, contact.pose_second)
-                } else {
-                    (contact.pose_second, contact.pose_first)
-                };
                 assert!(
-                    pose_first == held.pose_first && pose_second == held.pose_second,
+                    poses == held.poses,
                     "the contacts of a part pair split their detection poses",
                 );
                 held.manifolds.push(manifold);
             }
             Err(at) => {
                 let (lead, follow, lead_part, follow_part) = if ordered {
-                    (first, second, contact.first_part, contact.second_part)
+                    (first, second, pair.first_part, pair.second_part)
                 } else {
-                    (second, first, contact.second_part, contact.first_part)
-                };
-                let (pose_first, pose_second) = if ordered {
-                    (contact.pose_first, contact.pose_second)
-                } else {
-                    (contact.pose_second, contact.pose_first)
+                    (second, first, pair.second_part, pair.first_part)
                 };
                 self.next.insert(
                     at,
                     Held {
-                        pair,
+                        pair: key,
                         first_shape: lead.parts[lead_part].shape.clone(),
                         second_shape: follow.parts[follow_part].shape.clone(),
-                        pose_first,
-                        pose_second,
+                        poses,
                         manifolds: vec![manifold],
                     },
                 );
@@ -190,8 +185,8 @@ impl Held {
         self.first_shape == *first_shape && self.second_shape == *second_shape
     }
 
-    pub(crate) fn poses(&self) -> ((Vec3, Quat), (Vec3, Quat)) {
-        (self.pose_first, self.pose_second)
+    pub(crate) fn poses(&self) -> Poses {
+        self.poses
     }
 }
 
@@ -202,9 +197,9 @@ fn manifold_of(contact: &Contact, ordered: bool) -> Manifold {
         -contact.normal
     };
     let anchor = if ordered {
-        contact.pose_first.1
+        contact.poses.first.1
     } else {
-        contact.pose_second.1
+        contact.poses.second.1
     };
     let inverse = anchor.inverse();
     let points = contact
@@ -266,35 +261,19 @@ fn extent(body: &Body, part: usize) -> f32 {
     body.parts[part].shape.radius()
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn revive(
-    first: usize,
-    second: usize,
-    first_part: usize,
-    second_part: usize,
+    pair: Pair,
     bodies: &[Body],
     held: &Held,
     flipped: bool,
     gap: f32,
 ) -> Vec<Contact> {
-    let held_body = &bodies[first];
-    let other = &bodies[second];
-    let first_collider = &held_body.parts[first_part].collider;
-    let second_collider = &other.parts[second_part].collider;
-    let friction = (first_collider.friction() * second_collider.friction()).sqrt();
-    let (rolling, roll_radius) = solver::rolling_pair(
-        first_collider,
-        second_collider,
-        &held_body.parts[first_part].shape,
-        &other.parts[second_part].shape,
-    );
-    let restitution = first_collider
-        .restitution()
-        .max(second_collider.restitution());
-    let (pose_first, pose_second) = if flipped {
-        (held.pose_second, held.pose_first)
+    let held_body = &bodies[pair.first];
+    let other = &bodies[pair.second];
+    let poses = if flipped {
+        held.poses.turned()
     } else {
-        (held.pose_first, held.pose_second)
+        held.poses
     };
     let anchor = if flipped {
         other.rotation
@@ -344,19 +323,12 @@ pub(crate) fn revive(
             continue;
         }
         contacts.push(Contact::revived(
-            first,
-            second,
-            first_part,
-            second_part,
+            pair,
             manifold.part,
             normal,
-            friction,
-            rolling,
-            roll_radius,
-            restitution,
+            poses,
             points,
-            pose_first,
-            pose_second,
+            bodies,
         ));
     }
     contacts
