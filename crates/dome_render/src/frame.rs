@@ -179,6 +179,48 @@ pub(crate) fn record_of_main_view(
     }
 }
 
+pub(crate) fn record_of_depth_view(
+    main: ViewRecord,
+    history: Option<ViewRecord>,
+) -> (ViewRecord, bool) {
+    let Some(previous) =
+        history.filter(|held| held.hzb_levels > 0 && held.shares_projection(&main))
+    else {
+        return (
+            ViewRecord {
+                hzb_levels: 0,
+                ..main
+            },
+            false,
+        );
+    };
+    (
+        ViewRecord {
+            clip0: previous.clip0,
+            clip1: previous.clip1,
+            clip2: previous.clip2,
+            clip3: previous.clip3,
+            hzb_levels: previous.hzb_levels,
+            eye: previous.eye,
+            forward: previous.forward,
+            ..main
+        },
+        true,
+    )
+}
+
+impl ViewRecord {
+    fn shares_projection(&self, other: &Self) -> bool {
+        self.near == other.near
+            && self.far == other.far
+            && self.aspect == other.aspect
+            && self.tan_vertical == other.tan_vertical
+            && self.vertical == other.vertical
+            && self.view_width == other.view_width
+            && self.view_height == other.view_height
+    }
+}
+
 pub(crate) fn record_of_cascade(cascade: &Cascade) -> CascadeRecord {
     CascadeRecord {
         clip0: vector(cascade.clip.col(0)),

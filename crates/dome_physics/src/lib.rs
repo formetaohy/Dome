@@ -36,7 +36,7 @@ mod triangle_contact;
 pub use body::{BodyKind, RigidBody};
 pub use cast::{Probe, ShapeHit};
 pub use character::Character;
-pub use collider::Collider;
+pub use collider::{Collider, DEFAULT_ROLLING_FRICTION};
 pub use debug::{DebugLine, debug_lines};
 pub use event::{CollisionEvent, CollisionPhase, Collisions};
 pub use filter::{ALL_LAYERS, CollisionFilter, LAYER_COUNT};

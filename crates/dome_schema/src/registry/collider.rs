@@ -5,7 +5,7 @@ use crate::component::NodeComponents;
 use crate::component::SceneComponent;
 use dome_ecs::{Entity, World};
 use dome_math::Vec3;
-use dome_physics::{ALL_LAYERS, BodyKind, Collider, LAYER_COUNT};
+use dome_physics::{ALL_LAYERS, BodyKind, Collider, DEFAULT_ROLLING_FRICTION, LAYER_COUNT};
 use dome_scene::MeshId;
 use dome_scene::Scene;
 use dome_scene::field::{Axis, finite, no_axis, number, positive, vector_toml, whole, with_axis};
@@ -37,6 +37,7 @@ impl SceneComponent for ColliderRef {
             "half_height" => Value::Number(self.half_height),
             "center" => Value::Vector(self.center),
             "friction" => Value::Number(self.friction),
+            "rolling_friction" => Value::Number(self.rolling_friction),
             "restitution" => Value::Number(self.restitution),
             "sensor" => Value::Bool(self.sensor),
             "layer" => Value::Number(f32::from(self.layer)),
@@ -109,6 +110,14 @@ impl SceneComponent for ColliderRef {
                 }
                 self.friction = friction;
             }
+            "rolling_friction" => {
+                no_axis(axis, "the collider rolling friction")?;
+                let rolling = number(value, "the collider rolling friction")?;
+                if !(0.0..=1.0).contains(&rolling) {
+                    return Err(format!("the collider holds the rolling friction {rolling}"));
+                }
+                self.rolling_friction = rolling;
+            }
             "restitution" => {
                 no_axis(axis, "the collider restitution")?;
                 let restitution = number(value, "the collider restitution")?;
@@ -155,6 +164,7 @@ impl SceneComponent for ColliderRef {
             ("half_height", Toml::from(self.half_height)),
             ("center", vector_toml(self.center.to_array())),
             ("friction", Toml::from(self.friction)),
+            ("rolling_friction", Toml::from(self.rolling_friction)),
             ("restitution", Toml::from(self.restitution)),
             ("sensor", Toml::boolean(self.sensor)),
             ("layer", Toml::whole(u64::from(self.layer))),
@@ -171,6 +181,7 @@ impl SceneComponent for ColliderRef {
             ("shape", Toml::string(self.shape.name())),
             ("center", vector_toml(self.center.to_array())),
             ("friction", Toml::from(self.friction)),
+            ("rolling_friction", Toml::from(self.rolling_friction)),
             ("restitution", Toml::from(self.restitution)),
             ("sensor", Toml::boolean(self.sensor)),
             ("layer", Toml::whole(u64::from(self.layer))),
@@ -254,6 +265,7 @@ impl SceneComponent for ColliderRef {
         }
         for (name, value) in [
             ("friction", self.friction),
+            ("rolling_friction", self.rolling_friction),
             ("restitution", self.restitution),
         ] {
             if !(value.is_finite() && (0.0..=1.0).contains(&value)) {
@@ -337,6 +349,10 @@ impl SceneComponent for ColliderRef {
         let friction = fields
             .need("friction")?
             .f32_value(&format!("the friction of {what}"))?;
+        let rolling_friction = match fields.take("rolling_friction") {
+            Some(value) => value.f32_value(&format!("the rolling friction of {what}"))?,
+            None => DEFAULT_ROLLING_FRICTION,
+        };
         let restitution = fields
             .need("restitution")?
             .f32_value(&format!("the restitution of {what}"))?;
@@ -364,6 +380,7 @@ impl SceneComponent for ColliderRef {
             half_height,
             center,
             friction,
+            rolling_friction,
             restitution,
             sensor,
             layer,

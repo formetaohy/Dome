@@ -19,6 +19,7 @@ impl Renderer {
             height,
             vertical,
         ));
+        self.history = None;
     }
 
     pub(super) fn upload(

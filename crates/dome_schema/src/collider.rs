@@ -1,6 +1,6 @@
 use crate::assets::Assets;
 use dome_math::Vec3;
-use dome_physics::{ALL_LAYERS, Collider, CollisionFilter, Shape};
+use dome_physics::{ALL_LAYERS, Collider, CollisionFilter, DEFAULT_ROLLING_FRICTION, Shape};
 use dome_scene::MeshId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +41,7 @@ pub struct ColliderRef {
     pub half_height: f32,
     pub center: Vec3,
     pub friction: f32,
+    pub rolling_friction: f32,
     pub restitution: f32,
     pub sensor: bool,
     pub layer: u16,
@@ -57,6 +58,7 @@ impl ColliderRef {
             half_height: 0.5,
             center: Vec3::ZERO,
             friction: 0.5,
+            rolling_friction: DEFAULT_ROLLING_FRICTION,
             restitution: 0.0,
             sensor: false,
             layer: CollisionFilter::DEFAULT.layer(),
@@ -80,6 +82,7 @@ impl ColliderRef {
         let mut collider = Collider::new(shape);
         collider.set_center(self.center);
         collider.set_friction(self.friction);
+        collider.set_rolling_friction(self.rolling_friction);
         collider.set_restitution(self.restitution);
         collider.set_sensor(self.sensor);
         collider.set_filter(CollisionFilter::new(self.layer, self.mask));
@@ -109,6 +112,7 @@ impl ColliderRef {
         }
         held.center = collider.center();
         held.friction = collider.friction();
+        held.rolling_friction = collider.rolling_friction();
         held.restitution = collider.restitution();
         held.sensor = collider.is_sensor();
         held.layer = collider.filter().layer();

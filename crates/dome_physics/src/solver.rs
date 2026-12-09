@@ -20,6 +20,8 @@ pub(crate) struct Contact {
     pub part: u32,
     pub normal: Vec3,
     pub friction: f32,
+    pub rolling: f32,
+    pub roll_radius: f32,
     pub restitution: f32,
     pub points: ArrayVec<ContactPoint, MANIFOLD_POINTS>,
     pub pose_first: (Vec3, Quat),
@@ -63,6 +65,8 @@ impl Contact {
         part: u32,
         normal: Vec3,
         friction: f32,
+        rolling: f32,
+        roll_radius: f32,
         restitution: f32,
         points: ArrayVec<ContactPoint, MANIFOLD_POINTS>,
         pose_first: (Vec3, Quat),
@@ -76,6 +80,8 @@ impl Contact {
             part,
             normal,
             friction,
+            rolling,
+            roll_radius,
             restitution,
             points,
             pose_first,
@@ -202,6 +208,12 @@ pub(crate) fn fresh(
     let held_collider = &held.parts[first_part].collider;
     let other_collider = &other.parts[second_part].collider;
     let friction = (held_collider.friction() * other_collider.friction()).sqrt();
+    let (rolling, roll_radius) = rolling_pair(
+        held_collider,
+        other_collider,
+        &held.parts[first_part].shape,
+        &other.parts[second_part].shape,
+    );
     let restitution = held_collider
         .restitution()
         .max(other_collider.restitution());
@@ -246,12 +258,26 @@ pub(crate) fn fresh(
         part,
         normal: manifold.normal,
         friction,
+        rolling,
+        roll_radius,
         restitution,
         points,
         pose_first: first_pose,
         pose_second: second_pose,
         bounce: None,
     }
+}
+
+pub(crate) fn rolling_pair(
+    first: &crate::Collider,
+    second: &crate::Collider,
+    first_shape: &crate::Shape,
+    second_shape: &crate::Shape,
+) -> (f32, f32) {
+    (
+        (first.rolling_friction() * second.rolling_friction()).sqrt(),
+        first_shape.radius().min(second_shape.radius()),
+    )
 }
 
 impl Contact {
@@ -444,7 +470,49 @@ pub(crate) fn solve(bodies: &mut [Body], contacts: &mut [Contact], delta: f32, f
                 other.apply_impulse(offset_second, tangent * applied);
             }
         }
+        roll(bodies, contact);
     }
+}
+
+fn roll(bodies: &mut [Body], contact: &Contact) {
+    let normal: f32 = contact
+        .points
+        .iter()
+        .map(|point| point.normal_impulse)
+        .sum();
+    if normal <= 0.0 || contact.rolling <= 0.0 {
+        return;
+    }
+    let limit = contact.rolling * normal * contact.roll_radius;
+    let (first, second) = pair_mut(bodies, contact.first, contact.second);
+    let relative = second.angular_velocity() - first.angular_velocity();
+    for axis in tangent_basis(contact.normal)
+        .into_iter()
+        .chain([contact.normal])
+    {
+        let mass = angular_mass(first, second, axis);
+        if mass <= 0.0 {
+            continue;
+        }
+        let speed = relative.dot(axis);
+        if speed == 0.0 {
+            continue;
+        }
+        let impulse = (-speed * mass).clamp(-limit, limit);
+        first.apply_angular_impulse(axis * -impulse);
+        second.apply_angular_impulse(axis * impulse);
+    }
+}
+
+fn angular_mass(first: &Body, second: &Body, axis: Vec3) -> f32 {
+    let mut inverse = 0.0;
+    if first.movable() {
+        inverse += axis.dot(first.inverse_inertia.mul_vec3(axis));
+    }
+    if second.movable() {
+        inverse += axis.dot(second.inverse_inertia.mul_vec3(axis));
+    }
+    if inverse > 0.0 { 1.0 / inverse } else { 0.0 }
 }
 
 pub(crate) fn bounce(bodies: &mut [Body], contacts: &[Contact]) {

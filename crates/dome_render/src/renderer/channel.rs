@@ -8,6 +8,7 @@ pub(super) struct ChannelFrame<'a> {
     pub(super) cluster_y: u32,
     pub(super) cluster_view: ViewRecord,
     pub(super) sky: bool,
+    pub(super) depth_history: bool,
     pub(super) probe_count: u32,
     pub(super) depth: Texture,
     pub(super) cascades: [Cascade; CASCADE_COUNT as usize],
@@ -29,6 +30,7 @@ impl Renderer {
             cluster_y,
             cluster_view,
             sky,
+            depth_history,
             probe_count,
             depth,
             cascades,
@@ -162,26 +164,37 @@ impl Renderer {
                 .hzb
                 .as_ref()
                 .expect("a rendered frame owns its depth pyramid");
-            let depth_cull = hzb.cull(
-                &self.cull,
-                &self.hzb_sampler,
-                instances,
-                buffers,
-                CullTarget {
-                    view: self.views.binding(VIEW_BYTES, VIEW_BYTES),
-                    visible: self
-                        .depth_visible
-                        .buffer()
-                        .binding(0, u64::from(slots) * INDEX_BYTES),
-                    arguments: self.depth_arguments.buffer().binding(0, argument_bytes),
-                },
-            );
+            let depth_target = CullTarget {
+                view: self.views.binding(VIEW_BYTES, VIEW_BYTES),
+                visible: self
+                    .depth_visible
+                    .buffer()
+                    .binding(0, u64::from(slots) * INDEX_BYTES),
+                arguments: self.depth_arguments.buffer().binding(0, argument_bytes),
+            };
+            let depth_cull = if depth_history {
+                hzb.history_cull(
+                    &self.cull,
+                    &self.hzb_sampler,
+                    instances,
+                    buffers,
+                    depth_target,
+                )
+            } else {
+                hzb.current_cull(
+                    &self.cull,
+                    &self.hzb_sampler,
+                    instances,
+                    buffers,
+                    depth_target,
+                )
+            };
             compute.dispatch(&self.cull, &depth_cull, workgroups);
             for cascade in 0..CASCADE_COUNT {
                 if !plan.cascade(cascade as usize) {
                     continue;
                 }
-                let group = hzb.cull(
+                let group = hzb.current_cull(
                     &self.cull,
                     &self.hzb_sampler,
                     instances,
@@ -205,7 +218,7 @@ impl Renderer {
             for index in 0..plan.cells().len() {
                 let at = plan.cells()[index] as usize;
                 let cell = self.point_shadows.cells()[at];
-                let group = hzb.cull(
+                let group = hzb.current_cull(
                     &self.cull,
                     &self.hzb_sampler,
                     instances,
@@ -346,7 +359,7 @@ impl Renderer {
         );
         let hzb = self
             .hzb
-            .as_ref()
+            .as_mut()
             .expect("a rendered frame owns its depth pyramid");
         hzb.build(
             submission,
@@ -364,7 +377,7 @@ impl Renderer {
         {
             let mut compute =
                 submission.timed_compute("visibility", timings.map(|held| held.pass("visibility")));
-            let main_cull = hzb.cull(
+            let main_cull = hzb.current_cull(
                 &self.cull,
                 &self.hzb_sampler,
                 instances,

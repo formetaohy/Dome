@@ -10,6 +10,7 @@ use arrayvec::ArrayVec;
 use std::ops::Range;
 
 const ATTACHMENTS: usize = 4;
+const GROUPS: usize = 4;
 
 pub use wgpu::SubmissionIndex;
 
@@ -324,9 +325,34 @@ pub struct Render<'a> {
     formats: &'a [wgpu::TextureFormat],
     depth: bool,
     draws: u32,
+    pipeline: Option<wgpu::RenderPipeline>,
+    groups: [Option<wgpu::BindGroup>; GROUPS],
+    viewport: Viewport,
+    scissor: Scissor,
 }
 
 impl Render<'_> {
+    fn bind(
+        &mut self,
+        pipeline: &wgpu::RenderPipeline,
+        groups: [Option<&wgpu::BindGroup>; GROUPS],
+    ) {
+        if self.pipeline.as_ref() != Some(pipeline) {
+            self.native.set_pipeline(pipeline);
+            self.pipeline = Some(pipeline.clone());
+        }
+        for (index, group) in groups.into_iter().enumerate() {
+            let Some(group) = group else {
+                continue;
+            };
+            if self.groups[index].as_ref() == Some(group) {
+                continue;
+            }
+            self.native.set_bind_group(index as u32, group, &[]);
+            self.groups[index] = Some(group.clone());
+        }
+    }
+
     pub fn draw(&mut self, draw: Draw<'_>) {
         let Draw {
             pipeline,
@@ -358,6 +384,11 @@ impl Render<'_> {
             groups.len() as u32,
             pipeline.group_count(),
             "a draw binds every group of its pipeline"
+        );
+        assert!(
+            groups.len() <= GROUPS,
+            "a draw binds {} groups where a pass records {GROUPS}",
+            groups.len(),
         );
         for (index, group) in groups.iter().enumerate() {
             let index = index as u32;
@@ -409,20 +440,27 @@ impl Render<'_> {
         viewport.assert_within(self.width, self.height);
         let scissor = scissor.unwrap_or_else(|| Scissor::full(self.width, self.height));
         scissor.assert_within(self.width, self.height);
-        self.native.set_pipeline(pipeline.native());
+        let mut held: [Option<&wgpu::BindGroup>; GROUPS] = std::array::from_fn(|_| None);
         for (index, group) in groups.iter().enumerate() {
-            self.native.set_bind_group(index as u32, &group.native, &[]);
+            held[index] = Some(&group.native);
         }
-        self.native.set_viewport(
-            viewport.x,
-            viewport.y,
-            viewport.width,
-            viewport.height,
-            0.0,
-            1.0,
-        );
-        self.native
-            .set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
+        self.bind(pipeline.native(), held);
+        if viewport != self.viewport {
+            self.native.set_viewport(
+                viewport.x,
+                viewport.y,
+                viewport.width,
+                viewport.height,
+                0.0,
+                1.0,
+            );
+            self.viewport = viewport;
+        }
+        if scissor != self.scissor {
+            self.native
+                .set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
+            self.scissor = scissor;
+        }
         match count {
             Count::Direct {
                 vertices,
@@ -476,12 +514,12 @@ impl Submission {
         self.draws
     }
 
-    fn close(&mut self, pass: Option<&str>, scope: wgpu::ErrorScopeGuard) {
+    fn close(&mut self, scope: wgpu::ErrorScopeGuard) {
         let Some(error) = pollster::block_on(scope.pop()) else {
             return;
         };
         if self.fault.is_none() {
-            self.fault = Some(SubmissionFailure::of(&self.label, pass, error.to_string()));
+            self.fault = Some(SubmissionFailure::of(&self.label, None, error.to_string()));
         }
     }
 
@@ -588,23 +626,14 @@ impl Submission {
         label: &'a str,
         timestamps: Option<PassTimestamps<'a>>,
     ) -> Compute<'a> {
-        let scope = self
-            .device
-            .native()
-            .push_error_scope(wgpu::ErrorFilter::Validation);
         Compute {
-            pass: Some(
-                self.encoder
-                    .begin_compute_pass(&wgpu::ComputePassDescriptor {
-                        label: Some(label),
-                        timestamp_writes: timestamps.as_ref().map(|held| held.compute_writes()),
-                    }),
-            ),
+            pass: self
+                .encoder
+                .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some(label),
+                    timestamp_writes: timestamps.as_ref().map(|held| held.compute_writes()),
+                }),
             device: self.device.clone(),
-            label,
-            scope: Some(scope),
-            fault: &mut self.fault,
-            submission: &self.label,
         }
     }
 
@@ -616,10 +645,6 @@ impl Submission {
             depth,
             timestamps,
         } = pass;
-        let scope = self
-            .device
-            .native()
-            .push_error_scope(wgpu::ErrorFilter::Validation);
         assert!(
             !color.is_empty() || depth.is_some(),
             "a render pass paints a colour or a depth attachment"
@@ -728,12 +753,15 @@ impl Submission {
             formats: &formats,
             depth: depth.is_some(),
             draws: 0,
+            pipeline: None,
+            groups: std::array::from_fn(|_| None),
+            viewport: Viewport::full(width, height),
+            scissor: Scissor::full(width, height),
         };
         record(&mut render);
         let draws = render.draws;
         drop(render);
         self.draws += draws;
-        self.close(Some(label), scope);
         draws
     }
 
@@ -870,7 +898,7 @@ impl Submission {
             "a submission crosses compute devices"
         );
         if let Some(scope) = self.scope.take() {
-            self.close(None, scope);
+            self.close(scope);
         }
         if let Some(fault) = self.fault.take() {
             self.device.cache().begin_frame();
@@ -895,31 +923,8 @@ impl Submission {
 }
 
 pub struct Compute<'a> {
-    pass: Option<wgpu::ComputePass<'a>>,
+    pass: wgpu::ComputePass<'a>,
     device: Device,
-    label: &'a str,
-    scope: Option<wgpu::ErrorScopeGuard>,
-    fault: &'a mut Option<SubmissionFailure>,
-    submission: &'a str,
-}
-
-impl Drop for Compute<'_> {
-    fn drop(&mut self) {
-        drop(self.pass.take());
-        let Some(scope) = self.scope.take() else {
-            return;
-        };
-        let Some(error) = pollster::block_on(scope.pop()) else {
-            return;
-        };
-        if self.fault.is_none() {
-            *self.fault = Some(SubmissionFailure::of(
-                self.submission,
-                Some(self.label),
-                error.to_string(),
-            ));
-        }
-    }
 }
 
 impl Compute<'_> {
@@ -946,11 +951,9 @@ impl Compute<'_> {
                 .all(|count| *count > 0 && *count <= limits.max_compute_workgroups_per_dimension),
             "a dispatch exceeds the workgroup grid"
         );
-        let Some(pass) = self.pass.as_mut() else {
-            return;
-        };
-        pass.set_pipeline(pipeline.native());
-        pass.set_bind_group(0, &group.native, &[]);
-        pass.dispatch_workgroups(groups[0], groups[1], groups[2]);
+        self.pass.set_pipeline(pipeline.native());
+        self.pass.set_bind_group(0, &group.native, &[]);
+        self.pass
+            .dispatch_workgroups(groups[0], groups[1], groups[2]);
     }
 }

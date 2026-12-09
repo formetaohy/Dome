@@ -2,11 +2,14 @@ use crate::CollisionFilter;
 use crate::Shape;
 use dome_math::Vec3;
 
+pub const DEFAULT_ROLLING_FRICTION: f32 = 0.02;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Collider {
     shape: Shape,
     center: Vec3,
     friction: f32,
+    rolling_friction: f32,
     restitution: f32,
     sensor: bool,
     filter: CollisionFilter,
@@ -19,6 +22,7 @@ impl Collider {
             shape,
             center: Vec3::ZERO,
             friction: 0.5,
+            rolling_friction: DEFAULT_ROLLING_FRICTION,
             restitution: 0.0,
             sensor: false,
             filter: CollisionFilter::DEFAULT,
@@ -56,6 +60,18 @@ impl Collider {
             "a collider of friction {friction} lies outside the unit range",
         );
         self.friction = friction;
+    }
+
+    pub fn rolling_friction(&self) -> f32 {
+        self.rolling_friction
+    }
+
+    pub fn set_rolling_friction(&mut self, rolling_friction: f32) {
+        assert!(
+            rolling_friction.is_finite() && (0.0..=1.0).contains(&rolling_friction),
+            "a collider of rolling friction {rolling_friction} lies outside the unit range",
+        );
+        self.rolling_friction = rolling_friction;
     }
 
     pub fn restitution(&self) -> f32 {

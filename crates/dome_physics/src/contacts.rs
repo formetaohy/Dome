@@ -282,6 +282,12 @@ pub(crate) fn revive(
     let first_collider = &held_body.parts[first_part].collider;
     let second_collider = &other.parts[second_part].collider;
     let friction = (first_collider.friction() * second_collider.friction()).sqrt();
+    let (rolling, roll_radius) = solver::rolling_pair(
+        first_collider,
+        second_collider,
+        &held_body.parts[first_part].shape,
+        &other.parts[second_part].shape,
+    );
     let restitution = first_collider
         .restitution()
         .max(second_collider.restitution());
@@ -345,6 +351,8 @@ pub(crate) fn revive(
             manifold.part,
             normal,
             friction,
+            rolling,
+            roll_radius,
             restitution,
             points,
             pose_first,

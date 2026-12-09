@@ -100,7 +100,7 @@ impl Renderer {
                     u64::from(view) * self.captures.argument_span_of(),
                     (inputs.records.len().max(1) as u64) * ARGUMENT_BYTES,
                 );
-                let group = hzb.cull(
+                let group = hzb.current_cull(
                     &self.cull,
                     &self.hzb_sampler,
                     instances,

@@ -16,7 +16,7 @@ use std::sync::Arc;
 pub struct SceneSync {
     registry: Arc<Registry>,
     applied: Option<Arc<Scene>>,
-    entities: Vec<Entity>,
+    entities: Arc<[Entity]>,
     despawn_generation: u64,
     stale: bool,
 }
@@ -26,7 +26,7 @@ impl SceneSync {
         Self {
             registry,
             applied: None,
-            entities: Vec::new(),
+            entities: Arc::from(Vec::new()),
             despawn_generation: 0,
             stale: false,
         }
@@ -55,7 +55,7 @@ impl SceneSync {
 
     pub fn sync(
         &mut self,
-        scene: &Scene,
+        scene: &Arc<Scene>,
         world: &mut World,
         assets: &dyn Assets,
         changed: &Changed,
@@ -143,8 +143,9 @@ impl SceneSync {
             }
         }
 
-        let snapshot = Arc::new(scene.clone());
-        let nodes = NodeMap::new(Arc::clone(&snapshot), entities.clone());
+        let snapshot = Arc::clone(scene);
+        let entities: Arc<[Entity]> = entities.into();
+        let nodes = NodeMap::new(Arc::clone(&snapshot), Arc::clone(&entities));
         if scene_changed
             || world.resource::<GraphLibrary>().is_none()
             || changed.holds(ReferenceKind::Animation)

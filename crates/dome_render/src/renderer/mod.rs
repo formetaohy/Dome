@@ -27,7 +27,7 @@ use crate::environment::{
 };
 use crate::frame::{
     Batch, Placement, Screen, ambient_of, camera_of, direction_record, light_of, record_of,
-    record_of_cascade, record_of_main_view, record_of_view, vector,
+    record_of_cascade, record_of_depth_view, record_of_main_view, record_of_view, vector,
 };
 use crate::growing::Growing;
 use crate::hidden::Hidden;
@@ -158,6 +158,7 @@ pub struct Renderer {
     hzb_reduce: GraphicsPipeline,
     hzb_sampler: Sampler,
     hzb: Option<Hzb>,
+    history: Option<ViewRecord>,
     meshes: MeshLibrary,
     materials: MaterialLibrary,
     material_records: Growing,
@@ -463,6 +464,7 @@ impl Renderer {
             hzb_reduce,
             hzb_sampler,
             hzb: None,
+            history: None,
             meshes,
             materials,
             material_records: Growing::sized(
@@ -950,6 +952,7 @@ impl Renderer {
         let FrameShared {
             travel,
             sky,
+            depth_history,
             cluster_bytes,
             cluster_x,
             cluster_y,
@@ -1065,6 +1068,7 @@ impl Renderer {
                 cluster_x,
                 cluster_y,
                 sky,
+                depth_history,
                 probe_count,
                 depth: depth.clone(),
                 cluster_view,

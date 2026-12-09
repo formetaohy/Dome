@@ -334,6 +334,9 @@ impl Scene {
     }
 
     pub fn diff(&self, other: &Scene) -> crate::Changed {
+        if self.revision == other.revision {
+            return crate::Changed::none();
+        }
         diff(self, other)
     }
 

@@ -7,7 +7,7 @@ use crate::frame::vertical;
 use crate::program;
 use dome_gpu::{
     Binding, BufferUsages, ColorTarget, ComputePipeline, Device, Draw, Gpu, GpuBuffer,
-    GraphicsPipeline, Pass, PipelineState, Queue, Readbacks, Sampler, Submission, Texture,
+    GraphicsPipeline, Pass, PipelineState, Queue, Readback, Sampler, Submission, Texture,
     TextureFormat, TextureUsages,
 };
 use dome_math::Vec3;
@@ -28,12 +28,12 @@ pub struct Baked {
 
 pub(crate) struct BakeJob {
     radiance: Texture,
+    readback: Readback,
 }
 
 pub(crate) struct Baker {
     device: Device,
     queue: Queue,
-    readbacks: std::cell::RefCell<Readbacks>,
     prefilter: GraphicsPipeline,
     integration: GraphicsPipeline,
     reduction: ComputePipeline,
@@ -94,7 +94,6 @@ impl Baker {
                 storage | BufferUsages::COPY_SRC,
             ),
             queue: Queue::of(&device),
-            readbacks: std::cell::RefCell::new(Readbacks::new(&device)),
             device,
         }
     }
@@ -150,10 +149,8 @@ impl Baker {
                 partials: IRRADIANCE_PARTIALS,
             }),
         );
-        let mut readback = self
-            .readbacks
-            .borrow_mut()
-            .acquire("dome bake readback", IRRADIANCE_TOTAL_BYTES);
+        let mut readback =
+            Readback::new(&self.device, "dome bake readback", IRRADIANCE_TOTAL_BYTES);
         let mut submission = Submission::new(&self.device, "dome environment");
         let source = [
             Binding::texture(program::PREFILTER_PANORAMA, panorama),
@@ -225,41 +222,51 @@ impl Baker {
         let index = submission
             .submit(&self.queue)
             .unwrap_or_else(|failure| panic!("{failure}"));
-        {
-            let mut pool = self.readbacks.borrow_mut();
-            pool.submit(readback);
-            pool.submitted(&index);
-        }
-        BakeJob { radiance }
+        readback.begin(index);
+        BakeJob { radiance, readback }
     }
 
     pub(crate) fn take(&self, job: &mut BakeJob) -> Option<Baked> {
-        let bytes = self.readbacks.borrow_mut().take()?;
-        Some(self.finish(job, bytes))
+        match job.readback.take() {
+            Ok(Some(bytes)) => Some(finish(job, bytes)),
+            Ok(None) => None,
+            Err(failure) => panic!("{failure}"),
+        }
     }
 
     pub(crate) fn wait(&self, job: &mut BakeJob) -> Baked {
-        let bytes = self.readbacks.borrow_mut().wait_next(&self.queue);
-        self.finish(job, bytes)
+        let submission = job
+            .readback
+            .submission()
+            .cloned()
+            .expect("a waited bake holds the submission its copy belongs to");
+        self.queue
+            .wait(submission, dome_gpu::READBACK_TIMEOUT)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        match job.readback.take() {
+            Ok(Some(bytes)) => finish(job, bytes),
+            Ok(None) => panic!("a bake whose submission completed stays unmapped"),
+            Err(failure) => panic!("{failure}"),
+        }
     }
+}
 
-    fn finish(&self, job: &BakeJob, bytes: Vec<u8>) -> Baked {
-        let mut irradiance = [Vec3::ZERO; 9];
-        for (coefficient, held) in irradiance
-            .iter_mut()
-            .zip(bytes.as_chunks::<4>().0.as_chunks::<3>().0)
-        {
-            *coefficient = Vec3::new(
-                f32::from_ne_bytes(held[0]),
-                f32::from_ne_bytes(held[1]),
-                f32::from_ne_bytes(held[2]),
-            );
-        }
-        Baked {
-            radiance: job.radiance.clone(),
-            levels: SPECULAR_LEVELS,
-            irradiance,
-        }
+fn finish(job: &BakeJob, bytes: Vec<u8>) -> Baked {
+    let mut irradiance = [Vec3::ZERO; 9];
+    for (coefficient, held) in irradiance
+        .iter_mut()
+        .zip(bytes.as_chunks::<4>().0.as_chunks::<3>().0)
+    {
+        *coefficient = Vec3::new(
+            f32::from_ne_bytes(held[0]),
+            f32::from_ne_bytes(held[1]),
+            f32::from_ne_bytes(held[2]),
+        );
+    }
+    Baked {
+        radiance: job.radiance.clone(),
+        levels: SPECULAR_LEVELS,
+        irradiance,
     }
 }
 

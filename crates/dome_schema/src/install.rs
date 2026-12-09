@@ -5,11 +5,11 @@ use std::sync::Arc;
 #[derive(Clone, Debug)]
 pub struct NodeMap {
     scene: Arc<Scene>,
-    entities: Vec<Entity>,
+    entities: Arc<[Entity]>,
 }
 
 impl NodeMap {
-    pub(crate) fn new(scene: Arc<Scene>, entities: Vec<Entity>) -> Self {
+    pub(crate) fn new(scene: Arc<Scene>, entities: Arc<[Entity]>) -> Self {
         assert_eq!(
             scene.nodes().len(),
             entities.len(),
