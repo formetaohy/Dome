@@ -6,7 +6,7 @@ use crate::view::View;
 use dome_ecs::Entity;
 use dome_gpu::{
     BindGroup, BufferUsages, ColorTarget, Culling, DepthOps, Device, Draw, GpuBuffer,
-    GraphicsPipeline, Pass, PipelineState, Queue, Readback, Submission, TableCapacity, Texture,
+    GraphicsPipeline, Pass, PipelineState, Queue, Readbacks, Submission, TableCapacity, Texture,
     TextureFormat, TextureUsages,
 };
 use dome_math::{Mat4, Vec2, Vec3, Vec4};
@@ -62,13 +62,8 @@ pub(crate) struct Picker {
     depth: Texture,
     batches: Vec<Batch>,
     entities: Vec<Entity>,
-    readback: Option<PickRead>,
-    retiring: Vec<Readback>,
-}
-
-struct PickRead {
-    readback: Readback,
-    entities: Vec<Entity>,
+    readbacks: Readbacks,
+    pending: Vec<Vec<Entity>>,
 }
 
 impl Picker {
@@ -112,8 +107,8 @@ impl Picker {
             ),
             batches: Vec::new(),
             entities: Vec::new(),
-            readback: None,
-            retiring: Vec::new(),
+            readbacks: Readbacks::new(device),
+            pending: Vec::new(),
         }
     }
 
@@ -146,10 +141,7 @@ impl Picker {
             "a pick names {} instances where its channels hold {ID_LIMIT}",
             self.entities.len(),
         );
-        self.drain();
-        if let Some(readback) = self.readback.take() {
-            self.retiring.push(readback.readback);
-        }
+        self.readbacks.drain();
         let clip = zoomed(frame.clip, frame.width, frame.height, point);
         let record = record_of_view(
             &View::of(clip),
@@ -245,26 +237,22 @@ impl Picker {
                 }
             },
         );
-        let mut readback =
-            Readback::new(device, "dome pick readback", self.target.readback_bytes());
+        let mut readback = self
+            .readbacks
+            .acquire("dome pick readback", self.target.readback_bytes());
         readback.copy_texture(&mut submission, &self.target);
-        submission
+        let index = submission
             .submit(queue)
             .unwrap_or_else(|failure| panic!("{failure}"));
-        readback.begin();
-        self.readback = Some(PickRead {
-            readback,
-            entities: self.entities.clone(),
-        });
+        self.readbacks.submit(readback);
+        self.readbacks.submitted(&index);
+        self.pending.push(self.entities.clone());
     }
 
     pub(crate) fn take(&mut self) -> Option<Pick> {
-        self.drain();
-        let bytes = self.readback.as_mut()?.readback.take().ok()??;
-        let held = self
-            .readback
-            .take()
-            .expect("a taken pick readback is still held");
+        self.readbacks.drain();
+        let bytes = self.readbacks.take()?;
+        let entities = self.pending.remove(0);
         let pixel: [u8; 4] = bytes[..4].try_into().expect("a pick reads one pixel");
         if pixel[3] == 0 {
             return Some(Pick::Miss);
@@ -274,22 +262,11 @@ impl Picker {
             | (u32::from(pixel[1]) << shift)
             | (u32::from(pixel[2]) << (shift * 2));
         Some(
-            held.entities
+            entities
                 .get(order as usize)
                 .copied()
                 .map_or(Pick::Miss, Pick::Hit),
         )
-    }
-
-    fn drain(&mut self) {
-        let mut held = Vec::new();
-        for mut readback in self.retiring.drain(..) {
-            match readback.take() {
-                Ok(Some(_)) => drop(readback),
-                _ => held.push(readback),
-            }
-        }
-        self.retiring = held;
     }
 }
 

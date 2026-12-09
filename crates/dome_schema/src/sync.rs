@@ -65,19 +65,21 @@ impl SceneSync {
         if !obsolete {
             self.despawn_generation = generation;
         }
-        let scene_changed = self.stale
-            || self
-                .applied
-                .as_ref()
-                .is_none_or(|applied| applied.revision() != scene.revision());
-        if !obsolete && !scene_changed && !changed.any() {
+        let differed = self
+            .applied
+            .as_ref()
+            .map(|applied| applied.diff(scene))
+            .unwrap_or_default();
+        let scene_changed = self.stale || self.applied.is_none();
+        if !obsolete && !scene_changed && !changed.any() && !differed.any() {
             return;
         }
         let registry = Arc::clone(&self.registry);
         registry.check(scene);
         let installing = self.applied.is_none();
         let applied = self.applied.as_deref();
-        let mut changed = self.graphs_changed(scene, changed);
+        let mut changed = changed.clone();
+        changed.extend(&differed);
         let mut entities = Vec::with_capacity(scene.nodes().len());
         let mut fresh = Vec::with_capacity(scene.nodes().len());
         let mut installed = HashSet::new();
@@ -141,10 +143,7 @@ impl SceneSync {
             }
         }
 
-        let snapshot = match &self.applied {
-            Some(held) if !scene_changed => Arc::clone(held),
-            _ => Arc::new(scene.clone()),
-        };
+        let snapshot = Arc::new(scene.clone());
         let nodes = NodeMap::new(Arc::clone(&snapshot), entities.clone());
         if scene_changed
             || world.resource::<GraphLibrary>().is_none()
@@ -167,7 +166,7 @@ impl SceneSync {
         }
         world.insert_resource(nodes);
         let visual = Visual::of(scene, &changed);
-        let shared = !self.stale && !scene_changed;
+        let shared = !self.stale;
         for (index, node) in scene.nodes().iter().enumerate() {
             let entity = entities[index];
             let reused = !fresh[index];
@@ -244,24 +243,6 @@ impl SceneSync {
     fn obsolete(&self, world: &World, generation: u64) -> bool {
         generation != self.despawn_generation
             && self.entities.iter().any(|entity| !world.is_alive(*entity))
-    }
-
-    fn graphs_changed(&self, scene: &Scene, changed: &Changed) -> Changed {
-        let mut held = changed.clone();
-        let Some(applied) = &self.applied else {
-            return held;
-        };
-        for graph in scene.graphs() {
-            if applied.graph(&graph.id) != Some(graph) {
-                held.insert(ReferenceKind::Graph, &graph.id);
-            }
-        }
-        for graph in applied.graphs() {
-            if scene.graph(&graph.id).is_none() {
-                held.insert(ReferenceKind::Graph, &graph.id);
-            }
-        }
-        held
     }
 }
 

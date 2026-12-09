@@ -37,6 +37,7 @@ pub(crate) struct Voice {
     fade: f32,
     fading: bool,
     starved: u64,
+    awaited: u64,
 }
 
 impl Voice {
@@ -62,6 +63,7 @@ impl Voice {
             fade: 1.0,
             fading: false,
             starved: 0,
+            awaited: 0,
         };
         voice.aim();
         voice
@@ -91,6 +93,10 @@ impl Voice {
 
     pub(crate) fn starved(&self) -> u64 {
         self.starved
+    }
+
+    pub(crate) fn ready(&self) -> bool {
+        self.input.ready()
     }
 
     pub(crate) fn update(&mut self, gain: f32, pan: f32, cutoff: f32, pitch: f32) {
@@ -146,17 +152,22 @@ impl Voice {
             } else {
                 1.0
             };
+            let Some(held) = self.input.sample(self.cursor, self.looping) else {
+                let missing = (frames - frame) as u64;
+                self.starved = self.starved.wrapping_add(missing);
+                self.awaited = self.awaited.saturating_add(missing);
+                if self.awaited > 2 * u64::from(self.rate) {
+                    finished = true;
+                }
+                break;
+            };
+            self.awaited = 0;
             let left = self.left.advance();
             let right = self.right.advance();
-            match self.input.sample(self.cursor, self.looping) {
-                Some(held) => {
-                    self.states[0] += self.alpha * (held[0] - self.states[0]);
-                    self.states[1] += self.alpha * (held[1] - self.states[1]);
-                    out[frame * 2] += self.states[0] * left * fade * tail;
-                    out[frame * 2 + 1] += self.states[1] * right * fade * tail;
-                }
-                None => self.starved = self.starved.wrapping_add(1),
-            }
+            self.states[0] += self.alpha * (held[0] - self.states[0]);
+            self.states[1] += self.alpha * (held[1] - self.states[1]);
+            out[frame * 2] += self.states[0] * left * fade * tail;
+            out[frame * 2 + 1] += self.states[1] * right * fade * tail;
             self.cursor += f64::from(self.step.advance());
             remaining -= 1.0;
             if self.fading {

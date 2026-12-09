@@ -10,7 +10,6 @@ pub(super) struct ChannelFrame<'a> {
     pub(super) sky: bool,
     pub(super) probe_count: u32,
     pub(super) depth: Texture,
-    pub(super) arguments: &'a mut Arguments,
     pub(super) cascades: [Cascade; CASCADE_COUNT as usize],
     pub(super) cascade_side: u32,
 }
@@ -32,13 +31,12 @@ impl Renderer {
             sky,
             probe_count,
             depth,
-            arguments,
             cascades,
             cascade_side,
         } = frame;
         let points = collection.lights;
         let batches = collection.batches;
-        let bases = collection.bases;
+        let records = collection.batch_records;
         let slots = collection.slots;
         let total = collection.total;
         let depth_batches = collection.depth_batches;
@@ -52,16 +50,7 @@ impl Renderer {
         if lighting {
             submission.clear(self.lighting.buffer(), 0, cluster_bytes);
         }
-        arguments.begin(bases.len() as u32, collection.fresh);
-        for batch in batches {
-            arguments.set(
-                batch.id,
-                self.meshes.geometry(batch.mesh).index_count,
-                batch.base,
-            );
-        }
-        arguments.settle();
-        let words: &[u8] = bytemuck::cast_slice(arguments.words());
+        let argument_bytes = (records.len().max(1) as u64) * ARGUMENT_BYTES;
         assert!(
             collection
                 .uploads
@@ -70,7 +59,7 @@ impl Renderer {
                 .all(|record| record.material < self.materials.records().len() as u32),
             "a rendered instance names a material this renderer does not hold"
         );
-        let reallocated = self.upload(&collection.uploads, arguments, bases, slots);
+        let reallocated = self.upload(&collection.uploads, records, slots);
         self.main_ids.clear();
         self.main_ids.extend(batches.iter().map(|batch| batch.id));
         let lost = reallocated || self.shadow_stale;
@@ -89,7 +78,6 @@ impl Renderer {
                 plan.mark_cascade(cascade);
             }
         }
-        self.patch_shadow_arguments(arguments);
         self.point_shadows.prepare(
             &self.device,
             &self.queue,
@@ -99,7 +87,7 @@ impl Renderer {
                 instances: total,
                 slots,
                 palette_base: self.palettes.base(),
-                arguments,
+                ids: records.len() as u32,
                 swept: collection.swept,
                 lost,
             },
@@ -110,11 +98,6 @@ impl Renderer {
                 plan.mark_cell(index);
             }
         }
-        for cascade in 0..CASCADE_COUNT {
-            if plan.cascade(cascade as usize) {
-                self.write_shadow_arguments(arguments, cascade);
-            }
-        }
         let instances = self
             .instance_buffer
             .buffer()
@@ -122,8 +105,30 @@ impl Renderer {
         let buffers = self
             .batch_bases
             .buffer()
-            .binding(0, bases.len() as u64 * INDEX_BYTES);
+            .binding(0, (records.len().max(1) as u64) * BATCH_BYTES);
         let workgroups = [total.div_ceil(WORKGROUP), 1, 1];
+        submission.clear(
+            self.depth_arguments.buffer(),
+            0,
+            records.len().max(1) as u64 * ARGUMENT_BYTES,
+        );
+        for cascade in 0..CASCADE_COUNT {
+            if plan.cascade(cascade as usize) {
+                submission.clear(
+                    self.shadow_arguments.buffer(),
+                    u64::from(cascade) * self.shadow_span,
+                    argument_bytes,
+                );
+            }
+        }
+        for index in 0..plan.cells().len() {
+            let cell = self.point_shadows.cells()[plan.cells()[index] as usize];
+            submission.clear(
+                self.point_shadows.arguments_buffer(),
+                u64::from(cell) * self.point_shadows.argument_span(),
+                argument_bytes,
+            );
+        }
         {
             let mut compute =
                 submission.timed_compute("cull", timings.map(|held| held.pass("cull")));
@@ -168,7 +173,7 @@ impl Renderer {
                         .depth_visible
                         .buffer()
                         .binding(0, u64::from(slots) * INDEX_BYTES),
-                    arguments: self.depth_arguments.buffer().binding(0, words.len() as u64),
+                    arguments: self.depth_arguments.buffer().binding(0, argument_bytes),
                 },
             );
             compute.dispatch(&self.cull, &depth_cull, workgroups);
@@ -192,7 +197,7 @@ impl Renderer {
                         arguments: self
                             .shadow_arguments
                             .buffer()
-                            .binding(u64::from(cascade) * self.shadow_span, words.len() as u64),
+                            .binding(u64::from(cascade) * self.shadow_span, argument_bytes),
                     },
                 );
                 compute.dispatch(&self.cull, &group, workgroups);
@@ -351,6 +356,11 @@ impl Renderer {
             &self.hzb_sampler,
             timings,
         );
+        submission.clear(
+            self.main_arguments.buffer(),
+            0,
+            records.len().max(1) as u64 * ARGUMENT_BYTES,
+        );
         {
             let mut compute =
                 submission.timed_compute("visibility", timings.map(|held| held.pass("visibility")));
@@ -365,7 +375,7 @@ impl Renderer {
                         .main_visible
                         .buffer()
                         .binding(0, u64::from(slots) * INDEX_BYTES),
-                    arguments: self.main_arguments.buffer().binding(0, words.len() as u64),
+                    arguments: self.main_arguments.buffer().binding(0, argument_bytes),
                 },
             );
             compute.dispatch(&self.cull, &main_cull, workgroups);

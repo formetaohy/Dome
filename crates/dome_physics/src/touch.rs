@@ -1,6 +1,6 @@
 use crate::body::Body;
-use crate::cache;
 use crate::contact::{self, Manifold};
+use crate::contacts;
 use crate::part::Reach;
 use crate::solid::Solid;
 use crate::solver::{self, Contact};
@@ -65,7 +65,7 @@ impl Touch {
         window: Window,
         manifolds: &mut Vec<Manifold>,
     ) -> Option<Self> {
-        let couple = cache::key(bodies[first].entity, bodies[second].entity);
+        let couple = contacts::key(bodies[first].entity, bodies[second].entity);
         triggered(
             bodies,
             first,

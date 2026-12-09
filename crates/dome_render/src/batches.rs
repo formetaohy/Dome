@@ -1,3 +1,4 @@
+use crate::abi::BatchRecord;
 use crate::frame::Batch;
 use crate::mesh::Mesh;
 use std::collections::HashMap;
@@ -29,6 +30,7 @@ struct Slot {
     count: u32,
     capacity: u32,
     base: u32,
+    index_count: u32,
 }
 
 pub(crate) struct Batches {
@@ -42,8 +44,8 @@ pub(crate) struct Batches {
     end: u32,
     order: Vec<u32>,
     table: Vec<Batch>,
-    bases: Vec<u32>,
-    fresh: Vec<u32>,
+    records: Vec<BatchRecord>,
+    indices: Vec<(Mesh, u32)>,
     depth: u32,
 }
 
@@ -60,8 +62,8 @@ impl Batches {
             end: 0,
             order: Vec::new(),
             table: Vec::new(),
-            bases: Vec::new(),
-            fresh: Vec::new(),
+            records: Vec::new(),
+            indices: Vec::new(),
             depth: 0,
         }
     }
@@ -71,7 +73,14 @@ impl Batches {
         self.touched.clear();
     }
 
-    pub(crate) fn claim(&mut self, mesh: Mesh, blended: bool, two_sided: bool, page: u32) {
+    pub(crate) fn claim(
+        &mut self,
+        mesh: Mesh,
+        blended: bool,
+        two_sided: bool,
+        page: u32,
+        index_count: u32,
+    ) {
         let absent = self.epoch.wrapping_sub(1);
         let epoch = self.epoch;
         let at = Self::slot(mesh, blended, two_sided);
@@ -94,6 +103,7 @@ impl Batches {
             });
         }
         held.counts[at] += 1;
+        self.indices.push((mesh, index_count));
     }
 
     pub(crate) fn settle(&mut self, blocks: u32) {
@@ -103,7 +113,13 @@ impl Batches {
         );
         self.touched.sort_unstable_by_key(Identity::order);
         self.touched.dedup();
-        self.fresh.clear();
+        for (mesh, index_count) in std::mem::take(&mut self.indices) {
+            for slot in self.slots.iter_mut().flatten() {
+                if slot.identity.mesh == mesh {
+                    slot.index_count = index_count;
+                }
+            }
+        }
         self.order.clear();
         let epoch = self.epoch;
         for identity in &self.touched {
@@ -140,17 +156,25 @@ impl Batches {
                 two_sided: slot.identity.two_sided,
                 page: slot.identity.page,
                 count: slot.count,
-                base: slot.base,
             });
             if !slot.identity.blended {
                 self.depth = position as u32 + 1;
             }
         }
-        self.bases.clear();
-        self.bases.resize(self.slots.len(), 0);
+        self.records.clear();
+        self.records.resize(
+            self.slots.len(),
+            BatchRecord {
+                index_count: 0,
+                base: 0,
+            },
+        );
         for (id, slot) in self.slots.iter().enumerate() {
             if let Some(held) = slot {
-                self.bases[id] = held.base;
+                self.records[id] = BatchRecord {
+                    index_count: held.index_count,
+                    base: held.base,
+                };
             }
         }
     }
@@ -159,12 +183,8 @@ impl Batches {
         &self.table
     }
 
-    pub(crate) fn bases(&self) -> &[u32] {
-        &self.bases
-    }
-
-    pub(crate) fn fresh(&self) -> &[u32] {
-        &self.fresh
+    pub(crate) fn records(&self) -> &[BatchRecord] {
+        &self.records
     }
 
     pub(crate) fn slots(&self) -> u32 {
@@ -206,8 +226,8 @@ impl Batches {
             count: 0,
             capacity: 0,
             base: 0,
+            index_count: 0,
         });
-        self.fresh.push(id);
         id
     }
 

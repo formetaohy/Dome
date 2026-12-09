@@ -2,7 +2,7 @@ use crate::buffer::{BufferUsages, GpuBuffer};
 use crate::command::Submission;
 use crate::context::{Device, Queue};
 use crate::failure::GpuFailure;
-use crate::readback::Readback;
+use crate::readback::Readbacks;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 
@@ -91,19 +91,16 @@ struct Held {
 }
 
 struct HeldReadback {
-    readback: Readback,
     spans: Vec<Held>,
     frame: u64,
-    begun: bool,
 }
 
 pub struct Timestamps {
     device: Device,
     set: wgpu::QuerySet,
     resolve: GpuBuffer,
-    readbacks: RefCell<VecDeque<HeldReadback>>,
-    free: RefCell<Vec<Readback>>,
-    retiring: RefCell<Vec<Readback>>,
+    readbacks: RefCell<Readbacks>,
+    frames: RefCell<VecDeque<HeldReadback>>,
     used: Cell<u32>,
     spans: RefCell<Vec<Span>>,
 }
@@ -130,9 +127,8 @@ impl Timestamps {
             device: device.clone(),
             set,
             resolve,
-            readbacks: RefCell::new(VecDeque::new()),
-            free: RefCell::new(Vec::new()),
-            retiring: RefCell::new(Vec::new()),
+            readbacks: RefCell::new(Readbacks::new(device)),
+            frames: RefCell::new(VecDeque::new()),
             used: Cell::new(0),
             spans: RefCell::new(Vec::new()),
         }
@@ -141,23 +137,7 @@ impl Timestamps {
     pub fn begin(&self) {
         self.used.set(0);
         self.spans.borrow_mut().clear();
-        self.drain();
-    }
-
-    fn drain(&self) {
-        let mut retiring = self.retiring.borrow_mut();
-        if retiring.is_empty() {
-            return;
-        }
-        let mut free = self.free.borrow_mut();
-        let mut held = Vec::new();
-        for mut readback in retiring.drain(..) {
-            match readback.take() {
-                Ok(Some(_)) => free.push(readback),
-                _ => held.push(readback),
-            }
-        }
-        *retiring = held;
+        self.readbacks.borrow_mut().drain();
     }
 
     pub fn pass(&self, label: &'static str) -> PassTimestamps<'_> {
@@ -195,15 +175,13 @@ impl Timestamps {
             return;
         }
         let bytes = u64::from(used) * TICK_BYTES;
-        let mut readback = self.free.borrow_mut().pop().unwrap_or_else(|| {
-            Readback::new(
-                &self.device,
-                "dome timestamp readback",
-                u64::from(CAPACITY) * TICK_BYTES,
-            )
-        });
+        let mut readback = self
+            .readbacks
+            .borrow_mut()
+            .acquire("dome timestamp readback", u64::from(CAPACITY) * TICK_BYTES);
         submission.resolve(&self.set, 0..used, &self.resolve);
         readback.copy(submission, &self.resolve, bytes);
+        self.readbacks.borrow_mut().submit(readback);
         let spans = self
             .spans
             .borrow()
@@ -216,35 +194,18 @@ impl Timestamps {
                 })
             })
             .collect();
-        self.readbacks.borrow_mut().push_back(HeldReadback {
-            readback,
-            spans,
-            frame,
-            begun: false,
-        });
+        self.frames
+            .borrow_mut()
+            .push_back(HeldReadback { spans, frame });
     }
 
-    pub fn submitted(&self) {
-        for held in self.readbacks.borrow_mut().iter_mut() {
-            if !held.begun {
-                held.readback.begin();
-                held.begun = true;
-                break;
-            }
-        }
+    pub fn submitted(&self, submission: &wgpu::SubmissionIndex) {
+        self.readbacks.borrow_mut().submitted(submission);
     }
 
     pub fn discard(&self) {
-        self.drain();
-        let mut retiring = self.retiring.borrow_mut();
-        for held in self.readbacks.borrow_mut().drain(..) {
-            if held.begun {
-                retiring.push(held.readback);
-            } else {
-                self.free.borrow_mut().push(held.readback);
-            }
-        }
-        drop(retiring);
+        self.readbacks.borrow_mut().discard();
+        self.frames.borrow_mut().clear();
         self.begin();
     }
 
@@ -253,17 +214,17 @@ impl Timestamps {
             self.device.same(queue.device()),
             "a queue reads the timestamps of another device"
         );
-        let Some(mut held) = self.readbacks.borrow_mut().pop_front() else {
+        let Some(_) = self.frames.borrow().front() else {
             return Ok(None);
         };
-        if !held.begun {
-            self.readbacks.borrow_mut().push_front(held);
-            return Ok(None);
-        }
-        let Some(ticks) = held.readback.take()? else {
-            self.readbacks.borrow_mut().push_front(held);
+        let Some(ticks) = self.readbacks.borrow_mut().take() else {
             return Ok(None);
         };
+        let held = self
+            .frames
+            .borrow_mut()
+            .pop_front()
+            .expect("a collected timestamp frame was queued");
         let period = f64::from(queue.native().get_timestamp_period());
         let mut times = Vec::with_capacity(held.spans.len());
         for span in &held.spans {
@@ -279,9 +240,7 @@ impl Timestamps {
                 seconds: (last - first) as f64 * period / NANOS_PER_SECOND,
             });
         }
-        let frame = held.frame;
-        self.free.borrow_mut().push(held.readback);
-        Ok(Some((frame, times)))
+        Ok(Some((held.frame, times)))
     }
 
     fn claim(&self) -> u32 {

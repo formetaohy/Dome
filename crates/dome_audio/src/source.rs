@@ -176,7 +176,20 @@ impl Input {
             Self::Stream(stream) => stream.track.failure(),
         }
     }
+
+    pub(crate) fn ready(&self) -> bool {
+        match self {
+            Self::Decoded(_) => true,
+            Self::Stream(stream) => {
+                stream.track.state() != TrackState::Open
+                    || stream.track.buffered()
+                        >= (u64::from(stream.track.sample_rate()) * PRE_ROLL_MS) / 1000
+            }
+        }
+    }
 }
+
+const PRE_ROLL_MS: u64 = 50;
 
 impl Streamed {
     pub(crate) fn new(track: Track) -> Self {

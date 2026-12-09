@@ -80,6 +80,11 @@ struct MaterialTexture {
     rotation: vec4<f32>,
 };
 
+struct Batch {
+    index_count: u32,
+    base: u32,
+};
+
 struct Material {
     base_color: vec4<f32>,
     emissive: vec4<f32>,

@@ -1,7 +1,6 @@
 pub use crate::abi::POINT_SHADOW_SIDE;
 use crate::abi::{ARGUMENT_WORDS, PointLightRecord, ViewRecord};
 pub(crate) use crate::abi::{POINT_SHADOW_CASTERS, POINT_SHADOW_FACES};
-use crate::arguments::Arguments;
 use crate::frame::record_of_view;
 use crate::growing::Growing;
 use crate::shadow_view::ShadowViews;
@@ -36,7 +35,7 @@ pub(crate) struct PointShadowFrame<'a> {
     pub(crate) instances: u32,
     pub(crate) slots: u32,
     pub(crate) palette_base: u32,
-    pub(crate) arguments: &'a Arguments,
+    pub(crate) ids: u32,
     pub(crate) swept: &'a [(Vec3, f32)],
     pub(crate) lost: bool,
 }
@@ -109,12 +108,12 @@ impl PointShadows {
             instances,
             slots,
             palette_base,
-            arguments,
+            ids,
             swept,
             lost,
         } = *frame;
         self.slots = slots;
-        self.ids = arguments.ids();
+        self.ids = ids;
         self.cache.resize(cells_of(self.rows));
         if lost {
             self.cache.invalidate();
@@ -170,17 +169,14 @@ impl PointShadows {
         }
         self.views
             .write(queue, bytemuck::cast_slice(&self.view_records));
-        for index in 0..self.cells.len() {
-            let cell = self.cells[index];
-            if !self.cache.dirty(cell as usize) {
-                continue;
-            }
-            self.arguments.buffer().write_at(
-                queue,
-                u64::from(cell) * self.argument_span,
-                bytemuck::cast_slice(arguments.words()),
-            );
-        }
+    }
+
+    pub(crate) fn arguments_buffer(&self) -> &GpuBuffer {
+        self.arguments.buffer()
+    }
+
+    pub(crate) fn argument_span(&self) -> u64 {
+        self.argument_span
     }
 
     pub(crate) fn atlas(&self) -> &Texture {

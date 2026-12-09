@@ -2,8 +2,9 @@ use crate::Gravity;
 use crate::Joint;
 use crate::assembly;
 use crate::body::{Body, BodyKind};
-use crate::cache::{self, ContactCache};
 use crate::contact::{self, Manifold};
+use crate::contacts;
+use crate::contacts::Contacts;
 use crate::event::Collisions;
 use crate::island::Islands;
 use crate::joint_solver::{self, JointConstraint};
@@ -33,7 +34,7 @@ pub fn step(world: &mut World, step: dome_time::Step) {
 #[derive(Default)]
 pub(crate) struct Simulation {
     table: Table,
-    cache: ContactCache,
+    held: Contacts,
     contacts: Vec<Contact>,
     manifolds: Vec<Manifold>,
     touched: Vec<Touch>,
@@ -53,7 +54,6 @@ pub(crate) struct Simulation {
     frontier: Vec<usize>,
     error: Vec<f32>,
     islands: Islands,
-    recycled: crate::recycle::RecycledContacts,
     retired: Vec<Contact>,
     stale: Vec<(usize, usize, usize, usize)>,
 }
@@ -69,7 +69,7 @@ impl Simulation {
             return;
         }
         for entity in self.table.teleported() {
-            self.cache.forget(*entity);
+            self.held.forget(*entity);
         }
         for entity in self
             .table
@@ -77,8 +77,7 @@ impl Simulation {
             .iter()
             .chain(self.table.rebuilt().iter())
         {
-            self.recycled
-                .retain(|(first, second, _, _), _| first != entity && second != entity);
+            self.held.forget(*entity);
         }
         if !self.table.teleported().is_empty() {
             for (entity, held) in &mut joints {
@@ -123,7 +122,7 @@ impl Simulation {
         self.jointed.clear();
         for (entity, joint) in &joints {
             if !joint.collide() {
-                self.jointed.push(cache::key(*entity, joint.other()));
+                self.jointed.push(contacts::key(*entity, joint.other()));
             }
         }
         self.jointed.sort_unstable();
@@ -136,8 +135,7 @@ impl Simulation {
             gravity,
             &mut self.manifolds,
             &mut self.contacts,
-            &mut self.cache,
-            &self.recycled,
+            &mut self.held,
             &mut self.touched,
             &mut self.wakes,
             delta,
@@ -262,20 +260,13 @@ impl Simulation {
             &self.error,
             delta,
         );
-        self.cache.begin();
+        self.held.begin();
         let bodies = self.table.bodies();
         for at in 0..self.contacts.len() {
             let held = &self.contacts[at];
-            self.cache.record(
-                bodies[held.first].entity,
-                bodies[held.second].entity,
-                bodies[held.first].parts[held.first_part].entity,
-                bodies[held.second].parts[held.second_part].entity,
-                solver::cache(held),
-            );
+            self.held.record(held, bodies);
         }
-        self.cache.settle();
-        crate::recycle::capture_all(&self.contacts, bodies, &mut self.recycled);
+        self.held.settle();
         collisions.settle(&self.touched);
         for at in 0..self.constraints.len() {
             let (entity, mut joint) = self.joints[at];
@@ -334,8 +325,7 @@ fn collide(
     gravity: Vec3,
     manifolds: &mut Vec<Manifold>,
     contacts: &mut Vec<Contact>,
-    cache: &mut ContactCache,
-    recycled: &crate::recycle::RecycledContacts,
+    held_contacts: &mut Contacts,
     touched: &mut Vec<Touch>,
     wakes: &mut Vec<usize>,
     delta: f32,
@@ -345,7 +335,7 @@ fn collide(
     wakes.clear();
     for pair in pairs {
         let (first, second) = (pair.0 as usize, pair.1 as usize);
-        let key = cache::key(bodies[first].entity, bodies[second].entity);
+        let key = contacts::key(bodies[first].entity, bodies[second].entity);
         if jointed.binary_search(&key).is_ok() {
             continue;
         }
@@ -383,14 +373,14 @@ fn collide(
                 }
                 let entity_first = bodies[first].entity;
                 let entity_second = bodies[second].entity;
-                let canonical = crate::recycle::pair_key(
+                let canonical = contacts::pair_key(
                     entity_first,
                     entity_second,
                     bodies[first].parts[first_part].entity,
                     bodies[second].parts[second_part].entity,
                 );
                 let mut revived = Vec::new();
-                if let Some(record) = recycled.get(&canonical) {
+                if let Some(record) = held_contacts.get(&canonical) {
                     let ordered = entity_first <= entity_second;
                     let first_shape = &bodies[first].parts[first_part].shape;
                     let second_shape = &bodies[second].parts[second_part].shape;
@@ -405,7 +395,7 @@ fn collide(
                     } else {
                         (&bodies[second], &bodies[first], second_part, first_part)
                     };
-                    let moved = crate::recycle::significant(
+                    let moved = contacts::significant(
                         lead,
                         follow,
                         lead_part,
@@ -414,7 +404,7 @@ fn collide(
                         pose_second,
                     );
                     if shapes_match && !moved {
-                        revived = crate::recycle::revive(
+                        revived = contacts::revive(
                             first,
                             second,
                             first_part,
@@ -477,7 +467,7 @@ fn collide(
                         bodies,
                         pose_first,
                         pose_second,
-                        cache,
+                        held_contacts,
                     ));
                 }
             }
@@ -511,7 +501,7 @@ fn renew(
 ) -> bool {
     let (first, second) = parts;
     if jointed
-        .binary_search(&cache::key(bodies[first].entity, bodies[second].entity))
+        .binary_search(&contacts::key(bodies[first].entity, bodies[second].entity))
         .is_ok()
     {
         return false;
@@ -544,7 +534,11 @@ fn renew(
     false
 }
 
-fn contact_order(bodies: &[Body], levels: &[u32], contact: &Contact) -> (u32, cache::ContactKey) {
+fn contact_order(
+    bodies: &[Body],
+    levels: &[u32],
+    contact: &Contact,
+) -> (u32, contacts::PairKey, u64) {
     let feature = contact
         .points
         .iter()
@@ -553,13 +547,13 @@ fn contact_order(bodies: &[Body], levels: &[u32], contact: &Contact) -> (u32, ca
         .unwrap_or(0);
     (
         levels[contact.first].min(levels[contact.second]),
-        cache::contact_key(
+        contacts::pair_key(
             bodies[contact.first].entity,
             bodies[contact.second].entity,
             bodies[contact.first].parts[contact.first_part].entity,
             bodies[contact.second].parts[contact.second_part].entity,
-            feature,
         ),
+        feature,
     )
 }
 
@@ -576,7 +570,7 @@ fn rebuild(
     for contact in contacts.iter() {
         let first = &bodies[contact.first];
         let second = &bodies[contact.second];
-        if crate::recycle::significant(
+        if contacts::significant(
             first,
             second,
             contact.first_part,

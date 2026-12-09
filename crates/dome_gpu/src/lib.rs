@@ -29,7 +29,7 @@ pub use pipeline::{
     BlendState, ColorTarget, ComputePipeline, Culling, DepthState, GraphicsPipeline, PipelineState,
 };
 pub use query::{PassTime, PassTimestamps, Timestamps, Timing};
-pub use readback::Readback;
+pub use readback::{Readback, Readbacks};
 pub use sampler::{AddressMode, CompareFunction, FilterMode, MipFilter, Sampler, SamplerDesc};
 pub use shader::{
     BindingKind, BindingSpec, ComputeShader, GraphicsShader, SAMPLER_TABLE_EXTENT,

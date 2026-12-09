@@ -122,8 +122,8 @@ impl Transparency {
         self.pool.feedback(submission);
     }
 
-    pub(crate) fn submitted(&mut self) {
-        self.pool.submitted();
+    pub(crate) fn submitted(&mut self, submission: &dome_gpu::SubmissionIndex) {
+        self.pool.submitted(submission);
     }
 
     pub(crate) fn settings(&self) -> BufferBinding<'_> {

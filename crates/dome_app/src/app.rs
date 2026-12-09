@@ -4,7 +4,7 @@ use dome_asset::{Change, Library, WaitOutcome, Watch};
 use dome_audio::Audio;
 use dome_ecs::{Entity, Schedule, System, World, capture, propagate, propagate_step};
 use dome_gpu::{
-    Gpu, GpuCondition, GpuEventCursor, GpuFailure, GpuRequest, Readback, Submission, Surface,
+    Gpu, GpuCondition, GpuEventCursor, GpuFailure, GpuRequest, Readbacks, Submission, Surface,
     Texture, TextureFormat, TextureUsages,
 };
 use dome_math::{Transform, Vec3};
@@ -134,7 +134,7 @@ struct Session {
     presentation: Presentation,
     renderer: Renderer,
     shot: Option<Texture>,
-    shot_readback: Option<Readback>,
+    shot_readback: Readbacks,
     width: u32,
     height: u32,
     format: TextureFormat,
@@ -432,7 +432,7 @@ impl LiveScene {
         let recovered = std::mem::take(&mut self.recovering);
         let changed = recovered
             || self.sync.applied().is_none()
-            || requested.revision() != self.scene.revision()
+            || self.scene.diff(&requested).any()
             || refresh.changed.any();
         if changed {
             self.sync
@@ -506,13 +506,14 @@ impl Session {
         let events = context.events();
         let mut renderer = Renderer::new(&context, format);
         renderer.profile(profiling);
+        let shot_readback = Readbacks::new(context.device());
         Self {
             context,
             events,
             presentation: Presentation::Window(Box::new(surface)),
             renderer,
             shot: None,
-            shot_readback: None,
+            shot_readback,
             width,
             height,
             format,
@@ -539,13 +540,14 @@ impl Session {
         let events = context.events();
         let mut renderer = Renderer::new(&context, format);
         renderer.profile(profiling);
+        let shot_readback = Readbacks::new(context.device());
         Self {
             context,
             events,
             presentation: Presentation::Offscreen(Box::new(target)),
             renderer,
             shot: None,
-            shot_readback: None,
+            shot_readback,
             width,
             height,
             format,
@@ -597,20 +599,14 @@ impl Session {
         clear: [f32; 4],
         screenshot: bool,
     ) -> Option<Vec<u8>> {
-        if let Some(readback) = self.shot_readback.as_mut() {
-            match readback.take() {
-                Ok(Some(bytes)) => {
-                    self.shot_readback = None;
-                    let shot = self
-                        .shot
-                        .as_ref()
-                        .expect("a captured frame holds its target");
-                    let rgba = shot.rgba(&bytes);
-                    return Some(dome_image::encode(self.width, self.height, &rgba));
-                }
-                Ok(None) => return None,
-                Err(failure) => panic!("{failure}"),
-            }
+        if self.pending_shot() {
+            let bytes = self.shot_readback.take()?;
+            let shot = self
+                .shot
+                .as_ref()
+                .expect("a captured frame holds its target");
+            let rgba = shot.rgba(&bytes);
+            return Some(dome_image::encode(self.width, self.height, &rgba));
         }
         if screenshot {
             let width = self.width;
@@ -628,15 +624,16 @@ impl Session {
                 .as_ref()
                 .expect("a captured frame holds its target");
             let device = self.context.device().clone();
-            let mut readback =
-                Readback::new(&device, "dome screenshot readback", shot.readback_bytes());
+            let mut readback = self
+                .shot_readback
+                .acquire("dome screenshot readback", shot.readback_bytes());
             let mut submission = Submission::new(&device, "dome screenshot");
             readback.copy_texture(&mut submission, shot);
-            submission
+            let index = submission
                 .submit(&self.context.queue())
                 .unwrap_or_else(|failure| panic!("{failure}"));
-            readback.begin();
-            self.shot_readback = Some(readback);
+            self.shot_readback.submit(readback);
+            self.shot_readback.submitted(&index);
             return None;
         }
         if let Presentation::Offscreen(texture) = &self.presentation {
@@ -648,7 +645,7 @@ impl Session {
     }
 
     fn pending_shot(&self) -> bool {
-        self.shot_readback.is_some()
+        self.shot_readback.pending() > 0
     }
 
     fn ensure_shot(&mut self, width: u32, height: u32) {

@@ -1,5 +1,6 @@
 use crate::animation::AnimationEntry;
 use crate::component::{ReferenceKind, Schema};
+use crate::diff::diff;
 use crate::environment::EnvironmentEntry;
 use crate::folder::Folder;
 use crate::graph::GraphEntry;
@@ -330,6 +331,10 @@ impl Scene {
                 .map(|node| node.id.as_str())
                 .collect(),
         }
+    }
+
+    pub fn diff(&self, other: &Scene) -> crate::Changed {
+        diff(self, other)
     }
 
     pub(crate) fn check_audio_buses(&self) -> Result<(), String> {

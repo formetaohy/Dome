@@ -1,6 +1,6 @@
 use crate::body::Body;
-use crate::cache::{CachedPoint, ContactCache};
 use crate::contact::{MANIFOLD_POINTS, Manifold};
+use crate::contacts::Contacts;
 use arrayvec::ArrayVec;
 use dome_math::{Quat, Vec3};
 
@@ -144,10 +144,16 @@ pub(crate) fn contact(
     bodies: &[Body],
     first_pose: (Vec3, Quat),
     second_pose: (Vec3, Quat),
-    cache: &mut ContactCache,
+    held_contacts: &mut Contacts,
 ) -> Contact {
-    let held = &bodies[first];
+    let held_body = &bodies[first];
     let other = &bodies[second];
+    let ordered = held_body.entity <= other.entity;
+    let lead_rotation = if ordered {
+        held_body.rotation
+    } else {
+        other.rotation
+    };
     let mut contact = fresh(
         first,
         second,
@@ -158,23 +164,24 @@ pub(crate) fn contact(
         first_pose,
         second_pose,
     );
+    let pair = crate::contacts::pair_key(
+        held_body.entity,
+        other.entity,
+        held_body.parts[first_part].entity,
+        other.parts[second_part].entity,
+    );
     for point in &mut contact.points {
-        let cached = cache.take(
-            held.entity,
-            other.entity,
-            held.parts[first_part].entity,
-            other.parts[second_part].entity,
-            point.feature,
-        );
-        let Some(cached) = cached else {
+        let Some((normal, tangent, normal_impulse, tangent_impulse)) =
+            held_contacts.take_impulse(pair, point.feature, lead_rotation, !ordered)
+        else {
             continue;
         };
-        if cached.normal.dot(contact.normal) < CACHE_ALIGNMENT {
+        if normal.dot(contact.normal) < CACHE_ALIGNMENT {
             continue;
         }
-        point.tangent = aligned(cached.tangent, contact.normal);
-        point.normal_impulse = cached.normal_impulse;
-        point.tangent_impulse = cached.tangent_impulse;
+        point.tangent = tangent;
+        point.normal_impulse = normal_impulse;
+        point.tangent_impulse = tangent_impulse;
     }
     contact
 }
@@ -517,21 +524,6 @@ pub(crate) fn errors(bodies: &[Body], contacts: &[Contact], error: &mut [f32]) {
             }
         }
     }
-}
-
-pub(crate) fn cache(contact: &Contact) -> impl Iterator<Item = (u64, CachedPoint)> + '_ {
-    contact.points.iter().filter_map(|point| {
-        let held = CachedPoint {
-            normal: contact.normal,
-            tangent: point.tangent,
-            normal_impulse: point.normal_impulse,
-            tangent_impulse: point.tangent_impulse,
-        };
-        (held.normal_impulse > 0.0
-            || held.tangent_impulse[0] != 0.0
-            || held.tangent_impulse[1] != 0.0)
-            .then_some((point.feature, held))
-    })
 }
 
 pub(crate) fn aligned(tangent: [Vec3; 2], normal: Vec3) -> [Vec3; 2] {

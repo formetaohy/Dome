@@ -58,4 +58,13 @@ impl Changed {
             .iter()
             .any(|(kind, ids)| ids.iter().any(|id| held(*kind, id)))
     }
+
+    pub fn extend(&mut self, other: &Changed) {
+        for (kind, ids) in &other.entries {
+            let held = self.entries.entry(*kind).or_default();
+            for id in ids {
+                held.insert(id.clone());
+            }
+        }
+    }
 }

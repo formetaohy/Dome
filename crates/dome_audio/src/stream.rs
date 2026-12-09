@@ -193,6 +193,10 @@ impl Track {
         self.frames.take()
     }
 
+    pub(crate) fn buffered(&self) -> u64 {
+        self.frames.available()
+    }
+
     pub(crate) fn total(&self) -> Option<u64> {
         match self.total.load(Ordering::Acquire) {
             UNKNOWN => None,

@@ -7,7 +7,7 @@ use crate::frame::vertical;
 use crate::program;
 use dome_gpu::{
     Binding, BufferUsages, ColorTarget, ComputePipeline, Device, Draw, Gpu, GpuBuffer,
-    GraphicsPipeline, Pass, PipelineState, Queue, Readback, Sampler, Submission, Texture,
+    GraphicsPipeline, Pass, PipelineState, Queue, Readbacks, Sampler, Submission, Texture,
     TextureFormat, TextureUsages,
 };
 use dome_math::Vec3;
@@ -28,12 +28,12 @@ pub struct Baked {
 
 pub(crate) struct BakeJob {
     radiance: Texture,
-    readback: Readback,
 }
 
 pub(crate) struct Baker {
     device: Device,
     queue: Queue,
+    readbacks: std::cell::RefCell<Readbacks>,
     prefilter: GraphicsPipeline,
     integration: GraphicsPipeline,
     reduction: ComputePipeline,
@@ -94,6 +94,7 @@ impl Baker {
                 storage | BufferUsages::COPY_SRC,
             ),
             queue: Queue::of(&device),
+            readbacks: std::cell::RefCell::new(Readbacks::new(&device)),
             device,
         }
     }
@@ -149,8 +150,10 @@ impl Baker {
                 partials: IRRADIANCE_PARTIALS,
             }),
         );
-        let mut readback =
-            Readback::new(&self.device, "dome bake readback", IRRADIANCE_TOTAL_BYTES);
+        let mut readback = self
+            .readbacks
+            .borrow_mut()
+            .acquire("dome bake readback", IRRADIANCE_TOTAL_BYTES);
         let mut submission = Submission::new(&self.device, "dome environment");
         let source = [
             Binding::texture(program::PREFILTER_PANORAMA, panorama),
@@ -219,37 +222,28 @@ impl Baker {
         );
         submission.dispatch(&self.reduction, &reduction, [1, 1, 1]);
         readback.copy(&mut submission, &self.total, IRRADIANCE_TOTAL_BYTES);
-        submission
+        let index = submission
             .submit(&self.queue)
             .unwrap_or_else(|failure| panic!("{failure}"));
-        readback.begin();
-        BakeJob { radiance, readback }
+        {
+            let mut pool = self.readbacks.borrow_mut();
+            pool.submit(readback);
+            pool.submitted(&index);
+        }
+        BakeJob { radiance }
     }
 
     pub(crate) fn take(&self, job: &mut BakeJob) -> Option<Baked> {
-        self.collect(job)
+        let bytes = self.readbacks.borrow_mut().take()?;
+        Some(self.finish(job, bytes))
     }
 
     pub(crate) fn wait(&self, job: &mut BakeJob) -> Baked {
-        let deadline = std::time::Instant::now() + dome_gpu::READBACK_TIMEOUT;
-        loop {
-            if let Some(baked) = self.collect(job) {
-                return baked;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "an environment bake outruns its {} second readback",
-                dome_gpu::READBACK_TIMEOUT.as_secs(),
-            );
-            std::thread::yield_now();
-        }
+        let bytes = self.readbacks.borrow_mut().wait_next(&self.queue);
+        self.finish(job, bytes)
     }
 
-    fn collect(&self, job: &mut BakeJob) -> Option<Baked> {
-        let bytes = job
-            .readback
-            .take()
-            .unwrap_or_else(|failure| panic!("{failure}"))?;
+    fn finish(&self, job: &BakeJob, bytes: Vec<u8>) -> Baked {
         let mut irradiance = [Vec3::ZERO; 9];
         for (coefficient, held) in irradiance
             .iter_mut()
@@ -261,11 +255,11 @@ impl Baker {
                 f32::from_ne_bytes(held[2]),
             );
         }
-        Some(Baked {
+        Baked {
             radiance: job.radiance.clone(),
             levels: SPECULAR_LEVELS,
             irradiance,
-        })
+        }
     }
 }
 

@@ -124,6 +124,12 @@ impl Drop for Producer {
 }
 
 impl Consumer {
+    pub(crate) fn available(&self) -> u64 {
+        let write = self.shared.write.load(Ordering::Acquire);
+        let read = self.shared.read.load(Ordering::Relaxed);
+        write.wrapping_sub(read) as u64
+    }
+
     pub(crate) fn take(&mut self) -> Option<[f32; 2]> {
         let write = self.shared.write.load(Ordering::Acquire);
         let read = self.shared.read.load(Ordering::Relaxed);

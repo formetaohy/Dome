@@ -298,8 +298,13 @@ impl Mixer {
             let position = assigned.playing.position();
             let voice = assigned.voice;
             let state = &mut assigned.state;
+            let next = if *state == State::Pending && assigned.playing.ready() {
+                State::Playing
+            } else {
+                *state
+            };
             self.playback
-                .publish(at, voice.token, state, State::Playing, position);
+                .publish(at, voice.token, state, next, position);
             self.playback
                 .starve(at, voice.token, assigned.playing.starved());
         }
@@ -351,14 +356,21 @@ impl Mixer {
                 continue;
             };
             let index = assigned.index;
-            let finished = assigned.playing.mix(&mut buses[index].buffer[..samples]);
+            let awaiting = assigned.state == State::Pending && !assigned.playing.ready();
+            let finished = if awaiting {
+                false
+            } else {
+                assigned.playing.mix(&mut buses[index].buffer[..samples])
+            };
             let position = assigned.playing.position();
             let voice = assigned.voice;
             let state = &mut assigned.state;
             let next = if finished {
                 State::Finished
-            } else {
+            } else if *state == State::Pending && assigned.playing.ready() {
                 State::Playing
+            } else {
+                *state
             };
             playback.publish(at, voice.token, state, next, position);
             playback.starve(at, voice.token, assigned.playing.starved());
@@ -497,10 +509,8 @@ impl Mixer {
                     start,
                 };
                 let index = bus_index(bus.as_deref(), &self.layout);
-                let mut state = State::Pending;
+                let state = State::Pending;
                 self.playback.begin(slot, voice.token, start);
-                self.playback
-                    .publish(slot, voice.token, &mut state, State::Playing, start);
                 self.voices[slot] = Some(Assigned {
                     voice,
                     playing: Playing::new(input, settings, self.rate),
@@ -537,10 +547,30 @@ impl Mixer {
                 seek,
                 looping,
             } => {
+                let mut pending = None;
                 let replaced = match self.assigned_mut(voice) {
-                    Some(held) => held.playing.replace(input, seek, looping),
+                    Some(held) => {
+                        let replaced = held.playing.replace(input, seek, looping);
+                        if !held.playing.ready() {
+                            pending = Some((held.voice.token, held.playing.position()));
+                        }
+                        replaced
+                    }
                     None => input,
                 };
+                if let (Some(slot), Some((token, position))) = (slot_of(voice), pending) {
+                    let mut state = if let Some(held) = self.assigned_mut(voice) {
+                        held.state = State::Pending;
+                        held.state
+                    } else {
+                        State::Pending
+                    };
+                    self.playback
+                        .publish(slot, token, &mut state, State::Pending, position);
+                    if let Some(held) = self.assigned_mut(voice) {
+                        held.state = state;
+                    }
+                }
                 self.garbage.discard(Garbage::Voice {
                     input: replaced,
                     bus: None,

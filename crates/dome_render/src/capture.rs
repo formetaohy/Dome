@@ -1,8 +1,8 @@
 pub use crate::abi::PROBE_RESOLUTION;
 use crate::abi::{
-    ARGUMENT_WORDS, AtlasRecord, CAPTURE_SHADOW_SIDE, CUBE_FACES, CascadeRecord, LIGHT_SLICES,
-    LIGHT_STRIDE, LIGHT_TILE, NO_HIGHLIGHT, PointLightRecord, SHADOW_CASCADES, SkyRecord,
-    ViewRecord,
+    ARGUMENT_WORDS, AtlasRecord, BatchRecord, CAPTURE_SHADOW_SIDE, CUBE_FACES, CascadeRecord,
+    LIGHT_SLICES, LIGHT_STRIDE, LIGHT_TILE, MotionRecord, NO_HIGHLIGHT, PointLightRecord,
+    SHADOW_CASCADES, SkyRecord, TransparentSetupRecord, ViewRecord,
 };
 use crate::camera::Camera;
 use crate::environment::{BakeRequest, Baked, Environment};
@@ -35,6 +35,9 @@ const CASCADE_BYTES: u64 = size_of::<CascadeRecord>() as u64;
 const SETUP_BYTES: u64 = size_of::<AtlasRecord>() as u64;
 const POINT_LIGHT_BYTES: u64 = size_of::<PointLightRecord>() as u64;
 const ARGUMENT_BYTES: u64 = (ARGUMENT_WORDS * 4) as u64;
+const BATCH_BYTES: u64 = size_of::<BatchRecord>() as u64;
+const SETTINGS_BYTES: u64 = size_of::<TransparentSetupRecord>() as u64;
+const MOTION_BYTES: u64 = size_of::<MotionRecord>() as u64;
 const WORD_BYTES: u64 = 4;
 const CLUSTER_BYTES: u64 = LIGHT_STRIDE as u64 * WORD_BYTES;
 const CLUSTER_COLUMNS: u32 = PROBE_RESOLUTION.div_ceil(LIGHT_TILE);
@@ -106,8 +109,7 @@ pub(crate) struct CaptureFrame<'a> {
     pub(crate) intensity: f32,
     pub(crate) shadow: Cascade,
     pub(crate) palette_base: u32,
-    pub(crate) bases: &'a [u32],
-    pub(crate) arguments: &'a [u32],
+    pub(crate) records: &'a [BatchRecord],
     pub(crate) slots: u32,
     pub(crate) instances: u32,
     pub(crate) points: &'a [PointLightRecord],
@@ -135,6 +137,12 @@ pub(crate) struct Captures {
     pub(crate) visible: Growing,
     pub(crate) arguments: Growing,
     pub(crate) bases: Growing,
+    pub(crate) pool: crate::pool::Pool,
+    pub(crate) heads: GpuBuffer,
+    pub(crate) settings: GpuBuffer,
+    pub(crate) motion: GpuBuffer,
+    pub(crate) age: HashMap<Entity, u64>,
+    pub(crate) clock: u64,
     pub(crate) point_light: Growing,
     pub(crate) lighting: Growing,
     pub(crate) convert: GraphicsPipeline,
@@ -234,6 +242,17 @@ impl Captures {
                 storage | BufferUsages::INDIRECT,
             ),
             bases: Growing::new(device, "dome capture bases", storage),
+            pool: crate::pool::Pool::new(device),
+            heads: GpuBuffer::new(
+                device,
+                "dome capture heads",
+                u64::from(PROBE_WIDTH) * u64::from(PROBE_RESOLUTION) * WORD_BYTES,
+                storage,
+            ),
+            settings: GpuBuffer::new(device, "dome capture settings", SETTINGS_BYTES, storage),
+            motion: GpuBuffer::new(device, "dome capture motion", MOTION_BYTES, storage),
+            age: HashMap::new(),
+            clock: 0,
             point_light: Growing::new(device, "dome capture point lights", storage),
             lighting: Growing::new(device, "dome capture lighting", storage),
             convert: GraphicsPipeline::new(
@@ -380,7 +399,48 @@ impl Captures {
     pub(crate) fn bases(&self) -> BufferBinding<'_> {
         self.bases
             .buffer()
-            .binding(0, u64::from(self.ids).max(1) * INDEX_BYTES)
+            .binding(0, u64::from(self.ids).max(1) * BATCH_BYTES)
+    }
+
+    pub(crate) fn heads_view(&self) -> BufferBinding<'_> {
+        self.heads.binding(0, self.heads.size())
+    }
+
+    pub(crate) fn nodes(&self) -> BufferBinding<'_> {
+        self.pool.nodes()
+    }
+
+    pub(crate) fn control(&self) -> BufferBinding<'_> {
+        self.pool.control()
+    }
+
+    pub(crate) fn settings_view(&self) -> BufferBinding<'_> {
+        self.settings.binding(0, SETTINGS_BYTES)
+    }
+
+    pub(crate) fn motion_view(&self) -> BufferBinding<'_> {
+        self.motion.binding(0, MOTION_BYTES)
+    }
+
+    pub(crate) fn arguments_buffer(&self) -> &GpuBuffer {
+        self.arguments.buffer()
+    }
+
+    pub(crate) fn argument_span_of(&self) -> u64 {
+        self.argument_span
+    }
+
+    pub(crate) fn stamp(&mut self, entity: Entity) {
+        self.clock = self.clock.wrapping_add(1);
+        self.age.insert(entity, self.clock);
+    }
+
+    pub(crate) fn age_of(&self, entity: Entity) -> Option<u64> {
+        self.age.get(&entity).copied()
+    }
+
+    pub(crate) fn release_ages(&mut self, world: &World) {
+        self.age.retain(|entity, _| world.is_alive(*entity));
     }
 
     pub(crate) fn point_lights(&self) -> BufferBinding<'_> {
@@ -419,7 +479,7 @@ impl Captures {
         self.cluster_span = crate::span::padded(alignment, FACE_CLUSTER_BYTES);
         self.point_bytes = (frame.points.len() as u64 * POINT_LIGHT_BYTES).max(POINT_LIGHT_BYTES);
         self.slots = frame.slots.max(1);
-        self.ids = frame.bases.len() as u32;
+        self.ids = frame.records.len() as u32;
         self.visible_span = crate::span::padded(alignment, u64::from(self.slots) * INDEX_BYTES);
         self.argument_span =
             crate::span::padded(alignment, u64::from(self.ids.max(1)) * ARGUMENT_BYTES);
@@ -428,12 +488,12 @@ impl Captures {
         self.bases.fit(
             &frame.device,
             &frame.queue,
-            u64::from(self.ids) * INDEX_BYTES,
+            u64::from(self.ids) * BATCH_BYTES,
         );
         if self.ids > 0 {
             self.bases
                 .buffer()
-                .write(&frame.queue, bytemuck::cast_slice(frame.bases));
+                .write(&frame.queue, bytemuck::cast_slice(frame.records));
         }
         self.lighting.fit(
             &frame.device,
@@ -445,6 +505,15 @@ impl Captures {
                 .buffer()
                 .write(&frame.queue, bytemuck::cast_slice(frame.points));
         }
+        self.settings.write(
+            &frame.queue,
+            bytemuck::bytes_of(&TransparentSetupRecord {
+                width: PROBE_WIDTH,
+                height: PROBE_RESOLUTION,
+                ratio: FAR / (NEAR - FAR),
+                near: NEAR,
+            }),
+        );
         let camera = Camera::new(WIDE, NEAR, FAR);
         let instances = frame.instances;
         let axes = FACES_OF.map(|(forward, up)| {
@@ -485,6 +554,25 @@ impl Captures {
             Vec3::Z,
             frame.palette_base,
         ));
+        self.motion.write(
+            &frame.queue,
+            bytemuck::bytes_of(&MotionRecord {
+                previous0: records[0].clip0,
+                previous1: records[0].clip1,
+                previous2: records[0].clip2,
+                previous3: records[0].clip3,
+                clip0: records[0].clip0,
+                clip1: records[0].clip1,
+                clip2: records[0].clip2,
+                clip3: records[0].clip3,
+                eye: records[0].eye,
+                forward: records[0].forward,
+                vertical: crate::frame::vertical(),
+                base: frame.palette_base,
+                previous: frame.palette_base,
+                pad0: 0,
+            }),
+        );
         self.views
             .write(&frame.queue, bytemuck::cast_slice(records.as_slice()));
         let skies = views
@@ -507,15 +595,6 @@ impl Captures {
             &frame.queue,
             u64::from(VIEWS) * self.argument_span,
         );
-        if self.ids > 0 {
-            let mut arguments = vec![0u8; (u64::from(VIEWS) * self.argument_span) as usize];
-            let source = bytemuck::cast_slice(frame.arguments);
-            for view in 0..VIEWS {
-                let start = (u64::from(view) * self.argument_span) as usize;
-                arguments[start..start + source.len()].copy_from_slice(source);
-            }
-            self.arguments.buffer().write(&frame.queue, &arguments);
-        }
         self.visible.fit(
             &frame.device,
             &frame.queue,

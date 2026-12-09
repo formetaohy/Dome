@@ -84,6 +84,11 @@ record!(ViewRecord {
     highlight: u32,
 });
 
+record!(BatchRecord {
+    index_count: u32,
+    base: u32,
+});
+
 record!(InstanceRecord {
     model0: Fvec4,
     model1: Fvec4,

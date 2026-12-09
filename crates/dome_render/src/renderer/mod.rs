@@ -14,12 +14,11 @@ use scratch::Scratch;
 
 use crate::abi::Fvec4;
 use crate::abi::{
-    ARGUMENT_WORDS, CascadeRecord, DebugLineRecord, InstanceRecord, JointRecord, LIGHT_SLICES,
-    LIGHT_STRIDE, LIGHT_TILE, LightRecord, MaterialRecord, NO_HIGHLIGHT, POINT_LIGHT_WORDS,
-    PointLightRecord, SHADOW_ATLAS_COLUMNS, SHADOW_CASCADES, SkinVertexRecord, SkyRecord,
-    ViewRecord, WORKGROUP,
+    ARGUMENT_WORDS, BatchRecord, CascadeRecord, DebugLineRecord, InstanceRecord, JointRecord,
+    LIGHT_SLICES, LIGHT_STRIDE, LIGHT_TILE, LightRecord, MaterialRecord, NO_HIGHLIGHT,
+    POINT_LIGHT_WORDS, PointLightRecord, SHADOW_ATLAS_COLUMNS, SHADOW_CASCADES, SkinVertexRecord,
+    SkyRecord, ViewRecord, WORKGROUP,
 };
-use crate::arguments::Arguments;
 use crate::camera::Sight;
 use crate::capture::{Capture, CaptureFrame, CaptureProbe, Captures, Probe};
 use crate::damage::Damage;
@@ -75,6 +74,7 @@ const MATERIAL_BYTES: u64 = size_of::<MaterialRecord>() as u64;
 const POINT_LIGHT_BYTES: u64 = size_of::<PointLightRecord>() as u64;
 const CLUSTER_BYTES: u64 = LIGHT_STRIDE as u64 * WORD_BYTES;
 const ARGUMENT_BYTES: u64 = (ARGUMENT_WORDS * 4) as u64;
+const BATCH_BYTES: u64 = size_of::<BatchRecord>() as u64;
 const WORD_BYTES: u64 = 4;
 const MESH_UPLOAD_BYTES: u64 = 8 << 20;
 const JOINT_BYTES: u64 = size_of::<JointRecord>() as u64;
@@ -109,8 +109,7 @@ fn stats_of(passes: Vec<dome_gpu::PassTime>, frame: u64, counts: Counts) -> Fram
 
 struct CaptureInputs<'a> {
     batches: &'a [Batch],
-    bases: &'a [u32],
-    arguments: &'a [u32],
+    records: &'a [BatchRecord],
     points: &'a [PointLightRecord],
     instances: u32,
     slots: u32,
@@ -203,7 +202,6 @@ pub struct Renderer {
     transparency: Transparency,
     temporality: Temporality,
     scratch: Scratch,
-    arguments: Arguments,
     spheres: Vec<(Entity, (Vec3, f32))>,
     damage: Damage,
     material_shadow: Vec<u32>,
@@ -513,7 +511,6 @@ impl Renderer {
             transparency: Transparency::new(&device),
             temporality: Temporality::new(&device),
             scratch: Scratch::default(),
-            arguments: Arguments::default(),
             spheres: Vec::new(),
             damage: Damage::default(),
             material_shadow: Vec::new(),
@@ -597,9 +594,9 @@ impl Renderer {
         let index = submission
             .submit(&self.queue)
             .unwrap_or_else(|failure| panic!("{failure}"));
-        self.transparency.submitted();
+        self.transparency.submitted(&index);
         if let Some(held) = timings {
-            held.submitted();
+            held.submitted(&index);
             self.pending.push_back((drawn, counts));
         }
         self.frame = drawn;
@@ -882,7 +879,6 @@ impl Renderer {
         let eye = transform.translation;
         let forward = transform.rotation.rotate_vec3(-Vec3::Z).normalize();
         let mut scratch = std::mem::take(&mut self.scratch);
-        let mut arguments = std::mem::take(&mut self.arguments);
         let collection = self.collect(world, highlight, phase, eye, &mut scratch);
         self.absorb_damage(world, &collection);
         let ambient = ambient_of(world, phase);
@@ -1038,8 +1034,7 @@ impl Renderer {
                 probe,
                 &CaptureInputs {
                     batches: &[],
-                    bases: &[],
-                    arguments: &[],
+                    records: &[],
                     points: collection.lights,
                     instances: 0,
                     slots: 0,
@@ -1051,7 +1046,6 @@ impl Renderer {
                 capture_intensity,
             );
             self.scratch = scratch;
-            self.arguments = arguments;
             return;
         }
         self.picker.stage(collection.batches, collection.entities);
@@ -1073,7 +1067,6 @@ impl Renderer {
                 sky,
                 probe_count,
                 depth: depth.clone(),
-                arguments: &mut arguments,
                 cluster_view,
                 cascades,
                 cascade_side,
@@ -1125,8 +1118,7 @@ impl Renderer {
             probe,
             &CaptureInputs {
                 batches: collection.batches,
-                bases: collection.bases,
-                arguments: arguments.words(),
+                records: collection.batch_records,
                 points: collection.lights,
                 instances: collection.total,
                 slots: collection.slots,
@@ -1138,7 +1130,6 @@ impl Renderer {
             capture_intensity,
         );
         self.scratch = scratch;
-        self.arguments = arguments;
     }
 
     pub fn take_captures(&mut self) -> Vec<Capture> {

@@ -1,13 +1,14 @@
 use crate::buffer::GpuBuffer;
-use crate::context::Device;
+use crate::context::{Device, Queue};
 use crate::failure::GpuFailure;
 use crate::texture::Texture;
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 enum Stage {
     Free,
     Staged,
-    Mapped,
+    Mapped { submission: wgpu::SubmissionIndex },
 }
 
 pub struct Readback {
@@ -78,7 +79,7 @@ impl Readback {
         self.stage = Stage::Staged;
     }
 
-    pub fn begin(&mut self) {
+    pub fn begin(&mut self, submission: wgpu::SubmissionIndex) {
         assert!(
             matches!(self.stage, Stage::Staged),
             "a readback maps the submission its copy belongs to",
@@ -94,11 +95,26 @@ impl Readback {
             .map_async(wgpu::MapMode::Read, move |result| {
                 *mapped.lock().expect("a readback mapping is never poisoned") = Some(result);
             });
-        self.stage = Stage::Mapped;
+        self.stage = Stage::Mapped { submission };
+    }
+
+    pub fn submission(&self) -> Option<&wgpu::SubmissionIndex> {
+        match &self.stage {
+            Stage::Mapped { submission } => Some(submission),
+            _ => None,
+        }
+    }
+
+    pub fn free(&self) -> bool {
+        matches!(self.stage, Stage::Free)
+    }
+
+    pub fn staged(&self) -> bool {
+        matches!(self.stage, Stage::Staged)
     }
 
     pub fn take(&mut self) -> Result<Option<Vec<u8>>, GpuFailure> {
-        if !matches!(self.stage, Stage::Mapped) {
+        if !matches!(self.stage, Stage::Mapped { .. }) {
             return Ok(None);
         }
         self.device
@@ -133,5 +149,119 @@ impl Readback {
         self.buffer.native().unmap();
         self.stage = Stage::Free;
         Ok(Some(bytes))
+    }
+}
+
+pub struct Readbacks {
+    device: Device,
+    free: Vec<Readback>,
+    queue: VecDeque<Readback>,
+}
+
+impl Readbacks {
+    pub fn new(device: &Device) -> Self {
+        Self {
+            device: device.clone(),
+            free: Vec::new(),
+            queue: std::collections::VecDeque::new(),
+        }
+    }
+
+    pub fn acquire(&mut self, label: &str, bytes: u64) -> Readback {
+        let readback = match self.free.pop() {
+            Some(mut held) => {
+                held.fit(bytes);
+                held
+            }
+            None => Readback::new(&self.device, label, bytes),
+        };
+        assert!(
+            readback.free(),
+            "the pool lends a readback it has not collected",
+        );
+        readback
+    }
+
+    pub fn pending(&self) -> usize {
+        self.queue.len()
+    }
+
+    pub fn submit(&mut self, readback: Readback) {
+        assert!(
+            readback.staged(),
+            "the pool submits a readback its copy has been recorded",
+        );
+        self.queue.push_back(readback);
+    }
+
+    pub fn submitted(&mut self, submission: &wgpu::SubmissionIndex) {
+        let mut pending = Vec::new();
+        for mut readback in self.queue.drain(..) {
+            if readback.submission().is_none() {
+                readback.begin(submission.clone());
+            }
+            pending.push(readback);
+        }
+        self.queue.extend(pending);
+    }
+
+    pub fn drain(&mut self) {
+        let mut pending = Vec::new();
+        for mut readback in self.queue.drain(..) {
+            match readback.take() {
+                Ok(Some(_)) => self.free.push(readback),
+                Ok(None) => pending.push(readback),
+                Err(failure) => panic!("{failure}"),
+            }
+        }
+        self.queue.extend(pending);
+    }
+
+    pub fn take(&mut self) -> Option<Vec<u8>> {
+        let mut readback = self.queue.pop_front()?;
+        match readback.take() {
+            Ok(Some(bytes)) => {
+                self.free.push(readback);
+                Some(bytes)
+            }
+            Ok(None) => {
+                self.queue.push_front(readback);
+                None
+            }
+            Err(failure) => panic!("{failure}"),
+        }
+    }
+
+    pub fn wait_next(&mut self, queue: &Queue) -> Vec<u8> {
+        let mut readback = self
+            .queue
+            .pop_front()
+            .expect("a waited readback was submitted to the pool");
+        let submission = readback
+            .submission()
+            .cloned()
+            .expect("a waited readback was mapped by its submission");
+        queue
+            .wait(submission, crate::READBACK_TIMEOUT)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        match readback.take() {
+            Ok(Some(bytes)) => {
+                self.free.push(readback);
+                bytes
+            }
+            Ok(None) => panic!("a readback whose submission completed stays unmapped"),
+            Err(failure) => panic!("{failure}"),
+        }
+    }
+
+    pub fn discard(&mut self) {
+        let mut pending = Vec::new();
+        for mut readback in self.queue.drain(..) {
+            match readback.take() {
+                Ok(_) => self.free.push(readback),
+                Err(_) => pending.push(readback),
+            }
+        }
+        self.queue.extend(pending);
     }
 }

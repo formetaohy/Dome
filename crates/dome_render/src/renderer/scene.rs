@@ -14,8 +14,7 @@ pub(super) struct Uploads<'a> {
 pub(super) struct Collection<'a> {
     pub(super) entities: &'a [Entity],
     pub(super) batches: &'a [Batch],
-    pub(super) bases: &'a [u32],
-    pub(super) fresh: &'a [u32],
+    pub(super) batch_records: &'a [BatchRecord],
     pub(super) slots: u32,
     pub(super) depth_batches: u32,
     pub(super) total: u32,
@@ -58,8 +57,7 @@ impl Renderer {
             records,
             runs,
             batches: held_batches,
-            bases,
-            fresh,
+            batch_records,
             lights,
             gathered_lights,
             light_entities,
@@ -156,6 +154,7 @@ impl Renderer {
                 *blended,
                 *two_sided,
                 materials.page(instance.material),
+                meshes.geometry(instance.mesh).index_count,
             );
         }
         batches.settle(blocks);
@@ -276,10 +275,8 @@ impl Renderer {
         entities.extend(instances.slots().iter().map(|slot| slot.entity));
         held_batches.clear();
         held_batches.extend_from_slice(batches.table());
-        bases.clear();
-        bases.extend_from_slice(batches.bases());
-        fresh.clear();
-        fresh.extend_from_slice(batches.fresh());
+        batch_records.clear();
+        batch_records.extend_from_slice(batches.records());
         fill_lights(
             world,
             phase,
@@ -296,8 +293,7 @@ impl Renderer {
         Collection {
             entities,
             batches: held_batches,
-            bases,
-            fresh,
+            batch_records,
             slots: batches.slots(),
             depth_batches: batches.depth(),
             total,

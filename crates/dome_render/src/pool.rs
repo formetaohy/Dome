@@ -2,7 +2,9 @@ use crate::abi::{
     OIT_CONTROL_WORDS, OIT_GROWTH, OIT_NODES_MAX, OIT_NODES_MIN, OIT_POOL_PIXELS,
     OIT_SHRINK_DIVISOR, OIT_SHRINK_FRAMES, OitNodeRecord,
 };
-use dome_gpu::{BufferBinding, BufferUsages, Device, GpuBuffer, Queue, Readback, Submission};
+use dome_gpu::{
+    BufferBinding, BufferUsages, Device, GpuBuffer, Queue, Readbacks, Submission, SubmissionIndex,
+};
 use std::mem::size_of;
 
 pub(crate) const NODE_BYTES: u64 = size_of::<OitNodeRecord>() as u64;
@@ -14,12 +16,11 @@ const FEEDBACK_BYTES: u64 = 2 * WORD_BYTES;
 pub(crate) struct Pool {
     nodes: GpuBuffer,
     control: GpuBuffer,
-    readback: Readback,
+    readbacks: Readbacks,
     capacity: u32,
     floor: u32,
     quiet: u32,
     inflight: bool,
-    staged: bool,
 }
 
 impl Pool {
@@ -28,12 +29,11 @@ impl Pool {
         Self {
             nodes: GpuBuffer::new(device, "dome oit nodes", NODE_BYTES, usage),
             control: GpuBuffer::new(device, "dome oit control", CONTROL_BYTES, usage),
-            readback: Readback::new(device, "dome oit feedback", FEEDBACK_BYTES),
+            readbacks: Readbacks::new(device),
             capacity: 0,
             floor: floor_of(device, 0),
             quiet: 0,
             inflight: false,
-            staged: false,
         }
     }
 
@@ -60,28 +60,21 @@ impl Pool {
         if self.inflight {
             return;
         }
-        self.readback
-            .copy(submission, &self.control, FEEDBACK_BYTES);
+        let mut readback = self.readbacks.acquire("dome oit feedback", FEEDBACK_BYTES);
+        readback.copy(submission, &self.control, FEEDBACK_BYTES);
+        self.readbacks.submit(readback);
         self.inflight = true;
-        self.staged = true;
     }
 
-    pub(crate) fn submitted(&mut self) {
-        if self.staged {
-            self.readback.begin();
-            self.staged = false;
-        }
+    pub(crate) fn submitted(&mut self, submission: &SubmissionIndex) {
+        self.readbacks.submitted(submission);
     }
 
     pub(crate) fn adapt(&mut self, device: &Device, queue: &Queue) {
         if !self.inflight {
             return;
         }
-        let Some(bytes) = self
-            .readback
-            .take()
-            .unwrap_or_else(|failure| panic!("{failure}"))
-        else {
+        let Some(bytes) = self.readbacks.take() else {
             return;
         };
         self.inflight = false;

@@ -20,20 +20,40 @@ impl Renderer {
 
     pub(super) fn stale_probe(&mut self, world: &World) -> Option<Probe> {
         self.captures.release_claims(world);
-        world.iter::<CaptureProbe>().find_map(|(entity, probe)| {
+        self.captures.release_ages(world);
+        let mut best: Option<(u64, Entity, Probe)> = None;
+        for (entity, probe) in world.iter::<CaptureProbe>() {
             if world.contains::<Hidden>(entity) {
-                return None;
+                continue;
             }
-            let transform = *world.get::<Transform>(entity)?;
-            let environment = world.get::<Environment>(entity)?.clone();
-            let stale = probe.stale(transform) && !self.captures.claimed(entity, transform);
-            (stale || self.damage.pending(entity)).then_some(Probe {
+            let Some(transform) = world.get::<Transform>(entity) else {
+                continue;
+            };
+            let Some(environment) = world.get::<Environment>(entity) else {
+                continue;
+            };
+            let stale = probe.stale(*transform) && !self.captures.claimed(entity, *transform);
+            if !stale && !self.damage.pending(entity) {
+                continue;
+            }
+            let age = self.captures.age_of(entity).unwrap_or(0);
+            let candidate = (
+                age,
                 entity,
-                transform,
-                probe: *probe,
-                environment,
-            })
-        })
+                Probe {
+                    entity,
+                    transform: *transform,
+                    probe: *probe,
+                    environment: environment.clone(),
+                },
+            );
+            if best.as_ref().is_none_or(|(held_age, held_entity, _)| {
+                (candidate.0, candidate.1) < (*held_age, *held_entity)
+            }) {
+                best = Some(candidate);
+            }
+        }
+        best.map(|(_, _, probe)| probe)
     }
 
     pub(super) fn capture(
@@ -58,8 +78,7 @@ impl Renderer {
             intensity,
             shadow,
             palette_base: self.palettes.posed(),
-            bases: inputs.bases,
-            arguments: inputs.arguments,
+            records: inputs.records,
             instances: inputs.instances,
             slots: inputs.slots,
             points: inputs.points,
@@ -76,6 +95,11 @@ impl Renderer {
                 .expect("a captured scene culls against the depth pyramid of its frame");
             let culled = inputs.instances.div_ceil(WORKGROUP);
             for view in 0..self.captures.view_count() {
+                submission.clear(
+                    self.captures.arguments_buffer(),
+                    u64::from(view) * self.captures.argument_span_of(),
+                    (inputs.records.len().max(1) as u64) * ARGUMENT_BYTES,
+                );
                 let group = hzb.cull(
                     &self.cull,
                     &self.hzb_sampler,
@@ -134,15 +158,15 @@ impl Renderer {
                 cascades: self.captures.cascades(),
                 materials,
                 palette,
-                heads: self.transparency.heads(),
-                nodes: self.transparency.nodes(),
-                settings: self.transparency.settings(),
+                heads: self.captures.heads_view(),
+                nodes: self.captures.nodes(),
+                settings: self.captures.settings_view(),
                 probes: self.probes.record(inputs.probe_count),
                 lighting: self.captures.lighting(),
                 point_light: self.captures.point_lights(),
                 instances,
-                motion: self.temporality.record(),
-                control: self.transparency.control(),
+                motion: self.captures.motion_view(),
+                control: self.captures.control(),
             },
             &self.shading,
             (&self.captures.shadow, &self.captures.shadow_sampler),
@@ -291,6 +315,7 @@ impl Renderer {
         let mut marker = probe.probe;
         marker.captured(probe.transform);
         self.damage.covered(probe.entity);
+        self.captures.stamp(probe.entity);
         self.captures.begin(crate::capture::Pending {
             entity: probe.entity,
             probe: marker,
