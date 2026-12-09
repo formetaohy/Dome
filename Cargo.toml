@@ -1,0 +1,67 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/*",
+]
+
+[workspace.package]
+version = "0.1.1"
+edition = "2024"
+description = "An ECS-driven, GPU-driven game engine"
+license = "MIT"
+repository = "https://github.com/formetaohy/DomeDev"
+
+[workspace.dependencies]
+arrayvec = "0.7"
+bytemuck = { version = "1", features = ["derive"] }
+flate2 = "1"
+half = "2"
+jpeg-decoder = "0.3"
+lewton = "0.10"
+libloading = "0.8"
+notify = "9"
+pollster = "1"
+proc-macro2 = "1"
+quote = "1"
+raw-window-handle = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+slotmap = "1"
+syn = { version = "2", features = ["full", "visit-mut", "extra-traits"] }
+toml = { version = "1", features = ["preserve_order"] }
+unicode-segmentation = "1"
+wgpu = "30"
+windows = "0.62"
+winit = { version = "0.30.13", default-features = false }
+dome_animation = { version = "0.1.1", path = "crates/dome_animation" }
+dome_app = { version = "0.1.1", path = "crates/dome_app" }
+dome_asset = { version = "0.1.1", path = "crates/dome_asset" }
+dome_audio = { version = "0.1.1", path = "crates/dome_audio" }
+dome_ecs = { version = "0.1.1", path = "crates/dome_ecs" }
+dome_gltf = { version = "0.1.1", path = "crates/dome_gltf" }
+dome_gpu = { version = "0.1.1", path = "crates/dome_gpu" }
+dome_image = { version = "0.1.1", path = "crates/dome_image" }
+dome_math = { version = "0.1.1", path = "crates/dome_math" }
+dome_physics = { version = "0.1.1", path = "crates/dome_physics" }
+dome_project = { version = "0.1.1", path = "crates/dome_project" }
+dome_render = { version = "0.1.1", path = "crates/dome_render" }
+dome_scene = { version = "0.1.1", path = "crates/dome_scene" }
+dome_schema = { version = "0.1.1", path = "crates/dome_schema" }
+dome_schema_macro = { version = "0.1.1", path = "crates/dome_schema_macro" }
+dome_toml = { version = "0.1.1", path = "crates/dome_toml" }
+dome_window = { version = "0.1.1", path = "crates/dome_window" }
+
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+warnings = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.dev]
+debug = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+debug-assertions = false

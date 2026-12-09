@@ -1,0 +1,496 @@
+use crate::digest::Digest;
+use crate::source::Sources;
+use dome_animation::Clip;
+use dome_audio::Source;
+use dome_gltf::Image;
+use dome_gltf::Model;
+use dome_image::ColorSpace;
+use dome_render::SamplerDesc;
+use dome_render::TextureFormat;
+use dome_render::environment::{Atmosphere, Panorama};
+use dome_scene::AnimationEntry;
+use dome_scene::EnvironmentEntry;
+use dome_scene::MaterialEntry;
+use dome_scene::MeshEntry;
+use dome_scene::Scene;
+use dome_scene::SkinData;
+use dome_scene::SkinEntry;
+use dome_scene::SoundEntry;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::Duration;
+
+pub(super) const RESIDENT_BYTES: u64 = 64 << 20;
+
+pub(super) struct Job {
+    pub(super) scene: Arc<Scene>,
+    pub(super) fingerprints: Fingerprints,
+    pub(super) textures: HashSet<TextureKey>,
+    pub(super) sources: Sources,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Fingerprints {
+    pub(super) images: HashMap<String, Digest>,
+    pub(super) materials: HashMap<String, Digest>,
+    pub(super) meshes: HashMap<String, Digest>,
+    pub(super) skins: HashMap<String, Digest>,
+    pub(super) animations: HashMap<String, Digest>,
+    pub(super) sounds: HashMap<String, Digest>,
+    pub(super) environments: HashMap<String, Digest>,
+}
+
+pub(super) type TextureKey = (String, TextureFormat, ColorSpace);
+
+pub(super) struct Manifest {
+    pub(super) materials: Vec<PreparedMaterial>,
+    pub(super) images: HashMap<String, Digest>,
+    pub(super) samplers: HashMap<String, SamplerDesc>,
+    pub(super) live: HashSet<TextureKey>,
+    pub(super) changed_images: HashSet<String>,
+    pub(super) removed: Removed,
+    pub(super) faults: Vec<super::AssetError>,
+}
+
+#[derive(Default)]
+pub(super) struct Removed {
+    pub(super) images: Vec<String>,
+    pub(super) materials: Vec<String>,
+    pub(super) meshes: Vec<String>,
+    pub(super) skins: Vec<String>,
+    pub(super) animations: Vec<String>,
+    pub(super) sounds: Vec<String>,
+    pub(super) environments: Vec<String>,
+}
+
+pub(super) struct PreparedMaterial {
+    pub(super) entry: MaterialEntry,
+    pub(super) fingerprint: Digest,
+}
+
+pub(super) struct PreparedTexture {
+    pub(super) key: TextureKey,
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) levels: Vec<Vec<u8>>,
+}
+
+pub(super) struct PreparedMesh {
+    pub(super) entry: MeshEntry,
+    pub(super) fingerprint: Digest,
+    pub(super) data: super::prepare::MeshData,
+}
+
+pub(super) struct PreparedSkin {
+    pub(super) entry: SkinEntry,
+    pub(super) fingerprint: Digest,
+    pub(super) data: SkinData,
+}
+
+pub(super) struct PreparedAnimation {
+    pub(super) entry: AnimationEntry,
+    pub(super) fingerprint: Digest,
+    pub(super) clip: Arc<Clip>,
+}
+
+pub(super) struct PreparedSound {
+    pub(super) entry: SoundEntry,
+    pub(super) fingerprint: Digest,
+    pub(super) source: Source,
+}
+
+pub(super) struct PreparedEnvironment {
+    pub(super) entry: EnvironmentEntry,
+    pub(super) fingerprint: Digest,
+    pub(super) data: EnvironmentData,
+}
+
+pub(super) enum EnvironmentData {
+    Empty,
+    Panorama(Panorama),
+    Atmosphere(Atmosphere),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Kind {
+    Texture,
+    Mesh,
+    Skin,
+    Animation,
+    Sound,
+    Environment,
+}
+
+pub(super) enum Item {
+    Texture(PreparedTexture),
+    Mesh(PreparedMesh),
+    Skin(PreparedSkin),
+    Animation(PreparedAnimation),
+    Sound(PreparedSound),
+    Environment(PreparedEnvironment),
+}
+
+impl Item {
+    pub(super) fn kind(&self) -> Kind {
+        match self {
+            Item::Texture(_) => Kind::Texture,
+            Item::Mesh(_) => Kind::Mesh,
+            Item::Skin(_) => Kind::Skin,
+            Item::Animation(_) => Kind::Animation,
+            Item::Sound(_) => Kind::Sound,
+            Item::Environment(_) => Kind::Environment,
+        }
+    }
+}
+
+pub(super) struct Charged {
+    pub(super) item: Item,
+    guard: Guard,
+}
+
+impl Charged {
+    pub(super) fn take(self) -> Item {
+        let held = self;
+        let item = held.item;
+        drop(held.guard);
+        item
+    }
+}
+
+struct Guard {
+    bytes: u64,
+    window: Arc<Window>,
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.window.release(self.bytes);
+    }
+}
+
+pub(super) enum Event {
+    Manifest(Box<Manifest>),
+    Fault(super::AssetError),
+    Ready(Charged),
+    Done {
+        sources: Sources,
+        files: BTreeSet<PathBuf>,
+    },
+}
+
+pub(super) enum Work {
+    Image {
+        id: String,
+        colors: Vec<ColorSpace>,
+    },
+    Mesh {
+        entry: MeshEntry,
+        fingerprint: Digest,
+    },
+    Skin {
+        entry: SkinEntry,
+        fingerprint: Digest,
+    },
+    Animation {
+        entry: AnimationEntry,
+        fingerprint: Digest,
+    },
+    Sound {
+        entry: SoundEntry,
+        fingerprint: Digest,
+    },
+    Environment {
+        entry: EnvironmentEntry,
+        fingerprint: Digest,
+    },
+}
+
+pub(super) struct Loaded {
+    pub(super) model: Model,
+    pub(super) images: HashMap<u32, Image>,
+}
+
+pub(super) struct Decode<'scene> {
+    pub(super) models: super::prepare::Models<'scene>,
+    pub(super) sources: Sources,
+    pub(super) files: BTreeSet<PathBuf>,
+    pub(super) scene: &'scene Scene,
+}
+
+pub(super) fn texture_bytes(item: &PreparedTexture) -> u64 {
+    item.levels.iter().map(|level| level.len() as u64).sum()
+}
+
+pub(super) fn mesh_bytes(data: &super::prepare::MeshData) -> u64 {
+    (data.vertices.len() * std::mem::size_of::<dome_render::Vertex>()
+        + data.indices.len() * std::mem::size_of::<u32>()
+        + data.skin.as_ref().map_or(0, |skin| {
+            skin.len() * std::mem::size_of::<dome_render::SkinVertexRecord>()
+        })) as u64
+}
+
+pub(super) fn measure(item: &Item) -> u64 {
+    match item {
+        Item::Texture(texture) => texture_bytes(texture),
+        Item::Mesh(mesh) => mesh_bytes(&mesh.data),
+        Item::Skin(_) | Item::Animation(_) => 0,
+        Item::Sound(sound) => sound
+            .source
+            .frame_count()
+            .unwrap_or(0)
+            .saturating_mul(sound.source.channels().count() as u64 * 4),
+        Item::Environment(environment) => environment_bytes(&environment.data),
+    }
+}
+
+pub(super) fn environment_bytes(item: &EnvironmentData) -> u64 {
+    match item {
+        EnvironmentData::Empty => 0,
+        EnvironmentData::Panorama(panorama) => {
+            u64::from(panorama.width()) * u64::from(panorama.height()) * 8
+        }
+        EnvironmentData::Atmosphere(_) => 0,
+    }
+}
+
+pub(super) fn format_of(color: ColorSpace) -> TextureFormat {
+    match color {
+        ColorSpace::Srgb => TextureFormat::Rgba8UnormSrgb,
+        ColorSpace::Linear => TextureFormat::Rgba8Unorm,
+    }
+}
+
+pub(super) fn texture_key(id: &str, color: ColorSpace) -> TextureKey {
+    (String::from(id), format_of(color), color)
+}
+
+pub(super) fn image_modes(entry: &MaterialEntry) -> [(Option<&str>, ColorSpace); 5] {
+    let asset = &entry.asset;
+    [
+        (
+            asset
+                .base_color_image
+                .as_ref()
+                .map(|held| held.image.as_str()),
+            ColorSpace::Srgb,
+        ),
+        (
+            asset
+                .metallic_roughness_image
+                .as_ref()
+                .map(|held| held.image.as_str()),
+            ColorSpace::Linear,
+        ),
+        (
+            asset.normal_image.as_ref().map(|held| held.image.as_str()),
+            ColorSpace::Linear,
+        ),
+        (
+            asset
+                .occlusion_image
+                .as_ref()
+                .map(|held| held.image.as_str()),
+            ColorSpace::Linear,
+        ),
+        (
+            asset
+                .emissive_image
+                .as_ref()
+                .map(|held| held.image.as_str()),
+            ColorSpace::Srgb,
+        ),
+    ]
+}
+
+struct Gate {
+    usage: Mutex<u64>,
+    free: Condvar,
+    closed: Mutex<bool>,
+}
+
+pub(super) struct Window {
+    limit: u64,
+    gate: Gate,
+}
+
+impl Window {
+    pub(super) fn new(limit: u64) -> Self {
+        Self {
+            limit,
+            gate: Gate {
+                usage: Mutex::new(0),
+                free: Condvar::new(),
+                closed: Mutex::new(false),
+            },
+        }
+    }
+
+    pub(super) fn acquire(&self, bytes: u64, generation: u64, latest: &AtomicU64) -> bool {
+        if bytes == 0 {
+            return true;
+        }
+        let mut usage = self
+            .gate
+            .usage
+            .lock()
+            .expect("the resident window of the asset worker is not poisoned");
+        loop {
+            if generation != latest.load(Ordering::SeqCst) {
+                return false;
+            }
+            if *self
+                .gate
+                .closed
+                .lock()
+                .expect("the resident window of the asset worker is not poisoned")
+            {
+                return false;
+            }
+            if *usage == 0 || usage.saturating_add(bytes) <= self.limit {
+                *usage = usage.saturating_add(bytes);
+                return true;
+            }
+            let (held, _) = self
+                .gate
+                .free
+                .wait_timeout(usage, Duration::from_millis(2))
+                .expect("the resident window of the asset worker is not poisoned");
+            usage = held;
+        }
+    }
+
+    pub(super) fn charge(
+        self: &Arc<Self>,
+        bytes: u64,
+        item: Item,
+        generation: u64,
+        latest: &AtomicU64,
+    ) -> Option<Charged> {
+        if !self.acquire(bytes, generation, latest) {
+            return None;
+        }
+        Some(Charged {
+            item,
+            guard: Guard {
+                bytes,
+                window: Arc::clone(self),
+            },
+        })
+    }
+
+    pub(super) fn release(&self, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        let mut usage = self
+            .gate
+            .usage
+            .lock()
+            .expect("the resident window of the asset worker is not poisoned");
+        *usage = usage.saturating_sub(bytes);
+        drop(usage);
+        self.gate.free.notify_all();
+    }
+
+    fn wake(&self) {
+        self.gate.free.notify_all();
+    }
+
+    fn close(&self) {
+        *self
+            .gate
+            .closed
+            .lock()
+            .expect("the resident window of the asset worker is not poisoned") = true;
+        self.gate.free.notify_all();
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        let usage = *self
+            .gate
+            .usage
+            .lock()
+            .expect("the resident window of the asset worker is not poisoned");
+        debug_assert_eq!(usage, 0, "the resident window drains before it closes");
+    }
+}
+
+pub(super) struct Worker {
+    jobs: Sender<(u64, Job)>,
+    results: Receiver<(u64, Event)>,
+    generation: u64,
+    latest: Arc<AtomicU64>,
+    window: Arc<Window>,
+}
+
+impl Worker {
+    pub(super) fn new() -> Self {
+        let (jobs, held) = mpsc::channel::<(u64, Job)>();
+        let (events, results) = mpsc::channel::<(u64, Event)>();
+        let latest = Arc::new(AtomicU64::new(0));
+        let window = Arc::new(Window::new(RESIDENT_BYTES));
+        let worker_latest = Arc::clone(&latest);
+        let worker_window = Arc::clone(&window);
+        thread::Builder::new()
+            .name(String::from("dome assets"))
+            .spawn(move || {
+                while let Ok((generation, job)) = held.recv() {
+                    super::plan::stream(generation, job, &worker_latest, &worker_window, &events);
+                }
+                worker_window.close();
+            })
+            .expect("the asset worker starts");
+        Self {
+            jobs,
+            results,
+            generation: 0,
+            latest,
+            window,
+        }
+    }
+
+    pub(super) fn start(&mut self, job: Job) {
+        self.generation = self.generation.wrapping_add(1);
+        self.latest.store(self.generation, Ordering::SeqCst);
+        self.window.wake();
+        self.jobs
+            .send((self.generation, job))
+            .expect("the asset worker accepts the scene it loads");
+    }
+
+    pub(super) fn forget(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.latest.store(self.generation, Ordering::SeqCst);
+        self.window.wake();
+    }
+
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub(super) fn outcome(&self) -> Option<(u64, Event)> {
+        match self.results.try_recv() {
+            Ok(outcome) => Some(outcome),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                panic!("the asset worker stops before it loads the scene")
+            }
+        }
+    }
+
+    pub(super) fn wait(&self, timeout: Duration) -> Option<(u64, Event)> {
+        match self.results.recv_timeout(timeout) {
+            Ok(outcome) => Some(outcome),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => {
+                panic!("the asset worker stops before it loads the scene")
+            }
+        }
+    }
+}

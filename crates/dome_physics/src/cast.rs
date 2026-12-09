@@ -1,0 +1,338 @@
+use crate::Collider;
+use crate::CollisionFilter;
+use crate::Shape;
+use crate::contact::{self, Manifold};
+use crate::gjk::{self, Core};
+use crate::mesh_contact;
+use crate::solid::Solid;
+use dome_ecs::{Entity, LocalTransform, World};
+use dome_math::{Aabb, Quat, Transform, Vec3};
+
+pub(crate) const SKIN: f32 = 1e-3;
+const BLOCKING: f32 = 1e-5;
+const ITERATIONS: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShapeHit {
+    pub entity: Entity,
+    pub distance: f32,
+    pub point: Vec3,
+    pub normal: Vec3,
+}
+
+pub struct Probe<'a> {
+    shape: &'a Shape,
+    filter: CollisionFilter,
+    skip: &'a [Entity],
+    manifolds: Vec<Manifold>,
+}
+
+impl<'a> Probe<'a> {
+    pub fn new(shape: &'a Shape, filter: CollisionFilter, skip: &'a [Entity]) -> Self {
+        assert!(
+            !matches!(shape, Shape::Mesh { .. }),
+            "a probe moves where convex shapes sweep alone",
+        );
+        Self {
+            shape,
+            filter,
+            skip,
+            manifolds: Vec::new(),
+        }
+    }
+
+    pub fn cast(
+        &mut self,
+        world: &mut World,
+        position: Vec3,
+        rotation: Quat,
+        direction: Vec3,
+        reach: f32,
+    ) -> Option<ShapeHit> {
+        assert!(
+            direction.length_squared() > 1e-12 && reach.is_finite() && reach >= 0.0,
+            "a probe sweeps {reach} along no direction",
+        );
+        let direction = direction.normalize();
+        let held = self.shape.aabb(position, rotation);
+        let margin = direction.abs() * reach + Vec3::splat(SKIN);
+        let query = Query {
+            position,
+            rotation,
+            direction,
+            reach,
+            swept: Aabb::new(held.min - margin, held.max + margin),
+        };
+        let mut index = crate::index::indexed(world);
+        let mut candidates = Vec::new();
+        index.overlap(query.swept, &mut candidates);
+        crate::index::restore(world, index);
+        let mut best: Option<ShapeHit> = None;
+        for entity in candidates {
+            let Some(collider) = world.get::<Collider>(entity) else {
+                continue;
+            };
+            if collider.is_sensor()
+                || !self.filter.accepts(collider.filter())
+                || self.skip.contains(&entity)
+            {
+                continue;
+            }
+            let (center, turn, scale) = pose(world, entity, collider);
+            let Some((distance, point, normal)) =
+                self.obstacle(collider, center, turn, scale, &query)
+            else {
+                continue;
+            };
+            let held = ShapeHit {
+                entity,
+                distance,
+                point,
+                normal,
+            };
+            let ordered = match best {
+                Some(before) => {
+                    held.distance < before.distance
+                        || (held.distance == before.distance
+                            && key(held.entity) < key(before.entity))
+                }
+                None => true,
+            };
+            if ordered {
+                best = Some(held);
+            }
+        }
+        best
+    }
+
+    fn obstacle(
+        &mut self,
+        collider: &Collider,
+        center: Vec3,
+        turn: Quat,
+        scale: f32,
+        query: &Query,
+    ) -> Option<(f32, Vec3, Vec3)> {
+        let shape = collider.shape().scaled(scale);
+        match &shape {
+            Shape::Mesh {
+                mesh,
+                scale: mesh_scale,
+            } => self.mesh_obstacle(mesh, *mesh_scale, center, turn, query),
+            _ => {
+                let held = shape.aabb(center, turn);
+                let margin = Vec3::splat(SKIN);
+                if !Aabb::new(held.min - margin, held.max + margin).intersects(query.swept) {
+                    return None;
+                }
+                let moving = Solid::new(query.position, query.rotation, self.shape.clone());
+                let obstacle = Solid::new(center, turn, shape);
+                if contact::intersects(&moving, &obstacle) {
+                    return self.penetration(&moving, &obstacle, query);
+                }
+                let held = sweep(
+                    &core(self.shape, query.position, query.rotation),
+                    &core(&obstacle.shape, center, turn),
+                    query.direction,
+                    query.reach,
+                );
+                match held {
+                    Swept::Hit(hit) => Some((hit.distance, hit.point, hit.normal)),
+                    Swept::Clear | Swept::Overlap => None,
+                }
+            }
+        }
+    }
+
+    fn mesh_obstacle(
+        &mut self,
+        mesh: &crate::TriangleMesh,
+        mesh_scale: f32,
+        center: Vec3,
+        turn: Quat,
+        query: &Query,
+    ) -> Option<(f32, Vec3, Vec3)> {
+        let inverse = turn.inverse();
+        let shape = self.shape.scaled(1.0 / mesh_scale);
+        let position = inverse.rotate_vec3(query.position - center) / mesh_scale;
+        let rotation = (inverse * query.rotation).normalize();
+        let moving = core(&shape, position, rotation);
+        let direction = inverse.rotate_vec3(query.direction);
+        let reach = query.reach / mesh_scale;
+        let bounds = swept_volume(&moving, direction, reach);
+        let mut best: Option<(f32, Vec3, Vec3)> = None;
+        for index in mesh.candidates(bounds) {
+            let triangle = mesh.triangle(index);
+            let held = match sweep(&moving, &Core::new(&triangle, 0.0), direction, reach) {
+                Swept::Hit(hit) => Some((hit.distance, hit.point, hit.normal)),
+                Swept::Clear => None,
+                Swept::Overlap => {
+                    let solid = Solid::new(position, rotation, shape.clone());
+                    mesh_contact::convex_triangle(&solid, triangle, 0.0).and_then(|contact| {
+                        facing(contact.manifold.normal, &contact.manifold, direction)
+                            .map(|(point, normal)| (0.0, point, normal))
+                    })
+                }
+            };
+            let Some((distance, point, normal)) = held else {
+                continue;
+            };
+            if best.is_none_or(|(held, _, _)| distance < held) {
+                best = Some((
+                    distance * mesh_scale,
+                    center + turn.rotate_vec3(point * mesh_scale),
+                    turn.rotate_vec3(normal),
+                ));
+            }
+        }
+        best
+    }
+
+    fn penetration(
+        &mut self,
+        moving: &Solid,
+        obstacle: &Solid,
+        query: &Query,
+    ) -> Option<(f32, Vec3, Vec3)> {
+        self.manifolds.clear();
+        contact::collide(moving, obstacle, 0.0, &mut self.manifolds);
+        self.manifolds
+            .iter()
+            .find_map(|manifold| facing(-manifold.normal, manifold, query.direction))
+            .map(|(point, normal)| (0.0, point, normal))
+    }
+}
+
+fn facing(normal: Vec3, manifold: &Manifold, direction: Vec3) -> Option<(Vec3, Vec3)> {
+    if normal.dot(direction) > -BLOCKING {
+        return None;
+    }
+    manifold
+        .points
+        .iter()
+        .filter(|point| point.separation <= 0.0)
+        .min_by(|left, right| left.separation.total_cmp(&right.separation))
+        .map(|point| (point.position, normal))
+}
+
+struct Query {
+    position: Vec3,
+    rotation: Quat,
+    direction: Vec3,
+    reach: f32,
+    swept: Aabb,
+}
+
+struct Sweep {
+    distance: f32,
+    point: Vec3,
+    normal: Vec3,
+}
+
+enum Swept {
+    Clear,
+    Overlap,
+    Hit(Sweep),
+}
+
+fn sweep(moving: &Core, obstacle: &Core, direction: Vec3, reach: f32) -> Swept {
+    let mut at = 0.0;
+    let mut held: Option<(Vec3, Vec3)> = None;
+    for step in 0..ITERATIONS {
+        let placed = moving.translated(direction * at);
+        let Some(pair) = gjk::distance(&placed, obstacle) else {
+            if step == 0 {
+                return Swept::Overlap;
+            }
+            let (point, normal) = held.expect("a sweep that clears steps from a witness");
+            return Swept::Hit(Sweep {
+                distance: at,
+                point,
+                normal,
+            });
+        };
+        if step == 0 && pair.separation <= 0.0 {
+            return Swept::Overlap;
+        }
+        let closing = direction.dot(pair.normal);
+        if closing <= BLOCKING {
+            return Swept::Clear;
+        }
+        if pair.separation <= SKIN {
+            return Swept::Hit(Sweep {
+                distance: at,
+                point: pair.second,
+                normal: -pair.normal,
+            });
+        }
+        held = Some((pair.second, -pair.normal));
+        at += pair.separation / closing;
+        if at > reach {
+            return Swept::Clear;
+        }
+    }
+    Swept::Clear
+}
+
+fn swept_volume(core: &Core, direction: Vec3, reach: f32) -> Aabb {
+    let held = core.aabb();
+    let margin = direction.abs() * reach + Vec3::splat(core.margin + SKIN);
+    Aabb::new(held.min - margin, held.max + margin)
+}
+
+pub(crate) fn core(shape: &Shape, position: Vec3, rotation: Quat) -> Core {
+    match shape {
+        Shape::Sphere { radius } => Core::point(position, *radius),
+        Shape::Capsule {
+            radius,
+            half_height,
+        } => {
+            let axis = rotation.rotate_vec3(Vec3::Y) * *half_height;
+            Core::new(&[position - axis, position + axis], *radius)
+        }
+        Shape::Cuboid { half_extents } => {
+            let mut points = [Vec3::ZERO; 8];
+            for (at, point) in points.iter_mut().enumerate() {
+                let side = Vec3::new(
+                    if at & 1 == 0 { -1.0 } else { 1.0 },
+                    if at & 2 == 0 { -1.0 } else { 1.0 },
+                    if at & 4 == 0 { -1.0 } else { 1.0 },
+                );
+                *point = position + rotation.rotate_vec3(side * *half_extents);
+            }
+            Core::new(&points, 0.0)
+        }
+        Shape::Mesh { .. } => panic!("a mesh carries no support core"),
+    }
+}
+
+pub(crate) fn pose(world: &World, entity: Entity, collider: &Collider) -> (Vec3, Quat, f32) {
+    let transform = world
+        .get::<Transform>(entity)
+        .copied()
+        .or_else(|| world.get::<LocalTransform>(entity).map(|held| held.0))
+        .unwrap_or_else(|| {
+            panic!(
+                "the collider of entity {} holds no transform",
+                entity.index(),
+            )
+        });
+    let scale = transform.scale;
+    let tolerance = 1e-4 * scale.x.abs().max(scale.y.abs()).max(scale.z.abs());
+    assert!(
+        scale.x > 0.0
+            && (scale.x - scale.y).abs() <= tolerance
+            && (scale.x - scale.z).abs() <= tolerance,
+        "a collider of scale {scale:?} shrinks its body unevenly",
+    );
+    let rotation = transform.rotation.normalize();
+    (
+        transform.translation + rotation.rotate_vec3(collider.center() * scale.x),
+        rotation,
+        scale.x,
+    )
+}
+
+fn key(entity: Entity) -> (u32, u32) {
+    (entity.index(), entity.generation())
+}

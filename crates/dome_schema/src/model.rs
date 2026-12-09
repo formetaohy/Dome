@@ -1,0 +1,501 @@
+use crate::NodeComponents;
+use crate::node::{MeshRef, SkinRef};
+use dome_gltf::{AlphaMode, Filter, Model, Sampler, TextureSlot, Wrap};
+use dome_math::Vec3;
+use dome_render::{
+    AddressMode, FilterMode, MipFilter, SamplerDesc, SkinVertexRecord, TextureCoordinate,
+    TextureTransform,
+};
+use dome_scene::{
+    AnimationAsset, AnimationEntry, ImageEntry, MaterialAsset, MaterialEntry, MaterialTexture,
+    MeshAsset, MeshEntry, ModelEntry, ModelExpansion, ModelId, Node, NodeId, SkinAsset, SkinEntry,
+};
+use std::collections::{HashMap, HashSet};
+
+pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<ModelExpansion, String> {
+    if held.roots.is_empty() {
+        return Err(format!(
+            "the model {} holds no root node",
+            model.path.display()
+        ));
+    }
+    let Reach { order, parents } = reach(held)?;
+    let mut used = HashSet::new();
+    let mut node_ids = HashMap::new();
+    for index in &order {
+        let base = name_of(held, *index, &instance.id);
+        node_ids.insert(*index, unique(&base, &mut used));
+    }
+    let mut used_primitives = Vec::new();
+    for index in &order {
+        let Some(mesh) = held.nodes[*index].mesh else {
+            continue;
+        };
+        for primitive in 0..primitives_of(held, mesh, &model.path)? {
+            if !used_primitives.contains(&(mesh, primitive)) {
+                used_primitives.push((mesh, primitive));
+            }
+        }
+    }
+    let model_id = ModelId::new(model.id.as_str());
+    let mut needed_skins = Vec::new();
+    for index in &order {
+        if let Some(skin) = held.nodes[*index].skin
+            && !needed_skins.contains(&skin)
+        {
+            needed_skins.push(skin);
+        }
+    }
+    let image_id = |texture: usize| {
+        let held = &held.textures[texture];
+        format!(
+            "{}_image_{}_{}",
+            model.id,
+            held.image()
+                .expect("a sampled texture holds the image it sources"),
+            sampler_name(held.sampler()),
+        )
+    };
+    let material_id = |material: usize| format!("{}_material_{material}", model.id);
+    let texture = |held: TextureSlot| {
+        MaterialTexture::new(image_id(held.texture).into())
+            .coordinate(coordinate(held.coordinate))
+            .transform(TextureTransform {
+                offset: held.transform.offset,
+                rotation: held.transform.rotation,
+                scale: held.transform.scale,
+            })
+    };
+    let mesh_id = |mesh: usize, primitive: usize| format!("{}_mesh_{mesh}_{primitive}", model.id);
+    let mut needs_default = false;
+    let mut used_materials = Vec::new();
+    for index in &order {
+        let Some(mesh) = held.nodes[*index].mesh else {
+            continue;
+        };
+        for primitive in &held.meshes[mesh].primitives {
+            match primitive.material {
+                Some(material) => {
+                    if !used_materials.contains(&material) {
+                        used_materials.push(material);
+                    }
+                }
+                None => needs_default = true,
+            }
+        }
+    }
+    used_materials.sort_unstable();
+    let mut used_textures = Vec::new();
+    for material in &used_materials {
+        for slot in held.materials[*material].slots().into_iter().flatten() {
+            if !used_textures.contains(&slot.texture) {
+                used_textures.push(slot.texture);
+            }
+        }
+    }
+    let default_material = needs_default.then(|| format!("{}_material", model.id));
+    let mut images = Vec::new();
+    let mut image_ids = HashSet::new();
+    for texture in &used_textures {
+        let id = image_id(*texture);
+        if !image_ids.insert(id.clone()) {
+            continue;
+        }
+        let held = &held.textures[*texture];
+        images.push(
+            ImageEntry::embedded(
+                id,
+                model_id.clone(),
+                u32::try_from(
+                    held.image()
+                        .expect("a sampled texture holds the image it sources"),
+                )
+                .expect("a model holds fewer than four billion images"),
+            )
+            .with_sampler(sampler(held.sampler())),
+        );
+    }
+    let mut materials = used_materials
+        .iter()
+        .map(|index| {
+            let material = &held.materials[*index];
+            MaterialEntry::new(
+                material_id(*index),
+                MaterialAsset {
+                    base_color: material.base_color,
+                    alpha: material.alpha,
+                    alpha_mode: alpha_mode(material.alpha_mode),
+                    alpha_cutoff: material.alpha_cutoff,
+                    double_sided: material.double_sided,
+                    base_color_image: material.base_color_texture.map(&texture),
+                    metallic: material.metallic,
+                    roughness: material.roughness,
+                    metallic_roughness_image: material.metallic_roughness_texture.map(&texture),
+                    normal_image: material.normal_texture.map(&texture),
+                    normal_scale: material.normal_scale,
+                    occlusion_image: material.occlusion_texture.map(&texture),
+                    occlusion_strength: material.occlusion_strength,
+                    emissive: material.emissive,
+                    emissive_image: material.emissive_texture.map(&texture),
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    if let Some(default_material) = &default_material {
+        materials.push(MaterialEntry::new(
+            default_material.as_str(),
+            MaterialAsset::grey(),
+        ));
+    }
+    let meshes = used_primitives
+        .into_iter()
+        .map(|(mesh, primitive)| {
+            MeshEntry::new(
+                mesh_id(mesh, primitive),
+                MeshAsset::model(
+                    model_id.clone(),
+                    u32::try_from(mesh).expect("a model holds fewer than four billion meshes"),
+                    u32::try_from(primitive)
+                        .expect("a mesh holds fewer than four billion primitives"),
+                ),
+            )
+        })
+        .collect::<Vec<_>>();
+    let skins = needed_skins
+        .iter()
+        .map(|index| {
+            let held = &held.skins[*index];
+            let joints = held
+                .joints
+                .iter()
+                .map(|joint| {
+                    node_ids
+                        .get(joint)
+                        .cloned()
+                        .map(NodeId::new)
+                        .ok_or_else(|| {
+                            format!(
+                                "the model {} holds a skin joint {joint} outside its scene",
+                                model.path.display(),
+                            )
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(SkinEntry::new(
+                format!("{}_skin_{index}", instance.id),
+                SkinAsset::model(model_id.clone(), index_u32(*index, "skins"), joints),
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let animations = held
+        .animations
+        .iter()
+        .enumerate()
+        .map(|(index, held)| {
+            let targets = held
+                .channels
+                .iter()
+                .map(|channel| {
+                    node_ids
+                        .get(&channel.node)
+                        .cloned()
+                        .map(NodeId::new)
+                        .ok_or_else(|| {
+                            format!(
+                                "the model {} holds an animation on node {} outside its scene",
+                                model.path.display(),
+                                channel.node,
+                            )
+                        })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            if targets.is_empty() {
+                return Err(format!(
+                    "the model {} holds the animation {index} of no channel",
+                    model.path.display(),
+                ));
+            }
+            Ok(AnimationEntry::new(
+                format!("{}_animation_{index}", instance.id),
+                AnimationAsset::model(model_id.clone(), index_u32(index, "animations"), targets),
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let mut nodes = Vec::new();
+    for index in &order {
+        let source = &held.nodes[*index];
+        let mut node = Node::new(node_ids[index].clone());
+        node.set_transform(source.transform);
+        node.parent = Some(match parents.get(index).copied().flatten() {
+            Some(parent) => node_ids[&parent].clone(),
+            None => instance.id.clone(),
+        });
+        node.set_owner(instance.id.as_str());
+        if let Some(mesh) = source.mesh {
+            let primitives = primitives_of(held, mesh, &model.path)?;
+            if primitives == 0 {
+                return Err(format!(
+                    "the model {} holds the mesh {mesh} of no primitive",
+                    model.path.display(),
+                ));
+            }
+            if primitives == 1 {
+                node.insert(mesh_ref(held, mesh, 0, model, &default_material));
+            }
+        }
+        if let Some(skin) = source.skin
+            && source.mesh.is_some()
+        {
+            node.insert(SkinRef::new(
+                format!("{}_skin_{skin}", instance.id).as_str(),
+            ));
+        }
+        let parent = node.id.clone();
+        nodes.push(node);
+        if let Some(mesh) = source.mesh {
+            let primitives = primitives_of(held, mesh, &model.path)?;
+            if primitives > 1 {
+                for primitive in 0..primitives {
+                    let mut child = Node::new(unique(&format!("{parent}_p{primitive}"), &mut used));
+                    child.parent = Some(parent.clone());
+                    child.set_owner(instance.id.as_str());
+                    child.insert(mesh_ref(held, mesh, primitive, model, &default_material));
+                    if let Some(skin) = source.skin {
+                        child.insert(SkinRef::new(
+                            format!("{}_skin_{skin}", instance.id).as_str(),
+                        ));
+                    }
+                    nodes.push(child);
+                }
+            }
+        }
+    }
+    Ok(ModelExpansion {
+        images,
+        materials,
+        meshes,
+        skins,
+        animations,
+        nodes,
+    })
+}
+
+fn index_u32(index: usize, what: &str) -> u32 {
+    u32::try_from(index).unwrap_or_else(|_| panic!("a model holds fewer than four billion {what}"))
+}
+
+fn mesh_ref(
+    model: &Model,
+    mesh: usize,
+    primitive: usize,
+    entry: &ModelEntry,
+    default: &Option<String>,
+) -> MeshRef {
+    let held = &model.meshes[mesh].primitives[primitive];
+    let mesh_id = format!("{}_mesh_{mesh}_{primitive}", entry.id);
+    let material = match held.material {
+        Some(index) => format!("{}_material_{index}", entry.id),
+        None => default
+            .clone()
+            .expect("a default material stands for a primitive of no material"),
+    };
+    MeshRef::new(mesh_id.as_str(), material.as_str(), Vec3::ONE)
+}
+
+fn primitives_of(model: &Model, mesh: usize, path: &std::path::Path) -> Result<usize, String> {
+    let held = model
+        .meshes
+        .get(mesh)
+        .ok_or_else(|| format!("the model {} holds no mesh {mesh}", path.display()))?;
+    Ok(held.primitives.len())
+}
+
+fn name_of(model: &Model, index: usize, instance: &str) -> String {
+    let name = model.nodes[index]
+        .name
+        .as_deref()
+        .map(sanitized)
+        .unwrap_or_else(|| format!("node{index}"));
+    format!("{instance}_{name}")
+}
+
+fn sanitized(name: &str) -> String {
+    let mut text = name
+        .chars()
+        .map(|piece| {
+            if piece.is_ascii_alphanumeric() || piece == '_' || piece == '-' {
+                piece
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    if text.is_empty() {
+        text.push_str("node");
+    }
+    text
+}
+
+fn unique(base: &str, used: &mut HashSet<String>) -> String {
+    let mut id = String::from(base);
+    let mut count = 0;
+    while used.contains(&id) {
+        count += 1;
+        id = format!("{base}_{count}");
+    }
+    used.insert(id.clone());
+    id
+}
+
+pub fn vertex(vertex: dome_gltf::Vertex) -> dome_render::Vertex {
+    dome_render::Vertex {
+        position: vertex.position,
+        normal: vertex.normal,
+        uv: vertex.uv,
+        uv1: vertex.uv1,
+    }
+}
+
+pub fn skin_vertex(vertex: dome_gltf::SkinVertex) -> SkinVertexRecord {
+    SkinVertexRecord::new(vertex.joints, vertex.weights)
+}
+
+fn sampler(sampler: Sampler) -> SamplerDesc {
+    SamplerDesc {
+        min_filter: filter(sampler.min_filter),
+        mag_filter: filter(sampler.mag_filter),
+        mip_filter: mip_filter(sampler.mip_filter),
+        address_mode_u: wrap(sampler.wrap_u),
+        address_mode_v: wrap(sampler.wrap_v),
+        compare: None,
+    }
+}
+
+fn sampler_name(sampler: Sampler) -> String {
+    format!(
+        "{}_{}_{}_{}_{}",
+        filter_name(sampler.min_filter),
+        filter_name(sampler.mag_filter),
+        sampler.mip_filter.map_or("none", filter_name),
+        wrap_name(sampler.wrap_u),
+        wrap_name(sampler.wrap_v),
+    )
+}
+
+fn filter_name(filter: Filter) -> &'static str {
+    match filter {
+        Filter::Nearest => "nearest",
+        Filter::Linear => "linear",
+    }
+}
+
+fn wrap_name(wrap: Wrap) -> &'static str {
+    match wrap {
+        Wrap::Repeat => "repeat",
+        Wrap::MirroredRepeat => "mirror",
+        Wrap::ClampToEdge => "clamp",
+    }
+}
+
+fn mip_filter(filter: Option<Filter>) -> MipFilter {
+    match filter {
+        None => MipFilter::None,
+        Some(Filter::Nearest) => MipFilter::Nearest,
+        Some(Filter::Linear) => MipFilter::Linear,
+    }
+}
+
+fn coordinate(held: dome_gltf::TextureCoordinate) -> TextureCoordinate {
+    match held {
+        dome_gltf::TextureCoordinate::First => TextureCoordinate::First,
+        dome_gltf::TextureCoordinate::Second => TextureCoordinate::Second,
+    }
+}
+
+fn alpha_mode(mode: AlphaMode) -> dome_render::AlphaMode {
+    match mode {
+        AlphaMode::Opaque => dome_render::AlphaMode::Opaque,
+        AlphaMode::Mask => dome_render::AlphaMode::Mask,
+        AlphaMode::Blend => dome_render::AlphaMode::Blend,
+    }
+}
+
+fn filter(filter: Filter) -> FilterMode {
+    match filter {
+        Filter::Nearest => FilterMode::Nearest,
+        Filter::Linear => FilterMode::Linear,
+    }
+}
+
+fn wrap(wrap: Wrap) -> AddressMode {
+    match wrap {
+        Wrap::Repeat => AddressMode::Repeat,
+        Wrap::MirroredRepeat => AddressMode::MirrorRepeat,
+        Wrap::ClampToEdge => AddressMode::ClampToEdge,
+    }
+}
+
+struct Reach {
+    order: Vec<usize>,
+    parents: HashMap<usize, Option<usize>>,
+}
+
+struct Walk<'a> {
+    model: &'a Model,
+    order: Vec<usize>,
+    parents: HashMap<usize, Option<usize>>,
+    state: Vec<u8>,
+    stack: Vec<(usize, usize)>,
+}
+
+fn reach(model: &Model) -> Result<Reach, String> {
+    let mut walk = Walk {
+        model,
+        order: Vec::new(),
+        parents: HashMap::new(),
+        state: vec![0u8; model.nodes.len()],
+        stack: Vec::new(),
+    };
+    for root in &model.roots {
+        walk.enter(*root, None)?;
+        walk.descend()?;
+    }
+    Ok(Reach {
+        order: walk.order,
+        parents: walk.parents,
+    })
+}
+
+impl Walk<'_> {
+    fn enter(&mut self, index: usize, parent: Option<usize>) -> Result<(), String> {
+        match self.state[index] {
+            1 => return Err(format!("the model closes the node {index} into a cycle")),
+            2 => return Err(format!("the model shares the node {index} between parents")),
+            _ => {}
+        }
+        self.state[index] = 1;
+        self.parents.insert(index, parent);
+        self.order.push(index);
+        self.stack.push((index, 0));
+        Ok(())
+    }
+
+    fn descend(&mut self) -> Result<(), String> {
+        while let Some((node, child)) = self.stack.last().copied() {
+            match self.model.nodes[node].children.get(child).copied() {
+                Some(next) => {
+                    self.stack
+                        .last_mut()
+                        .expect("a walked node holds its frame")
+                        .1 = child + 1;
+                    self.enter(next, Some(node))?;
+                }
+                None => {
+                    self.state[node] = 2;
+                    self.stack.pop();
+                }
+            }
+        }
+        Ok(())
+    }
+}

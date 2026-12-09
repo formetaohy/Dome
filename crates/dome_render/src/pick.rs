@@ -1,0 +1,303 @@
+use crate::abi::{ARGUMENT_WORDS, ViewRecord};
+use crate::frame::{Batch, record_of_view};
+use crate::mesh::MeshLibrary;
+use crate::program;
+use crate::view::View;
+use dome_ecs::Entity;
+use dome_gpu::{
+    BindGroup, BufferUsages, ColorTarget, Culling, DepthOps, Device, Draw, GpuBuffer,
+    GraphicsPipeline, Pass, PipelineState, Queue, Readback, Submission, TableCapacity, Texture,
+    TextureFormat, TextureUsages,
+};
+use dome_math::{Mat4, Vec2, Vec3, Vec4};
+use std::mem::size_of;
+
+const VIEW_BYTES: u64 = size_of::<ViewRecord>() as u64;
+const ARGUMENT_BYTES: u64 = (ARGUMENT_WORDS * 4) as u64;
+const TARGET_SIDE: u32 = 1;
+const INSTANCE_BYTES: u64 = size_of::<crate::abi::InstanceRecord>() as u64;
+const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
+const ID_LIMIT: usize = 1 << 24;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Hit(Entity),
+    Miss,
+    Stale,
+}
+
+struct PickBatch<'a> {
+    id: u32,
+    blended: bool,
+    two_sided: bool,
+    indices: dome_gpu::BufferBinding<'a>,
+    batch_group: BindGroup,
+    table: BindGroup,
+}
+
+pub(crate) struct PickFrame {
+    pub(crate) clip: Mat4,
+    pub(crate) palette_base: u32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+pub(crate) struct PickResources<'a> {
+    pub(crate) visible: &'a GpuBuffer,
+    pub(crate) instances: &'a GpuBuffer,
+    pub(crate) arguments: &'a GpuBuffer,
+    pub(crate) meshes: &'a MeshLibrary,
+    pub(crate) palette: dome_gpu::BufferBinding<'a>,
+    pub(crate) materials: dome_gpu::BufferBinding<'a>,
+    pub(crate) tables: &'a [BindGroup],
+    pub(crate) depth: &'a GraphicsPipeline,
+    pub(crate) depth_two_sided: &'a GraphicsPipeline,
+}
+
+pub(crate) struct Picker {
+    pipeline: GraphicsPipeline,
+    pipeline_two_sided: GraphicsPipeline,
+    view: GpuBuffer,
+    target: Texture,
+    depth: Texture,
+    batches: Vec<Batch>,
+    entities: Vec<Entity>,
+    readback: Option<Readback>,
+    retiring: Vec<Readback>,
+}
+
+impl Picker {
+    pub(crate) fn new(device: &Device, tables: TableCapacity) -> Self {
+        Self {
+            pipeline: GraphicsPipeline::new(
+                device,
+                program::picking(tables),
+                &[ColorTarget::opaque(TextureFormat::Rgba8Unorm)],
+                PipelineState::COVERED.culled(Culling::Back),
+            ),
+            pipeline_two_sided: GraphicsPipeline::new(
+                device,
+                program::picking(tables),
+                &[ColorTarget::opaque(TextureFormat::Rgba8Unorm)],
+                PipelineState::COVERED,
+            ),
+            view: GpuBuffer::new(
+                device,
+                "dome pick view",
+                VIEW_BYTES,
+                BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            ),
+            target: Texture::new(
+                device,
+                "dome pick target",
+                TARGET_SIDE,
+                TARGET_SIDE,
+                1,
+                TextureFormat::Rgba8Unorm,
+                TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            ),
+            depth: Texture::new(
+                device,
+                "dome pick depth",
+                TARGET_SIDE,
+                TARGET_SIDE,
+                1,
+                TextureFormat::Depth32Float,
+                TextureUsages::RENDER_ATTACHMENT,
+            ),
+            batches: Vec::new(),
+            entities: Vec::new(),
+            readback: None,
+            retiring: Vec::new(),
+        }
+    }
+
+    pub(crate) fn stage(&mut self, batches: &[Batch], entities: &[Entity]) {
+        self.batches.clear();
+        self.batches.extend_from_slice(batches);
+        self.entities.clear();
+        self.entities.extend_from_slice(entities);
+    }
+
+    pub(crate) fn pick(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        frame: &PickFrame,
+        resources: &PickResources<'_>,
+        point: Vec2,
+    ) {
+        assert!(
+            point.x >= 0.0
+                && point.y >= 0.0
+                && point.x < frame.width as f32
+                && point.y < frame.height as f32,
+            "a pick of {point:?} leaves the {} by {} viewport",
+            frame.width,
+            frame.height,
+        );
+        assert!(
+            self.entities.len() < ID_LIMIT,
+            "a pick names {} instances where its channels hold {ID_LIMIT}",
+            self.entities.len(),
+        );
+        self.drain();
+        if let Some(readback) = self.readback.take() {
+            self.retiring.push(readback);
+        }
+        let clip = zoomed(frame.clip, frame.width, frame.height, point);
+        let record = record_of_view(
+            &View::of(clip),
+            self.entities.len() as u32,
+            Vec3::ZERO,
+            Vec3::Z,
+            frame.palette_base,
+        );
+        self.view.write(queue, bytemuck::bytes_of(&record));
+        let instances = resources
+            .instances
+            .binding(0, self.entities.len().max(1) as u64 * INSTANCE_BYTES);
+        let scene = crate::batch::geometry_scene(
+            resources.depth,
+            &crate::batch::GeometryScene {
+                palette: resources.palette,
+                materials: resources.materials,
+                instances,
+            },
+        );
+        let view = crate::batch::view_group(
+            resources.depth,
+            self.view.binding(0, VIEW_BYTES),
+            resources.visible.binding(0, resources.visible.size()),
+        );
+        let batches = self
+            .batches
+            .iter()
+            .map(|batch| {
+                let geometry = resources.meshes.geometry(batch.mesh);
+                PickBatch {
+                    id: batch.id,
+                    blended: batch.blended,
+                    two_sided: batch.two_sided,
+                    indices: resources.meshes.index_binding(geometry),
+                    batch_group: crate::batch::batch_group(
+                        resources.depth,
+                        resources.meshes,
+                        batch.mesh,
+                    ),
+                    table: resources.tables[batch.page as usize].clone(),
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut submission = Submission::new(device, "dome pick");
+        submission.render(Pass::depth_only(&self.depth), |render| {
+            for batch in batches.iter() {
+                if batch.blended {
+                    continue;
+                }
+                let pipeline = if batch.two_sided {
+                    resources.depth_two_sided
+                } else {
+                    resources.depth
+                };
+                render.draw(Draw::indirect(
+                    pipeline,
+                    &[
+                        scene.clone(),
+                        batch.table.clone(),
+                        view.clone(),
+                        batch.batch_group.clone(),
+                    ],
+                    batch.indices,
+                    resources
+                        .arguments
+                        .binding(u64::from(batch.id) * ARGUMENT_BYTES, ARGUMENT_BYTES),
+                ));
+            }
+        });
+        submission.render(
+            Pass::new(&self.target, CLEAR).depth(&self.depth, DepthOps::KEEP),
+            |render| {
+                for batch in batches.iter() {
+                    let pipeline = if batch.two_sided {
+                        &self.pipeline_two_sided
+                    } else {
+                        &self.pipeline
+                    };
+                    render.draw(Draw::indirect(
+                        pipeline,
+                        &[
+                            scene.clone(),
+                            batch.table.clone(),
+                            view.clone(),
+                            batch.batch_group.clone(),
+                        ],
+                        batch.indices,
+                        resources
+                            .arguments
+                            .binding(u64::from(batch.id) * ARGUMENT_BYTES, ARGUMENT_BYTES),
+                    ));
+                }
+            },
+        );
+        let mut readback =
+            Readback::new(device, "dome pick readback", self.target.readback_bytes());
+        readback.copy_texture(&mut submission, &self.target);
+        submission.submit(queue);
+        readback.begin();
+        self.readback = Some(readback);
+    }
+
+    pub(crate) fn take(&mut self) -> Option<Pick> {
+        self.drain();
+        let readback = self.readback.as_mut()?;
+        let bytes = readback.take().ok()??;
+        self.readback = None;
+        let pixel: [u8; 4] = bytes[..4].try_into().expect("a pick reads one pixel");
+        if pixel[3] == 0 {
+            return Some(Pick::Miss);
+        }
+        let shift = crate::abi::PICK_BYTE_SHIFT;
+        let order = u32::from(pixel[0])
+            | (u32::from(pixel[1]) << shift)
+            | (u32::from(pixel[2]) << (shift * 2));
+        Some(
+            self.entities
+                .get(order as usize)
+                .copied()
+                .map_or(Pick::Miss, Pick::Hit),
+        )
+    }
+
+    fn drain(&mut self) {
+        let mut held = Vec::new();
+        for mut readback in self.retiring.drain(..) {
+            match readback.take() {
+                Ok(Some(_)) => drop(readback),
+                _ => held.push(readback),
+            }
+        }
+        self.retiring = held;
+    }
+}
+
+fn zoomed(clip: Mat4, width: u32, height: u32, point: Vec2) -> Mat4 {
+    let width = width as f32;
+    let height = height as f32;
+    let ndc_x = (point.x + 0.5) / width * 2.0 - 1.0;
+    let ndc_y = 1.0 - (point.y + 0.5) / height * 2.0;
+    let column = |held: Vec4| {
+        Vec4::new(
+            (held.x - held.w * ndc_x) * width,
+            (held.y - held.w * ndc_y) * height,
+            held.z,
+            held.w,
+        )
+    };
+    Mat4::from_cols(
+        column(clip.col(0)),
+        column(clip.col(1)),
+        column(clip.col(2)),
+        column(clip.col(3)),
+    )
+}

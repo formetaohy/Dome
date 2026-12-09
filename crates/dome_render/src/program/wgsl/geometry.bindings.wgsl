@@ -1,0 +1,9 @@
+@group(0) @binding(SCENE_PALETTE) var<storage, read> palette: array<Joint>;
+@group(0) @binding(SCENE_MATERIALS) var<storage, read> materials: array<Material>;
+@group(0) @binding(SCENE_INSTANCES) var<storage, read> instances: array<Instance>;
+@group(1) @binding(TABLE_TEXTURES) var textures: binding_array<texture_2d<f32>, TEXTURE_TABLE_EXTENT>;
+@group(1) @binding(TABLE_SAMPLERS) var samplers: binding_array<sampler, SAMPLER_TABLE_EXTENT>;
+@group(2) @binding(VIEW_VIEW) var<storage, read> view: array<View>;
+@group(2) @binding(VIEW_VISIBLE) var<storage, read> visible: array<u32>;
+@group(3) @binding(BATCH_VERTICES) var<storage, read> vertices: array<f32>;
+@group(3) @binding(BATCH_SKINS) var<storage, read> skins: array<SkinVertex>;

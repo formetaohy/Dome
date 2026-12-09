@@ -1,0 +1,347 @@
+use crate::accessor::{Accessor, Store};
+use crate::document::Primitive;
+use crate::vertex::{SkinVertex, Vertex};
+use dome_math::Vec3;
+use std::collections::BTreeMap;
+
+const IMPACTS: usize = 4;
+
+pub(crate) struct Geometry {
+    pub vertices: Vec<Vertex>,
+    pub indices: Vec<u32>,
+    pub skin: Option<Vec<SkinVertex>>,
+}
+
+pub(crate) fn build(
+    primitive: &Primitive,
+    store: &Store<'_>,
+    coordinates: [bool; 2],
+    what: &str,
+) -> Result<Geometry, String> {
+    if primitive.mode.unwrap_or(4) != 4 {
+        return Err(format!(
+            "{what} holds the primitive mode {}",
+            primitive.mode.unwrap_or(4),
+        ));
+    }
+    if primitive
+        .targets
+        .as_ref()
+        .is_some_and(|targets| !targets.is_empty())
+    {
+        return Err(format!("{what} holds morph targets"));
+    }
+    let influences = influence_sets(primitive, store, what)?;
+    let positions = attribute(primitive, "POSITION", store, what)?;
+    let normals = primitive
+        .attributes
+        .get("NORMAL")
+        .map(|index| store.accessor(*index))
+        .transpose()?;
+    let (uvs, uv1s) = texture_coordinates(primitive, store, what)?;
+    if coordinates[0] && uvs.is_none() {
+        return Err(format!(
+            "{what} samples a texture without texture coordinates"
+        ));
+    }
+    if coordinates[1] && uv1s.is_none() {
+        return Err(format!(
+            "{what} samples a texture without the second texture coordinates"
+        ));
+    }
+    let counts = [
+        (normals.as_ref(), "normals"),
+        (uvs.as_ref(), "texture coordinates"),
+        (uv1s.as_ref(), "second texture coordinates"),
+    ];
+    for (attribute, name) in counts {
+        let Some(attribute) = attribute else {
+            continue;
+        };
+        if attribute.count() != positions.count() {
+            return Err(format!(
+                "{what} holds {} {name} for {} positions",
+                attribute.count(),
+                positions.count(),
+            ));
+        }
+    }
+    let indices = primitive
+        .indices
+        .map(|index| store.index_accessor(index))
+        .transpose()?;
+    let triangle_indices = match indices.as_ref() {
+        Some(accessor) => {
+            if accessor.count() == 0 || !accessor.count().is_multiple_of(3) {
+                return Err(format!(
+                    "{what} holds {} triangle indices",
+                    accessor.count()
+                ));
+            }
+            let mut held = Vec::with_capacity(accessor.count());
+            for at in 0..accessor.count() {
+                let index = accessor.index(at)?;
+                if index as usize >= positions.count() {
+                    return Err(format!(
+                        "{what} indexes the position {index} beyond {}",
+                        positions.count(),
+                    ));
+                }
+                held.push(index);
+            }
+            held
+        }
+        None => {
+            if positions.count() == 0 || !positions.count().is_multiple_of(3) {
+                return Err(format!(
+                    "{what} holds {} triangle indices",
+                    positions.count(),
+                ));
+            }
+            (0..positions.count() as u32).collect()
+        }
+    };
+    for (joints, weights) in &influences {
+        if joints.count() != positions.count() {
+            return Err(format!(
+                "{what} holds {} skin joints for {} positions",
+                joints.count(),
+                positions.count(),
+            ));
+        }
+        if weights.count() != positions.count() {
+            return Err(format!(
+                "{what} holds {} skin weights for {} positions",
+                weights.count(),
+                positions.count(),
+            ));
+        }
+    }
+    let expand = normals.is_none();
+    let count = if expand {
+        triangle_indices.len()
+    } else {
+        positions.count()
+    };
+    let order: Vec<usize> = if expand {
+        triangle_indices
+            .iter()
+            .map(|index| *index as usize)
+            .collect()
+    } else {
+        (0..positions.count()).collect()
+    };
+    let mut vertices = Vec::with_capacity(count);
+    let mut skins = (!influences.is_empty()).then(|| Vec::with_capacity(count));
+    for index in order {
+        let position = positions.vector3(index)?;
+        let normal = match normals.as_ref() {
+            Some(normals) => normals.vector3(index)?,
+            None => [0.0, 0.0, 1.0],
+        };
+        let uv = match uvs.as_ref() {
+            Some(uvs) => uvs.vector2(index)?,
+            None => [0.0, 0.0],
+        };
+        let uv1 = match uv1s.as_ref() {
+            Some(uv1s) => uv1s.vector2(index)?,
+            None => [0.0, 0.0],
+        };
+        if !position.iter().all(|value| value.is_finite())
+            || !normal.iter().all(|value| value.is_finite())
+            || !uv.iter().all(|value| value.is_finite())
+            || !uv1.iter().all(|value| value.is_finite())
+        {
+            return Err(format!("{what} holds a vertex of no finite number"));
+        }
+        vertices.push(Vertex {
+            position,
+            normal,
+            uv,
+            uv1,
+        });
+        if !influences.is_empty() {
+            skins
+                .as_mut()
+                .expect("skin weights collect beside their influences")
+                .push(impacts(&influences, index, what)?);
+        }
+    }
+    let mut generated = vec![[0.0f32; 3]; vertices.len()];
+    for corner in triangle_indices.as_chunks::<3>().0 {
+        let normal = face([
+            vertices[corner[0] as usize].position,
+            vertices[corner[1] as usize].position,
+            vertices[corner[2] as usize].position,
+        ]);
+        for index in corner {
+            let held = &mut generated[*index as usize];
+            held[0] += normal[0];
+            held[1] += normal[1];
+            held[2] += normal[2];
+        }
+    }
+    for (at, vertex) in vertices.iter_mut().enumerate() {
+        let fallback = normalized(generated[at]).unwrap_or([0.0, 0.0, 1.0]);
+        vertex.normal = if normals.is_none() {
+            fallback
+        } else {
+            normalized(vertex.normal).unwrap_or(fallback)
+        };
+    }
+    let indices = if expand {
+        (0..count as u32).collect()
+    } else {
+        triangle_indices
+    };
+    Ok(Geometry {
+        vertices,
+        indices,
+        skin: skins,
+    })
+}
+
+fn influence_sets<'a>(
+    primitive: &Primitive,
+    store: &'a Store<'_>,
+    what: &str,
+) -> Result<Vec<(Accessor<'a>, Accessor<'a>)>, String> {
+    let mut joints = BTreeMap::new();
+    let mut weights = BTreeMap::new();
+    for (name, index) in &primitive.attributes {
+        if let Some(set) = semantic_index(name, "JOINTS_", what)? {
+            joints.insert(set, *index);
+        } else if let Some(set) = semantic_index(name, "WEIGHTS_", what)? {
+            weights.insert(set, *index);
+        }
+    }
+    for (at, set) in joints.keys().enumerate() {
+        if *set != at {
+            return Err(format!(
+                "{what} holds the skin influence set {set} where it holds {at} sets below it"
+            ));
+        }
+    }
+    for set in weights.keys() {
+        if !joints.contains_key(set) {
+            return Err(format!(
+                "{what} holds the skin weights of the set {set} without its joints"
+            ));
+        }
+    }
+    joints
+        .iter()
+        .map(|(set, joint)| {
+            let weight = weights.get(set).ok_or_else(|| {
+                format!("{what} holds the skin joints of the set {set} without its weights")
+            })?;
+            Ok((store.accessor(*joint)?, store.accessor(*weight)?))
+        })
+        .collect()
+}
+
+fn semantic_index(name: &str, prefix: &str, what: &str) -> Result<Option<usize>, String> {
+    let Some(rest) = name.strip_prefix(prefix) else {
+        return Ok(None);
+    };
+    let digits = !rest.is_empty()
+        && rest.len() <= 9
+        && rest.bytes().all(|byte| byte.is_ascii_digit())
+        && (rest == "0" || !rest.starts_with('0'));
+    if !digits {
+        return Err(format!("{what} holds the attribute {name} of no index"));
+    }
+    rest.parse().map(Some).map_err(|error| {
+        format!("{what} holds the attribute {name} of an unreadable index: {error}")
+    })
+}
+
+fn impacts(
+    influences: &[(Accessor<'_>, Accessor<'_>)],
+    at: usize,
+    what: &str,
+) -> Result<SkinVertex, String> {
+    let mut held = Vec::with_capacity(influences.len() * IMPACTS);
+    let mut total = 0.0;
+    for (joints, weights) in influences {
+        let joint = joints.joints(at)?;
+        let weight = weights.vector4(at)?;
+        if !weight
+            .iter()
+            .all(|value| value.is_finite() && *value >= 0.0)
+        {
+            return Err(format!("{what} holds the skin weights {weight:?}"));
+        }
+        for channel in 0..IMPACTS {
+            held.push((joint[channel], weight[channel]));
+            total += weight[channel];
+        }
+    }
+    if !total.is_finite() || total <= 0.0 {
+        return Err(format!("{what} holds a vertex of no skin weight"));
+    }
+    held.sort_by(|first, second| second.1.total_cmp(&first.1));
+    let mut joints = [0u32; IMPACTS];
+    let mut weights = [0f32; IMPACTS];
+    let mut kept = 0.0;
+    for (channel, (joint, weight)) in held.into_iter().take(IMPACTS).enumerate() {
+        if weight == 0.0 {
+            continue;
+        }
+        joints[channel] = joint;
+        weights[channel] = weight;
+        kept += weight;
+    }
+    for weight in &mut weights {
+        *weight /= kept;
+    }
+    Ok(SkinVertex::new(joints, weights))
+}
+
+fn attribute<'a>(
+    primitive: &Primitive,
+    name: &str,
+    store: &'a Store<'_>,
+    what: &str,
+) -> Result<Accessor<'a>, String> {
+    let index = primitive
+        .attributes
+        .get(name)
+        .ok_or_else(|| format!("{what} holds no {name} attribute"))?;
+    store.accessor(*index)
+}
+
+fn texture_coordinates<'a>(
+    primitive: &Primitive,
+    store: &'a Store<'_>,
+    what: &str,
+) -> Result<(Option<Accessor<'a>>, Option<Accessor<'a>>), String> {
+    let mut held: [Option<Accessor<'a>>; 2] = [None, None];
+    for (name, index) in &primitive.attributes {
+        let Some(set) = semantic_index(name, "TEXCOORD_", what)? else {
+            continue;
+        };
+        if set < held.len() {
+            held[set] = Some(store.accessor(*index)?);
+        }
+    }
+    let [first, second] = held;
+    Ok((first, second))
+}
+
+fn face(positions: [[f32; 3]; 3]) -> [f32; 3] {
+    let first = Vec3::from_array(positions[0]);
+    let second = Vec3::from_array(positions[1]);
+    let third = Vec3::from_array(positions[2]);
+    (second - first).cross(third - first).to_array()
+}
+
+fn normalized(vector: [f32; 3]) -> Option<[f32; 3]> {
+    let held = Vec3::from_array(vector);
+    let length = held.length();
+    if length > 0.000001 {
+        Some((held * (1.0 / length)).to_array())
+    } else {
+        None
+    }
+}

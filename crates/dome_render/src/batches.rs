@@ -1,0 +1,301 @@
+use crate::frame::Batch;
+use crate::mesh::Mesh;
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Identity {
+    blended: bool,
+    page: u32,
+    mesh: Mesh,
+    two_sided: bool,
+}
+
+impl Identity {
+    fn order(&self) -> (bool, u32, u32, bool) {
+        (self.blended, self.page, self.mesh.index(), self.two_sided)
+    }
+}
+
+#[derive(Default)]
+struct PageBatches {
+    stamps: Vec<u32>,
+    counts: Vec<u32>,
+}
+
+#[derive(Clone, Copy)]
+struct Slot {
+    identity: Identity,
+    epoch: u32,
+    count: u32,
+    capacity: u32,
+    base: u32,
+}
+
+pub(crate) struct Batches {
+    epoch: u32,
+    pages: Vec<PageBatches>,
+    touched: Vec<Identity>,
+    slots: Vec<Option<Slot>>,
+    ids: HashMap<Identity, u32>,
+    free: Vec<u32>,
+    spans: Vec<(u32, u32)>,
+    end: u32,
+    order: Vec<u32>,
+    table: Vec<Batch>,
+    bases: Vec<u32>,
+    fresh: Vec<u32>,
+    depth: u32,
+}
+
+impl Batches {
+    pub(crate) fn new() -> Self {
+        Self {
+            epoch: 1,
+            pages: Vec::new(),
+            touched: Vec::new(),
+            slots: Vec::new(),
+            ids: HashMap::new(),
+            free: Vec::new(),
+            spans: Vec::new(),
+            end: 0,
+            order: Vec::new(),
+            table: Vec::new(),
+            bases: Vec::new(),
+            fresh: Vec::new(),
+            depth: 0,
+        }
+    }
+
+    pub(crate) fn begin(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.touched.clear();
+    }
+
+    pub(crate) fn claim(&mut self, mesh: Mesh, blended: bool, two_sided: bool, page: u32) {
+        let absent = self.epoch.wrapping_sub(1);
+        let epoch = self.epoch;
+        let at = Self::slot(mesh, blended, two_sided);
+        let touched = &mut self.touched;
+        self.pages
+            .resize_with(page as usize + 1, PageBatches::default);
+        let held = &mut self.pages[page as usize];
+        if held.stamps.len() <= at {
+            held.stamps.resize(at + 1, absent);
+            held.counts.resize(at + 1, 0);
+        }
+        if held.stamps[at] != epoch {
+            held.stamps[at] = epoch;
+            held.counts[at] = 0;
+            touched.push(Identity {
+                blended,
+                page,
+                mesh,
+                two_sided,
+            });
+        }
+        held.counts[at] += 1;
+    }
+
+    pub(crate) fn settle(&mut self, blocks: u32) {
+        assert!(
+            blocks > 0,
+            "a batch reserves a span of at least one block of slots",
+        );
+        self.touched.sort_unstable_by_key(Identity::order);
+        self.touched.dedup();
+        self.fresh.clear();
+        self.order.clear();
+        let epoch = self.epoch;
+        for identity in &self.touched {
+            let Some(id) = self.ids.get(identity).copied() else {
+                continue;
+            };
+            self.slots[id as usize]
+                .as_mut()
+                .expect("a named batch holds the slot it names")
+                .epoch = epoch;
+        }
+        self.retire(epoch);
+        for at in 0..self.touched.len() {
+            let identity = self.touched[at];
+            let id = match self.ids.get(&identity).copied() {
+                Some(id) => id,
+                None => self.spawn(identity, epoch),
+            };
+            self.order.push(id);
+        }
+        for at in 0..self.order.len() {
+            self.fit(self.order[at], blocks);
+        }
+        self.table.clear();
+        self.depth = 0;
+        for (position, id) in self.order.iter().enumerate() {
+            let slot = self.slots[*id as usize]
+                .as_ref()
+                .expect("an ordered batch holds the slot it orders");
+            self.table.push(Batch {
+                id: *id,
+                mesh: slot.identity.mesh,
+                blended: slot.identity.blended,
+                two_sided: slot.identity.two_sided,
+                page: slot.identity.page,
+                count: slot.count,
+                base: slot.base,
+            });
+            if !slot.identity.blended {
+                self.depth = position as u32 + 1;
+            }
+        }
+        self.bases.clear();
+        self.bases.resize(self.slots.len(), 0);
+        for (id, slot) in self.slots.iter().enumerate() {
+            if let Some(held) = slot {
+                self.bases[id] = held.base;
+            }
+        }
+    }
+
+    pub(crate) fn table(&self) -> &[Batch] {
+        &self.table
+    }
+
+    pub(crate) fn bases(&self) -> &[u32] {
+        &self.bases
+    }
+
+    pub(crate) fn fresh(&self) -> &[u32] {
+        &self.fresh
+    }
+
+    pub(crate) fn slots(&self) -> u32 {
+        self.end
+    }
+
+    pub(crate) fn depth(&self) -> u32 {
+        self.depth
+    }
+
+    #[track_caller]
+    pub(crate) fn batch_of(&self, mesh: Mesh, blended: bool, two_sided: bool, page: u32) -> u32 {
+        let identity = Identity {
+            blended,
+            page,
+            mesh,
+            two_sided,
+        };
+        *self.ids.get(&identity).unwrap_or_else(|| {
+            panic!(
+                "an instance of mesh {} in material page {page} names a batch its collection holds",
+                mesh.index(),
+            )
+        })
+    }
+
+    fn spawn(&mut self, identity: Identity, epoch: u32) -> u32 {
+        let id = match self.free.pop() {
+            Some(id) => id,
+            None => {
+                self.slots.push(None);
+                self.slots.len() as u32 - 1
+            }
+        };
+        self.ids.insert(identity, id);
+        self.slots[id as usize] = Some(Slot {
+            identity,
+            epoch,
+            count: 0,
+            capacity: 0,
+            base: 0,
+        });
+        self.fresh.push(id);
+        id
+    }
+
+    fn fit(&mut self, id: u32, blocks: u32) {
+        let (identity, capacity, base) = {
+            let slot = self.slots[id as usize]
+                .as_ref()
+                .expect("a fitted batch holds the slot it fits");
+            (slot.identity, slot.capacity, slot.base)
+        };
+        let held = &self.pages[identity.page as usize];
+        let count = held.counts[Self::slot(identity.mesh, identity.blended, identity.two_sided)];
+        let needed = count.next_multiple_of(blocks);
+        if needed > capacity {
+            let grown = capacity
+                .saturating_mul(2)
+                .max(needed)
+                .next_multiple_of(blocks);
+            let claimed = claim_span(&mut self.spans, &mut self.end, grown);
+            release_span(&mut self.spans, base, capacity);
+            let slot = self.slots[id as usize]
+                .as_mut()
+                .expect("a fitted batch holds the slot it fits");
+            slot.capacity = grown;
+            slot.base = claimed;
+        }
+        self.slots[id as usize]
+            .as_mut()
+            .expect("a fitted batch holds the slot it fits")
+            .count = count;
+    }
+
+    fn retire(&mut self, epoch: u32) {
+        let Batches {
+            slots,
+            ids,
+            free,
+            spans,
+            ..
+        } = self;
+        for (id, slot) in slots.iter_mut().enumerate() {
+            let Some(held) = slot else {
+                continue;
+            };
+            if held.epoch == epoch {
+                continue;
+            }
+            ids.remove(&held.identity);
+            release_span(spans, held.base, held.capacity);
+            *slot = None;
+            free.push(id as u32);
+        }
+    }
+
+    fn slot(mesh: Mesh, blended: bool, two_sided: bool) -> usize {
+        (mesh.index() as usize * 2 + usize::from(blended)) * 2 + usize::from(two_sided)
+    }
+}
+
+fn claim_span(spans: &mut Vec<(u32, u32)>, end: &mut u32, capacity: u32) -> u32 {
+    if let Some(at) = spans.iter().position(|(_, held)| *held >= capacity) {
+        let (base, held) = spans[at];
+        if held == capacity {
+            spans.swap_remove(at);
+        } else {
+            spans[at] = (base + capacity, held - capacity);
+        }
+        return base;
+    }
+    let base = *end;
+    *end = base
+        .checked_add(capacity)
+        .expect("a batch span outruns the slots a frame holds");
+    base
+}
+
+fn release_span(spans: &mut Vec<(u32, u32)>, base: u32, capacity: u32) {
+    if capacity == 0 {
+        return;
+    }
+    spans.push((base, capacity));
+    spans.sort_unstable_by_key(|(base, _)| *base);
+    let mut merged: Vec<(u32, u32)> = Vec::with_capacity(spans.len());
+    for (base, capacity) in spans.drain(..) {
+        match merged.last_mut() {
+            Some((last, held)) if *last + *held == base => *held += capacity,
+            _ => merged.push((base, capacity)),
+        }
+    }
+    *spans = merged;
+}

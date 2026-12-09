@@ -1,0 +1,17 @@
+[package]
+name = "dome_gltf"
+version.workspace = true
+edition.workspace = true
+description = "Three dimensional models read from the glTF interchange format"
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+dome_animation = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+dome_image = { workspace = true }
+dome_math = { workspace = true }

@@ -1,0 +1,124 @@
+use crate::field::Axis;
+use crate::model::ModelEntry;
+use crate::node::Node;
+use crate::scene::Scene;
+use crate::value::{Effect, Value};
+use dome_toml::Toml;
+use std::any::Any;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ReferenceKind {
+    Node,
+    Mesh,
+    Material,
+    Image,
+    Model,
+    Skin,
+    Animation,
+    Sound,
+    Graph,
+    AudioBus,
+    Environment,
+}
+
+impl ReferenceKind {
+    pub const ALL: [Self; 11] = [
+        Self::Node,
+        Self::Mesh,
+        Self::Material,
+        Self::Image,
+        Self::Model,
+        Self::Skin,
+        Self::Animation,
+        Self::Sound,
+        Self::Graph,
+        Self::AudioBus,
+        Self::Environment,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Node => "node",
+            Self::Mesh => "mesh",
+            Self::Material => "material",
+            Self::Image => "image",
+            Self::Model => "model",
+            Self::Skin => "skin",
+            Self::Animation => "animation",
+            Self::Sound => "sound",
+            Self::Graph => "graph",
+            Self::AudioBus => "audio_bus",
+            Self::Environment => "environment",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    None,
+    Node,
+    World,
+}
+
+pub struct ComponentSpec {
+    pub name: &'static str,
+    pub required: bool,
+    pub runtime_fields: &'static [&'static str],
+    pub reach: Reach,
+}
+
+pub trait Component: Send + Sync {
+    fn name(&self) -> &'static str;
+
+    fn clone_box(&self) -> Box<dyn Component>;
+
+    fn equals(&self, other: &dyn Component) -> bool;
+
+    fn read(&self, field: &str) -> Option<Value>;
+
+    fn write(&mut self, field: &str, axis: Option<Axis>, value: &Value) -> Result<Effect, String>;
+
+    fn observed(&self) -> Toml;
+
+    fn runtime(&self) -> Toml;
+
+    fn validate(&self, scene: &Scene, node: &str) -> Result<(), String>;
+
+    fn as_any(&self) -> &dyn Any;
+
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+
+    fn references(&self, kind: ReferenceKind, id: &str) -> bool;
+
+    fn binds<'a>(&'a self, _scene: &'a Scene) -> Vec<&'a str> {
+        Vec::new()
+    }
+
+    fn remap(&mut self, prefix: &str);
+}
+
+pub trait Schema: Send + Sync {
+    fn specs(&self) -> &[&'static ComponentSpec];
+
+    fn spec(&self, name: &str) -> Option<&'static ComponentSpec>;
+
+    fn parse(&self, name: &str, value: Toml, what: &str) -> Result<Box<dyn Component>, String>;
+
+    fn create(&self, scene: &Scene, name: &str) -> Result<Box<dyn Component>, String>;
+
+    fn expand_model(
+        &self,
+        _instance: &Node,
+        model: &ModelEntry,
+        _held: &dome_gltf::Model,
+    ) -> Result<crate::model::ModelExpansion, String> {
+        Err(format!(
+            "the scene holds the model {} which its schema expands into no node",
+            model.id,
+        ))
+    }
+
+    fn validate(&self, _scene: &Scene) -> Result<(), String> {
+        Ok(())
+    }
+}

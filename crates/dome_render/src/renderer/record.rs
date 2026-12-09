@@ -1,0 +1,296 @@
+use super::*;
+use crate::camera::Camera;
+use crate::environment::Environment;
+
+pub(super) struct FrameRecord<'a> {
+    pub(super) texture: &'a Texture,
+    pub(super) clear: [f32; 4],
+    pub(super) view: &'a View,
+    pub(super) cluster: &'a View,
+    pub(super) eye: Vec3,
+    pub(super) forward: Vec3,
+    pub(super) camera: Camera,
+    pub(super) transform: Transform,
+    pub(super) light: crate::light::DirectionalLight,
+    pub(super) light_transform: Transform,
+    pub(super) environment: Option<&'a Environment>,
+    pub(super) environment_transform: Transform,
+    pub(super) vertical: f32,
+    pub(super) aspect: f32,
+    pub(super) point_lights: &'a [PointLightRecord],
+    pub(super) probe_count: u32,
+    pub(super) total: u32,
+    pub(super) highlight: u32,
+    pub(super) world: &'a World,
+}
+
+pub(super) struct FrameShared {
+    pub(super) travel: Travel,
+    pub(super) sky: bool,
+    pub(super) cluster_bytes: u64,
+    pub(super) cluster_x: u32,
+    pub(super) cluster_y: u32,
+    pub(super) cluster_view: ViewRecord,
+    pub(super) cascades: [Cascade; CASCADE_COUNT as usize],
+    pub(super) cascade_side: u32,
+}
+
+impl Renderer {
+    pub(super) fn record(&mut self, frame: FrameRecord<'_>) -> FrameShared {
+        let FrameRecord {
+            texture,
+            clear,
+            view,
+            cluster,
+            eye,
+            forward,
+            camera,
+            transform,
+            light,
+            light_transform,
+            environment,
+            environment_transform,
+            vertical,
+            aspect,
+            point_lights,
+            probe_count,
+            total,
+            highlight,
+            world,
+        } = frame;
+        let _ = clear;
+        let travel = Travel::of(light_transform);
+        let keys: [Option<CascadeKey>; CASCADE_COUNT as usize] =
+            std::array::from_fn(|at| self.cascade_shadows.key(at));
+        let (cascades, cascade_side) = shadow::cascades(
+            Sight {
+                camera,
+                transform,
+                aspect,
+            },
+            light,
+            &travel,
+            texture.height(),
+            self.device.limits().max_texture_dimension_2d,
+            &keys,
+        );
+        let direction = travel.direction();
+        let radiance = light.color * light.intensity;
+        let hzb_levels = if total == 0 {
+            0u32
+        } else {
+            self.ensure_hzb(texture.width(), texture.height(), vertical);
+            let hzb = self
+                .hzb
+                .as_ref()
+                .expect("a rendered frame owns its depth pyramid");
+            hzb.levels()
+        };
+        let cluster_x = texture.width().div_ceil(LIGHT_TILE);
+        let cluster_y = texture.height().div_ceil(LIGHT_TILE);
+        let cluster_count = cluster_x * cluster_y * LIGHT_SLICES;
+        let cluster_bytes = u64::from(cluster_count) * CLUSTER_BYTES;
+        assert!(
+            cluster_bytes <= self.device.limits().max_storage_buffer_binding_size,
+            "a {} by {} frame of {cluster_bytes} cluster bytes outruns the device storage binding",
+            texture.width(),
+            texture.height(),
+        );
+        assert!(
+            cluster_x * cluster_y <= self.device.limits().max_compute_workgroups_per_dimension,
+            "a {} by {} frame dispatches {} light tiles beyond the device grid",
+            texture.width(),
+            texture.height(),
+            cluster_x * cluster_y,
+        );
+        let point_bytes =
+            (u64::from(point_lights.len() as u32) * POINT_LIGHT_BYTES).max(POINT_LIGHT_BYTES);
+        self.point_light.fit(&self.device, &self.queue, point_bytes);
+        self.point_light
+            .buffer()
+            .write(&self.queue, bytemuck::cast_slice(point_lights));
+        if self.lighting.fit(&self.device, &self.queue, cluster_bytes) {
+            self.cluster = None;
+        }
+        let palette_base = self.palettes.base();
+        let main_view = record_of_main_view(
+            view,
+            total,
+            eye,
+            forward,
+            palette_base,
+            camera,
+            Screen {
+                width: texture.width(),
+                height: texture.height(),
+                vertical,
+                hzb_levels,
+                cluster_x,
+                cluster_y,
+                point_lights: point_lights.len() as u32,
+                cluster_offset: 0,
+                highlight,
+            },
+        );
+        let depth_view = ViewRecord {
+            hzb_levels: 0,
+            instances: total,
+            ..main_view
+        };
+        let cluster_view = ViewRecord {
+            hzb_levels: 0,
+            instances: 0,
+            palette_base: 0,
+            highlight: NO_HIGHLIGHT,
+            ..record_of_main_view(
+                cluster,
+                total,
+                eye,
+                forward,
+                palette_base,
+                camera,
+                Screen {
+                    width: texture.width(),
+                    height: texture.height(),
+                    vertical,
+                    hzb_levels: 0,
+                    cluster_x,
+                    cluster_y,
+                    point_lights: point_lights.len() as u32,
+                    cluster_offset: 0,
+                    highlight,
+                },
+            )
+        };
+        self.views.write(
+            &self.queue,
+            bytemuck::cast_slice(&[main_view, depth_view, cluster_view]),
+        );
+        let shadow_views: [ViewRecord; CASCADE_COUNT as usize] = std::array::from_fn(|at| {
+            record_of_view(
+                &View::of(cascades[at].clip),
+                total,
+                Vec3::ZERO,
+                Vec3::Z,
+                palette_base,
+            )
+        });
+        self.shadow_views
+            .write(&self.queue, bytemuck::cast_slice(&shadow_views));
+        let cascade_records: [CascadeRecord; CASCADE_COUNT as usize] =
+            std::array::from_fn(|at| record_of_cascade(&cascades[at]));
+        self.cascades
+            .write(&self.queue, bytemuck::cast_slice(&cascade_records));
+        let irradiance = environment.map_or([Vec3::ZERO; 9], |held| held.irradiance);
+        let intensity = environment.map_or(0.0, |held| held.intensity);
+        let levels = environment.map_or(0.0, |held| (held.levels - 1) as f32);
+        let (rayleigh, mie, absorption) = environment
+            .and_then(|held| held.atmosphere)
+            .map_or((Vec3::ZERO, Vec3::ZERO, Vec3::ZERO), |held| {
+                held.extinction()
+            });
+        let environment_rotation =
+            Mat4::from_quat(environment_transform.rotation.normalize().inverse());
+        self.light.write(
+            &self.queue,
+            bytemuck::bytes_of(&LightRecord {
+                direction: direction_record(direction),
+                radiance: vector(radiance.extend(0.0)),
+                irradiance0: vector(irradiance[0].extend(0.0)),
+                irradiance1: vector(irradiance[1].extend(0.0)),
+                irradiance2: vector(irradiance[2].extend(0.0)),
+                irradiance3: vector(irradiance[3].extend(0.0)),
+                irradiance4: vector(irradiance[4].extend(0.0)),
+                irradiance5: vector(irradiance[5].extend(0.0)),
+                irradiance6: vector(irradiance[6].extend(0.0)),
+                irradiance7: vector(irradiance[7].extend(0.0)),
+                irradiance8: vector(irradiance[8].extend(0.0)),
+                environment0: vector(environment_rotation.col(0)),
+                environment1: vector(environment_rotation.col(1)),
+                environment2: vector(environment_rotation.col(2)),
+                rayleigh: vector(rayleigh.extend(0.0)),
+                mie: vector(mie.extend(0.0)),
+                absorption: vector(absorption.extend(0.0)),
+                intensity,
+                levels,
+                vertical,
+                probes: probe_count,
+                pad0: 0,
+                pad1: 0,
+                pad2: 0,
+                pad3: 0,
+            }),
+        );
+        let sky = environment.filter(|held| held.background);
+        if let Some(held) = sky {
+            let inverse = view.clip.inverse();
+            self.sky_record.write(
+                &self.queue,
+                bytemuck::bytes_of(&SkyRecord {
+                    inverse0: vector(inverse.col(0)),
+                    inverse1: vector(inverse.col(1)),
+                    inverse2: vector(inverse.col(2)),
+                    inverse3: vector(inverse.col(3)),
+                    eye: vector(eye.extend(0.0)),
+                    environment0: vector(environment_rotation.col(0)),
+                    environment1: vector(environment_rotation.col(1)),
+                    environment2: vector(environment_rotation.col(2)),
+                    intensity: held.intensity,
+                    pad0: 0,
+                    pad1: 0,
+                    pad2: 0,
+                }),
+            );
+        }
+        self.post
+            .ensure(&self.device, &self.queue, texture.width(), texture.height());
+        self.transparency.adapt(&self.device, &self.queue);
+        self.transparency.ensure(
+            &self.device,
+            &self.queue,
+            texture.width(),
+            texture.height(),
+            camera.far / (camera.near - camera.far),
+            camera.near,
+        );
+        let debug = world.resource::<Lines>().filter(|lines| !lines.is_empty());
+        let line_segments = debug.map_or(0, Lines::len);
+        self.line_groups.clear();
+        if let Some(lines) = debug {
+            let bytes = line_segments as u64 * DEBUG_LINE_BYTES;
+            self.line_records.fit(&self.device, &self.queue, bytes);
+            self.line_staging.clear();
+            self.line_staging
+                .extend(lines.lines().iter().map(|line| DebugLineRecord {
+                    start: vector(line.start.extend(1.0)),
+                    end: vector(line.end.extend(1.0)),
+                    color: vector(line.color),
+                }));
+            self.line_records
+                .buffer()
+                .write(&self.queue, bytemuck::cast_slice(&self.line_staging));
+            self.line_groups.push(self.line_pipeline.bind_group(
+                0,
+                &[
+                    Binding::buffer(program::LINE_VIEW, self.views.binding(0, VIEW_BYTES)),
+                    Binding::buffer(
+                        program::LINE_SEGMENTS,
+                        self.line_records.buffer().binding(0, bytes),
+                    ),
+                ],
+            ));
+        }
+        self.line_vertices = line_segments as u32 * crate::abi::LINE_VERTICES;
+        self.shadow_texels = cascades.map(|cascade| cascade.texel);
+        FrameShared {
+            travel,
+            sky: sky.is_some(),
+            cluster_bytes,
+            cluster_x,
+            cluster_y,
+            cluster_view,
+            cascades,
+            cascade_side,
+        }
+    }
+}

@@ -1,0 +1,954 @@
+use crate::island::{SLEEP_ANGULAR, SLEEP_LINEAR};
+use crate::node::{NONE, Node};
+use crate::part::{Part, Reach};
+use crate::{Collider, Joint};
+use dome_ecs::{Entity, LocalTransform, Parent, World, children};
+use dome_math::{Aabb, Mat3, Quat, Transform, Vec3};
+
+const DEFAULT_MASS: f32 = 1.0;
+const RELOCATION_TURN: f32 = std::f32::consts::FRAC_PI_2;
+const RELOCATION_SPEED: f32 = 20.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyKind {
+    Static,
+    Dynamic,
+    Kinematic,
+}
+
+impl BodyKind {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Static => "static",
+            Self::Dynamic => "dynamic",
+            Self::Kinematic => "kinematic",
+        }
+    }
+
+    pub fn of(name: &str) -> Option<Self> {
+        match name {
+            "static" => Some(Self::Static),
+            "dynamic" => Some(Self::Dynamic),
+            "kinematic" => Some(Self::Kinematic),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RigidBody {
+    pub(crate) kind: BodyKind,
+    pub(crate) mass: f32,
+    pub(crate) gravity_scale: f32,
+    pub(crate) linear_damping: f32,
+    pub(crate) angular_damping: f32,
+    pub(crate) linear_velocity: Vec3,
+    pub(crate) angular_velocity: Vec3,
+    pub(crate) force: Vec3,
+    pub(crate) torque: Vec3,
+    pub(crate) can_sleep: bool,
+    pub(crate) sleeping: bool,
+    pub(crate) sleep_time: f32,
+}
+
+impl RigidBody {
+    pub fn new(kind: BodyKind) -> Self {
+        Self {
+            kind,
+            mass: DEFAULT_MASS,
+            gravity_scale: 1.0,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+            linear_velocity: Vec3::ZERO,
+            angular_velocity: Vec3::ZERO,
+            force: Vec3::ZERO,
+            torque: Vec3::ZERO,
+            can_sleep: true,
+            sleeping: false,
+            sleep_time: 0.0,
+        }
+    }
+
+    pub fn kind(&self) -> BodyKind {
+        self.kind
+    }
+
+    pub fn set_kind(&mut self, kind: BodyKind) {
+        self.kind = kind;
+        if kind == BodyKind::Static {
+            self.linear_velocity = Vec3::ZERO;
+            self.angular_velocity = Vec3::ZERO;
+        }
+        self.wake();
+    }
+
+    pub fn mass(&self) -> f32 {
+        self.mass
+    }
+
+    pub fn set_mass(&mut self, mass: f32) {
+        assert!(
+            mass.is_finite() && mass > 0.0,
+            "a rigid body of mass {mass} carries no inertia",
+        );
+        self.mass = mass;
+    }
+
+    pub fn gravity_scale(&self) -> f32 {
+        self.gravity_scale
+    }
+
+    pub fn set_gravity_scale(&mut self, scale: f32) {
+        assert!(
+            scale.is_finite(),
+            "a rigid body of gravity scale {scale} falls nowhere",
+        );
+        self.gravity_scale = scale;
+    }
+
+    pub fn linear_damping(&self) -> f32 {
+        self.linear_damping
+    }
+
+    pub fn set_linear_damping(&mut self, damping: f32) {
+        assert!(
+            damping.is_finite() && damping >= 0.0,
+            "a rigid body of linear damping {damping} gains speed",
+        );
+        self.linear_damping = damping;
+    }
+
+    pub fn angular_damping(&self) -> f32 {
+        self.angular_damping
+    }
+
+    pub fn set_angular_damping(&mut self, damping: f32) {
+        assert!(
+            damping.is_finite() && damping >= 0.0,
+            "a rigid body of angular damping {damping} spins faster",
+        );
+        self.angular_damping = damping;
+    }
+
+    pub fn linear_velocity(&self) -> Vec3 {
+        self.linear_velocity
+    }
+
+    pub fn set_linear_velocity(&mut self, velocity: Vec3) {
+        assert!(
+            velocity.x.is_finite() && velocity.y.is_finite() && velocity.z.is_finite(),
+            "a rigid body of linear velocity {velocity:?} moves nowhere",
+        );
+        self.linear_velocity = velocity;
+        self.wake();
+    }
+
+    pub fn angular_velocity(&self) -> Vec3 {
+        self.angular_velocity
+    }
+
+    pub fn set_angular_velocity(&mut self, velocity: Vec3) {
+        assert!(
+            velocity.x.is_finite() && velocity.y.is_finite() && velocity.z.is_finite(),
+            "a rigid body of angular velocity {velocity:?} spins nowhere",
+        );
+        self.angular_velocity = velocity;
+        self.wake();
+    }
+
+    pub fn apply_force(&mut self, force: Vec3) {
+        assert!(
+            force.x.is_finite() && force.y.is_finite() && force.z.is_finite(),
+            "a rigid body of force {force:?} pushes nowhere",
+        );
+        self.force += force;
+        self.wake();
+    }
+
+    pub fn apply_torque(&mut self, torque: Vec3) {
+        assert!(
+            torque.x.is_finite() && torque.y.is_finite() && torque.z.is_finite(),
+            "a rigid body of torque {torque:?} turns nowhere",
+        );
+        self.torque += torque;
+        self.wake();
+    }
+
+    pub fn can_sleep(&self) -> bool {
+        self.can_sleep
+    }
+
+    pub fn set_can_sleep(&mut self, can_sleep: bool) {
+        self.can_sleep = can_sleep;
+        if !can_sleep {
+            self.wake();
+        }
+    }
+
+    pub fn is_sleeping(&self) -> bool {
+        self.sleeping
+    }
+
+    pub fn set_sleeping(&mut self, sleeping: bool) {
+        self.sleeping = sleeping && self.can_sleep;
+        self.sleep_time = 0.0;
+        if self.sleeping {
+            self.linear_velocity = Vec3::ZERO;
+            self.angular_velocity = Vec3::ZERO;
+            self.force = Vec3::ZERO;
+            self.torque = Vec3::ZERO;
+        }
+    }
+
+    pub(crate) fn sleep_time(&self) -> f32 {
+        self.sleep_time
+    }
+
+    pub(crate) fn set_sleep_time(&mut self, sleep_time: f32) {
+        self.sleep_time = sleep_time;
+    }
+
+    pub fn wake(&mut self) {
+        self.sleeping = false;
+        self.sleep_time = 0.0;
+    }
+
+    pub(crate) fn clear_accumulators(&mut self) {
+        self.force = Vec3::ZERO;
+        self.torque = Vec3::ZERO;
+    }
+}
+
+impl Default for RigidBody {
+    fn default() -> Self {
+        Self::new(BodyKind::Dynamic)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Travel {
+    pub linear: Vec3,
+    pub angular: f32,
+}
+
+impl Travel {
+    pub(crate) const STILL: Self = Self {
+        linear: Vec3::ZERO,
+        angular: 0.0,
+    };
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Velocity {
+    pub linear: Vec3,
+    pub angular: Vec3,
+}
+
+impl Velocity {
+    pub(crate) const STILL: Self = Self {
+        linear: Vec3::ZERO,
+        angular: Vec3::ZERO,
+    };
+
+    pub(crate) fn of(previous: Transform, current: Transform, delta: f32) -> Self {
+        let relative = current.rotation * previous.rotation.inverse();
+        let (axis, angle) = relative.to_axis_angle();
+        Self {
+            linear: (current.translation - previous.translation) / delta,
+            angular: axis * (angle / delta),
+        }
+    }
+
+    pub(crate) fn moves(self) -> bool {
+        self.linear.length_squared() > 1e-8 || self.angular.length_squared() > 1e-6
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Nodes {
+    Stable,
+    Moved,
+    Invalid,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refresh {
+    Stable,
+    Rebuilt,
+    Teleported,
+    Relocated,
+}
+
+impl Refresh {
+    pub(crate) fn rebuilt(self) -> bool {
+        self != Self::Stable
+    }
+
+    pub(crate) fn teleported(self) -> bool {
+        matches!(self, Self::Teleported | Self::Relocated)
+    }
+}
+
+pub(crate) struct Body {
+    pub entity: Entity,
+    pub rigid: RigidBody,
+    pub published: Option<RigidBody>,
+    pub has_body: bool,
+    pub nodes: Vec<Node>,
+    pub parts: Vec<Part>,
+    reaches: Vec<Reach>,
+    reach_pose: Option<(Vec3, Quat)>,
+    pub position: Vec3,
+    pub rotation: Quat,
+    pub center_offset: Vec3,
+    pub transform: Transform,
+    pub local: Transform,
+    pub parent: Option<Entity>,
+    pub frame: Option<Transform>,
+    pub carried: Velocity,
+    pub travel: Travel,
+    pub swept: Option<Aabb>,
+    pub inverse_mass: f32,
+    pub inverse_inertia: Mat3,
+    pub proxy: Option<usize>,
+    local_inverse_inertia: Mat3,
+}
+
+impl Body {
+    pub(crate) fn assemble(world: &World, entity: Entity) -> Self {
+        let held = world.get::<RigidBody>(entity).copied();
+        let parent = world.get::<Parent>(entity).map(Parent::entity);
+        let frame = parent.map(|held| {
+            assert!(
+                !under_body(world, held),
+                "the body of entity {} sits under another body",
+                entity.index(),
+            );
+            frame_transform(world, held)
+        });
+        let local = local_transform(world, entity);
+        let transform = match frame {
+            Some(frame) => frame.compose(local),
+            None => local,
+        };
+        let mut rigid = held.unwrap_or_else(|| RigidBody::new(BodyKind::Static));
+        still(&mut rigid);
+        let mut body = Self {
+            entity,
+            has_body: held.is_some(),
+            rigid,
+            published: held,
+            nodes: Vec::new(),
+            parts: Vec::new(),
+            reaches: Vec::new(),
+            reach_pose: None,
+            position: transform.translation,
+            rotation: transform.rotation.normalize(),
+            center_offset: Vec3::ZERO,
+            transform,
+            local,
+            parent,
+            frame,
+            carried: Velocity::STILL,
+            travel: Travel::STILL,
+            swept: None,
+            inverse_mass: 0.0,
+            inverse_inertia: Mat3::from_diagonal(Vec3::ZERO),
+            proxy: None,
+            local_inverse_inertia: Mat3::from_diagonal(Vec3::ZERO),
+        };
+        body.rebuild(world);
+        body
+    }
+
+    pub(crate) fn rebuild(&mut self, world: &World) {
+        self.nodes.clear();
+        self.parts.clear();
+        let root_scale = self.transform.scale;
+        let mut stack = vec![(self.entity, NONE, 0usize)];
+        while let Some((entity, parent, depth)) = stack.pop() {
+            assert!(
+                depth <= world.len(),
+                "the body of entity {} closes its hierarchy into a cycle",
+                self.entity.index(),
+            );
+            if entity != self.entity {
+                assert!(
+                    !world.contains::<RigidBody>(entity),
+                    "the body of entity {} holds the body of entity {}",
+                    self.entity.index(),
+                    entity.index(),
+                );
+                assert!(
+                    !world.contains::<Joint>(entity),
+                    "the body of entity {} holds the joint of entity {}",
+                    self.entity.index(),
+                    entity.index(),
+                );
+            }
+            let local = if entity == self.entity {
+                self.local
+            } else {
+                world
+                    .get::<LocalTransform>(entity)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "the node of entity {} holds no local transform",
+                            entity.index(),
+                        )
+                    })
+                    .0
+            };
+            let relative = match parent {
+                NONE => Transform::IDENTITY,
+                parent => self.nodes[parent as usize].relative.compose(local),
+            };
+            let at = self.nodes.len() as u32;
+            self.nodes.push(Node::new(entity, local, relative, parent));
+            if let Some(collider) = world.get::<Collider>(entity) {
+                let part = self.parts.len() as u32;
+                self.parts
+                    .push(Part::new(entity, collider.clone(), relative, root_scale));
+                self.nodes[at as usize].part = part;
+            }
+            for child in children(world, entity) {
+                stack.push((*child, at, depth + 1));
+            }
+        }
+        self.derive();
+        self.place();
+        self.reach_pose = None;
+    }
+
+    fn derive(&mut self) {
+        let dynamic = self.rigid.kind == BodyKind::Dynamic;
+        if dynamic {
+            assert!(
+                !self.parts.is_empty(),
+                "the dynamic body of entity {} holds no collider",
+                self.entity.index(),
+            );
+            let (center, inverse) = mass_properties(&self.parts, self.rigid.mass);
+            self.center_offset = center;
+            self.local_inverse_inertia = inverse;
+            for part in &mut self.parts {
+                part.offset -= center;
+            }
+        } else {
+            self.center_offset = Vec3::ZERO;
+            self.local_inverse_inertia = Mat3::from_diagonal(Vec3::ZERO);
+        }
+        self.inverse_mass = if dynamic { 1.0 / self.rigid.mass } else { 0.0 };
+        self.turn(self.rotation);
+    }
+
+    fn place(&mut self) {
+        let rotation = self.transform.rotation.normalize();
+        self.rotation = rotation;
+        self.position = self.transform.translation + rotation.rotate_vec3(self.center_offset);
+        self.turn(rotation);
+    }
+
+    pub(crate) fn refresh(&mut self, world: &World, delta: f32) -> Refresh {
+        let rigid = world.get::<RigidBody>(self.entity).copied();
+        let mut rebuilt = false;
+        if rigid != self.published {
+            self.has_body = rigid.is_some();
+            let held = rigid.unwrap_or_else(|| RigidBody::new(BodyKind::Static));
+            rebuilt = held.mass != self.rigid.mass || held.kind != self.rigid.kind;
+            self.rigid = held;
+            still(&mut self.rigid);
+        }
+        let parent = world.get::<Parent>(self.entity).map(Parent::entity);
+        let reparented = parent != self.parent;
+        if reparented {
+            if let Some(held) = parent {
+                assert!(
+                    !under_body(world, held),
+                    "the body of entity {} sits under another body",
+                    self.entity.index(),
+                );
+            }
+            self.parent = parent;
+        }
+        let frame = self.parent.map(|held| frame_transform(world, held));
+        let local = local_transform(world, self.entity);
+        let transform = match frame {
+            Some(frame) => frame.compose(local),
+            None => local,
+        };
+        let mut status = Refresh::Stable;
+        if transform != self.transform || local != self.local {
+            rebuilt |= transform.scale != self.transform.scale;
+            let moved = local.translation != self.local.translation
+                || local.rotation != self.local.rotation
+                || reparented;
+            if self.relocated(transform, delta) {
+                if self.rigid.kind == BodyKind::Dynamic {
+                    self.rigid.linear_velocity = Vec3::ZERO;
+                    self.rigid.angular_velocity = Vec3::ZERO;
+                }
+                self.rigid.wake();
+                self.carried = Velocity::STILL;
+                rebuilt = true;
+                status = if moved && self.rigid.kind == BodyKind::Dynamic {
+                    Refresh::Teleported
+                } else {
+                    Refresh::Relocated
+                };
+                self.transform = transform;
+                self.local = local;
+                let rotation = transform.rotation.normalize();
+                self.position = transform.translation + rotation.rotate_vec3(self.center_offset);
+                self.rotation = rotation;
+                self.turn(rotation);
+            } else if self.rigid.kind == BodyKind::Dynamic {
+                self.carried = Velocity::STILL;
+                self.rigid.wake();
+                self.transform = transform;
+                self.local = local;
+                let rotation = transform.rotation.normalize();
+                self.position = transform.translation + rotation.rotate_vec3(self.center_offset);
+                self.rotation = rotation;
+                self.turn(rotation);
+            } else {
+                self.carried = Velocity::of(self.transform, transform, delta);
+                self.transform = transform;
+                self.local = local;
+            }
+        } else {
+            self.carried = Velocity::STILL;
+        }
+        self.frame = frame;
+        match self.nodes_changed(world) {
+            Nodes::Invalid => rebuilt = true,
+            Nodes::Moved => rebuilt |= self.recompose(),
+            Nodes::Stable => {}
+        }
+        let rotation = self.rotation.normalize();
+        if rotation != self.rotation {
+            self.turn(rotation);
+        }
+        for at in 0..self.nodes.len() {
+            let entity = self.nodes[at].entity;
+            let part = self.nodes[at].part;
+            match (part, world.get::<Collider>(entity)) {
+                (NONE, None) => {}
+                (NONE, Some(_)) | (_, None) => rebuilt = true,
+                (part, Some(collider)) => {
+                    if *collider != self.parts[part as usize].collider {
+                        rebuilt = true;
+                    }
+                }
+            }
+        }
+        if rebuilt && status == Refresh::Stable {
+            status = Refresh::Rebuilt;
+        }
+        status
+    }
+
+    fn relocated(&self, transform: Transform, delta: f32) -> bool {
+        let moved = (transform.translation - self.transform.translation).length();
+        let turned = (transform.rotation.normalize()
+            * self.transform.rotation.normalize().inverse())
+        .to_axis_angle()
+        .1;
+        moved > self.relocation_distance(delta) || turned > RELOCATION_TURN
+    }
+
+    fn relocation_distance(&self, delta: f32) -> f32 {
+        delta * RELOCATION_SPEED
+    }
+
+    fn nodes_changed(&mut self, world: &World) -> Nodes {
+        let mut changed = false;
+        for at in 0..self.nodes.len() {
+            let entity = self.nodes[at].entity;
+            let parent = self.nodes[at].parent;
+            if parent != NONE {
+                if !world.is_alive(entity) {
+                    return Nodes::Invalid;
+                }
+                let expected = self.nodes[parent as usize].entity;
+                if world.get::<Parent>(entity).map(Parent::entity) != Some(expected) {
+                    return Nodes::Invalid;
+                }
+            }
+            let local = if parent == NONE {
+                self.local
+            } else {
+                match world.get::<LocalTransform>(entity) {
+                    Some(held) => held.0,
+                    None => return Nodes::Invalid,
+                }
+            };
+            if local != self.nodes[at].local {
+                self.nodes[at].local = local;
+                changed = true;
+            }
+        }
+        if changed { Nodes::Moved } else { Nodes::Stable }
+    }
+
+    fn recompose(&mut self) -> bool {
+        for at in 0..self.nodes.len() {
+            let parent = self.nodes[at].parent;
+            let local = self.nodes[at].local;
+            self.nodes[at].relative = match parent {
+                NONE => Transform::IDENTITY,
+                parent => self.nodes[parent as usize].relative.compose(local),
+            };
+        }
+        let mut changed = false;
+        for at in 0..self.nodes.len() {
+            let part = self.nodes[at].part;
+            if part != NONE && self.parts[part as usize].relative != self.nodes[at].relative {
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn turn(&mut self, rotation: Quat) {
+        self.rotation = rotation;
+        let matrix = rotation.to_mat3();
+        self.inverse_inertia = matrix * self.local_inverse_inertia * matrix.transpose();
+    }
+
+    pub(crate) fn root_held(&self, world: &World) -> bool {
+        world.contains::<RigidBody>(self.entity)
+            || world.contains::<Collider>(self.entity)
+            || world.contains::<Joint>(self.entity)
+    }
+
+    pub(crate) fn refresh_reaches(&mut self) {
+        let pose = (self.position, self.rotation);
+        if self.reach_pose == Some(pose) {
+            return;
+        }
+        let parts = &self.parts;
+        self.reaches.clear();
+        self.reaches
+            .extend(parts.iter().map(|part| part.reach(pose.0, pose.1)));
+        self.reach_pose = Some(pose);
+    }
+
+    pub(crate) fn reaches(&self) -> &[Reach] {
+        assert_eq!(
+            self.reaches.len(),
+            self.parts.len(),
+            "the body of entity {} reaches the colliders it collected",
+            self.entity.index(),
+        );
+        &self.reaches
+    }
+
+    pub(crate) fn aabb(&self) -> Option<Aabb> {
+        self.reaches()
+            .iter()
+            .map(|reach| reach.aabb)
+            .reduce(Aabb::union)
+    }
+
+    pub(crate) fn swept_aabb(&mut self, gravity: Vec3, delta: f32) -> Option<(Aabb, Travel)> {
+        self.swept = None;
+        self.refresh_reaches();
+        let aabb = self.aabb()?;
+        let reach = (aabb.max - self.position)
+            .length()
+            .max((aabb.min - self.position).length());
+        let velocity = self.velocity();
+        let mut linear = velocity.linear;
+        let mut angular = velocity.angular;
+        if self.rigid.kind == BodyKind::Dynamic && !self.rigid.sleeping {
+            let acceleration =
+                gravity * self.rigid.gravity_scale + self.rigid.force * self.inverse_mass;
+            linear += acceleration * delta;
+            angular += self.inverse_inertia.mul_vec3(self.rigid.torque) * delta;
+        }
+        let travel = Travel {
+            linear: linear * delta,
+            angular: angular.length().max(velocity.angular.length()) * reach * delta,
+        };
+        self.travel = travel;
+        let margin = travel.linear.abs() + Vec3::splat(travel.angular);
+        let swept = Aabb::new(aabb.min - margin, aabb.max + margin);
+        self.swept = Some(swept);
+        Some((swept, travel))
+    }
+
+    pub(crate) fn anchor_offset(&self, anchor: Vec3) -> Vec3 {
+        let scale = self.transform.scale;
+        let scaled = Vec3::new(anchor.x * scale.x, anchor.y * scale.y, anchor.z * scale.z);
+        self.rotation.rotate_vec3(scaled - self.center_offset)
+    }
+
+    pub(crate) fn velocity(&self) -> Velocity {
+        Velocity {
+            linear: self.rigid.linear_velocity + self.carried.linear,
+            angular: self.rigid.angular_velocity + self.carried.angular,
+        }
+    }
+
+    pub(crate) fn motion(&self, gravity: Vec3, delta: f32) -> crate::motion::Motion {
+        let velocity = self.velocity();
+        let mut linear = velocity.linear;
+        let mut angular = velocity.angular;
+        if self.rigid.kind == BodyKind::Dynamic && !self.rigid.sleeping {
+            let acceleration =
+                gravity * self.rigid.gravity_scale + self.rigid.force * self.inverse_mass;
+            linear += acceleration * delta;
+            angular += self.inverse_inertia.mul_vec3(self.rigid.torque) * delta;
+        }
+        crate::motion::Motion {
+            position: self.position,
+            rotation: self.rotation,
+            linear,
+            angular,
+        }
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        match self.rigid.kind {
+            BodyKind::Static => self.moved(),
+            BodyKind::Dynamic => !self.rigid.sleeping,
+            BodyKind::Kinematic => self.velocity().moves(),
+        }
+    }
+
+    pub(crate) fn moved(&self) -> bool {
+        self.carried.moves()
+    }
+
+    pub(crate) fn moving(&self) -> bool {
+        self.active() || self.moved()
+    }
+
+    pub(crate) fn pushable(&self) -> bool {
+        self.rigid.kind == BodyKind::Dynamic
+    }
+
+    pub(crate) fn movable(&self) -> bool {
+        self.rigid.kind != BodyKind::Static
+    }
+
+    pub(crate) fn senses(&self) -> bool {
+        self.parts.iter().any(|part| part.collider.is_sensor())
+    }
+
+    pub(crate) fn sleeping(&self) -> bool {
+        self.rigid.sleeping
+    }
+
+    pub(crate) fn wake(&mut self) {
+        self.rigid.wake();
+    }
+
+    pub(crate) fn point_velocity(&self, offset: Vec3) -> Vec3 {
+        self.rigid.linear_velocity
+            + self.rigid.angular_velocity.cross(offset)
+            + self.carried.linear
+            + self.carried.angular.cross(offset)
+    }
+
+    pub(crate) fn angular_velocity(&self) -> Vec3 {
+        self.rigid.angular_velocity + self.carried.angular
+    }
+
+    pub(crate) fn apply_impulse(&mut self, offset: Vec3, impulse: Vec3) {
+        if self.rigid.kind == BodyKind::Static {
+            return;
+        }
+        self.rigid.linear_velocity += impulse * self.inverse_mass;
+        self.rigid.angular_velocity += self.inverse_inertia.mul_vec3(offset.cross(impulse));
+    }
+
+    pub(crate) fn apply_angular_impulse(&mut self, impulse: Vec3) {
+        if self.rigid.kind == BodyKind::Static {
+            return;
+        }
+        self.rigid.angular_velocity += self.inverse_inertia.mul_vec3(impulse);
+    }
+
+    pub(crate) fn apply_position_impulse(&mut self, offset: Vec3, impulse: Vec3) {
+        if self.rigid.kind == BodyKind::Static {
+            return;
+        }
+        self.position += impulse * self.inverse_mass;
+        let turned = integrate_rotation(
+            self.rotation,
+            self.inverse_inertia.mul_vec3(offset.cross(impulse)),
+        );
+        self.turn(turned);
+    }
+
+    pub(crate) fn apply_angular_position_impulse(&mut self, impulse: Vec3) {
+        if self.rigid.kind == BodyKind::Static {
+            return;
+        }
+        let turned = integrate_rotation(self.rotation, self.inverse_inertia.mul_vec3(impulse));
+        self.turn(turned);
+    }
+
+    pub(crate) fn integrate_velocities(&mut self, gravity: Vec3, delta: f32) {
+        if self.rigid.kind == BodyKind::Dynamic && !self.rigid.sleeping {
+            let acceleration =
+                gravity * self.rigid.gravity_scale + self.rigid.force * self.inverse_mass;
+            self.rigid.linear_velocity += acceleration * delta;
+            self.rigid.angular_velocity += self.inverse_inertia.mul_vec3(self.rigid.torque) * delta;
+            self.rigid.linear_velocity *= reciprocal(1.0 + self.rigid.linear_damping * delta);
+            self.rigid.angular_velocity *= reciprocal(1.0 + self.rigid.angular_damping * delta);
+        }
+    }
+
+    pub(crate) fn settle_accumulators(&mut self) {
+        self.rigid.clear_accumulators();
+    }
+
+    pub(crate) fn integrate_position(&mut self, delta: f32) {
+        if self.rigid.kind == BodyKind::Dynamic && self.rigid.sleeping {
+            return;
+        }
+        let velocity = self.velocity();
+        self.position += velocity.linear * delta;
+        let turned = integrate_rotation(self.rotation, velocity.angular * delta);
+        self.turn(turned);
+    }
+
+    pub(crate) fn slow(&self) -> bool {
+        let velocity = self.velocity();
+        velocity.linear.length_squared() <= SLEEP_LINEAR * SLEEP_LINEAR
+            && velocity.angular.length_squared() <= SLEEP_ANGULAR * SLEEP_ANGULAR
+    }
+
+    pub(crate) fn sleep(&mut self) {
+        if !self.rigid.can_sleep || self.rigid.kind != BodyKind::Dynamic {
+            return;
+        }
+        self.rigid.sleeping = true;
+        self.rigid.linear_velocity = Vec3::ZERO;
+        self.rigid.angular_velocity = Vec3::ZERO;
+        self.rigid.sleep_time = 0.0;
+    }
+
+    pub(crate) fn sync(&mut self, world: &mut World) {
+        if self.has_body && self.published != Some(self.rigid) {
+            world.insert(self.entity, self.rigid);
+        }
+        self.published = self.has_body.then_some(self.rigid);
+        if !self.has_body || self.rigid.kind == BodyKind::Static {
+            return;
+        }
+        let mut transform = self.transform;
+        transform.translation = self.position - self.rotation.rotate_vec3(self.center_offset);
+        transform.rotation = self.rotation;
+        let local = match self.frame {
+            Some(frame) => frame.decompose(transform),
+            None => transform,
+        };
+        if world.get::<LocalTransform>(self.entity) != Some(&LocalTransform(local)) {
+            world.insert(self.entity, LocalTransform(local));
+        }
+        self.transform = transform;
+        self.local = local;
+    }
+}
+
+fn frame_transform(world: &World, entity: Entity) -> Transform {
+    world.get::<Transform>(entity).copied().unwrap_or_else(|| {
+        panic!(
+            "the node of entity {} holds no world transform",
+            entity.index(),
+        )
+    })
+}
+
+fn local_transform(world: &World, entity: Entity) -> Transform {
+    match world.get::<LocalTransform>(entity) {
+        Some(held) => held.0,
+        None => {
+            assert!(
+                world.get::<Parent>(entity).is_none(),
+                "the body of entity {} follows a parent but holds no local transform",
+                entity.index(),
+            );
+            world.get::<Transform>(entity).copied().unwrap_or_else(|| {
+                panic!(
+                    "the body of entity {} holds no local transform",
+                    entity.index()
+                )
+            })
+        }
+    }
+}
+
+pub(crate) fn under_body(world: &World, entity: Entity) -> bool {
+    let mut ancestor = world.get::<Parent>(entity).map(Parent::entity);
+    let mut steps = 0;
+    while let Some(held) = ancestor {
+        steps += 1;
+        assert!(
+            steps <= world.len(),
+            "the node of entity {} closes its hierarchy into a cycle",
+            entity.index(),
+        );
+        if world.contains::<RigidBody>(held)
+            || world.contains::<Joint>(held)
+            || world.contains::<Collider>(held)
+        {
+            return true;
+        }
+        ancestor = world.get::<Parent>(held).map(Parent::entity);
+    }
+    false
+}
+
+fn mass_properties(parts: &[Part], mass: f32) -> (Vec3, Mat3) {
+    for part in parts {
+        assert!(
+            !matches!(part.shape, crate::shape::Shape::Mesh { .. }),
+            "a dynamic body simulates a triangle mesh part, which carries no volume",
+        );
+    }
+    let total = parts.iter().map(|part| part.shape.volume()).sum::<f32>();
+    assert!(total > 0.0, "a dynamic body holds colliders of no volume",);
+    let center = parts.iter().fold(Vec3::ZERO, |held, part| {
+        held + part.offset * (part.shape.volume() / total)
+    });
+    let mut columns = [Vec3::ZERO; 3];
+    for part in parts {
+        let share = mass * (part.shape.volume() / total);
+        let inertia = part.shape.inertia(share);
+        let matrix = part.rotation.to_mat3();
+        let tensor = matrix * Mat3::from_diagonal(inertia) * matrix.transpose();
+        let span = part.offset - center;
+        let parallel = (Mat3::from_diagonal(Vec3::splat(span.dot(span)))
+            - Mat3::from_cols(span * span.x, span * span.y, span * span.z))
+            * share;
+        for (axis, column) in columns.iter_mut().enumerate() {
+            *column += tensor.col(axis) + parallel.col(axis);
+        }
+    }
+    let inverse = Mat3::from_cols(columns[0], columns[1], columns[2]).inverse();
+    (center, inverse)
+}
+
+pub(crate) fn integrate_rotation(rotation: Quat, velocity: Vec3) -> Quat {
+    let angle = velocity.length();
+    if angle <= 1e-9 {
+        return rotation;
+    }
+    (Quat::from_axis_angle(velocity / angle, angle) * rotation).normalize()
+}
+
+fn reciprocal(value: f32) -> f32 {
+    if value > 0.0 { 1.0 / value } else { 0.0 }
+}
+
+fn still(rigid: &mut RigidBody) {
+    if rigid.kind == BodyKind::Static {
+        rigid.linear_velocity = Vec3::ZERO;
+        rigid.angular_velocity = Vec3::ZERO;
+    }
+}

@@ -1,0 +1,14 @@
+[package]
+name = "dome_project"
+version.workspace = true
+edition.workspace = true
+description = "Game projects: the manifest, the fixed folder layout and the projects a launcher remembers"
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+dome_scene = { workspace = true }
+dome_toml = { workspace = true }

@@ -1,0 +1,182 @@
+use crate::ClipSource;
+use crate::graph::AnimationGraph;
+use crate::layer::AnimationLayer;
+use crate::pose::Pose;
+use dome_ecs::Entity;
+use dome_ecs::World;
+use dome_math::Transform;
+use std::sync::Arc;
+
+#[derive(Clone, Debug)]
+pub(crate) struct AnimationPlayer {
+    layers: Vec<AnimationLayer>,
+    primary: usize,
+    pose: Pose,
+}
+
+impl AnimationPlayer {
+    pub(crate) fn new(
+        state: String,
+        source: Arc<ClipSource>,
+        speed: f32,
+        looped: bool,
+        playing: bool,
+    ) -> Self {
+        let start = start_of(&source, speed);
+        Self {
+            layers: vec![AnimationLayer::new(
+                state, source, start, speed, looped, playing, 1.0,
+            )],
+            primary: 0,
+            pose: Pose::new(),
+        }
+    }
+
+    pub(crate) fn layers(&self) -> &[AnimationLayer] {
+        &self.layers
+    }
+
+    pub(crate) fn posed(&self) -> &[Entity] {
+        self.pose.posed()
+    }
+
+    pub(crate) fn time(&self) -> f32 {
+        self.primary_layer().time()
+    }
+
+    pub(crate) fn progress(&self) -> f32 {
+        self.primary_layer().progress()
+    }
+
+    pub(crate) fn set_time(&mut self, time: f32) {
+        self.primary_layer_mut().set_time(time);
+    }
+
+    pub(crate) fn set_playing(&mut self, playing: bool) {
+        for (index, layer) in self.layers.iter_mut().enumerate() {
+            if !playing {
+                layer.pause();
+            } else if index == self.primary {
+                layer.resume();
+            } else {
+                layer.play();
+            }
+        }
+    }
+
+    pub(crate) fn fade_to(
+        &mut self,
+        state: String,
+        source: Arc<ClipSource>,
+        speed: f32,
+        looped: bool,
+        duration: f32,
+        playing: bool,
+    ) {
+        assert!(
+            duration.is_finite() && duration >= 0.0,
+            "an animation fade of {duration} is no finite non-negative span",
+        );
+        self.pose.invalidate();
+        let primary = self.primary;
+        let start = start_of(&source, speed);
+        if duration == 0.0 {
+            self.layers.clear();
+            self.layers.push(AnimationLayer::new(
+                state, source, start, speed, looped, playing, 1.0,
+            ));
+            self.primary = 0;
+            return;
+        }
+        self.layers[primary].fade_to(0.0, duration);
+        self.layers.push({
+            let mut layer = AnimationLayer::new(state, source, start, speed, looped, playing, 0.0);
+            layer.fade_to(1.0, duration);
+            layer
+        });
+        self.primary = self.layers.len() - 1;
+    }
+
+    pub(crate) fn rebase(&mut self, graph: &AnimationGraph) {
+        self.pose.invalidate();
+        let mut index = 0;
+        while index < self.layers.len() {
+            let name = self.layers[index].state().to_owned();
+            match graph.state(&name) {
+                Some(at) => {
+                    let state = &graph.states()[at];
+                    self.layers[index].rebase(
+                        Arc::clone(state.source()),
+                        state.speed(),
+                        state.looped(),
+                    );
+                    index += 1;
+                }
+                None => {
+                    self.layers.remove(index);
+                    if index < self.primary {
+                        self.primary -= 1;
+                    }
+                }
+            }
+        }
+        if !self.layers.is_empty() {
+            self.primary = self.primary.min(self.layers.len() - 1);
+        }
+    }
+
+    pub(crate) fn advance(&mut self, delta: f32) -> bool {
+        assert!(delta.is_finite(), "an animation delta of {delta} is finite");
+        let mut changed = false;
+        for layer in &mut self.layers {
+            let active = layer.active();
+            changed |= layer.advance(delta);
+            if active != layer.active() {
+                self.pose.invalidate();
+            }
+        }
+        let mut index = 0;
+        while index < self.layers.len() {
+            if self.layers[index].retiring() {
+                self.layers.remove(index);
+                self.pose.invalidate();
+                changed = true;
+                if self.layers.is_empty() {
+                    self.primary = 0;
+                } else if index < self.primary {
+                    self.primary -= 1;
+                } else if index == self.primary {
+                    self.primary = self.layers.len() - 1;
+                }
+            } else {
+                index += 1;
+            }
+        }
+        changed
+    }
+
+    pub(crate) fn pose(&mut self, world: &World) -> &[(Entity, Transform)] {
+        self.pose.resolve(world, &self.layers)
+    }
+
+    fn primary_layer(&self) -> &AnimationLayer {
+        self.layers
+            .get(self.primary)
+            .unwrap_or_else(|| panic!("the animation holds no layer to play"))
+    }
+
+    fn primary_layer_mut(&mut self) -> &mut AnimationLayer {
+        let primary = self.primary;
+        self.layers
+            .get_mut(primary)
+            .unwrap_or_else(|| panic!("the animation holds no layer to play"))
+    }
+}
+
+fn start_of(source: &ClipSource, speed: f32) -> f32 {
+    if speed < 0.0 {
+        source.clip().duration()
+    } else {
+        0.0
+    }
+}

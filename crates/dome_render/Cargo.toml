@@ -1,0 +1,21 @@
+[package]
+name = "dome_render"
+version.workspace = true
+edition.workspace = true
+description = "The GPU-driven renderer a world of meshes and cameras renders through, and the environment light it reflects"
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+arrayvec = { workspace = true }
+bytemuck = { workspace = true }
+half = { workspace = true }
+dome_ecs = { workspace = true }
+dome_gpu = { workspace = true }
+dome_math = { workspace = true }
+
+[build-dependencies]
+toml = { workspace = true }

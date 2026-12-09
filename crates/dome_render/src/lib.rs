@@ -1,0 +1,60 @@
+pub mod abi;
+mod arguments;
+mod batch;
+mod batches;
+mod camera;
+mod capture;
+mod damage;
+pub mod environment;
+mod frame;
+mod growing;
+mod hidden;
+mod hzb;
+mod instance;
+mod instances;
+mod light;
+mod line;
+mod material;
+mod mesh;
+mod palette;
+mod pick;
+mod point_shadow;
+mod point_slot;
+mod pool;
+mod post;
+mod probe;
+mod program;
+mod renderer;
+mod shading;
+mod shadow;
+mod shadow_view;
+mod skin;
+mod span;
+mod stats;
+mod temporality;
+mod transparency;
+mod view;
+
+pub use abi::{SkinVertexRecord, Vertex};
+pub use camera::Camera;
+pub use capture::{Capture, CaptureProbe, PROBE_RESOLUTION, install_captures};
+pub use damage::SceneDamage;
+pub use dome_gpu::{
+    AddressMode, FilterMode, MipFilter, Sampler, SamplerDesc, Texture, TextureFormat,
+    TextureFormatExt, TextureUsages,
+};
+pub use environment::{Baked, Environment};
+pub use hidden::Hidden;
+pub use instance::MeshInstance;
+pub use light::{DirectionalLight, PointLight};
+pub use line::{Line, Lines};
+pub use material::{
+    AlphaMode, Material, MaterialDesc, MaterialImage, TextureCoordinate, TextureTransform,
+};
+pub use mesh::{GeometryError, Mesh};
+pub use pick::Pick;
+pub use point_shadow::POINT_SHADOW_SIDE;
+pub use renderer::{Renderer, Target};
+pub use skin::Skin;
+pub use stats::FrameStats;
+pub use view::View;
