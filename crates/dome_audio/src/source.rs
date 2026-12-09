@@ -1,13 +1,11 @@
+use crate::seam::Seam;
 use crate::sound::{Channels, Sound};
 use crate::stream::{Stream, Track, TrackState};
 use std::collections::VecDeque;
-use std::f32::consts::FRAC_PI_2;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 const LOOKAHEAD: usize = 4;
-const SEAM_MILLIS: u64 = 10;
-const SEAM_FLOOR_MILLIS: u64 = 5;
 
 #[derive(Clone)]
 pub enum Source {
@@ -48,68 +46,11 @@ impl std::fmt::Debug for Streamed {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct Seam {
-    pub(crate) period: u64,
-    pub(crate) span: u64,
-    pub(crate) wrap: u64,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct Fade {
-    pub(crate) at: f64,
-    pub(crate) tail: f32,
-    pub(crate) head: f32,
-}
-
-impl Seam {
-    pub(crate) fn of(rate: u32, period: u64) -> Option<Self> {
-        if period < 2 {
-            return None;
-        }
-        let wanted = u64::from(rate) * SEAM_MILLIS / 1_000;
-        let floor = u64::from(rate) * SEAM_FLOOR_MILLIS / 1_000;
-        let quarter = period / 4;
-        let span = if quarter >= floor.max(1) {
-            wanted.min(quarter).max(1)
-        } else {
-            (period / 2).max(1)
-        };
-        Some(Self {
-            period,
-            span,
-            wrap: period - span,
-        })
-    }
-
-    pub(crate) fn fade(&self, position: f64) -> Option<Fade> {
-        let within = position.rem_euclid(self.period as f64);
-        if within < self.wrap as f64 {
-            return None;
-        }
-        let at = within - self.wrap as f64;
-        let angle = (at / self.span as f64) as f32 * FRAC_PI_2;
-        Some(Fade {
-            at,
-            tail: angle.cos(),
-            head: angle.sin(),
-        })
-    }
-
-    pub(crate) fn rewrap(&self, cursor: f64) -> f64 {
-        let turned = (cursor - self.period as f64).rem_euclid(self.wrap as f64);
-        self.span as f64 + turned
-    }
-}
-
 pub(crate) struct Streamed {
     track: Track,
     window: VecDeque<[f32; 2]>,
     base: u64,
     held: [f32; 2],
-    head: Vec<[f32; 2]>,
-    filled: usize,
-    period: Option<u64>,
 }
 
 impl Source {
@@ -118,14 +59,7 @@ impl Source {
     }
 
     pub fn stream(path: impl Into<PathBuf>) -> Result<Self, String> {
-        let stream = Stream::open(path)?;
-        if stream.frame_count() == Some(0) {
-            return Err(format!(
-                "the stream {} holds no sample frame",
-                stream.path().display(),
-            ));
-        }
-        Ok(Self::Stream(Arc::new(stream)))
+        Ok(Self::Stream(Arc::new(Stream::open(path)?)))
     }
 
     pub fn identity(&self) -> usize {
@@ -149,26 +83,23 @@ impl Source {
         }
     }
 
-    pub fn frame_count(&self) -> Option<u64> {
+    pub fn frame_count(&self) -> u64 {
         match self {
-            Self::Decoded(sound) => Some(sound.frame_count() as u64),
+            Self::Decoded(sound) => sound.frame_count() as u64,
             Self::Stream(stream) => stream.frame_count(),
         }
     }
 
     pub(crate) fn open(&self, looping: bool, start: u64) -> Result<Input, String> {
-        if looping
-            && let Some(frames) = self.frame_count()
-            && frames < 2
-        {
-            return Err(format!("an audio source of {frames} frames loops no seam",));
+        if looping && self.frame_count() < 2 {
+            return Err(format!(
+                "an audio source of {} frames loops no seam",
+                self.frame_count(),
+            ));
         }
         match self {
             Self::Decoded(sound) => Ok(Input::Decoded(Arc::clone(sound))),
-            Self::Stream(stream) => Ok(Input::Stream(Streamed::new(
-                stream.track(looping, start)?,
-                start,
-            ))),
+            Self::Stream(stream) => Ok(Input::Stream(Streamed::new(stream.track(looping, start)?))),
         }
     }
 }
@@ -188,47 +119,23 @@ impl Input {
         }
     }
 
-    pub(crate) fn sample(&mut self, position: f64, looping: bool) -> [f32; 2] {
-        let held = match self {
-            Self::Decoded(sound) => sampled(sound, position, looping),
-            Self::Stream(stream) => stream.sample(position),
-        };
-        if !looping {
-            return held;
+    pub(crate) fn origin(&self, start: u64) -> f64 {
+        match self {
+            Self::Decoded(_) => start as f64,
+            Self::Stream(_) => 0.0,
         }
-        let Some(seam) = self.seam() else {
-            return held;
-        };
-        let Some(fade) = seam.fade(position) else {
-            return held;
-        };
-        let head = match self {
-            Self::Decoded(sound) => sampled(sound, fade.at, true),
-            Self::Stream(stream) => match stream.head(fade.at) {
-                Some(head) => head,
-                None => return held,
-            },
-        };
-        [
-            held[0] * fade.tail + head[0] * fade.head,
-            held[1] * fade.tail + head[1] * fade.head,
-        ]
     }
 
-    pub(crate) fn period(&self) -> Option<u64> {
+    pub(crate) fn sample(&mut self, position: f64, looping: bool) -> [f32; 2] {
         match self {
-            Self::Decoded(sound) => Some(sound.frame_count() as u64),
-            Self::Stream(stream) => stream.track.period(),
+            Self::Stream(stream) => stream.sample(position),
+            Self::Decoded(sound) => seamed(sound, position, looping),
         }
     }
 
     pub(crate) fn seam(&self) -> Option<Seam> {
-        Seam::of(self.sample_rate(), self.period()?)
-    }
-
-    pub(crate) fn decoded_seam(&self) -> Option<Seam> {
         match self {
-            Self::Decoded(_) => self.seam(),
+            Self::Decoded(sound) => Seam::of(sound.sample_rate(), sound.frame_count() as u64),
             Self::Stream(_) => None,
         }
     }
@@ -245,7 +152,7 @@ impl Input {
                     .track
                     .total()
                     .or(stream.track.end())
-                    .is_some_and(|total| position >= total as f64),
+                    .is_some_and(|end| position >= end as f64),
             },
         }
     }
@@ -253,19 +160,14 @@ impl Input {
     pub(crate) fn end(&self) -> Option<f64> {
         match self {
             Self::Decoded(sound) => Some(sound.frame_count() as f64),
-            Self::Stream(stream) => stream
-                .track
-                .total()
-                .or(stream.track.end())
-                .map(|total| total as f64),
+            Self::Stream(stream) => stream.track.end().map(|end| end as f64),
         }
     }
 
     pub(crate) fn playhead(&self, position: f64) -> u64 {
-        let at = position.max(0.0) as u64;
         match self {
-            Self::Decoded(_) => at,
-            Self::Stream(stream) => stream.track.period().map_or(at, |period| at % period),
+            Self::Decoded(_) => position.max(0.0) as u64,
+            Self::Stream(stream) => stream.track.playhead(position),
         }
     }
 
@@ -278,19 +180,12 @@ impl Input {
 }
 
 impl Streamed {
-    pub(crate) fn new(track: Track, start: u64) -> Self {
-        let period = track.period();
-        let head = period
-            .and_then(|period| Seam::of(track.sample_rate(), period))
-            .map_or_else(Vec::new, |seam| vec![[0.0; 2]; seam.span as usize + 2]);
+    pub(crate) fn new(track: Track) -> Self {
         Self {
             track,
             window: VecDeque::with_capacity(LOOKAHEAD),
-            base: start,
+            base: 0,
             held: [0.0; 2],
-            head,
-            filled: 0,
-            period,
         }
     }
 
@@ -301,10 +196,10 @@ impl Streamed {
         let floor = position.floor();
         let at = floor.max(0.0) as u64;
         while at + 2 >= self.base + self.window.len() as u64 {
-            let index = self.base + self.window.len() as u64;
-            let Some(frame) = self.pull(index) else {
+            let Some(frame) = self.track.take() else {
                 break;
             };
+            self.held = frame;
             if self.window.len() == LOOKAHEAD {
                 self.window.pop_front();
                 self.base += 1;
@@ -330,41 +225,25 @@ impl Streamed {
             interpolate(previous[1], held[1], next[1], after[1], fraction),
         ]
     }
+}
 
-    fn pull(&mut self, index: u64) -> Option<[f32; 2]> {
-        let frame = self.track.take()?;
-        self.held = frame;
-        if let Some(period) = self.period
-            && self.filled < self.head.len()
-        {
-            let slot = (index % period) as usize;
-            if slot < self.head.len() {
-                self.head[slot] = frame;
-                if slot == self.filled {
-                    self.filled += 1;
-                }
-            }
-        }
-        Some(frame)
+fn seamed(sound: &Sound, position: f64, looping: bool) -> [f32; 2] {
+    let held = sampled(sound, position, looping);
+    if !looping {
+        return held;
     }
-
-    fn head(&self, at: f64) -> Option<[f32; 2]> {
-        if at < 0.0 || self.filled < self.head.len() || self.head.len() < 2 {
-            return None;
-        }
-        let floor = at.floor();
-        let index = floor as usize;
-        if index + 1 >= self.head.len() {
-            return None;
-        }
-        let fraction = (at - floor) as f32;
-        let held = self.head[index];
-        let next = self.head[index + 1];
-        Some([
-            held[0] + (next[0] - held[0]) * fraction,
-            held[1] + (next[1] - held[1]) * fraction,
-        ])
-    }
+    let Some(seam) = Seam::of(sound.sample_rate(), sound.frame_count() as u64) else {
+        return held;
+    };
+    let Some(at) = seam.within(position) else {
+        return held;
+    };
+    let fade = seam.fade(at);
+    let head = sampled(sound, at, true);
+    [
+        held[0] * fade.tail + head[0] * fade.head,
+        held[1] * fade.tail + head[1] * fade.head,
+    ]
 }
 
 fn sampled(sound: &Sound, position: f64, looping: bool) -> [f32; 2] {

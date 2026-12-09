@@ -3,11 +3,7 @@ use crate::abi::WORKGROUP;
 
 const CULL: ComputeShader = ComputeShader {
     label: "cull",
-    source: concat!(
-        include_str!(concat!(env!("OUT_DIR"), "/constants.wgsl")),
-        include_str!("wgsl/abi.wgsl"),
-        include_str!("wgsl/cull.wgsl"),
-    ),
+    source: shader!(cull),
     entry: "compute",
     bindings: &[
         BindingSpec::storage(0, CULL_VIEW),
@@ -23,11 +19,7 @@ const CULL: ComputeShader = ComputeShader {
 
 const CLUSTER: ComputeShader = ComputeShader {
     label: "cluster",
-    source: concat!(
-        include_str!(concat!(env!("OUT_DIR"), "/constants.wgsl")),
-        include_str!("wgsl/abi.wgsl"),
-        include_str!("wgsl/cluster.wgsl"),
-    ),
+    source: shader!(cluster),
     entry: "compute",
     bindings: &[
         BindingSpec::storage(0, CLUSTER_VIEW),

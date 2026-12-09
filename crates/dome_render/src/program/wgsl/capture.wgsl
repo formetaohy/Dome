@@ -53,23 +53,6 @@ fn face_of(direction: vec4<f32>, face: f32, texel: f32) -> vec2<f32> {
     );
 }
 
-fn ray(at: vec2<f32>) -> vec4<f32> {
-    let phi = (at.x - 0.5) * TAU;
-    let theta = at.y * PI;
-    let sine = sin(theta);
-    return vec4<f32>(sine * sin(phi), cos(theta), -sine * cos(phi), 0.0);
-}
-
-fn normalized(vector: vec4<f32>) -> vec4<f32> {
-    let inverse =
-        1.0 / sqrt(vector.x * vector.x + vector.y * vector.y + vector.z * vector.z + 0.0000001);
-    return vector * inverse;
-}
-
-fn clamped(value: f32, low: f32, high: f32) -> f32 {
-    return min(max(value, low), high);
-}
-
 @vertex
 fn vertex(@builtin(vertex_index) vertex: u32) -> VertexOut {
     var x = -1.0;

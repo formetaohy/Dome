@@ -703,10 +703,7 @@ pub fn sync(world: &mut World) {
 }
 
 fn resume_at(position: u64, source: &AudioSource) -> u64 {
-    source
-        .source()
-        .frame_count()
-        .map_or(position, |frames| position.min(frames))
+    position.min(source.source().frame_count())
 }
 
 fn listener(world: &World) -> Option<Listener> {

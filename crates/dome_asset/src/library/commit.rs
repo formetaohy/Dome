@@ -185,8 +185,10 @@ impl Batch {
             }
         }
         for id in &self.removed.meshes {
-            if let Some(record) = library.meshes.remove(id) {
-                library.retired.push(super::Retired::Mesh(record.mesh));
+            if let Some(record) = library.meshes.remove(id)
+                && let Some(mesh) = record.mesh
+            {
+                library.retired.push(super::Retired::Mesh(mesh));
             }
         }
         for id in &self.removed.skins {
@@ -286,9 +288,12 @@ impl Batch {
                 id,
                 message,
             });
-        }
-        if let Some(record) = library.meshes.get(&item.entry.id) {
-            self.uploading.push(record.mesh);
+        } else if let Some(mesh) = library
+            .meshes
+            .get(&item.entry.id)
+            .and_then(|held| held.mesh)
+        {
+            self.uploading.push(mesh);
         }
         self.changed.insert(ReferenceKind::Mesh, &item.entry.id);
         self.items += 1;
@@ -588,23 +593,30 @@ impl Library {
     }
 
     fn commit_mesh(&mut self, renderer: &mut Renderer, item: &PreparedMesh) -> Option<String> {
-        let previous = self.meshes.get(&item.entry.id).map(|held| held.mesh);
+        let previous = self.meshes.get(&item.entry.id).and_then(|held| held.mesh);
         let mesh = match (previous, item.data.skin.as_deref()) {
             (Some(mesh), Some(skin)) => renderer
                 .update_skinned_mesh(mesh, &item.data.vertices, &item.data.indices, skin)
-                .map(|()| mesh),
+                .map(|()| Some(mesh)),
             (Some(mesh), None) => renderer
                 .update_mesh(mesh, &item.data.vertices, &item.data.indices)
-                .map(|()| mesh),
-            (None, Some(skin)) => {
-                renderer.skinned_mesh(&item.data.vertices, &item.data.indices, skin)
-            }
-            (None, None) => renderer.mesh(&item.data.vertices, &item.data.indices),
+                .map(|()| Some(mesh)),
+            (None, Some(skin)) => renderer
+                .skinned_mesh(&item.data.vertices, &item.data.indices, skin)
+                .map(Some),
+            (None, None) => renderer
+                .mesh(&item.data.vertices, &item.data.indices)
+                .map(Some),
         };
-        let fallback = self.fallback().mesh.mesh;
         let (mesh, failure) = match mesh {
             Ok(mesh) => (mesh, None),
-            Err(error) => (fallback, Some(error.to_string())),
+            Err(error) => match self.meshes.get_mut(&item.entry.id) {
+                Some(held) => {
+                    held.fingerprint = item.fingerprint;
+                    return Some(error.to_string());
+                }
+                None => (None, Some(error.to_string())),
+            },
         };
         self.meshes.insert(
             item.entry.id.clone(),
@@ -612,6 +624,7 @@ impl Library {
                 fingerprint: item.fingerprint,
                 mesh,
                 positions: Arc::clone(&item.data.positions),
+                indices: Arc::clone(&item.data.indices),
                 shape: OnceLock::new(),
             },
         );

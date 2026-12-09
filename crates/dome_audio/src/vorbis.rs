@@ -19,7 +19,10 @@ impl Headers {
         packets: &mut ogg::Packets<impl Read + Seek>,
         what: &str,
     ) -> Result<Self, String> {
-        Self::start(packet(packets, what)?, packets, what)
+        let first = packet(packets, what)?;
+        let ident = read_header_ident(first.data())
+            .map_err(|error| format!("{what} holds no vorbis identity header: {error}"))?;
+        Self::rest(ident, packets, what)
     }
 
     pub(crate) fn start(
@@ -29,6 +32,23 @@ impl Headers {
     ) -> Result<Self, String> {
         let ident = read_header_ident(first.data())
             .map_err(|error| format!("{what} holds no vorbis identity header: {error}"))?;
+        Self::rest(ident, packets, what)
+    }
+
+    pub(crate) fn pass(
+        packets: &mut ogg::Packets<impl Read + Seek>,
+        what: &str,
+    ) -> Result<(), String> {
+        packet(packets, what)?;
+        packet(packets, what)?;
+        Ok(())
+    }
+
+    fn rest(
+        ident: IdentHeader,
+        packets: &mut ogg::Packets<impl Read + Seek>,
+        what: &str,
+    ) -> Result<Self, String> {
         read_header_comment(packet(packets, what)?.data())
             .map_err(|error| format!("{what} holds no vorbis comment header: {error}"))?;
         let setup = read_header_setup(
@@ -152,6 +172,10 @@ impl Decoder {
             setup: headers.setup,
             window: PreviousWindowRight::new(),
         }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.window = PreviousWindowRight::new();
     }
 
     pub(crate) fn samples(&mut self, packet: &[u8], what: &str) -> Result<Vec<f32>, String> {

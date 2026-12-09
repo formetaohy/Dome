@@ -34,25 +34,28 @@ struct Node {
 }
 
 impl TriangleMesh {
-    pub fn from_positions(positions: &[[f32; 3]]) -> Self {
+    pub fn from_indexed(positions: &[[f32; 3]], indices: &[u32]) -> Self {
         assert!(
-            !positions.is_empty() && positions.len().is_multiple_of(3),
-            "a triangle mesh of {} positions holds no triangle",
-            positions.len(),
+            !indices.is_empty() && indices.len().is_multiple_of(3),
+            "a triangle mesh of {} indices holds no triangle",
+            indices.len(),
         );
-        let mut triangles = Vec::with_capacity(positions.len() / 3);
-        for vertices in positions.as_chunks::<3>().0 {
-            let vertices = [
-                Vec3::from_array(vertices[0]),
-                Vec3::from_array(vertices[1]),
-                Vec3::from_array(vertices[2]),
-            ];
-            for vertex in vertices {
+        let mut triangles = Vec::with_capacity(indices.len() / 3);
+        for corner in indices.as_chunks::<3>().0 {
+            let vertices = corner.map(|index| {
+                let position = positions.get(index as usize).unwrap_or_else(|| {
+                    panic!(
+                        "a triangle mesh indexes the position {index} beyond {}",
+                        positions.len(),
+                    )
+                });
+                let vertex = Vec3::from_array(*position);
                 assert!(
                     vertex.x.is_finite() && vertex.y.is_finite() && vertex.z.is_finite(),
                     "a triangle mesh holds the vertex {vertex:?}",
                 );
-            }
+                vertex
+            });
             let normal = (vertices[1] - vertices[0]).cross(vertices[2] - vertices[0]);
             if normal.length_squared() <= DEGENERATE_AREA {
                 continue;
@@ -64,8 +67,8 @@ impl TriangleMesh {
         }
         assert!(
             !triangles.is_empty(),
-            "a triangle mesh of {} positions holds no triangle of area",
-            positions.len(),
+            "a triangle mesh of {} indices holds no triangle of area",
+            indices.len(),
         );
         let bounds = triangles
             .iter()

@@ -531,6 +531,7 @@ dependencies = [
  "dome_gpu",
  "dome_math",
  "half",
+ "naga",
  "toml",
 ]
 

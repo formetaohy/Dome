@@ -97,8 +97,9 @@ type TextureKey = work::TextureKey;
 
 struct MeshRecord {
     fingerprint: Digest,
-    mesh: Mesh,
+    mesh: Option<Mesh>,
     positions: Arc<[[f32; 3]]>,
+    indices: Arc<[u32]>,
     shape: OnceLock<Arc<TriangleMesh>>,
 }
 
@@ -289,8 +290,9 @@ impl Library {
             .expect("a fallback cube fits any device geometry budget");
         let mesh = MeshRecord {
             fingerprint: Digest::default(),
-            mesh,
+            mesh: Some(mesh),
             positions: data.positions,
+            indices: data.indices,
             shape: OnceLock::new(),
         };
         let material = renderer.material(placeholder::material_desc());
@@ -306,6 +308,13 @@ impl Library {
         self.fallback
             .as_ref()
             .expect("a committed library holds its fallback assets")
+    }
+
+    fn fallback_mesh(&self) -> Mesh {
+        self.fallback()
+            .mesh
+            .mesh
+            .expect("a committed library holds its fallback mesh")
     }
 
     fn fingerprints(&self) -> Fingerprints {
@@ -483,7 +492,8 @@ impl Assets for Library {
     fn mesh(&self, id: &str) -> Mesh {
         self.meshes
             .get(id)
-            .map_or(self.fallback().mesh.mesh, |held| held.mesh)
+            .and_then(|held| held.mesh)
+            .unwrap_or_else(|| self.fallback_mesh())
     }
 
     fn material(&self, id: &str) -> Material {
@@ -501,10 +511,15 @@ impl Assets for Library {
 
     fn mesh_shape(&self, id: &str) -> Arc<TriangleMesh> {
         let fallback = &self.fallback().mesh;
-        let held = self.meshes.get(id).unwrap_or(fallback);
+        let held = self
+            .meshes
+            .get(id)
+            .filter(|held| held.mesh.is_some())
+            .unwrap_or(fallback);
         Arc::clone(
-            held.shape
-                .get_or_init(|| Arc::new(TriangleMesh::from_positions(&held.positions))),
+            held.shape.get_or_init(|| {
+                Arc::new(TriangleMesh::from_indexed(&held.positions, &held.indices))
+            }),
         )
     }
 

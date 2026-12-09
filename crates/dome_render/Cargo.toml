@@ -18,4 +18,5 @@ dome_gpu = { workspace = true }
 dome_math = { workspace = true }
 
 [build-dependencies]
+naga = { workspace = true }
 toml = { workspace = true }

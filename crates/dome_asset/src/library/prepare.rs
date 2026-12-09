@@ -29,7 +29,7 @@ pub(super) struct ImageBytes {
 
 pub(super) struct MeshData {
     pub(super) vertices: Vec<Vertex>,
-    pub(super) indices: Vec<u32>,
+    pub(super) indices: Arc<[u32]>,
     pub(super) skin: Option<Vec<SkinVertexRecord>>,
     pub(super) positions: Arc<[[f32; 3]]>,
 }
@@ -324,11 +324,11 @@ pub(super) fn mesh_data(
     let (vertices, indices, skin) = match entry.asset.geometry() {
         Geometry::Shape(shape) => {
             let vertices = shape.vertices();
-            let indices = (0..vertices.len() as u32).collect();
+            let indices = (0..vertices.len() as u32).collect::<Vec<u32>>().into();
             (vertices, indices, None)
         }
         Geometry::Vertices(vertices) => {
-            let indices = (0..vertices.len() as u32).collect();
+            let indices = (0..vertices.len() as u32).collect::<Vec<u32>>().into();
             (vertices.to_vec(), indices, None)
         }
         Geometry::Model {
@@ -355,7 +355,7 @@ pub(super) fn mesh_data(
                     .iter()
                     .map(|vertex| dome_schema::vertex(*vertex))
                     .collect::<Vec<_>>(),
-                primitive.indices.clone(),
+                primitive.indices.as_slice().into(),
                 primitive.skin.as_ref().map(|skin| {
                     skin.iter()
                         .map(|vertex| dome_schema::skin_vertex(*vertex))

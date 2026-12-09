@@ -1,31 +1,8 @@
-fn clamped(value: f32, low: f32, high: f32) -> f32 {
-    return min(max(value, low), high);
-}
-
-fn dot3(left: vec4<f32>, right: vec4<f32>) -> f32 {
-    return left.x * right.x + left.y * right.y + left.z * right.z;
-}
-
 fn cross3(left: vec4<f32>, right: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(
         left.y * right.z - left.z * right.y,
         left.z * right.x - left.x * right.z,
         left.x * right.y - left.y * right.x,
-        0.0,
-    );
-}
-
-fn normalized(vector: vec4<f32>) -> vec4<f32> {
-    let inverse =
-        1.0 / sqrt(vector.x * vector.x + vector.y * vector.y + vector.z * vector.z + 0.0000001);
-    return vector * inverse;
-}
-
-fn turned(first: vec4<f32>, second: vec4<f32>, third: vec4<f32>, vector: vec4<f32>) -> vec4<f32> {
-    return vec4<f32>(
-        first.x * vector.x + second.x * vector.y + third.x * vector.z,
-        first.y * vector.x + second.y * vector.y + third.y * vector.z,
-        first.z * vector.x + second.z * vector.y + third.z * vector.z,
         0.0,
     );
 }
@@ -127,14 +104,6 @@ fn pbr(
     );
 }
 
-fn equirect(direction: vec4<f32>) -> vec2<f32> {
-    let unit = normalized(direction);
-    return vec2<f32>(
-        atan2(unit.x, -unit.z) * (1.0 / TAU) + 0.5,
-        acos(clamped(unit.y, -1.0, 1.0)) * (1.0 / PI),
-    );
-}
-
 fn encoded_fixed(value: f32, ceiling: f32) -> u32 {
     return u32(min(max(floor(value + 0.5), 0.0), ceiling));
 }
@@ -158,10 +127,6 @@ fn optical(climb: f32, low: f32, span: f32, scale: f32) -> f32 {
     let slanted =
         (span * scale / climb) * (exp(0.0 - low / scale) - exp(0.0 - (low + climb) / scale));
     return select(slanted, flat, abs(climb) < 0.001);
-}
-
-fn length3(value: vec4<f32>) -> f32 {
-    return sqrt(dot3(value, value));
 }
 
 fn box_projected(position: vec4<f32>, direction: vec4<f32>, extent: vec4<f32>) -> vec4<f32> {

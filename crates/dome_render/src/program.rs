@@ -1,3 +1,14 @@
+macro_rules! shader {
+    ($name:ident) => {
+        include_str!(concat!(
+            env!("OUT_DIR"),
+            "/shaders/",
+            stringify!($name),
+            ".wgsl"
+        ))
+    };
+}
+
 mod capture;
 mod compute;
 mod environment;

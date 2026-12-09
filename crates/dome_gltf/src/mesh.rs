@@ -167,15 +167,27 @@ pub(crate) fn build(
                 .push(impacts(&influences, index, what)?);
         }
     }
+    let corners: Vec<[usize; 3]> = if expand {
+        (0..vertices.len() / 3)
+            .map(|triangle| [triangle * 3, triangle * 3 + 1, triangle * 3 + 2])
+            .collect()
+    } else {
+        triangle_indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|corner| [corner[0] as usize, corner[1] as usize, corner[2] as usize])
+            .collect()
+    };
     let mut generated = vec![[0.0f32; 3]; vertices.len()];
-    for corner in triangle_indices.as_chunks::<3>().0 {
+    for corner in &corners {
         let normal = face([
-            vertices[corner[0] as usize].position,
-            vertices[corner[1] as usize].position,
-            vertices[corner[2] as usize].position,
+            vertices[corner[0]].position,
+            vertices[corner[1]].position,
+            vertices[corner[2]].position,
         ]);
         for index in corner {
-            let held = &mut generated[*index as usize];
+            let held = &mut generated[*index];
             held[0] += normal[0];
             held[1] += normal[1];
             held[2] += normal[2];

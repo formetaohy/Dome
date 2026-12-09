@@ -2,11 +2,7 @@ use super::*;
 
 const HZB_BASE: GraphicsShader = GraphicsShader {
     label: "hzb_base",
-    source: concat!(
-        include_str!(concat!(env!("OUT_DIR"), "/constants.wgsl")),
-        include_str!("wgsl/abi.wgsl"),
-        include_str!("wgsl/hzb_base.wgsl"),
-    ),
+    source: shader!(hzb_base),
     vertex: "vertex",
     fragment: "fragment",
     bindings: &[
@@ -20,11 +16,7 @@ const HZB_BASE: GraphicsShader = GraphicsShader {
 
 const HZB_REDUCE: GraphicsShader = GraphicsShader {
     label: "hzb_reduce",
-    source: concat!(
-        include_str!(concat!(env!("OUT_DIR"), "/constants.wgsl")),
-        include_str!("wgsl/abi.wgsl"),
-        include_str!("wgsl/hzb_reduce.wgsl"),
-    ),
+    source: shader!(hzb_reduce),
     vertex: "vertex",
     fragment: "fragment",
     bindings: &[

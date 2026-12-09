@@ -2,10 +2,6 @@
 @group(0) @binding(CLUSTER_POINTS) var<storage, read> points: array<u32>;
 @group(0) @binding(CLUSTER_GRID) var<storage, read_write> clusters: array<atomic<u32>>;
 
-fn column(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, d: vec4<f32>, local: vec4<f32>) -> vec4<f32> {
-    return a * local.x + b * local.y + c * local.z + d * local.w;
-}
-
 @compute @workgroup_size(WORKGROUP)
 fn compute(
     @builtin(workgroup_id) group: vec3<u32>,

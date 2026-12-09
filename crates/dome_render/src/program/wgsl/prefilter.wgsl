@@ -94,32 +94,3 @@ fn radical(bits: u32) -> f32 {
     }
     return value;
 }
-
-fn ray(at: vec2<f32>) -> vec4<f32> {
-    let phi = (at.x - 0.5) * TAU;
-    let theta = at.y * PI;
-    let sine = sin(theta);
-    return vec4<f32>(sine * sin(phi), cos(theta), -sine * cos(phi), 0.0);
-}
-
-fn equirect(direction: vec4<f32>) -> vec2<f32> {
-    let unit = normalized(direction);
-    return vec2<f32>(
-        atan2(unit.x, -unit.z) * (1.0 / TAU) + 0.5,
-        acos(clamped(unit.y, -1.0, 1.0)) * (1.0 / PI),
-    );
-}
-
-fn dot3(left: vec4<f32>, right: vec4<f32>) -> f32 {
-    return left.x * right.x + left.y * right.y + left.z * right.z;
-}
-
-fn normalized(vector: vec4<f32>) -> vec4<f32> {
-    let inverse =
-        1.0 / sqrt(vector.x * vector.x + vector.y * vector.y + vector.z * vector.z + 0.0000001);
-    return vector * inverse;
-}
-
-fn clamped(value: f32, low: f32, high: f32) -> f32 {
-    return min(max(value, low), high);
-}

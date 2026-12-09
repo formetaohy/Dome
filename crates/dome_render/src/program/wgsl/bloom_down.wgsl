@@ -11,14 +11,6 @@ struct FragmentIn {
     @location(0) coverage: vec2<f32>,
 };
 
-fn tap(at: vec2<f32>, step: vec2<f32>, x: f32, y: f32) -> vec4<f32> {
-    return textureSample(
-        source,
-        filtering_sampler,
-        vec2<f32>(at.x + step.x * x, at.y + step.y * y),
-    );
-}
-
 @vertex
 fn vertex(@builtin(vertex_index) vertex: u32) -> VertexOut {
     let setup = settings[0u];
@@ -41,19 +33,19 @@ fn fragment(input: FragmentIn) -> @location(0) vec4<f32> {
     let setup = settings[0u];
     let step = vec2<f32>(1.0 / setup.source_width, 1.0 / setup.source_height);
     let at = input.coverage;
-    let a = tap(at, step, -2.0, 2.0);
-    let b = tap(at, step, 0.0, 2.0);
-    let c = tap(at, step, 2.0, 2.0);
-    let d = tap(at, step, -2.0, 0.0);
-    let e = tap(at, step, 0.0, 0.0);
-    let f = tap(at, step, 2.0, 0.0);
-    let g = tap(at, step, -2.0, -2.0);
-    let h = tap(at, step, 0.0, -2.0);
-    let i = tap(at, step, 2.0, -2.0);
-    let j = tap(at, step, -1.0, 1.0);
-    let k = tap(at, step, 1.0, 1.0);
-    let l = tap(at, step, -1.0, -1.0);
-    let m = tap(at, step, 1.0, -1.0);
+    let a = tap(source, filtering_sampler, at, step, -2.0, 2.0);
+    let b = tap(source, filtering_sampler, at, step, 0.0, 2.0);
+    let c = tap(source, filtering_sampler, at, step, 2.0, 2.0);
+    let d = tap(source, filtering_sampler, at, step, -2.0, 0.0);
+    let e = tap(source, filtering_sampler, at, step, 0.0, 0.0);
+    let f = tap(source, filtering_sampler, at, step, 2.0, 0.0);
+    let g = tap(source, filtering_sampler, at, step, -2.0, -2.0);
+    let h = tap(source, filtering_sampler, at, step, 0.0, -2.0);
+    let i = tap(source, filtering_sampler, at, step, 2.0, -2.0);
+    let j = tap(source, filtering_sampler, at, step, -1.0, 1.0);
+    let k = tap(source, filtering_sampler, at, step, 1.0, 1.0);
+    let l = tap(source, filtering_sampler, at, step, -1.0, -1.0);
+    let m = tap(source, filtering_sampler, at, step, 1.0, -1.0);
     return e * 0.125
         + (a + c + g + i) * 0.03125
         + (b + d + f + h) * 0.0625

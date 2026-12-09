@@ -2,11 +2,7 @@ use super::*;
 
 const TRANSPARENCY_RESOLVE: GraphicsShader = GraphicsShader {
     label: "transparency_resolve",
-    source: concat!(
-        include_str!(concat!(env!("OUT_DIR"), "/constants.wgsl")),
-        include_str!("wgsl/abi.wgsl"),
-        include_str!("wgsl/transparency_resolve.wgsl"),
-    ),
+    source: shader!(transparency_resolve),
     vertex: "vertex",
     fragment: "fragment",
     bindings: &[
@@ -23,11 +19,7 @@ const TRANSPARENCY_RESOLVE: GraphicsShader = GraphicsShader {
 
 const BLOOM_EXTRACT: GraphicsShader = GraphicsShader {
     label: "bloom_extract",
-    source: concat!(
-        include_str!(concat!(env!("OUT_DIR"), "/constants.wgsl")),
-        include_str!("wgsl/abi.wgsl"),
-        include_str!("wgsl/bloom_extract.wgsl"),
-    ),
+    source: shader!(bloom_extract),
     vertex: "vertex",
     fragment: "fragment",
     bindings: &[
@@ -41,11 +33,7 @@ const BLOOM_EXTRACT: GraphicsShader = GraphicsShader {
 
 const BLOOM_DOWN: GraphicsShader = GraphicsShader {
     label: "bloom_down",
-    source: concat!(
-        include_str!(concat!(env!("OUT_DIR"), "/constants.wgsl")),
-        include_str!("wgsl/abi.wgsl"),
-        include_str!("wgsl/bloom_down.wgsl"),
-    ),
+    source: shader!(bloom_down),
     vertex: "vertex",
     fragment: "fragment",
     bindings: &[
@@ -59,11 +47,7 @@ const BLOOM_DOWN: GraphicsShader = GraphicsShader {
 
 const BLOOM_UP: GraphicsShader = GraphicsShader {
     label: "bloom_up",
-    source: concat!(
-        include_str!(concat!(env!("OUT_DIR"), "/constants.wgsl")),
-        include_str!("wgsl/abi.wgsl"),
-        include_str!("wgsl/bloom_up.wgsl"),
-    ),
+    source: shader!(bloom_up),
     vertex: "vertex",
     fragment: "fragment",
     bindings: &[
@@ -78,11 +62,7 @@ const BLOOM_UP: GraphicsShader = GraphicsShader {
 
 const TONEMAP: GraphicsShader = GraphicsShader {
     label: "tonemap",
-    source: concat!(
-        include_str!(concat!(env!("OUT_DIR"), "/constants.wgsl")),
-        include_str!("wgsl/abi.wgsl"),
-        include_str!("wgsl/tonemap.wgsl"),
-    ),
+    source: shader!(tonemap),
     vertex: "vertex",
     fragment: "fragment",
     bindings: &[
@@ -98,11 +78,7 @@ const TONEMAP: GraphicsShader = GraphicsShader {
 
 const SKY: GraphicsShader = GraphicsShader {
     label: "sky",
-    source: concat!(
-        include_str!(concat!(env!("OUT_DIR"), "/constants.wgsl")),
-        include_str!("wgsl/abi.wgsl"),
-        include_str!("wgsl/sky.wgsl"),
-    ),
+    source: shader!(sky),
     vertex: "vertex",
     fragment: "fragment",
     bindings: &[
@@ -116,11 +92,7 @@ const SKY: GraphicsShader = GraphicsShader {
 
 const TEMPORAL_RESOLVE: GraphicsShader = GraphicsShader {
     label: "temporal_resolve",
-    source: concat!(
-        include_str!(concat!(env!("OUT_DIR"), "/constants.wgsl")),
-        include_str!("wgsl/abi.wgsl"),
-        include_str!("wgsl/temporal_resolve.wgsl"),
-    ),
+    source: shader!(temporal_resolve),
     vertex: "vertex",
     fragment: "fragment",
     bindings: &[

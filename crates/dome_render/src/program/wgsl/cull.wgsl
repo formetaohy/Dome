@@ -10,10 +10,6 @@ fn inside(plane: vec4<f32>, sphere: vec4<f32>) -> bool {
     return plane.x * sphere.x + plane.y * sphere.y + plane.z * sphere.z + plane.w > -sphere.w;
 }
 
-fn column(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, d: vec4<f32>, local: vec4<f32>) -> vec4<f32> {
-    return a * local.x + b * local.y + c * local.z + d * local.w;
-}
-
 @compute @workgroup_size(WORKGROUP)
 fn compute(@builtin(global_invocation_id) global: vec3<u32>) {
     let index = global.x;

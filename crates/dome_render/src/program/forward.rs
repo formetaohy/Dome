@@ -1,13 +1,6 @@
 use super::*;
 
-const INSTANCING_SOURCE: &str = concat!(
-    include_str!(concat!(env!("OUT_DIR"), "/constants.wgsl")),
-    include_str!("wgsl/abi.wgsl"),
-    include_str!("wgsl/instancing.bindings.wgsl"),
-    include_str!("wgsl/cutout.wgsl"),
-    include_str!("wgsl/skin.wgsl"),
-    include_str!("wgsl/instancing.wgsl"),
-);
+const INSTANCING_SOURCE: &str = shader!(instancing);
 
 const DRAW_BINDINGS: &[BindingSpec] = &[
     BindingSpec::storage(0, DRAW_LIGHT),
@@ -75,14 +68,7 @@ const GEOMETRY_BINDINGS: &[BindingSpec] = &[
 
 const SHADOWING: GraphicsShader = GraphicsShader {
     label: "shadowing",
-    source: concat!(
-        include_str!(concat!(env!("OUT_DIR"), "/constants.wgsl")),
-        include_str!("wgsl/abi.wgsl"),
-        include_str!("wgsl/geometry.bindings.wgsl"),
-        include_str!("wgsl/cutout.wgsl"),
-        include_str!("wgsl/skin.wgsl"),
-        include_str!("wgsl/shadowing.wgsl"),
-    ),
+    source: shader!(shadowing),
     vertex: "vertex",
     fragment: "fragment",
     bindings: GEOMETRY_BINDINGS,
@@ -90,14 +76,7 @@ const SHADOWING: GraphicsShader = GraphicsShader {
     tables: None,
 };
 
-const DEPTH_PREPASS_SOURCE: &str = concat!(
-    include_str!(concat!(env!("OUT_DIR"), "/constants.wgsl")),
-    include_str!("wgsl/abi.wgsl"),
-    include_str!("wgsl/geometry.bindings.wgsl"),
-    include_str!("wgsl/cutout.wgsl"),
-    include_str!("wgsl/skin.wgsl"),
-    include_str!("wgsl/depth_prepass.wgsl"),
-);
+const DEPTH_PREPASS_SOURCE: &str = shader!(depth_prepass);
 
 const DEPTH_PREPASS: GraphicsShader = GraphicsShader {
     label: "depth_prepass",
@@ -111,7 +90,7 @@ const DEPTH_PREPASS: GraphicsShader = GraphicsShader {
 
 const SHADOW_CLEAR: GraphicsShader = GraphicsShader {
     label: "shadow_clear",
-    source: include_str!("wgsl/shadow_clear.wgsl"),
+    source: shader!(shadow_clear),
     vertex: "vertex",
     fragment: "fragment",
     bindings: &[],
@@ -121,14 +100,7 @@ const SHADOW_CLEAR: GraphicsShader = GraphicsShader {
 
 const PICKING: GraphicsShader = GraphicsShader {
     label: "picking",
-    source: concat!(
-        include_str!(concat!(env!("OUT_DIR"), "/constants.wgsl")),
-        include_str!("wgsl/abi.wgsl"),
-        include_str!("wgsl/geometry.bindings.wgsl"),
-        include_str!("wgsl/cutout.wgsl"),
-        include_str!("wgsl/skin.wgsl"),
-        include_str!("wgsl/picking.wgsl"),
-    ),
+    source: shader!(picking),
     vertex: "vertex",
     fragment: "fragment",
     bindings: GEOMETRY_BINDINGS,
@@ -138,11 +110,7 @@ const PICKING: GraphicsShader = GraphicsShader {
 
 const DEBUG_LINES: GraphicsShader = GraphicsShader {
     label: "debug_lines",
-    source: concat!(
-        include_str!(concat!(env!("OUT_DIR"), "/constants.wgsl")),
-        include_str!("wgsl/abi.wgsl"),
-        include_str!("wgsl/debug_lines.wgsl"),
-    ),
+    source: shader!(debug_lines),
     vertex: "vertex",
     fragment: "fragment",
     bindings: &[

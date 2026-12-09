@@ -2,11 +2,7 @@ use super::*;
 
 const CAPTURE: GraphicsShader = GraphicsShader {
     label: "capture",
-    source: concat!(
-        include_str!(concat!(env!("OUT_DIR"), "/constants.wgsl")),
-        include_str!("wgsl/abi.wgsl"),
-        include_str!("wgsl/capture.wgsl"),
-    ),
+    source: shader!(capture),
     vertex: "vertex",
     fragment: "fragment",
     bindings: &[

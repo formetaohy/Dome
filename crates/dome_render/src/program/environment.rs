@@ -3,11 +3,7 @@ use crate::abi::WORKGROUP;
 
 const PREFILTER: GraphicsShader = GraphicsShader {
     label: "prefilter",
-    source: concat!(
-        include_str!(concat!(env!("OUT_DIR"), "/constants.wgsl")),
-        include_str!("wgsl/abi.wgsl"),
-        include_str!("wgsl/prefilter.wgsl"),
-    ),
+    source: shader!(prefilter),
     vertex: "vertex",
     fragment: "fragment",
     bindings: &[
@@ -21,11 +17,7 @@ const PREFILTER: GraphicsShader = GraphicsShader {
 
 const INTEGRATION: GraphicsShader = GraphicsShader {
     label: "integration",
-    source: concat!(
-        include_str!(concat!(env!("OUT_DIR"), "/constants.wgsl")),
-        include_str!("wgsl/abi.wgsl"),
-        include_str!("wgsl/irradiance_integrate.wgsl"),
-    ),
+    source: shader!(irradiance_integrate),
     vertex: "vertex",
     fragment: "fragment",
     bindings: &[
@@ -40,11 +32,7 @@ const INTEGRATION: GraphicsShader = GraphicsShader {
 
 const IRRADIANCE_REDUCTION: ComputeShader = ComputeShader {
     label: "irradiance_reduction",
-    source: concat!(
-        include_str!(concat!(env!("OUT_DIR"), "/constants.wgsl")),
-        include_str!("wgsl/abi.wgsl"),
-        include_str!("wgsl/irradiance_reduce.wgsl"),
-    ),
+    source: shader!(irradiance_reduce),
     entry: "compute",
     bindings: &[
         BindingSpec::storage(0, REDUCTION_PARTIALS),
@@ -55,11 +43,7 @@ const IRRADIANCE_REDUCTION: ComputeShader = ComputeShader {
 
 const TRANSMITTANCE: GraphicsShader = GraphicsShader {
     label: "atmosphere_transmittance",
-    source: concat!(
-        include_str!(concat!(env!("OUT_DIR"), "/constants.wgsl")),
-        include_str!("wgsl/abi.wgsl"),
-        include_str!("wgsl/atmosphere_transmittance.wgsl"),
-    ),
+    source: shader!(atmosphere_transmittance),
     vertex: "vertex",
     fragment: "fragment",
     bindings: &[BindingSpec::storage(0, ATMOSPHERE_SETUP)],
@@ -69,11 +53,7 @@ const TRANSMITTANCE: GraphicsShader = GraphicsShader {
 
 const SCATTERING: GraphicsShader = GraphicsShader {
     label: "atmosphere_scattering",
-    source: concat!(
-        include_str!(concat!(env!("OUT_DIR"), "/constants.wgsl")),
-        include_str!("wgsl/abi.wgsl"),
-        include_str!("wgsl/atmosphere_scattering.wgsl"),
-    ),
+    source: shader!(atmosphere_scattering),
     vertex: "vertex",
     fragment: "fragment",
     bindings: &[
@@ -87,11 +67,7 @@ const SCATTERING: GraphicsShader = GraphicsShader {
 
 const ATMOSPHERE_SKY: GraphicsShader = GraphicsShader {
     label: "atmosphere_sky",
-    source: concat!(
-        include_str!(concat!(env!("OUT_DIR"), "/constants.wgsl")),
-        include_str!("wgsl/abi.wgsl"),
-        include_str!("wgsl/atmosphere_sky.wgsl"),
-    ),
+    source: shader!(atmosphere_sky),
     vertex: "vertex",
     fragment: "fragment",
     bindings: &[

@@ -247,6 +247,10 @@ impl Index {
     pub(crate) fn link(&self, at: usize) -> &Link {
         &self.links[at]
     }
+
+    pub(crate) fn link_count(&self) -> usize {
+        self.links.len()
+    }
 }
 
 struct Draft {
@@ -285,41 +289,47 @@ pub(crate) struct Packets<R> {
 }
 
 impl<R: Read + Seek> Packets<R> {
-    pub(crate) fn open(
-        mut reader: R,
-        offset: u64,
-        serial: u32,
-        what: &str,
-    ) -> Result<Self, String> {
-        reader
-            .seek(SeekFrom::Start(offset))
-            .map_err(|error| format!("{what} seeks no page at {offset}: {error}"))?;
-        let page = head(&mut reader, offset, what)?
-            .ok_or_else(|| format!("{what} holds no page at {offset}"))?;
-        if page.serial != serial {
-            return Err(format!(
-                "{what} holds no page of stream {serial} at {offset}"
-            ));
-        }
-        let body = body(&mut reader, &page, what)?;
-        let continued = page.continued;
+    pub(crate) fn open(reader: R, offset: u64, serial: u32, what: &str) -> Result<Self, String> {
         let mut packets = Self {
             reader,
             serial,
             what: String::from(what),
-            page: page.offset,
-            next: page.end,
-            segments: page.segments,
+            page: offset,
+            next: offset,
+            segments: Vec::new(),
             segment: 0,
-            body,
+            body: Vec::new(),
             at: 0,
         };
-        if continued {
-            packets
-                .raw()?
-                .ok_or_else(|| format!("{what} ends inside a packet at {offset}"))?;
-        }
+        packets.rewind(offset, serial)?;
         Ok(packets)
+    }
+
+    pub(crate) fn rewind(&mut self, offset: u64, serial: u32) -> Result<(), String> {
+        self.serial = serial;
+        self.reader
+            .seek(SeekFrom::Start(offset))
+            .map_err(|error| format!("{} seeks no page at {offset}: {error}", self.what))?;
+        let page = head(&mut self.reader, offset, &self.what)?
+            .ok_or_else(|| format!("{} holds no page at {offset}", self.what))?;
+        if page.serial != serial {
+            return Err(format!(
+                "{} holds no page of stream {serial} at {offset}",
+                self.what,
+            ));
+        }
+        let continued = page.continued;
+        self.body = body(&mut self.reader, &page, &self.what)?;
+        self.page = page.offset;
+        self.next = page.end;
+        self.segments = page.segments;
+        self.segment = 0;
+        self.at = 0;
+        if continued {
+            self.raw()?
+                .ok_or_else(|| format!("{} ends inside a packet at {offset}", self.what))?;
+        }
+        Ok(())
     }
 
     pub(crate) fn next(&mut self) -> Result<Option<Packet>, String> {

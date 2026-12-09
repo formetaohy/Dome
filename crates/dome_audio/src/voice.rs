@@ -43,10 +43,11 @@ impl Voice {
         let pitch = pitch_of(settings.pitch);
         let step = f64::from(input.sample_rate()) / f64::from(rate) * f64::from(pitch);
         let fade = fade_frames(input.end(), step) as f32;
+        let cursor = input.origin(settings.start);
         let mut voice = Self {
             input,
             rate,
-            cursor: settings.start as f64,
+            cursor,
             step: Slew::new(step as f32, GAIN_RAMP_FRAMES),
             pitch,
             looping: settings.looping,
@@ -67,7 +68,7 @@ impl Voice {
     pub(crate) fn replace(&mut self, input: Input, seek: u64, looping: bool) -> Input {
         let step = self.step_of(f64::from(input.sample_rate()));
         self.step.snap(step as f32);
-        self.cursor = seek as f64;
+        self.cursor = input.origin(seek);
         self.looping = looping;
         let held = std::mem::replace(&mut self.input, input);
         self.aim();
@@ -128,7 +129,7 @@ impl Voice {
         let end = if self.looping { None } else { self.input.end() };
         let span = end.map_or(0.0, |end| fade_frames(Some(end), held_step));
         let mut remaining = end.map_or(f64::INFINITY, |end| (end - self.cursor) / held_step);
-        let wrap = self.looping.then(|| self.input.decoded_seam()).flatten();
+        let wrap = self.looping.then(|| self.input.seam()).flatten();
         for frame in 0..frames {
             if self.input.finished(self.cursor, self.looping) {
                 finished = true;

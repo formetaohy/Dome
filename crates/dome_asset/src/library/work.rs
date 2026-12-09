@@ -241,7 +241,6 @@ pub(super) fn measure(item: &Item) -> u64 {
         Item::Sound(sound) => sound
             .source
             .frame_count()
-            .unwrap_or(0)
             .saturating_mul(sound.source.channels().count() as u64 * 4),
         Item::Environment(environment) => environment_bytes(&environment.data),
     }

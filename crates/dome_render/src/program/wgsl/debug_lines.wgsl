@@ -1,10 +1,6 @@
 @group(0) @binding(LINE_VIEW) var<storage, read> view: array<View>;
 @group(0) @binding(LINE_SEGMENTS) var<storage, read> segments: array<DebugLine>;
 
-fn column(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, d: vec4<f32>, local: vec4<f32>) -> vec4<f32> {
-    return a * local.x + b * local.y + c * local.z + d * local.w;
-}
-
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
     @location(0) tint: vec4<f32>,

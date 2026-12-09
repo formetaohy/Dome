@@ -62,8 +62,13 @@ pub(crate) struct Picker {
     depth: Texture,
     batches: Vec<Batch>,
     entities: Vec<Entity>,
-    readback: Option<Readback>,
+    readback: Option<PickRead>,
     retiring: Vec<Readback>,
+}
+
+struct PickRead {
+    readback: Readback,
+    entities: Vec<Entity>,
 }
 
 impl Picker {
@@ -143,7 +148,7 @@ impl Picker {
         );
         self.drain();
         if let Some(readback) = self.readback.take() {
-            self.retiring.push(readback);
+            self.retiring.push(readback.readback);
         }
         let clip = zoomed(frame.clip, frame.width, frame.height, point);
         let record = record_of_view(
@@ -245,14 +250,19 @@ impl Picker {
         readback.copy_texture(&mut submission, &self.target);
         submission.submit(queue);
         readback.begin();
-        self.readback = Some(readback);
+        self.readback = Some(PickRead {
+            readback,
+            entities: self.entities.clone(),
+        });
     }
 
     pub(crate) fn take(&mut self) -> Option<Pick> {
         self.drain();
-        let readback = self.readback.as_mut()?;
-        let bytes = readback.take().ok()??;
-        self.readback = None;
+        let bytes = self.readback.as_mut()?.readback.take().ok()??;
+        let held = self
+            .readback
+            .take()
+            .expect("a taken pick readback is still held");
         let pixel: [u8; 4] = bytes[..4].try_into().expect("a pick reads one pixel");
         if pixel[3] == 0 {
             return Some(Pick::Miss);
@@ -262,7 +272,7 @@ impl Picker {
             | (u32::from(pixel[1]) << shift)
             | (u32::from(pixel[2]) << (shift * 2));
         Some(
-            self.entities
+            held.entities
                 .get(order as usize)
                 .copied()
                 .map_or(Pick::Miss, Pick::Hit),

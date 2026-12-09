@@ -19,6 +19,7 @@ half = "2"
 jpeg-decoder = "0.3"
 lewton = "0.10"
 libloading = "0.8"
+naga = { version = "30.0.2", default-features = false, features = ["wgsl-in"] }
 notify = "9"
 pollster = "1"
 proc-macro2 = "1"

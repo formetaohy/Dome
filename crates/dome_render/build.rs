@@ -514,4 +514,63 @@ fn main() {
         .unwrap_or_else(|error| panic!("constants.rs writes: {error}"));
     std::fs::write(format!("{out}/constants.wgsl"), wgsl)
         .unwrap_or_else(|error| panic!("constants.wgsl writes: {error}"));
+    assemble(&out);
+}
+
+const TEXTURE_TABLE_EXTENT: &str = "TEXTURE_TABLE_EXTENT";
+const SAMPLER_TABLE_EXTENT: &str = "SAMPLER_TABLE_EXTENT";
+const TABLE_EXTENT: usize = 16;
+const SHADER: &str = "src/program/wgsl";
+
+fn assemble(out: &str) {
+    println!("cargo:rerun-if-changed=shaders.toml");
+    println!("cargo:rerun-if-changed={SHADER}");
+    let source = std::fs::read_to_string("shaders.toml")
+        .unwrap_or_else(|error| panic!("shaders.toml reads: {error}"));
+    let document: toml::Table = source
+        .parse()
+        .unwrap_or_else(|error| panic!("shaders.toml parses: {error}"));
+    let entries = document["shader"]
+        .as_table()
+        .expect("shaders.toml declares a shader table");
+    let constants = std::fs::read_to_string(format!("{out}/constants.wgsl"))
+        .expect("constants.wgsl reads back its own output");
+    let directory = format!("{out}/shaders");
+    std::fs::create_dir_all(&directory).unwrap_or_else(|error| panic!("shaders create: {error}"));
+    for (name, parts) in entries {
+        let mut assembled = constants.clone();
+        for part in parts
+            .as_array()
+            .unwrap_or_else(|| panic!("the shader {name} lists no parts"))
+        {
+            let part = part.as_str().expect("every shader part names a module");
+            let path = format!("{SHADER}/{part}.wgsl");
+            let held = std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("the shader {name} reads {path}: {error}"));
+            assembled.push_str(&held);
+            assembled.push('\n');
+        }
+        validate(name, &assembled);
+        std::fs::write(format!("{directory}/{name}.wgsl"), &assembled)
+            .unwrap_or_else(|error| panic!("the shader {name} writes: {error}"));
+    }
+}
+
+fn validate(name: &str, assembled: &str) {
+    let checked = assembled
+        .replace(TEXTURE_TABLE_EXTENT, &TABLE_EXTENT.to_string())
+        .replace(SAMPLER_TABLE_EXTENT, &TABLE_EXTENT.to_string());
+    let module = naga::front::wgsl::parse_str(&checked).unwrap_or_else(|error| {
+        panic!(
+            "the shader {name} parses: {}",
+            error.emit_to_string(&checked)
+        )
+    });
+    let mut validator = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    );
+    if let Err(error) = validator.validate(&module) {
+        panic!("the shader {name} validates: {error:?}");
+    }
 }

@@ -15,10 +15,6 @@ struct FragmentIn {
     @location(0) coverage: vec2<f32>,
 };
 
-fn column(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, d: vec4<f32>, local: vec4<f32>) -> vec4<f32> {
-    return a * local.x + b * local.y + c * local.z + d * local.w;
-}
-
 fn lowest(left: vec4<f32>, right: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(
         min(left.x, right.x),
@@ -35,20 +31,6 @@ fn highest(left: vec4<f32>, right: vec4<f32>) -> vec4<f32> {
         max(left.z, right.z),
         0.0,
     );
-}
-
-fn clamped(value: f32, low: f32, high: f32) -> f32 {
-    return min(max(value, low), high);
-}
-
-fn dot3(left: vec4<f32>, right: vec4<f32>) -> f32 {
-    return left.x * right.x + left.y * right.y + left.z * right.z;
-}
-
-fn normalized(vector: vec4<f32>) -> vec4<f32> {
-    let inverse =
-        1.0 / sqrt(vector.x * vector.x + vector.y * vector.y + vector.z * vector.z + 0.0000001);
-    return vector * inverse;
 }
 
 @vertex
