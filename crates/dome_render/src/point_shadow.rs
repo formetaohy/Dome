@@ -1,7 +1,7 @@
 pub use crate::abi::POINT_SHADOW_SIDE;
 use crate::abi::{ARGUMENT_WORDS, PointLightRecord, ViewRecord};
 pub(crate) use crate::abi::{POINT_SHADOW_CASTERS, POINT_SHADOW_FACES};
-use crate::arguments::{Arguments, write_runs};
+use crate::arguments::Arguments;
 use crate::frame::record_of_view;
 use crate::growing::Growing;
 use crate::shadow_view::ShadowViews;
@@ -170,14 +170,6 @@ impl PointShadows {
         }
         self.views
             .write(queue, bytemuck::cast_slice(&self.view_records));
-        for cell in 0..cells {
-            write_runs(
-                queue,
-                self.arguments.buffer(),
-                cell * self.argument_span,
-                arguments,
-            );
-        }
         for index in 0..self.cells.len() {
             let cell = self.cells[index];
             if !self.cache.dirty(cell as usize) {

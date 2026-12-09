@@ -30,6 +30,7 @@ mod solid;
 mod solver;
 mod step;
 mod table;
+mod touch;
 mod tree;
 mod triangle_contact;
 

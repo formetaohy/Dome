@@ -57,6 +57,14 @@ pub(crate) enum Command {
 }
 
 impl Command {
+    pub(crate) fn master(gain: f32) -> Self {
+        assert!(
+            gain.is_finite() && (0.0..=1.0).contains(&gain),
+            "the audio mixer of gain {gain} leaves the range from silence to unity",
+        );
+        Self::Master { gain }
+    }
+
     pub(crate) fn releases(&self) -> usize {
         match self {
             Self::Play { .. } => 2,

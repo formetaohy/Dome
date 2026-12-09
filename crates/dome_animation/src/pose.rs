@@ -116,6 +116,10 @@ impl Pose {
         self.stale = true;
     }
 
+    pub(crate) fn stale(&self) -> bool {
+        self.stale
+    }
+
     pub(crate) fn posed(&self) -> &[Entity] {
         &self.posed
     }

@@ -159,6 +159,10 @@ impl AnimationPlayer {
         self.pose.resolve(world, &self.layers)
     }
 
+    pub(crate) fn stale(&self) -> bool {
+        self.pose.stale()
+    }
+
     fn primary_layer(&self) -> &AnimationLayer {
         self.layers
             .get(self.primary)

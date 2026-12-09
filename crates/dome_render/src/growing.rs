@@ -12,10 +12,20 @@ pub(crate) struct Growing {
 
 impl Growing {
     pub(crate) fn new(device: &Device, label: &'static str, usage: BufferUsages) -> Self {
+        Self::sized(device, label, usage, INITIAL_BYTES)
+    }
+
+    pub(crate) fn sized(
+        device: &Device,
+        label: &'static str,
+        usage: BufferUsages,
+        initial: u64,
+    ) -> Self {
         let usage = usage | BufferUsages::COPY_SRC | BufferUsages::COPY_DST;
+        let bytes = initial.max(INITIAL_BYTES);
         Self {
-            buffer: GpuBuffer::new(device, label, INITIAL_BYTES, usage),
-            bytes: INITIAL_BYTES,
+            buffer: GpuBuffer::new(device, label, bytes, usage),
+            bytes,
             label,
             usage,
         }

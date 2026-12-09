@@ -178,6 +178,10 @@ impl AnimationMachine {
         self.player.pose(world)
     }
 
+    pub fn stale(&self) -> bool {
+        self.player.stale()
+    }
+
     pub fn posed(&self) -> &[Entity] {
         self.player.posed()
     }

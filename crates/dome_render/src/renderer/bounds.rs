@@ -22,11 +22,7 @@ pub(super) fn static_bounds(geometry: &crate::mesh::Geometry, transform: Transfo
     )
 }
 
-pub(super) fn skinned_bounds(
-    geometry: &crate::mesh::Geometry,
-    transform: Transform,
-    palette: &[Mat4],
-) -> (Vec3, f32) {
+pub(super) fn skinned_bounds(geometry: &crate::mesh::Geometry, palette: &[Mat4]) -> (Vec3, f32) {
     let mut low = Vec3::splat(f32::INFINITY);
     let mut high = Vec3::splat(f32::NEG_INFINITY);
     for matrix in palette {
@@ -41,13 +37,7 @@ pub(super) fn skinned_bounds(
         let reach = geometry.radius * matrix_reach(*matrix);
         held.max(at.distance(center) + reach)
     });
-    let reach = transform
-        .scale
-        .abs()
-        .x
-        .max(transform.scale.abs().y)
-        .max(transform.scale.abs().z);
-    (transform.transform_point(center), radius * reach)
+    (center, radius)
 }
 
 pub(super) fn matrix_reach(matrix: Mat4) -> f32 {

@@ -4,7 +4,7 @@ use crate::assets::Assets;
 use crate::graph_library::GraphLibrary;
 use crate::install::NodeMap;
 use crate::registry::Registry;
-use dome_ecs::{Entity, World, clear_parent, propagate, set_parent};
+use dome_ecs::{Entity, World, clear_parent, propagate, propagate_step, set_parent};
 use dome_render::SceneDamage;
 use dome_scene::Changed;
 use dome_scene::Node;
@@ -75,6 +75,7 @@ impl SceneSync {
         }
         let registry = Arc::clone(&self.registry);
         registry.check(scene);
+        let installing = self.applied.is_none();
         let applied = self.applied.as_deref();
         let mut changed = self.graphs_changed(scene, changed);
         let mut entities = Vec::with_capacity(scene.nodes().len());
@@ -139,7 +140,7 @@ impl SceneSync {
                 }
             }
         }
-        let mut rebuilt = scene_changed;
+
         let snapshot = match &self.applied {
             Some(held) if !scene_changed => Arc::clone(held),
             _ => Arc::new(scene.clone()),
@@ -159,7 +160,6 @@ impl SceneSync {
                 graphs.rebuild(scene, &animations);
             } else {
                 let revised = animations.revise(scene, assets, &nodes, &changed);
-                rebuilt |= !revised.is_empty();
                 graphs.revise(scene, &animations, &revised, &changed);
             }
             world.insert_resource(animations);
@@ -174,7 +174,6 @@ impl SceneSync {
             let previous = previous(applied, index, node);
             let mut touched = !reused;
             if !reused {
-                rebuilt = true;
                 world.insert(
                     entity,
                     SceneNode {
@@ -214,7 +213,6 @@ impl SceneSync {
                 if !refreshed && !replaced {
                     continue;
                 }
-                rebuilt |= replaced;
                 touched |= spec.reach == Reach::Node;
                 sky |= spec.reach == Reach::World;
                 match authored {
@@ -235,10 +233,12 @@ impl SceneSync {
         self.despawn_generation = world.despawn_generation();
         self.stale = false;
         publish(world, damaged, sky);
-        if rebuilt {
+        if installing {
             dome_animation::settle(world);
+            propagate(world);
+        } else {
+            propagate_step(world);
         }
-        propagate(world);
     }
 
     fn obsolete(&self, world: &World, generation: u64) -> bool {

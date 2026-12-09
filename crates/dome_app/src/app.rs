@@ -1090,12 +1090,12 @@ impl App {
             }
             recorded
         };
-        if steps > 0 {
-            capture(&mut self.world);
-        }
         for at in 0..steps {
             if at == 1 {
                 self.world.insert_resource(FrameEdges::default());
+            }
+            if at + 1 == steps {
+                capture(&mut self.world);
             }
             self.fixed.run(&mut self.world);
             propagate_step(&mut self.world);

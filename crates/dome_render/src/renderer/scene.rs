@@ -125,10 +125,7 @@ impl Renderer {
                 skin.joints().len(),
             );
             joints.clear();
-            let mut stamp = Stamp::new()
-                .transform(source.transform)
-                .point(geometry.center)
-                .reach(geometry.radius);
+            let mut stamp = Stamp::new().point(geometry.center).reach(geometry.radius);
             for joint in skin.joints() {
                 let held = joint_transform(world, joint.entity(), phase);
                 stamp = stamp.transform(held).matrix(joint.inverse_bind());
@@ -137,12 +134,11 @@ impl Renderer {
             let (skinning, bounds) = match palettes.try_reuse(entity, joints.len() as u32, stamp) {
                 Some(posed) => (posed.skinning, posed.bounds),
                 None => {
-                    let inverse = source.transform.matrix().inverse();
                     palette.clear();
                     for (held, bind) in joints.iter() {
-                        palette.push(inverse * held.matrix() * *bind);
+                        palette.push(held.matrix() * *bind);
                     }
-                    let bounds = skinned_bounds(geometry, source.transform, palette);
+                    let bounds = skinned_bounds(geometry, palette);
                     (palettes.store(entity, palette, stamp, bounds), bounds)
                 }
             };
@@ -197,7 +193,9 @@ impl Renderer {
                 batch: placement.batch,
                 skinning: placement.skinning,
             };
-            if slot.key == Some(key) {
+            let model = source.transform.matrix();
+            let previous = slot.previous.unwrap_or(model);
+            if slot.key == Some(key) && slot.sampled == Some(previous) {
                 continue;
             }
             let held = slot.key.is_none_or(|held| {
@@ -215,8 +213,6 @@ impl Renderer {
                 swept.push(bounds);
                 damaged.push(index as u32);
             }
-            let model = source.transform.matrix();
-            let previous = slot.model.unwrap_or(model);
             let record = record_of(
                 slot.entity,
                 source.transform,
@@ -232,7 +228,8 @@ impl Renderer {
             let slot = instances.at_mut(index);
             slot.record = Some(record);
             slot.key = Some(key);
-            slot.model = Some(model);
+            slot.previous = Some(model);
+            slot.sampled = Some(previous);
             instances.mark(index);
         }
         dirty.clear();

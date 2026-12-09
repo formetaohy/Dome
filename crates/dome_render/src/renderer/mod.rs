@@ -467,7 +467,12 @@ impl Renderer {
             hzb: None,
             meshes,
             materials,
-            material_records: Growing::new(&device, "dome material records", storage),
+            material_records: Growing::sized(
+                &device,
+                "dome material records",
+                storage,
+                MATERIAL_BYTES,
+            ),
             shadow_map,
             shadow_side: 1,
             views,

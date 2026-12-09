@@ -3,7 +3,7 @@ use crate::component::SceneComponent;
 use crate::graph_library::GraphLibrary;
 use crate::node::AnimationRef;
 use dome_animation::{AnimationMachine, Parameter, apply};
-use dome_ecs::{AuthoredTransform, Entity, LocalTransform, World, propagate};
+use dome_ecs::{AuthoredTransform, Entity, LocalTransform, World, propagate_step};
 use dome_scene::Changed;
 use dome_scene::GraphId;
 use dome_scene::Scene;
@@ -182,7 +182,7 @@ impl SceneComponent for AnimationRef {
                 world.insert(*target, held);
             }
         }
-        propagate(world);
+        propagate_step(world);
     }
 
     fn references(&self, kind: ReferenceKind, id: &str) -> bool {
@@ -281,7 +281,7 @@ impl SceneComponent for AnimationRef {
         }
         if seek {
             apply(world, &mut machine);
-            propagate(world);
+            propagate_step(world);
         }
         world.insert(entity, machine);
         Ok(())

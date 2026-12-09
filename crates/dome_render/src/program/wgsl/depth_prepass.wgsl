@@ -16,11 +16,7 @@ fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance:
         vertices[base + 2u],
         1.0,
     );
-    let local = skinned_position(held, vertex, camera.palette_base, rest);
-    let moved = held.model0 * local.x
-        + held.model1 * local.y
-        + held.model2 * local.z
-        + held.model3 * local.w;
+    let moved = placed_position(held, vertex, camera.palette_base, rest);
     var out: VertexOut;
     out.position = camera.clip0 * moved.x
         + camera.clip1 * moved.y

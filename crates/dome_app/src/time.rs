@@ -8,7 +8,6 @@ pub struct Time {
     accumulator: Duration,
     span: Option<Elapsed>,
     elapsed: Duration,
-    alpha: f32,
     frame: u64,
 }
 
@@ -20,7 +19,6 @@ impl Time {
             accumulator: Duration::ZERO,
             span: None,
             elapsed: Duration::ZERO,
-            alpha: 0.0,
             frame: 0,
         }
     }
@@ -39,7 +37,7 @@ impl Time {
     }
 
     pub fn alpha(&self) -> f32 {
-        self.alpha
+        self.accumulator.as_secs_f32() / self.step.duration().as_secs_f32()
     }
 
     pub fn frame(&self) -> u64 {
@@ -64,7 +62,6 @@ impl Time {
     }
 
     pub(crate) fn settle(&mut self) {
-        self.alpha = self.accumulator.as_secs_f32() / self.step.duration().as_secs_f32();
         self.frame += 1;
     }
 }

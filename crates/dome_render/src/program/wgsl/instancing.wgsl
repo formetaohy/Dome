@@ -312,9 +312,12 @@ fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance:
         vertices[base + 2u],
         1.0,
     );
-    let resting = held.normal0 * vertices[base + 3u]
-        + held.normal1 * vertices[base + 4u]
-        + held.normal2 * vertices[base + 5u];
+    let resting = vec4<f32>(
+        vertices[base + 3u],
+        vertices[base + 4u],
+        vertices[base + 5u],
+        0.0,
+    );
     let material = f32(held.material);
     var out: VertexOut;
     out.tinted = vec4<f32>(
@@ -323,13 +326,9 @@ fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance:
         held.tint.z,
         select(material, -(material + 1.0), index == camera.highlight),
     );
-    let place = skinned(held, vertex, camera.palette_base, rest, resting);
-    let local = place.position;
+    let place = placed(held, vertex, camera.palette_base, rest, resting);
+    let moved = place.position;
     let oriented = place.normal;
-    let moved = held.model0 * local.x
-        + held.model1 * local.y
-        + held.model2 * local.z
-        + held.model3 * local.w;
     out.position = camera.clip0 * moved.x
         + camera.clip1 * moved.y
         + camera.clip2 * moved.z
@@ -338,11 +337,7 @@ fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance:
     out.oriented = vec4<f32>(oriented.x, oriented.y, oriented.z, vertices[base + VERTEX_UV0_OFFSET + 1u]);
     out.second = vec2<f32>(vertices[base + VERTEX_UV1_OFFSET], vertices[base + VERTEX_UV1_OFFSET + 1u]);
     out.mirrored = held.mirrored;
-    let earlier_local = skinned_position(held, vertex, travel.previous, rest);
-    let earlier_world = held.previous0 * earlier_local.x
-        + held.previous1 * earlier_local.y
-        + held.previous2 * earlier_local.z
-        + held.previous3 * earlier_local.w;
+    let earlier_world = placed_previous(held, vertex, travel.previous, rest);
     let earlier_clip = travel.previous0 * earlier_world.x
         + travel.previous1 * earlier_world.y
         + travel.previous2 * earlier_world.z

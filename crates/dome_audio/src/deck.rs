@@ -4,7 +4,7 @@ use crate::garbage;
 use crate::mixer::Mixer;
 use crate::playback::Playback;
 use crate::ring;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Arc, Mutex};
 
 pub(crate) const COMMAND_CAPACITY: usize = 8192;
@@ -15,6 +15,7 @@ pub(crate) struct Deck {
     pub(crate) commands: Mutex<ring::Producer<Command>>,
     pub(crate) garbage: garbage::Bin,
     pub(crate) active: Arc<AtomicUsize>,
+    pub(crate) reduction: Arc<AtomicU64>,
 }
 
 impl Deck {
@@ -24,12 +25,14 @@ impl Deck {
         let (commands, command_consumer) = ring::channel(COMMAND_CAPACITY);
         let (garbage, bin) = garbage::channel(GARBAGE_CAPACITY);
         let active = Arc::new(AtomicUsize::new(0));
+        let reduction = Arc::new(AtomicU64::new(0));
         let mut mixer = Mixer::new(
             format.sample_rate(),
             command_consumer,
             garbage,
             playback,
             Arc::clone(&active),
+            Arc::clone(&reduction),
         );
         let stream = output.start(Render::new(Box::new(move |out: &mut [f32]| {
             mixer.render(out)
@@ -39,6 +42,7 @@ impl Deck {
             commands: Mutex::new(commands),
             garbage: bin,
             active,
+            reduction,
         })
     }
 

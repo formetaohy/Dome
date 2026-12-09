@@ -91,6 +91,12 @@ impl Audio {
         self.underruns
     }
 
+    pub fn reduction(&self) -> f32 {
+        self.deck.as_ref().map_or(0.0, |deck| {
+            f32::from_bits(deck.reduction.load(Ordering::Relaxed) as u32)
+        })
+    }
+
     pub fn alive(&self) -> bool {
         self.deck.as_ref().is_some_and(Deck::alive)
     }
@@ -111,10 +117,9 @@ impl Audio {
 
     pub fn set_master(&mut self, gain: f32) {
         assert!(
-            gain.is_finite() && gain >= 0.0,
-            "the audio mixer of gain {gain} plays silence or less",
+            gain.is_finite() && (0.0..=1.0).contains(&gain),
+            "the audio mixer of gain {gain} leaves the range from silence to unity",
         );
-        let gain = gain.min(1.0);
         if self.master == gain {
             return;
         }
@@ -216,7 +221,7 @@ impl Audio {
         }
         let master = self.master;
         let paused = self.paused;
-        if self.send_with(|| Command::Master { gain: master })
+        if self.send_with(|| Command::master(master))
             && self.send_with(|| Command::Paused { paused })
         {
             self.sent = Some(desired);

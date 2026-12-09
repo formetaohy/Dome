@@ -1,4 +1,6 @@
+use crate::touch::Touch;
 use dome_ecs::Entity;
+use std::cmp::Ordering;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CollisionPhase {
@@ -25,7 +27,7 @@ pub struct CollisionEvent {
 
 #[derive(Default)]
 pub struct Collisions {
-    active: Vec<(Entity, Entity, bool)>,
+    active: Vec<Touch>,
     events: Vec<CollisionEvent>,
 }
 
@@ -38,28 +40,29 @@ impl Collisions {
         std::mem::take(&mut self.events)
     }
 
-    pub(crate) fn touching(&self) -> &[(Entity, Entity, bool)] {
+    pub(crate) fn touching(&self) -> &[Touch] {
         &self.active
     }
 
-    pub(crate) fn settle(&mut self, touched: &[(Entity, Entity, bool)]) {
-        let previous = std::mem::take(&mut self.active);
+    pub(crate) fn settle(&mut self, touched: &[Touch]) {
+        debug_assert!(
+            touched.windows(2).all(|held| held[0] < held[1]),
+            "the touches of a step arrive unordered or repeated",
+        );
+        let mut previous = std::mem::take(&mut self.active);
         let (mut at, mut was) = (0, 0);
         while at < touched.len() || was < previous.len() {
-            let held = touched.get(at);
-            let before = previous.get(was);
-            let key = |entry: &(Entity, Entity, bool)| (entry.0, entry.1, entry.2);
-            let phase = match (held, before) {
-                (Some(held), Some(before)) => match key(held).cmp(&key(before)) {
-                    std::cmp::Ordering::Less => {
+            let phase = match (touched.get(at), previous.get(was)) {
+                (Some(held), Some(before)) => match held.cmp(before) {
+                    Ordering::Less => {
                         at += 1;
-                        Some((key(held), CollisionPhase::Begin))
+                        Some((*held, CollisionPhase::Begin))
                     }
-                    std::cmp::Ordering::Greater => {
+                    Ordering::Greater => {
                         was += 1;
-                        Some((key(before), CollisionPhase::End))
+                        Some((*before, CollisionPhase::End))
                     }
-                    std::cmp::Ordering::Equal => {
+                    Ordering::Equal => {
                         at += 1;
                         was += 1;
                         None
@@ -67,25 +70,25 @@ impl Collisions {
                 },
                 (Some(held), None) => {
                     at += 1;
-                    Some((key(held), CollisionPhase::Begin))
+                    Some((*held, CollisionPhase::Begin))
                 }
                 (None, Some(before)) => {
                     was += 1;
-                    Some((key(before), CollisionPhase::End))
+                    Some((*before, CollisionPhase::End))
                 }
                 (None, None) => break,
             };
-            if let Some((key, phase)) = phase {
+            if let Some((touch, phase)) = phase {
                 self.events.push(CollisionEvent {
-                    first: key.0,
-                    second: key.1,
+                    first: touch.first(),
+                    second: touch.second(),
                     phase,
-                    sensor: key.2,
+                    sensor: touch.senses(),
                 });
             }
         }
+        previous.clear();
+        previous.extend_from_slice(touched);
         self.active = previous;
-        self.active.clear();
-        self.active.extend_from_slice(touched);
     }
 }

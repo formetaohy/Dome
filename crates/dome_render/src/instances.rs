@@ -31,7 +31,8 @@ pub(crate) struct Slot {
     pub(crate) skinning: Skinning,
     pub(crate) bounds: Option<(Vec3, f32)>,
     pub(crate) key: Option<Key>,
-    pub(crate) model: Option<Mat4>,
+    pub(crate) previous: Option<Mat4>,
+    pub(crate) sampled: Option<Mat4>,
     pub(crate) record: Option<InstanceRecord>,
 }
 
@@ -89,7 +90,8 @@ impl Instances {
                     skinning: crate::palette::NONE,
                     bounds: None,
                     key: None,
-                    model: None,
+                    previous: None,
+                    sampled: None,
                     record: None,
                 });
                 self.lookup.insert(entity, index);

@@ -3,12 +3,13 @@ use crate::command::{Command, Voice};
 use crate::effect::{Compressor, Filter, Reverb};
 use crate::garbage::{self, Garbage};
 use crate::graph::{BLOCK_FRAMES, BusParams, Layout, MAX_BUSES};
+use crate::limiter::Limiter;
 use crate::playback::{Playback, State};
 use crate::ring::Consumer;
 use crate::slew::{GAIN_RAMP_FRAMES, Slew};
 use crate::voice::{Settings, Voice as Playing};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 pub(crate) const MAX_VOICES: usize = 256;
 const COMMAND_BUDGET: usize = 512;
@@ -99,6 +100,47 @@ impl Assigned {
     }
 }
 
+struct Master {
+    gain: Slew,
+    pause: Slew,
+    limiter: Limiter,
+}
+
+impl Master {
+    fn new(rate: u32, reduction: Arc<AtomicU64>) -> Self {
+        Self {
+            gain: Slew::new(1.0, GAIN_RAMP_FRAMES),
+            pause: Slew::new(1.0, GAIN_RAMP_FRAMES),
+            limiter: Limiter::new(rate, reduction),
+        }
+    }
+
+    fn set(&mut self, gain: f32) {
+        self.gain.set(gain);
+    }
+
+    fn set_paused(&mut self, paused: bool) {
+        self.pause.set(if paused { 0.0 } else { 1.0 });
+    }
+
+    fn silent(&self) -> bool {
+        self.pause.value() <= 0.0
+    }
+
+    fn flush(&mut self) {
+        self.limiter.flush();
+    }
+
+    fn process(&mut self, frames: &mut [f32]) {
+        for [left, right] in frames.as_chunks_mut::<2>().0 {
+            let gain = self.gain.advance().clamp(0.0, 1.0) * self.pause.advance().clamp(0.0, 1.0);
+            *left *= gain;
+            *right *= gain;
+        }
+        self.limiter.process(frames);
+    }
+}
+
 pub(crate) struct Mixer {
     rate: u32,
     commands: Consumer<Command>,
@@ -113,8 +155,7 @@ pub(crate) struct Mixer {
     matched: Vec<Option<usize>>,
     layout: Arc<Layout>,
     active: Arc<AtomicUsize>,
-    master: Slew,
-    pause: Slew,
+    master: Master,
     paused: bool,
 }
 
@@ -125,6 +166,7 @@ impl Mixer {
         garbage: garbage::Queue,
         playback: Arc<Playback>,
         active: Arc<AtomicUsize>,
+        reduction: Arc<AtomicU64>,
     ) -> Self {
         let layout = Arc::new(Layout::master());
         let vacant = || Arc::from("");
@@ -156,8 +198,7 @@ impl Mixer {
             matched: Vec::with_capacity(MAX_BUSES),
             layout,
             active,
-            master: Slew::new(1.0, GAIN_RAMP_FRAMES),
-            pause: Slew::new(1.0, GAIN_RAMP_FRAMES),
+            master: Master::new(rate, reduction),
             paused: false,
         }
     }
@@ -167,7 +208,7 @@ impl Mixer {
         self.drain_commands();
         out.fill(0.0);
         let frames = out.len() / 2;
-        let silent = self.paused && self.pause.value() <= 0.0;
+        let silent = self.paused && self.master.silent();
         if silent {
             self.drain_retiring();
         }
@@ -180,17 +221,13 @@ impl Mixer {
         for chunk in out.chunks_mut(BLOCK_FRAMES * 2) {
             self.render_block(chunk, &layout);
         }
-        for frame in 0..frames {
-            let master =
-                self.master.advance().clamp(0.0, 1.0) * self.pause.advance().clamp(0.0, 1.0);
-            out[frame * 2] = (out[frame * 2] * master).clamp(-1.0, 1.0);
-            out[frame * 2 + 1] = (out[frame * 2 + 1] * master).clamp(-1.0, 1.0);
-        }
+        self.master.process(&mut out[..frames * 2]);
         self.flush_denormals();
         self.active.store(self.count(), Ordering::Relaxed);
     }
 
     fn flush_denormals(&mut self) {
+        self.master.flush();
         for bus in &mut self.buses {
             bus.flush();
         }
@@ -547,16 +584,10 @@ impl Mixer {
                 }
                 self.garbage.discard(Garbage::Params(params));
             }
-            Command::Master { gain } => {
-                self.master.set(if gain.is_finite() {
-                    gain.clamp(0.0, 1.0)
-                } else {
-                    1.0
-                });
-            }
+            Command::Master { gain } => self.master.set(gain),
             Command::Paused { paused } => {
                 self.paused = paused;
-                self.pause.set(if paused { 0.0 } else { 1.0 });
+                self.master.set_paused(paused);
             }
         }
     }

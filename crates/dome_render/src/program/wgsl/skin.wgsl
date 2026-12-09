@@ -9,14 +9,14 @@ fn blended(first: Joint, second: Joint, third: Joint, fourth: Joint, weights: ve
         + deformed(fourth.col0, fourth.col1, fourth.col2, fourth.col3, point) * weights.w;
 }
 
-struct Skinned {
+struct Placed {
     position: vec4<f32>,
     normal: vec4<f32>,
 }
 
-fn skinned(held: Instance, vertex: u32, base: u32, point: vec4<f32>, normal: vec4<f32>) -> Skinned {
+fn posed(held: Instance, vertex: u32, base: u32, rest: vec4<f32>, normal: vec4<f32>) -> Placed {
     if held.joints == 0u {
-        return Skinned(point, normal);
+        return Placed(rest, normal);
     }
     let skin = skins[vertex];
     let at = held.palette + base;
@@ -24,24 +24,35 @@ fn skinned(held: Instance, vertex: u32, base: u32, point: vec4<f32>, normal: vec
     let second = palette[at + skin.joints.y];
     let third = palette[at + skin.joints.z];
     let fourth = palette[at + skin.joints.w];
-    return Skinned(
-        blended(first, second, third, fourth, skin.weights, point),
+    return Placed(
+        blended(first, second, third, fourth, skin.weights, rest),
         blended(first, second, third, fourth, skin.weights, normal),
     );
 }
 
-fn skinned_position(held: Instance, vertex: u32, base: u32, point: vec4<f32>) -> vec4<f32> {
-    if held.joints == 0u {
-        return point;
+fn placed(held: Instance, vertex: u32, base: u32, rest: vec4<f32>, normal: vec4<f32>) -> Placed {
+    let posing = posed(held, vertex, base, rest, normal);
+    if held.joints != 0u {
+        return posing;
     }
-    let skin = skins[vertex];
-    let at = held.palette + base;
-    return blended(
-        palette[at + skin.joints.x],
-        palette[at + skin.joints.y],
-        palette[at + skin.joints.z],
-        palette[at + skin.joints.w],
-        skin.weights,
-        point,
+    return Placed(
+        deformed(held.model0, held.model1, held.model2, held.model3, posing.position),
+        turned(held.normal0, held.normal1, held.normal2, posing.normal),
     );
+}
+
+fn placed_position(held: Instance, vertex: u32, base: u32, rest: vec4<f32>) -> vec4<f32> {
+    let posing = posed(held, vertex, base, rest, vec4<f32>(0.0, 0.0, 0.0, 0.0));
+    if held.joints != 0u {
+        return posing.position;
+    }
+    return deformed(held.model0, held.model1, held.model2, held.model3, posing.position);
+}
+
+fn placed_previous(held: Instance, vertex: u32, base: u32, rest: vec4<f32>) -> vec4<f32> {
+    let posing = posed(held, vertex, base, rest, vec4<f32>(0.0, 0.0, 0.0, 0.0));
+    if held.joints != 0u {
+        return posing.position;
+    }
+    return deformed(held.previous0, held.previous1, held.previous2, held.previous3, posing.position);
 }

@@ -7,9 +7,9 @@ use crate::contact::{self, Manifold};
 use crate::event::Collisions;
 use crate::island::Islands;
 use crate::joint_solver::{self, JointConstraint};
-use crate::solid::Solid;
 use crate::solver::{self, Contact};
 use crate::table::Table;
+use crate::touch::{Touch, Window};
 use dome_ecs::{Entity, World};
 use dome_math::Vec3;
 
@@ -36,8 +36,8 @@ pub(crate) struct Simulation {
     cache: ContactCache,
     contacts: Vec<Contact>,
     manifolds: Vec<Manifold>,
-    touched: Vec<(Entity, Entity, bool)>,
-    kept: Vec<(Entity, Entity, bool)>,
+    touched: Vec<Touch>,
+    kept: Vec<Touch>,
     jointed: Vec<(Entity, Entity)>,
     pairs: Vec<(usize, usize)>,
     motors: Vec<bool>,
@@ -145,26 +145,33 @@ impl Simulation {
         for at in self.wakes.drain(..) {
             self.table.bodies_mut()[at].wake();
         }
+        self.touched.sort_unstable();
+        self.touched.dedup();
         self.kept.clear();
-        for index in 0..collisions.touching().len() {
-            let (first, second, sensor) = collisions.touching()[index];
-            let (Some(one), Some(two)) = (self.table.index(first), self.table.index(second)) else {
-                continue;
-            };
-            let bodies = self.table.bodies();
-            if bodies[one].moving()
-                || bodies[one].senses()
-                || bodies[two].moving()
-                || bodies[two].senses()
-            {
+        for previous in collisions.touching() {
+            if self.touched.binary_search(previous).is_ok() {
                 continue;
             }
-            self.kept.push((first, second, sensor));
+            let (Some(first), Some(second)) = (
+                self.table.index(previous.first()),
+                self.table.index(previous.second()),
+            ) else {
+                continue;
+            };
+            let window = Window::of(self.table.bodies(), first, second, delta);
+            if renew(
+                self.table.bodies(),
+                &self.jointed,
+                (first, second),
+                *previous,
+                window,
+                &mut self.manifolds,
+            ) {
+                self.kept.push(*previous);
+            }
         }
-        self.touched.append(&mut self.kept);
-        self.touched
-            .sort_unstable_by_key(|(first, second, sensor)| (*first, *second, *sensor));
-        self.touched.dedup();
+        self.touched.extend_from_slice(&self.kept);
+        self.touched.sort_unstable();
         self.links.clear();
         self.links.extend(
             self.contacts
@@ -323,13 +330,13 @@ fn collide(
     bodies: &[Body],
     pairs: &[(u32, u32)],
     jointed: &[(Entity, Entity)],
-    previous: &[(Entity, Entity, bool)],
+    previous: &[Touch],
     gravity: Vec3,
     manifolds: &mut Vec<Manifold>,
     contacts: &mut Vec<Contact>,
     cache: &mut ContactCache,
     recycled: &crate::recycle::RecycledContacts,
-    touched: &mut Vec<(Entity, Entity, bool)>,
+    touched: &mut Vec<Touch>,
     wakes: &mut Vec<usize>,
     delta: f32,
 ) {
@@ -342,27 +349,18 @@ fn collide(
         if jointed.binary_search(&key).is_ok() {
             continue;
         }
-        if !bodies[first].pushable()
-            && !bodies[second].pushable()
-            && !bodies[first].senses()
-            && !bodies[second].senses()
-        {
+        if !collides(bodies, first, second) {
             continue;
         }
         let movable = bodies[first].movable() || bodies[second].movable();
-        let gap = (bodies[first].travel.linear - bodies[second].travel.linear).length()
-            + bodies[first].travel.angular
-            + bodies[second].travel.angular
-            + contact::CONTACT_GAP;
-        let margin = Vec3::splat(gap);
+        let window = Window::of(bodies, first, second, delta);
+        let margin = Vec3::splat(window.gap);
         let first_motion = bodies[first].motion(gravity, delta);
         let second_motion = bodies[second].motion(gravity, delta);
         let start_first = (bodies[first].position, bodies[first].rotation);
         let start_second = (bodies[second].position, bodies[second].rotation);
         let held_reaches = bodies[first].reaches();
         let other_reaches = bodies[second].reaches();
-        let mut sense = false;
-        let mut hit = false;
         let mut near = false;
         for (first_part, held) in held_reaches.iter().enumerate() {
             for (second_part, other) in other_reaches.iter().enumerate() {
@@ -370,23 +368,16 @@ fn collide(
                     continue;
                 }
                 if held.sensor || other.sensor {
-                    let entity_key = cache::key(bodies[first].entity, bodies[second].entity);
-                    let unreported = !previous
-                        .iter()
-                        .any(|entry| entry.2 && cache::key(entry.0, entry.1) == entity_key);
+                    let unreported = previous
+                        .binary_search_by(|entry| {
+                            (entry.couple(), entry.senses()).cmp(&(key, true))
+                        })
+                        .is_err();
                     if (movable || unreported)
-                        && triggered(
-                            bodies,
-                            first,
-                            second,
-                            &held.solid,
-                            &other.solid,
-                            gap,
-                            manifolds,
-                            delta,
-                        )
+                        && let Some(touch) =
+                            Touch::sensor(bodies, first, second, held, other, window, manifolds)
                     {
-                        sense = true;
+                        touched.push(touch);
                     }
                     continue;
                 }
@@ -431,33 +422,25 @@ fn collide(
                             bodies,
                             record,
                             !ordered,
-                            gap,
+                            window.gap,
                         );
                     }
                 }
                 if !revived.is_empty() {
-                    for contact in revived {
-                        hit |= contact.live_touching(bodies);
-                        contacts.push(contact);
-                    }
+                    touched.extend(Touch::revived(key, &revived, bodies));
+                    contacts.append(&mut revived);
                     near = true;
                     continue;
                 }
-                manifolds.clear();
-                contact::collide(&held.solid, &other.solid, gap, manifolds);
+                let touch = Touch::solid(held, other, key, window, manifolds);
                 if manifolds.is_empty() {
                     continue;
                 }
                 near = true;
-                let touching = manifolds.iter().any(|manifold| {
-                    manifold
-                        .points
-                        .iter()
-                        .any(|point| point.separation <= solver::LINEAR_SLOP)
-                });
+                touched.extend(touch);
                 let mut pose_first = start_first;
                 let mut pose_second = start_second;
-                if !touching
+                if touch.is_none()
                     && let Some(struck) = crate::impact::impact(
                         &bodies[first],
                         &bodies[second],
@@ -475,7 +458,7 @@ fn collide(
                     manifolds.clear();
                     contact::collide(&first_solid, &second_solid, contact::CONTACT_GAP, manifolds);
                     if manifolds.is_empty() {
-                        contact::collide(&held.solid, &other.solid, gap, manifolds);
+                        contact::collide(&held.solid, &other.solid, window.gap, manifolds);
                     } else {
                         pose_first = struck.first;
                         pose_second = struck.second;
@@ -483,14 +466,6 @@ fn collide(
                 }
                 if manifolds.is_empty() {
                     continue;
-                }
-                if manifolds.iter().any(|manifold| {
-                    manifold
-                        .points
-                        .iter()
-                        .any(|point| point.separation <= solver::LINEAR_SLOP)
-                }) {
-                    hit = true;
                 }
                 for manifold in manifolds.drain(..) {
                     contacts.push(solver::contact(
@@ -507,12 +482,6 @@ fn collide(
                 }
             }
         }
-        if hit {
-            touched.push((key.0, key.1, false));
-        }
-        if sense {
-            touched.push((key.0, key.1, true));
-        }
         if !near || (!bodies[first].active() && !bodies[second].active()) {
             continue;
         }
@@ -523,6 +492,56 @@ fn collide(
             wakes.push(second);
         }
     }
+}
+
+fn collides(bodies: &[Body], first: usize, second: usize) -> bool {
+    bodies[first].pushable()
+        || bodies[second].pushable()
+        || bodies[first].senses()
+        || bodies[second].senses()
+}
+
+fn renew(
+    bodies: &[Body],
+    jointed: &[(Entity, Entity)],
+    parts: (usize, usize),
+    touch: Touch,
+    window: Window,
+    manifolds: &mut Vec<Manifold>,
+) -> bool {
+    let (first, second) = parts;
+    if jointed
+        .binary_search(&cache::key(bodies[first].entity, bodies[second].entity))
+        .is_ok()
+    {
+        return false;
+    }
+    if !collides(bodies, first, second) {
+        return false;
+    }
+    let margin = Vec3::splat(window.gap);
+    let couple = touch.couple();
+    let held_reaches = bodies[first].reaches();
+    let other_reaches = bodies[second].reaches();
+    for held in held_reaches {
+        for other in other_reaches {
+            if !held.filter.accepts(other.filter) || !held.reaches(other, margin) {
+                continue;
+            }
+            if (held.sensor || other.sensor) != touch.senses() {
+                continue;
+            }
+            let holding = if touch.senses() {
+                Touch::sensor(bodies, first, second, held, other, window, manifolds)
+            } else {
+                Touch::solid(held, other, couple, window, manifolds)
+            };
+            if holding.is_some() {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn contact_order(bodies: &[Body], levels: &[u32], contact: &Contact) -> (u32, cache::ContactKey) {
@@ -615,32 +634,4 @@ fn rebuild(
     }
     retired.clear();
     contacts.sort_by_key(|held| contact_order(bodies, levels, held));
-}
-
-#[allow(clippy::too_many_arguments)]
-fn triggered(
-    bodies: &[Body],
-    first: usize,
-    second: usize,
-    held_solid: &Solid,
-    other_solid: &Solid,
-    gap: f32,
-    manifolds: &mut Vec<Manifold>,
-    delta: f32,
-) -> bool {
-    if contact::intersects(held_solid, other_solid) {
-        return true;
-    }
-    manifolds.clear();
-    contact::collide(held_solid, other_solid, gap, manifolds);
-    manifolds.iter().any(|manifold| {
-        manifold.points.iter().any(|point| {
-            if point.separation <= 0.0 {
-                return true;
-            }
-            let relative = bodies[second].point_velocity(point.position - bodies[second].position)
-                - bodies[first].point_velocity(point.position - bodies[first].position);
-            -relative.dot(manifold.normal) * delta > point.separation - solver::LINEAR_SLOP
-        })
-    })
 }
