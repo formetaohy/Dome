@@ -1,4 +1,4 @@
-use crate::device::{OutputFormat, Render, Unavailable};
+use crate::device::{Ending, OutputFormat, Render, Unavailable};
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr;
@@ -163,12 +163,7 @@ impl Session {
         Ok(())
     }
 
-    pub fn play(
-        self,
-        render: Render,
-        stop: &AtomicBool,
-        ready: &dyn Fn(),
-    ) -> Result<(), Unavailable> {
+    pub fn play(self, render: Render, stop: &AtomicBool, ready: &dyn Fn()) -> Ending {
         let failed = render.failure();
         let mut render = Box::new(render);
         let callback = RenderCallback {
@@ -186,19 +181,19 @@ impl Session {
             )
         };
         if status != 0 {
-            return Err(Unavailable::new(format!(
+            return Ending::Device(Unavailable::new(format!(
                 "the audio output unit accepts a render callback: {status}",
             )));
         }
         let status = unsafe { AudioUnitInitialize(self.unit) };
         if status != 0 {
-            return Err(Unavailable::new(format!(
+            return Ending::Device(Unavailable::new(format!(
                 "the audio output unit initializes: {status}",
             )));
         }
         let status = unsafe { AudioOutputUnitStart(self.unit) };
         if status != 0 {
-            return Err(Unavailable::new(format!(
+            return Ending::Device(Unavailable::new(format!(
                 "the audio output unit starts: {status}",
             )));
         }
@@ -211,8 +206,13 @@ impl Session {
         }
         let _ = unsafe { AudioOutputUnitStop(self.unit) };
         let _ = unsafe { AudioUnitUninitialize(self.unit) };
+        let ending = if failed.load(Ordering::Acquire) {
+            Ending::Callback(render.reason())
+        } else {
+            Ending::Stopped
+        };
         drop(render);
-        Ok(())
+        ending
     }
 }
 

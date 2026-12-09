@@ -50,7 +50,6 @@ pub(crate) struct Streamed {
     track: Track,
     window: VecDeque<[f32; 2]>,
     base: u64,
-    held: [f32; 2],
 }
 
 impl Source {
@@ -126,10 +125,10 @@ impl Input {
         }
     }
 
-    pub(crate) fn sample(&mut self, position: f64, looping: bool) -> [f32; 2] {
+    pub(crate) fn sample(&mut self, position: f64, looping: bool) -> Option<[f32; 2]> {
         match self {
             Self::Stream(stream) => stream.sample(position),
-            Self::Decoded(sound) => seamed(sound, position, looping),
+            Self::Decoded(sound) => Some(seamed(sound, position, looping)),
         }
     }
 
@@ -185,13 +184,12 @@ impl Streamed {
             track,
             window: VecDeque::with_capacity(LOOKAHEAD),
             base: 0,
-            held: [0.0; 2],
         }
     }
 
-    fn sample(&mut self, position: f64) -> [f32; 2] {
+    fn sample(&mut self, position: f64) -> Option<[f32; 2]> {
         if self.track.state() == TrackState::Failed {
-            return [0.0; 2];
+            return Some([0.0; 2]);
         }
         let floor = position.floor();
         let at = floor.max(0.0) as u64;
@@ -199,31 +197,31 @@ impl Streamed {
             let Some(frame) = self.track.take() else {
                 break;
             };
-            self.held = frame;
             if self.window.len() == LOOKAHEAD {
                 self.window.pop_front();
                 self.base += 1;
             }
             self.window.push_back(frame);
         }
-        let read = |index: u64| -> [f32; 2] {
-            if index < self.base {
-                return self.window.front().copied().unwrap_or(self.held);
-            }
+        let read = |index: u64| -> Option<[f32; 2]> {
             self.window
-                .get((index - self.base) as usize)
+                .get(index.checked_sub(self.base)? as usize)
                 .copied()
-                .unwrap_or(self.held)
         };
-        let previous = read(at.saturating_sub(1));
-        let held = read(at);
-        let next = read(at + 1);
-        let after = read(at + 2);
+        let held = read(at)?;
+        let next = read(at + 1)?;
         let fraction = (position - floor) as f32;
-        [
-            interpolate(previous[0], held[0], next[0], after[0], fraction),
-            interpolate(previous[1], held[1], next[1], after[1], fraction),
-        ]
+        let frame = match (read(at.wrapping_sub(1)), read(at + 2)) {
+            (Some(previous), Some(after)) => [
+                interpolate(previous[0], held[0], next[0], after[0], fraction),
+                interpolate(previous[1], held[1], next[1], after[1], fraction),
+            ],
+            _ => [
+                blend(held[0], next[0], fraction),
+                blend(held[1], next[1], fraction),
+            ],
+        };
+        Some(frame)
     }
 }
 
@@ -283,4 +281,8 @@ fn interpolate(previous: f32, held: f32, next: f32, after: f32, fraction: f32) -
     let b = 2.0 * previous - 5.0 * held + 4.0 * next - after;
     let c = next - previous;
     0.5 * (a * fraction * fraction * fraction + b * fraction * fraction + c * fraction + 2.0 * held)
+}
+
+fn blend(held: f32, next: f32, fraction: f32) -> f32 {
+    held + (next - held) * fraction
 }

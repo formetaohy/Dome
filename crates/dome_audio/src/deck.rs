@@ -1,5 +1,5 @@
 use crate::command::Command;
-use crate::device::{Output, Render, Stream, Unavailable as AudioUnavailable};
+use crate::device::{Hangup, Output, Render, Stream, Unavailable as AudioUnavailable};
 use crate::garbage;
 use crate::mixer::Mixer;
 use crate::playback::Playback;
@@ -52,6 +52,10 @@ impl Deck {
 
     pub(crate) fn take_failure(&mut self) -> Option<Box<str>> {
         self.garbage.take_failure()
+    }
+
+    pub(crate) fn take_hangup(&self) -> Option<Hangup> {
+        self.stream.take_hangup()
     }
 
     pub(crate) fn send_with(&self, build: impl FnOnce() -> Command) -> bool {

@@ -263,6 +263,8 @@ impl Mixer {
             let state = &mut assigned.state;
             self.playback
                 .publish(at, voice.token, state, State::Playing, position);
+            self.playback
+                .starve(at, voice.token, assigned.playing.starved());
         }
     }
 
@@ -322,6 +324,7 @@ impl Mixer {
                 State::Playing
             };
             playback.publish(at, voice.token, state, next, position);
+            playback.starve(at, voice.token, assigned.playing.starved());
             if finished
                 && garbage.spare(1)
                 && let Some(assigned) = slot.take()

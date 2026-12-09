@@ -1,9 +1,8 @@
-﻿use super::AssetError;
+use super::AssetError;
 use super::prepare::{
     animation_data, animation_fingerprint, atmosphere_fingerprint, decode_image, environment_data,
     environment_fingerprint, image_fingerprint, image_source, material_fingerprint, mesh_data,
     mesh_fingerprint, skin_data, skin_fingerprint, sound_data, sound_fingerprint,
-    validate_material,
 };
 use super::work::{
     Decode, Event, Item, Job, Manifest, PreparedAnimation, PreparedEnvironment, PreparedMaterial,
@@ -323,13 +322,12 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
             }
             continue;
         }
-        let rejected = match missing {
-            Some(image) => Some(format!(
+        let rejected = missing.map(|image| {
+            format!(
                 "the material {} samples the image {image}, which the scene builds none",
                 entry.id,
-            )),
-            None => validate_material(entry).err(),
-        };
+            )
+        });
         match rejected {
             Some(message) => {
                 faults.push(fail("material", &entry.id, message));

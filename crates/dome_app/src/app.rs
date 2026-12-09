@@ -304,7 +304,7 @@ impl LiveScene {
                 self.sync
                     .sync(&self.scene, world, &self.assets, &Changed::none());
                 self.assets.retire(renderer);
-                for (_, probe) in world.iter_mut::<dome_render::CaptureProbe>() {
+                for (_, mut probe) in world.iter_mut::<dome_render::CaptureProbe>() {
                     probe.forget();
                 }
                 self.recovering = false;
@@ -439,7 +439,7 @@ impl LiveScene {
                 .sync(&requested, world, &self.assets, &refresh.changed);
             self.scene = Arc::clone(&requested);
             if recovered {
-                for (_, probe) in world.iter_mut::<dome_render::CaptureProbe>() {
+                for (_, mut probe) in world.iter_mut::<dome_render::CaptureProbe>() {
                     probe.forget();
                 }
             }
@@ -632,7 +632,9 @@ impl Session {
                 Readback::new(&device, "dome screenshot readback", shot.readback_bytes());
             let mut submission = Submission::new(&device, "dome screenshot");
             readback.copy_texture(&mut submission, shot);
-            submission.submit(&self.context.queue());
+            submission
+                .submit(&self.context.queue())
+                .unwrap_or_else(|failure| panic!("{failure}"));
             readback.begin();
             self.shot_readback = Some(readback);
             return None;
@@ -1028,8 +1030,12 @@ impl App {
         let Some(stats) = session.renderer.take_stats() else {
             return;
         };
+        let starved = self
+            .world
+            .resource::<Audio>()
+            .map_or(0, dome_audio::Audio::underruns);
         let mut line = format!(
-            "frame {} {}x{} gpu {:.2}ms draws {} batches {} instances {} triangles {}",
+            "frame {} {}x{} gpu {:.2}ms draws {} batches {} instances {} triangles {} starved {}",
             stats.frame,
             stats.width,
             stats.height,
@@ -1038,6 +1044,7 @@ impl App {
             stats.batches,
             stats.instances,
             stats.triangles,
+            starved,
         );
         for pass in &stats.passes {
             line.push_str(&format!(" {} {:.2}ms", pass.label, pass.seconds * 1e3));
@@ -1115,7 +1122,8 @@ impl App {
             collisions.take_events();
         }
         propagate_step(&mut self.world);
-        dome_audio::sync(&mut self.world);
+        let phase = phase_of(&self.world);
+        dome_audio::sync(&mut self.world, phase);
         if let Some(reason) = self
             .world
             .resource_mut::<Audio>()

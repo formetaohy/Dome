@@ -167,9 +167,12 @@ impl Baker {
                 )],
             );
             let groups = [level_group, source.clone()];
-            submission.render(Pass::new(&radiance, CLEAR).level(level), |render| {
-                render.draw(Draw::new(&self.prefilter, &groups, FULLSCREEN_VERTICES));
-            });
+            submission.render(
+                Pass::new("environment radiance", &radiance, CLEAR).level(level),
+                |render| {
+                    render.draw(Draw::new(&self.prefilter, &groups, FULLSCREEN_VERTICES));
+                },
+            );
         }
         let integration_source = [
             Binding::texture(program::INTEGRATION_PANORAMA, panorama),
@@ -191,13 +194,16 @@ impl Baker {
             ),
             self.integration.bind_group(1, &integration_source),
         ];
-        submission.render(Pass::new(&self.accumulation, CLEAR), |render| {
-            render.draw(Draw::new(
-                &self.integration,
-                &integration,
-                FULLSCREEN_VERTICES,
-            ));
-        });
+        submission.render(
+            Pass::new("environment accumulation", &self.accumulation, CLEAR),
+            |render| {
+                render.draw(Draw::new(
+                    &self.integration,
+                    &integration,
+                    FULLSCREEN_VERTICES,
+                ));
+            },
+        );
         let reduction = self.reduction.bind_group(
             0,
             &[
@@ -213,7 +219,9 @@ impl Baker {
         );
         submission.dispatch(&self.reduction, &reduction, [1, 1, 1]);
         readback.copy(&mut submission, &self.total, IRRADIANCE_TOTAL_BYTES);
-        submission.submit(&self.queue);
+        submission
+            .submit(&self.queue)
+            .unwrap_or_else(|failure| panic!("{failure}"));
         readback.begin();
         BakeJob { radiance, readback }
     }

@@ -78,7 +78,7 @@ impl Renderer {
             if !meshes.published(instance.mesh) {
                 return;
             }
-            let transform = pose_of(world, entity, phase).unwrap_or(*transform);
+            let transform = dome_ecs::pose(world, entity, phase).unwrap_or(*transform);
             let blended = materials.mode(instance.material) == AlphaMode::Blend;
             let two_sided =
                 materials.double_sided(instance.material) || transform.matrix().determinant() < 0.0;
@@ -351,7 +351,7 @@ fn fill_lights(world: &World, phase: f32, eye: Vec3, slot: &mut PointSlot, out: 
         if world.contains::<Hidden>(entity) {
             return;
         }
-        let transform = pose_of(world, entity, phase).unwrap_or(*transform);
+        let transform = dome_ecs::pose(world, entity, phase).unwrap_or(*transform);
         gathered.push((
             entity,
             PointLightRecord {

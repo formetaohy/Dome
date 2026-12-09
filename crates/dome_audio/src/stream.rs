@@ -117,7 +117,7 @@ impl Stream {
                 let (reason, served) = match decoded {
                     Ok(Ok(served)) => (None, served),
                     Ok(Err(error)) => (Some(error), 0),
-                    Err(payload) => (Some(raise(payload)), 0),
+                    Err(payload) => (Some(crate::panic::describe(payload)), 0),
                 };
                 if let Some(reason) = reason.as_ref() {
                     *failure = Some(reason.clone().into_boxed_str());
@@ -227,15 +227,5 @@ impl Track {
         } else {
             seam.span + (index - first) % seam.wrap
         }
-    }
-}
-
-fn raise(payload: Box<dyn std::any::Any + Send>) -> String {
-    match payload.downcast::<String>() {
-        Ok(message) => *message,
-        Err(payload) => match payload.downcast::<&'static str>() {
-            Ok(message) => String::from(*message),
-            Err(_) => String::from("the stream thread panics without a message"),
-        },
     }
 }

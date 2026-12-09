@@ -10,6 +10,7 @@ pub(crate) struct Playing {
     pub(crate) voice: Voice,
     pub(crate) state: State,
     pub(crate) position: u64,
+    pub(crate) starved: u64,
     pub(crate) missing: u32,
     pub(crate) sequence: u64,
     pub(crate) generation: u64,

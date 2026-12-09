@@ -213,66 +213,6 @@ pub(super) fn asset_dependency(
     }
 }
 
-pub(super) fn validate_material(entry: &MaterialEntry) -> Result<(), String> {
-    let asset = &entry.asset;
-    let unit = |value: f32| (0.0..=1.0).contains(&value);
-    if !unit(asset.base_color.x) || !unit(asset.base_color.y) || !unit(asset.base_color.z) {
-        return Err(format!(
-            "the material {} holds the base color {:?} outside the unit cube",
-            entry.id, asset.base_color,
-        ));
-    }
-    if !unit(asset.alpha) {
-        return Err(format!(
-            "the material {} holds the alpha {} outside the unit range",
-            entry.id, asset.alpha,
-        ));
-    }
-    if !(asset.alpha_cutoff.is_finite() && asset.alpha_cutoff >= 0.0) {
-        return Err(format!(
-            "the material {} holds the alpha cutoff {} below zero",
-            entry.id, asset.alpha_cutoff,
-        ));
-    }
-    if !unit(asset.metallic) {
-        return Err(format!(
-            "the material {} holds the metallic {} outside the unit range",
-            entry.id, asset.metallic,
-        ));
-    }
-    if !(0.0..=1.0).contains(&asset.roughness) {
-        return Err(format!(
-            "the material {} holds the roughness {} outside the scatter range",
-            entry.id, asset.roughness,
-        ));
-    }
-    if !asset.normal_scale.is_finite() {
-        return Err(format!(
-            "the material {} holds the normal scale {} outside the scale range",
-            entry.id, asset.normal_scale,
-        ));
-    }
-    if !unit(asset.occlusion_strength) {
-        return Err(format!(
-            "the material {} holds the occlusion strength {} outside the unit range",
-            entry.id, asset.occlusion_strength,
-        ));
-    }
-    if !asset.emissive.x.is_finite()
-        || !asset.emissive.y.is_finite()
-        || !asset.emissive.z.is_finite()
-        || asset.emissive.x < 0.0
-        || asset.emissive.y < 0.0
-        || asset.emissive.z < 0.0
-    {
-        return Err(format!(
-            "the material {} emits the light {:?}",
-            entry.id, asset.emissive,
-        ));
-    }
-    Ok(())
-}
-
 pub(super) fn image_source(
     entry: &ImageEntry,
     scene: &Scene,

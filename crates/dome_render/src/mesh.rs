@@ -463,7 +463,9 @@ impl MeshLibrary {
                 0,
                 u64::from(self.capacity) * VERTEX_BYTES,
             );
-            migration.submit(queue);
+            migration
+                .submit(queue)
+                .unwrap_or_else(|failure| panic!("{failure}"));
             self.buffer = buffer;
             self.capacity = capacity;
         }
@@ -486,7 +488,9 @@ impl MeshLibrary {
                 0,
                 u64::from(self.index_capacity) * INDEX_BYTES,
             );
-            migration.submit(queue);
+            migration
+                .submit(queue)
+                .unwrap_or_else(|failure| panic!("{failure}"));
             self.index_buffer = buffer;
             self.index_capacity = capacity;
         }
@@ -509,7 +513,9 @@ impl MeshLibrary {
                 0,
                 u64::from(self.skin_capacity) * SKIN_BYTES,
             );
-            migration.submit(queue);
+            migration
+                .submit(queue)
+                .unwrap_or_else(|failure| panic!("{failure}"));
             self.skin_buffer = buffer;
             self.skin_capacity = capacity;
         }

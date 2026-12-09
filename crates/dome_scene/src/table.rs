@@ -36,6 +36,11 @@ impl<T: Identified> Table<T> {
         self.index.get(id).copied()
     }
 
+    pub(crate) fn get_mut(&mut self, id: &str) -> Option<&mut T> {
+        let at = self.index_of(id)?;
+        self.entries.get_mut(at)
+    }
+
     pub(crate) fn push(&mut self, entry: T) {
         let at = self.entries.len();
         self.claim(entry.id(), at);

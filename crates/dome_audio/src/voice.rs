@@ -36,6 +36,7 @@ pub(crate) struct Voice {
     right: Slew,
     fade: f32,
     fading: bool,
+    starved: u64,
 }
 
 impl Voice {
@@ -60,6 +61,7 @@ impl Voice {
             right: Slew::new(0.0, fade),
             fade: 1.0,
             fading: false,
+            starved: 0,
         };
         voice.aim();
         voice
@@ -85,6 +87,10 @@ impl Voice {
 
     pub(crate) fn position(&self) -> u64 {
         self.input.playhead(self.cursor)
+    }
+
+    pub(crate) fn starved(&self) -> u64 {
+        self.starved
     }
 
     pub(crate) fn update(&mut self, gain: f32, pan: f32, cutoff: f32, pitch: f32) {
@@ -140,13 +146,17 @@ impl Voice {
             } else {
                 1.0
             };
-            let held = self.input.sample(self.cursor, self.looping);
-            self.states[0] += self.alpha * (held[0] - self.states[0]);
-            self.states[1] += self.alpha * (held[1] - self.states[1]);
             let left = self.left.advance();
             let right = self.right.advance();
-            out[frame * 2] += self.states[0] * left * fade * tail;
-            out[frame * 2 + 1] += self.states[1] * right * fade * tail;
+            match self.input.sample(self.cursor, self.looping) {
+                Some(held) => {
+                    self.states[0] += self.alpha * (held[0] - self.states[0]);
+                    self.states[1] += self.alpha * (held[1] - self.states[1]);
+                    out[frame * 2] += self.states[0] * left * fade * tail;
+                    out[frame * 2 + 1] += self.states[1] * right * fade * tail;
+                }
+                None => self.starved = self.starved.wrapping_add(1),
+            }
             self.cursor += f64::from(self.step.advance());
             remaining -= 1.0;
             if self.fading {

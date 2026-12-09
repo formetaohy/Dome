@@ -1,4 +1,4 @@
-use crate::device::{OutputFormat, Render, Unavailable};
+use crate::device::{Ending, OutputFormat, Render, Unavailable};
 use libloading::{Library, Symbol};
 use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
 use std::ptr;
@@ -114,17 +114,14 @@ impl Session {
         self.format
     }
 
-    pub fn play(
-        self,
-        mut render: Render,
-        stop: &AtomicBool,
-        ready: &dyn Fn(),
-    ) -> Result<(), Unavailable> {
+    pub fn play(self, mut render: Render, stop: &AtomicBool, ready: &dyn Fn()) -> Ending {
         ready();
         let mut block = vec![0.0f32; PERIOD_FRAMES as usize * 2];
+        let mut ending = Ending::Stopped;
         'playing: while !stop.load(Ordering::Acquire) {
             if !render.mix(&mut block) {
-                break 'playing;
+                ending = Ending::Callback(render.reason());
+                break;
             }
             let mut offset = 0usize;
             while offset < PERIOD_FRAMES as usize {
@@ -135,17 +132,23 @@ impl Session {
                 if written < 0 {
                     let recovered = unsafe { (self.fns.recover)(self.pcm, written as c_int, 1) };
                     if recovered < 0 {
+                        ending = Ending::Device(Unavailable::new(format!(
+                            "the ALSA device writes {remaining} frames: {written} and recovers: {recovered}",
+                        )));
                         break 'playing;
                     }
                     continue;
                 }
                 if written == 0 {
+                    ending = Ending::Device(Unavailable::new(
+                        "the ALSA device accepts no frame of its period",
+                    ));
                     break 'playing;
                 }
                 offset += written as usize;
             }
         }
-        Ok(())
+        ending
     }
 }
 

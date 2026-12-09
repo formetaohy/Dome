@@ -1,4 +1,4 @@
-use crate::column::Column;
+use crate::column::{Column, Mut};
 use crate::component::Component;
 
 use crate::entity::{Entity, EntityAllocator};
@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 trait ErasedColumn: Send + Sync {
     fn remove_entity(&mut self, entity: Entity);
+    fn drain_marks(&mut self, out: &mut Vec<Entity>);
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
     fn into_any(self: Box<Self>) -> Box<dyn Any>;
@@ -18,6 +19,10 @@ trait ErasedColumn: Send + Sync {
 impl<T: Component> ErasedColumn for Column<T> {
     fn remove_entity(&mut self, entity: Entity) {
         self.remove(entity);
+    }
+
+    fn drain_marks(&mut self, out: &mut Vec<Entity>) {
+        self.drain_marks(out);
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -47,6 +52,8 @@ pub struct World {
     journal: Vec<Entity>,
     journal_slots: Vec<Option<(u32, u64)>>,
     journal_epoch: u64,
+    written: Vec<Entity>,
+    written_transforms: Vec<Entity>,
 }
 
 impl World {
@@ -95,9 +102,31 @@ impl World {
     }
 
     pub fn mutations(&mut self, target: &mut Vec<Entity>) {
+        self.flush_marks();
         target.clear();
         std::mem::swap(&mut self.journal, target);
         self.journal_epoch = self.journal_epoch.wrapping_add(1);
+    }
+
+    pub(crate) fn flush_marks(&mut self) {
+        let mut written = std::mem::take(&mut self.written);
+        let mut transformed = std::mem::take(&mut self.written_transforms);
+        for (at, column) in self.columns.iter_mut().enumerate() {
+            if self.types[at] == TypeId::of::<LocalTransform>() {
+                column.drain_marks(&mut transformed);
+            } else {
+                column.drain_marks(&mut written);
+            }
+        }
+        for entity in written.drain(..) {
+            self.note(entity);
+        }
+        for entity in transformed.drain(..) {
+            self.propagation.mark(entity);
+            self.note(entity);
+        }
+        self.written = written;
+        self.written_transforms = transformed;
     }
 
     fn note(&mut self, entity: Entity) {
@@ -171,18 +200,12 @@ impl World {
         self.column::<T>()?.get(entity)
     }
 
-    pub fn get_mut<T: Component>(&mut self, entity: Entity) -> Option<&mut T> {
+    pub fn get_mut<T: Component>(&mut self, entity: Entity) -> Option<Mut<'_, T>> {
         assert!(
             !Self::holds_parent::<T>(),
             "the parent of entity {} belongs to the hierarchy index",
             entity.index(),
         );
-        if self.contains::<T>(entity) {
-            self.note(entity);
-        }
-        if Self::moves_hierarchy::<T>() {
-            self.propagation.mark(entity);
-        }
         let index = *self.index.get(&TypeId::of::<T>())?;
         self.columns[index]
             .as_any_mut()
@@ -209,19 +232,8 @@ impl World {
             !Self::holds_parent::<T>(),
             "the parent column belongs to the hierarchy index",
         );
-        if Self::moves_hierarchy::<T>() {
-            self.propagation.mark_all();
-        }
         let index = *self.index.get(&TypeId::of::<T>())?;
-        let entities: Vec<Entity> = self.columns[index]
-            .as_any()
-            .downcast_ref::<Column<T>>()?
-            .entities()
-            .collect();
-        for entity in entities {
-            self.note(entity);
-        }
-        self.columns[index].as_any_mut().downcast_mut()
+        self.columns[index].as_any_mut().downcast_mut::<Column<T>>()
     }
 
     pub fn detach_column<T: Component>(&mut self) -> Option<Column<T>> {
@@ -382,7 +394,7 @@ impl World {
         self.resources.contains_key(&TypeId::of::<T>())
     }
 
-    pub fn iter_mut<T: Component>(&mut self) -> impl Iterator<Item = (Entity, &mut T)> + '_ {
+    pub fn iter_mut<T: Component>(&mut self) -> impl Iterator<Item = (Entity, Mut<'_, T>)> + '_ {
         self.column_mut::<T>()
             .into_iter()
             .flat_map(Column::iter_mut)
@@ -404,29 +416,20 @@ impl World {
 
     pub fn for_each_pair_mut<A: Component, B: Component>(
         &mut self,
-        mut each: impl FnMut(Entity, &mut A, &mut B),
+        mut each: impl FnMut(Entity, Mut<'_, A>, Mut<'_, B>),
     ) {
         assert!(
             !Self::holds_parent::<A>() && !Self::holds_parent::<B>(),
             "a mutable pair holds no parent column",
         );
-        if Self::moves_hierarchy::<A>() || Self::moves_hierarchy::<B>() {
-            self.propagation.mark_all();
-        }
-        if let (Some(first), Some(second)) = (self.column::<A>(), self.column::<B>()) {
-            let mut entities: Vec<Entity> = first.entities().collect();
-            entities.retain(|entity| second.contains(*entity));
-            for entity in entities {
-                self.note(entity);
-            }
-        }
         let Some((first, second)) = self.columns_mut::<A, B>() else {
             return;
         };
         for (entity, first) in first.iter_mut() {
-            if let Some(second) = second.get_mut(entity) {
-                each(entity, first, second);
-            }
+            let Some(second) = second.get_mut(entity) else {
+                continue;
+            };
+            each(entity, first, second);
         }
     }
 

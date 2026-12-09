@@ -290,7 +290,7 @@ impl SceneComponent for BodyRef {
         axis: Option<Axis>,
         value: &Value,
     ) -> Result<(), String> {
-        let body = world
+        let mut body = world
             .get_mut::<RigidBody>(entity)
             .ok_or_else(|| format!("the runtime node {} holds no body", entity.index()))?;
         match field {

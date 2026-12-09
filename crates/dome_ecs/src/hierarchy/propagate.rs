@@ -18,14 +18,17 @@ pub(crate) struct Propagation {
 }
 
 pub fn propagate(world: &mut World) {
+    world.flush_marks();
     let mut held = std::mem::take(&mut world.propagation);
     held.snap = true;
+    held.mark_all();
     held.run(world);
     merge(&mut held, world);
     world.propagation = held;
 }
 
 pub fn propagate_step(world: &mut World) {
+    world.flush_marks();
     let mut held = std::mem::take(&mut world.propagation);
     held.snap = false;
     held.run(world);

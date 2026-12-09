@@ -179,37 +179,40 @@ impl Renderer {
             .map(|batch| crate::batch::batch_group(&self.shadow, &self.meshes, batch.mesh))
             .collect::<Vec<_>>();
         if inputs.opaque > 0 {
-            submission.render(Pass::depth_only(&self.captures.shadow), |render| {
-                for (at, batch) in inputs
-                    .batches
-                    .iter()
-                    .enumerate()
-                    .take(inputs.opaque as usize)
-                {
-                    let geometry = self.meshes.geometry(batch.mesh);
-                    let pipeline = if batch.two_sided {
-                        &self.shadow_two_sided
-                    } else {
-                        &self.shadow
-                    };
-                    render.draw(Draw::indirect(
-                        pipeline,
-                        &[
-                            geometry_scene.clone(),
-                            tables[batch.page as usize].clone(),
-                            shadow_view_group.clone(),
-                            batch_groups[at].clone(),
-                        ],
-                        self.meshes.index_binding(geometry),
-                        self.captures.shadow_arguments(batch.id),
-                    ));
-                }
-            });
+            submission.render(
+                Pass::depth_only("capture shadow", &self.captures.shadow),
+                |render| {
+                    for (at, batch) in inputs
+                        .batches
+                        .iter()
+                        .enumerate()
+                        .take(inputs.opaque as usize)
+                    {
+                        let geometry = self.meshes.geometry(batch.mesh);
+                        let pipeline = if batch.two_sided {
+                            &self.shadow_two_sided
+                        } else {
+                            &self.shadow
+                        };
+                        render.draw(Draw::indirect(
+                            pipeline,
+                            &[
+                                geometry_scene.clone(),
+                                tables[batch.page as usize].clone(),
+                                shadow_view_group.clone(),
+                                batch_groups[at].clone(),
+                            ],
+                            self.meshes.index_binding(geometry),
+                            self.captures.shadow_arguments(batch.id),
+                        ));
+                    }
+                },
+            );
         }
         {
             let opaque = inputs.batches.len().min(inputs.opaque as usize);
             submission.render(
-                Pass::new(&self.captures.atlas, [0.0, 0.0, 0.0, 1.0])
+                Pass::new("capture atlas", &self.captures.atlas, [0.0, 0.0, 0.0, 1.0])
                     .depth(&self.captures.depth, DepthOps::CLEAR),
                 |render| {
                     for face in 0..crate::abi::CUBE_FACES {
@@ -272,10 +275,17 @@ impl Renderer {
             ),
         ];
         let panorama = self.captures.panorama(&self.device);
-        submission.render(Pass::new(&panorama, [0.0, 0.0, 0.0, 1.0]), |render| {
-            render.draw(Draw::new(&self.captures.convert, &convert, 3));
-        });
-        self.issue(submission.submit(&self.queue));
+        submission.render(
+            Pass::new("capture panorama", &panorama, [0.0, 0.0, 0.0, 1.0]),
+            |render| {
+                render.draw(Draw::new(&self.captures.convert, &convert, 3));
+            },
+        );
+        self.issue(
+            submission
+                .submit(&self.queue)
+                .unwrap_or_else(|failure| panic!("{failure}")),
+        );
         let sampler = self.shading.sampler().clone();
         let request = self.bake(&panorama, &sampler);
         let mut marker = probe.probe;

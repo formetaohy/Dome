@@ -226,7 +226,7 @@ impl SceneComponent for CharacterRef {
         axis: Option<Axis>,
         value: &Value,
     ) -> Result<(), String> {
-        let character = world
+        let mut character = world
             .get_mut::<Character>(entity)
             .ok_or_else(|| format!("the runtime node {} holds no character", entity.index()))?;
         match field {

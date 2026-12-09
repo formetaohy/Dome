@@ -128,9 +128,11 @@ impl Temporality {
         ];
         let mut submission = Submission::new(device, "dome history clear");
         for texture in history.iter().chain(motion.iter()) {
-            submission.render(Pass::new(texture, CLEAR), |_| {});
+            submission.render(Pass::new("history clear", texture, CLEAR), |_| {});
         }
-        submission.submit(queue);
+        submission
+            .submit(queue)
+            .unwrap_or_else(|failure| panic!("{failure}"));
         self.screen = Some(Screen {
             history,
             motion,
@@ -248,7 +250,7 @@ impl Temporality {
             ],
         );
         submission.render(
-            Pass::new(&screen.history[1 - screen.history_at], CLEAR)
+            Pass::new("temporal", &screen.history[1 - screen.history_at], CLEAR)
                 .timed(timings.map(|held| held.pass("temporal"))),
             |render| {
                 render.draw(Draw::new(

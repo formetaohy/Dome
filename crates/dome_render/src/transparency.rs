@@ -176,7 +176,7 @@ impl Transparency {
             ],
         );
         submission.render(
-            Pass::new(lit, CLEAR)
+            Pass::new("transparency", lit, CLEAR)
                 .kept(motion)
                 .timed(timings.map(|held| held.pass("transparency"))),
             |render| {

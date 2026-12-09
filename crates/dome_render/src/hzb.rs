@@ -123,9 +123,12 @@ impl Hzb {
                 held.begin()
             }
         });
-        submission.render(Pass::new(&self.texture, CLEAR).timed(timing), |render| {
-            render.draw(Draw::new(base_pipeline, &base, FULLSCREEN_VERTICES));
-        });
+        submission.render(
+            Pass::new("hzb base", &self.texture, CLEAR).timed(timing),
+            |render| {
+                render.draw(Draw::new(base_pipeline, &base, FULLSCREEN_VERTICES));
+            },
+        );
         let shared = reduce_pipeline.bind_group(
             0,
             &[Binding::buffer(
@@ -140,7 +143,7 @@ impl Hzb {
                 _ => None,
             };
             submission.render(
-                Pass::new(&self.texture, CLEAR)
+                Pass::new("hzb reduce", &self.texture, CLEAR)
                     .level(level as u32 + 1)
                     .timed(end),
                 |render| {

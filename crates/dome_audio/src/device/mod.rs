@@ -33,9 +33,9 @@ compile_error!("no audio device backend targets this platform");
 
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 type Body = Box<dyn FnMut(&mut [f32]) + Send>;
@@ -43,6 +43,7 @@ type Body = Box<dyn FnMut(&mut [f32]) + Send>;
 pub struct Render {
     body: Body,
     failed: Arc<AtomicBool>,
+    reason: Arc<Mutex<Option<String>>>,
 }
 
 impl Render {
@@ -50,12 +51,21 @@ impl Render {
         Self {
             body,
             failed: Arc::new(AtomicBool::new(false)),
+            reason: Arc::new(Mutex::new(None)),
         }
     }
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub(crate) fn failure(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.failed)
+    }
+
+    pub(crate) fn reason(&self) -> String {
+        self.reason
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+            .unwrap_or_else(|| String::from("the audio mixer stops without a message"))
     }
 
     pub(crate) fn mix(&mut self, block: &mut [f32]) -> bool {
@@ -65,13 +75,33 @@ impl Render {
         }
         match catch_unwind(AssertUnwindSafe(|| (self.body)(block))) {
             Ok(()) => true,
-            Err(_) => {
+            Err(payload) => {
+                let reason = crate::panic::describe(payload);
+                *self
+                    .reason
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner()) = Some(reason);
                 self.failed.store(true, Ordering::Release);
                 block.fill(0.0);
                 false
             }
         }
     }
+}
+
+pub(crate) enum Ending {
+    Stopped,
+    Device(Unavailable),
+    Callback(String),
+}
+
+pub(crate) enum Hangup {
+    Device(Unavailable),
+    Callback(String),
+}
+
+fn record(hangup: &Mutex<Option<Hangup>>, ending: Hangup) {
+    *hangup.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(ending);
 }
 
 const THREAD: &str = "dome audio";
@@ -136,6 +166,7 @@ pub struct Output {
     format: OutputFormat,
     render: Option<SyncSender<Render>>,
     ready: Receiver<Result<(), Unavailable>>,
+    hangup: Arc<Mutex<Option<Hangup>>>,
     stop: Arc<AtomicBool>,
     alive: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
@@ -146,10 +177,12 @@ impl Output {
         let (format_send, format_recv) = sync_channel(1);
         let (render_send, render_recv) = sync_channel(1);
         let (ready_send, ready_recv) = sync_channel(1);
+        let hangup = Arc::new(Mutex::new(None));
         let stop = Arc::new(AtomicBool::new(false));
         let alive = Arc::new(AtomicBool::new(true));
         let thread_stop = Arc::clone(&stop);
         let thread_alive = Arc::clone(&alive);
+        let thread_hangup = Arc::clone(&hangup);
         let join = thread::Builder::new()
             .name(String::from(THREAD))
             .spawn(move || {
@@ -169,11 +202,23 @@ impl Output {
                     let Ok(render) = render_recv.recv() else {
                         return;
                     };
+                    let playing = AtomicBool::new(false);
                     let ready = || {
+                        playing.store(true, Ordering::Release);
                         let _ = ready_send.send(Ok(()));
                     };
-                    if let Err(error) = session.play(render, &thread_stop, &ready) {
-                        let _ = ready_send.send(Err(error));
+                    match session.play(render, &thread_stop, &ready) {
+                        Ending::Stopped => {}
+                        Ending::Device(error) => {
+                            if playing.load(Ordering::Acquire) {
+                                record(&thread_hangup, Hangup::Device(error));
+                            } else {
+                                let _ = ready_send.send(Err(error));
+                            }
+                        }
+                        Ending::Callback(reason) => {
+                            record(&thread_hangup, Hangup::Callback(reason));
+                        }
                     }
                 }));
             })
@@ -195,6 +240,7 @@ impl Output {
             format,
             render: Some(render_send),
             ready: ready_recv,
+            hangup,
             stop,
             alive,
             join: Some(join),
@@ -221,6 +267,7 @@ impl Output {
                 Ok(Stream {
                     stop: Arc::clone(&self.stop),
                     alive: Arc::clone(&self.alive),
+                    hangup: Arc::clone(&self.hangup),
                     join,
                 })
             }
@@ -256,12 +303,20 @@ impl Drop for Output {
 pub struct Stream {
     stop: Arc<AtomicBool>,
     alive: Arc<AtomicBool>,
+    hangup: Arc<Mutex<Option<Hangup>>>,
     join: Option<JoinHandle<()>>,
 }
 
 impl Stream {
     pub fn alive(&self) -> bool {
         self.alive.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn take_hangup(&self) -> Option<Hangup> {
+        self.hangup
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
     }
 }
 

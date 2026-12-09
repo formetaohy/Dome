@@ -23,3 +23,51 @@ impl Display for GpuFailure {
 }
 
 impl std::error::Error for GpuFailure {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubmissionFailure {
+    submission: String,
+    pass: Option<String>,
+    message: String,
+}
+
+impl SubmissionFailure {
+    pub(crate) fn of(submission: &str, pass: Option<&str>, message: impl Into<String>) -> Self {
+        Self {
+            submission: String::from(submission),
+            pass: pass.map(String::from),
+            message: message.into(),
+        }
+    }
+
+    pub fn submission(&self) -> &str {
+        &self.submission
+    }
+
+    pub fn pass(&self) -> Option<&str> {
+        self.pass.as_deref()
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl Display for SubmissionFailure {
+    fn fmt(&self, out: &mut Formatter<'_>) -> fmt::Result {
+        match &self.pass {
+            Some(pass) => write!(
+                out,
+                "the {pass} pass of {} fails validation: {}",
+                self.submission, self.message,
+            ),
+            None => write!(
+                out,
+                "{} fails validation: {}",
+                self.submission, self.message,
+            ),
+        }
+    }
+}
+
+impl std::error::Error for SubmissionFailure {}

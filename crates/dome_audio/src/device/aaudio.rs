@@ -1,4 +1,4 @@
-use crate::device::{OutputFormat, Render, Unavailable};
+use crate::device::{Ending, OutputFormat, Render, Unavailable};
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -81,23 +81,20 @@ impl Session {
         self.format
     }
 
-    pub fn play(
-        self,
-        mut render: Render,
-        stop: &AtomicBool,
-        ready: &dyn Fn(),
-    ) -> Result<(), Unavailable> {
+    pub fn play(self, mut render: Render, stop: &AtomicBool, ready: &dyn Fn()) -> Ending {
         let started = unsafe { AAudioStream_requestStart(self.stream) };
         if started != 0 {
-            return Err(Unavailable::new(format!(
+            return Ending::Device(Unavailable::new(format!(
                 "the AAudio output stream starts: {started}",
             )));
         }
         ready();
         let mut block = vec![0.0f32; FRAMES * 2];
+        let mut ending = Ending::Stopped;
         'playing: while !stop.load(Ordering::Acquire) {
             if !render.mix(&mut block) {
-                break 'playing;
+                ending = Ending::Callback(render.reason());
+                break;
             }
             let mut offset = 0usize;
             while offset < FRAMES {
@@ -110,17 +107,17 @@ impl Session {
                         TIMEOUT_NANOS,
                     )
                 };
-                if written < 0 {
-                    break 'playing;
-                }
-                if written == 0 {
+                if written <= 0 {
+                    ending = Ending::Device(Unavailable::new(format!(
+                        "the AAudio output stream writes {remaining} frames: {written}",
+                    )));
                     break 'playing;
                 }
                 offset += written as usize;
             }
         }
         let _ = unsafe { AAudioStream_requestStop(self.stream) };
-        Ok(())
+        ending
     }
 }
 

@@ -125,7 +125,8 @@ impl Renderer {
             .binding(0, bases.len() as u64 * INDEX_BYTES);
         let workgroups = [total.div_ceil(WORKGROUP), 1, 1];
         {
-            let mut compute = submission.timed_compute(timings.map(|held| held.pass("cull")));
+            let mut compute =
+                submission.timed_compute("cull", timings.map(|held| held.pass("cull")));
             if lighting {
                 let group = self.light_clusters.bind_group(
                     0,
@@ -313,7 +314,7 @@ impl Renderer {
             ]
         };
         submission.render(
-            Pass::depth_only(scene_depth).timed(timings.map(|held| held.pass("depth"))),
+            Pass::depth_only("depth", scene_depth).timed(timings.map(|held| held.pass("depth"))),
             |render| {
                 for (at, batch) in batches.iter().enumerate().take(depth_batches as usize) {
                     let pipeline = if batch.two_sided {
@@ -351,7 +352,8 @@ impl Renderer {
             timings,
         );
         {
-            let mut compute = submission.timed_compute(timings.map(|held| held.pass("visibility")));
+            let mut compute =
+                submission.timed_compute("visibility", timings.map(|held| held.pass("visibility")));
             let main_cull = hzb.cull(
                 &self.cull,
                 &self.hzb_sampler,
@@ -371,7 +373,8 @@ impl Renderer {
         if plan.any_cascade() {
             let clear_draw = Draw::new(&self.shadow_clear, &[], CLEAR_VERTICES);
             submission.render(
-                Pass::depth_keep(&self.shadow_map).timed(timings.map(|held| held.pass("shadow"))),
+                Pass::depth_keep("shadow", &self.shadow_map)
+                    .timed(timings.map(|held| held.pass("shadow"))),
                 |render| {
                     for cascade in 0..CASCADE_COUNT {
                         if !plan.cascade(cascade as usize) {
@@ -414,7 +417,7 @@ impl Renderer {
             let opaque = depth_batches as usize;
             let cells = self.point_shadows.cells();
             submission.render(
-                Pass::depth_keep(self.point_shadows.atlas())
+                Pass::depth_keep("point-shadow", self.point_shadows.atlas())
                     .timed(timings.map(|held| held.pass("point-shadow"))),
                 |render| {
                     for index in 0..plan.cells().len() {
@@ -450,10 +453,14 @@ impl Renderer {
         }
         self.transparency.prepare(submission);
         submission.render(
-            Pass::new(self.post.hdr(), [clear[0], clear[1], clear[2], 0.0])
-                .cleared(self.temporality.target(), [0.0, 0.0, 0.0, 0.0])
-                .depth(scene_depth, DepthOps::KEEP)
-                .timed(timings.map(|held| held.pass("forward"))),
+            Pass::new(
+                "forward",
+                self.post.hdr(),
+                [clear[0], clear[1], clear[2], 0.0],
+            )
+            .cleared(self.temporality.target(), [0.0, 0.0, 0.0, 0.0])
+            .depth(scene_depth, DepthOps::KEEP)
+            .timed(timings.map(|held| held.pass("forward"))),
             |render| {
                 for (at, batch) in batches.iter().enumerate() {
                     let pipeline = match (batch.blended, batch.two_sided) {

@@ -12,6 +12,7 @@ mod garbage;
 mod graph;
 mod mixer;
 mod ogg;
+mod panic;
 mod playback;
 mod playing;
 mod ring;

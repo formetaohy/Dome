@@ -15,9 +15,9 @@ pub fn advance(world: &mut World, step: dome_time::Step) {
     let Some(mut machines) = world.detach_column::<AnimationMachine>() else {
         return;
     };
-    for (_, machine) in machines.iter_mut() {
+    for (_, mut machine) in machines.iter_mut() {
         if machine.advance(delta) {
-            apply(world, machine);
+            apply(world, &mut machine);
         }
     }
     world.attach_column(machines);
@@ -27,8 +27,8 @@ pub fn settle(world: &mut World) {
     let Some(mut machines) = world.detach_column::<AnimationMachine>() else {
         return;
     };
-    for (_, machine) in machines.iter_mut() {
-        apply(world, machine);
+    for (_, mut machine) in machines.iter_mut() {
+        apply(world, &mut machine);
     }
     world.attach_column(machines);
 }

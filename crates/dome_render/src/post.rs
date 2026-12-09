@@ -251,13 +251,16 @@ impl Post {
         );
         let span = timings.map(|held| held.open("bloom"));
         let begin = span.as_ref().map(Timing::begin);
-        submission.render(Pass::new(&screen.down[0], CLEAR).timed(begin), |render| {
-            render.draw(Draw::new(
-                &self.extract,
-                &[extract, source],
-                FULLSCREEN_VERTICES,
-            ));
-        });
+        submission.render(
+            Pass::new("bloom extract", &screen.down[0], CLEAR).timed(begin),
+            |render| {
+                render.draw(Draw::new(
+                    &self.extract,
+                    &[extract, source],
+                    FULLSCREEN_VERTICES,
+                ));
+            },
+        );
         for index in 1..screen.down.len() {
             let frame = self.down.bind_group(
                 0,
@@ -273,9 +276,12 @@ impl Post {
                     Binding::sampler(program::DOWN_FILTER, &self.filter),
                 ],
             );
-            submission.render(Pass::new(&screen.down[index], CLEAR), |render| {
-                render.draw(Draw::new(&self.down, &[frame, source], FULLSCREEN_VERTICES));
-            });
+            submission.render(
+                Pass::new("bloom down", &screen.down[index], CLEAR),
+                |render| {
+                    render.draw(Draw::new(&self.down, &[frame, source], FULLSCREEN_VERTICES));
+                },
+            );
         }
         for index in (0..screen.up.len()).rev() {
             let low = screen
@@ -301,9 +307,12 @@ impl Post {
                 (Some(held), true) => Some(held.end()),
                 _ => None,
             };
-            submission.render(Pass::new(&screen.up[index], CLEAR).timed(end), |render| {
-                render.draw(Draw::new(&self.up, &[frame, source], FULLSCREEN_VERTICES));
-            });
+            submission.render(
+                Pass::new("bloom up", &screen.up[index], CLEAR).timed(end),
+                |render| {
+                    render.draw(Draw::new(&self.up, &[frame, source], FULLSCREEN_VERTICES));
+                },
+            );
         }
     }
 
@@ -337,7 +346,7 @@ impl Post {
             ],
         );
         submission.render(
-            Pass::new(target, CLEAR).timed(timings.map(|held| held.pass("tonemap"))),
+            Pass::new("tonemap", target, CLEAR).timed(timings.map(|held| held.pass("tonemap"))),
             |render| {
                 render.draw(Draw::new(
                     &self.tonemap,

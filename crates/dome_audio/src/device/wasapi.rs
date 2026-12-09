@@ -1,4 +1,4 @@
-use crate::device::{OutputFormat, Render, Unavailable};
+use crate::device::{Ending, OutputFormat, Render, Unavailable};
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr;
@@ -192,46 +192,62 @@ impl Session {
         self.format
     }
 
-    pub fn play(
-        mut self,
-        mut render: Render,
-        stop: &AtomicBool,
-        ready: &dyn Fn(),
-    ) -> Result<(), Unavailable> {
-        unsafe { self.client.Start() }
-            .map_err(|error| Unavailable::new(format!("the audio client plays: {error}")))?;
+    pub fn play(mut self, mut render: Render, stop: &AtomicBool, ready: &dyn Fn()) -> Ending {
+        if let Err(error) = unsafe { self.client.Start() } {
+            return Ending::Device(Unavailable::new(format!("the audio client plays: {error}")));
+        }
         self.started = true;
         ready();
+        let mut ending = Ending::Stopped;
         while !stop.load(Ordering::Acquire) {
             let waited = unsafe { WaitForSingleObject(self.event.0, WAIT_MILLISECONDS) };
             if waited == WAIT_TIMEOUT {
                 continue;
             }
             if waited != WAIT_OBJECT_0 {
+                ending = Ending::Device(Unavailable::new(format!(
+                    "the audio event signals {waited:?}",
+                )));
                 break;
             }
-            let Ok(padding) = (unsafe { self.client.GetCurrentPadding() }) else {
-                break;
+            let padding = match unsafe { self.client.GetCurrentPadding() } {
+                Ok(padding) => padding,
+                Err(error) => {
+                    ending = Ending::Device(Unavailable::new(format!(
+                        "the audio client reports its padding: {error}",
+                    )));
+                    break;
+                }
             };
             let available = self.buffer_frames.saturating_sub(padding);
             if available == 0 {
                 continue;
             }
             let frames = available as usize;
-            let Ok(destination) = (unsafe { self.render.GetBuffer(available) }) else {
-                break;
+            let destination = match unsafe { self.render.GetBuffer(available) } {
+                Ok(destination) => destination,
+                Err(error) => {
+                    ending = Ending::Device(Unavailable::new(format!(
+                        "the audio renderer takes {available} frames: {error}",
+                    )));
+                    break;
+                }
             };
             if !render.mix(&mut self.scratch[..frames * 2]) {
+                ending = Ending::Callback(render.reason());
                 break;
             }
             self.write(destination, frames);
-            if unsafe { self.render.ReleaseBuffer(available, 0) }.is_err() {
+            if let Err(error) = unsafe { self.render.ReleaseBuffer(available, 0) } {
+                ending = Ending::Device(Unavailable::new(format!(
+                    "the audio renderer releases {available} frames: {error}",
+                )));
                 break;
             }
         }
         let _ = unsafe { self.client.Stop() };
         self.started = false;
-        Ok(())
+        ending
     }
 
     fn channel_value(&self, left: f32, right: f32, channel: usize) -> f32 {

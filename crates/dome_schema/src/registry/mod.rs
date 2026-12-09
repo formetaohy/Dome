@@ -198,6 +198,14 @@ impl Schema for Registry {
         crate::model::expand(instance, model, held)
     }
     fn validate(&self, scene: &Scene) -> Result<(), String> {
+        self.validate_buses(scene)?;
+        self.validate_camera(scene)?;
+        self.validate_skins(scene)
+    }
+}
+
+impl Registry {
+    fn validate_buses(&self, scene: &Scene) -> Result<(), String> {
         let links = scene
             .nodes()
             .iter()
@@ -211,6 +219,58 @@ impl Schema for Registry {
             })
             .collect::<Vec<_>>();
         dome_audio::validate_buses(&links)
+    }
+
+    fn validate_camera(&self, scene: &Scene) -> Result<(), String> {
+        if scene.is_prefab() {
+            return Ok(());
+        }
+        let visible = scene.nodes().iter().any(|node| {
+            node.component::<Camera>().is_some() && node.component::<Hidden>().is_none()
+        });
+        if visible {
+            Ok(())
+        } else {
+            Err(String::from(
+                "the scene holds no visible camera, so it renders no view",
+            ))
+        }
+    }
+
+    fn validate_skins(&self, scene: &Scene) -> Result<(), String> {
+        for node in scene.nodes().iter() {
+            let Some(skin) = node.component::<SkinRef>() else {
+                continue;
+            };
+            let Some(mesh) = node.component::<MeshRef>() else {
+                continue;
+            };
+            let Some(entry) = scene.mesh(mesh.mesh.as_str()) else {
+                continue;
+            };
+            let Some(joints) = scene
+                .skin(skin.skin.as_str())
+                .map(|held| held.asset.joints().len())
+            else {
+                continue;
+            };
+            let Some(seen) = entry.asset.skin() else {
+                return Err(format!(
+                    "the node {} deforms the mesh {} through the skin {}, and the mesh holds no skin weight",
+                    node.id, mesh.mesh, skin.skin,
+                ));
+            };
+            if seen.joint_bound() as usize > joints {
+                return Err(format!(
+                    "the node {} deforms the mesh {} of the skin {} joint {joint_bound}, and the skin holds {joints} joints",
+                    node.id,
+                    mesh.mesh,
+                    skin.skin,
+                    joint_bound = seen.joint_bound() - 1,
+                ));
+            }
+        }
+        Ok(())
     }
 }
 

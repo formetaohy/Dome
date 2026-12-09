@@ -195,7 +195,7 @@ impl Picker {
             })
             .collect::<Vec<_>>();
         let mut submission = Submission::new(device, "dome pick");
-        submission.render(Pass::depth_only(&self.depth), |render| {
+        submission.render(Pass::depth_only("pick depth", &self.depth), |render| {
             for batch in batches.iter() {
                 if batch.blended {
                     continue;
@@ -221,7 +221,7 @@ impl Picker {
             }
         });
         submission.render(
-            Pass::new(&self.target, CLEAR).depth(&self.depth, DepthOps::KEEP),
+            Pass::new("pick", &self.target, CLEAR).depth(&self.depth, DepthOps::KEEP),
             |render| {
                 for batch in batches.iter() {
                     let pipeline = if batch.two_sided {
@@ -248,7 +248,9 @@ impl Picker {
         let mut readback =
             Readback::new(device, "dome pick readback", self.target.readback_bytes());
         readback.copy_texture(&mut submission, &self.target);
-        submission.submit(queue);
+        submission
+            .submit(queue)
+            .unwrap_or_else(|failure| panic!("{failure}"));
         readback.begin();
         self.readback = Some(PickRead {
             readback,

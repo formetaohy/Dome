@@ -28,11 +28,13 @@ pub(crate) struct Report {
     pub(crate) token: u32,
     pub(crate) state: State,
     pub(crate) position: u64,
+    pub(crate) starved: u64,
 }
 
 struct Slot {
     packed: AtomicU64,
     position: AtomicU64,
+    starved: AtomicU64,
 }
 
 fn pack(token: u32, state: State) -> u64 {
@@ -51,6 +53,7 @@ impl Slot {
             token,
             state,
             position: self.position.load(Ordering::Relaxed),
+            starved: self.starved.load(Ordering::Relaxed),
         })
     }
 }
@@ -71,6 +74,7 @@ impl Playback {
                 .map(|_| Slot {
                     packed: AtomicU64::new(0),
                     position: AtomicU64::new(0),
+                    starved: AtomicU64::new(0),
                 })
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
@@ -101,16 +105,27 @@ impl Playback {
         );
         let held = self.report(slot);
         self.slots[slot].position.store(start, Ordering::Relaxed);
+        self.slots[slot].starved.store(0, Ordering::Relaxed);
         self.slots[slot]
             .packed
             .store(pack(token, State::Pending), Ordering::Release);
         held
     }
 
+    pub(crate) fn starve(&self, slot: usize, token: u32, frames: u64) {
+        let Some(slot) = self.slots.get(slot) else {
+            return;
+        };
+        if slot.packed.load(Ordering::Acquire) >> 32 == u64::from(token) {
+            slot.starved.store(frames, Ordering::Relaxed);
+        }
+    }
+
     pub(crate) fn release(&self, slot: usize, token: u32) {
         let slot = &self.slots[slot];
         if slot.packed.load(Ordering::Acquire) >> 32 == u64::from(token) {
             slot.packed.store(0, Ordering::Release);
+            slot.starved.store(0, Ordering::Release);
         }
     }
 
@@ -118,6 +133,7 @@ impl Playback {
         for slot in &self.slots {
             slot.packed.store(0, Ordering::Release);
             slot.position.store(0, Ordering::Release);
+            slot.starved.store(0, Ordering::Release);
         }
     }
 

@@ -23,7 +23,7 @@ pub use command::{
 };
 pub use context::{Device, Gpu, GpuRequest, GpuUnavailable, Queue};
 pub use event::{GpuCondition, GpuEvent, GpuEventCursor};
-pub use failure::GpuFailure;
+pub use failure::{GpuFailure, SubmissionFailure};
 pub use identity::ResourceId;
 pub use pipeline::{
     BlendState, ColorTarget, ComputePipeline, Culling, DepthState, GraphicsPipeline, PipelineState,

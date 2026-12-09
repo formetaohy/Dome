@@ -1,6 +1,7 @@
 use crate::binding::BindGroup;
 use crate::buffer::{BufferBinding, BufferUsages, GpuBuffer};
 use crate::context::{Device, Queue};
+use crate::failure::SubmissionFailure;
 use crate::pipeline::{ComputePipeline, GraphicsPipeline};
 use crate::query::PassTimestamps;
 use crate::surface::SurfaceFrame;
@@ -144,6 +145,7 @@ fn held(texture: &Texture, load: ColorLoad) -> ColorAttachment<'_> {
 }
 
 pub struct Pass<'a> {
+    label: &'a str,
     color: ArrayVec<ColorAttachment<'a>, ATTACHMENTS>,
     level: u32,
     depth: Option<(&'a Texture, DepthOps)>,
@@ -151,18 +153,19 @@ pub struct Pass<'a> {
 }
 
 impl<'a> Pass<'a> {
-    pub fn new(color: &'a Texture, clear: [f32; 4]) -> Self {
-        Self::single(color, ColorLoad::Clear(clear))
+    pub fn new(label: &'a str, color: &'a Texture, clear: [f32; 4]) -> Self {
+        Self::single(label, color, ColorLoad::Clear(clear))
     }
 
-    pub fn keep(color: &'a Texture) -> Self {
-        Self::single(color, ColorLoad::Keep)
+    pub fn keep(label: &'a str, color: &'a Texture) -> Self {
+        Self::single(label, color, ColorLoad::Keep)
     }
 
-    fn single(color: &'a Texture, load: ColorLoad) -> Self {
+    fn single(label: &'a str, color: &'a Texture, load: ColorLoad) -> Self {
         let mut color_attachments = ArrayVec::new();
         color_attachments.push(held(color, load));
         Self {
+            label,
             color: color_attachments,
             level: 0,
             depth: None,
@@ -187,12 +190,13 @@ impl<'a> Pass<'a> {
         self
     }
 
-    pub fn depth_only(depth: &'a Texture) -> Self {
+    pub fn depth_only(label: &'a str, depth: &'a Texture) -> Self {
         assert!(
             depth.format().is_depth(),
             "a depth only pass writes into a depth attachment",
         );
         Self {
+            label,
             color: ArrayVec::new(),
             level: 0,
             depth: Some((depth, DepthOps::CLEAR_STORED)),
@@ -200,12 +204,13 @@ impl<'a> Pass<'a> {
         }
     }
 
-    pub fn depth_keep(depth: &'a Texture) -> Self {
+    pub fn depth_keep(label: &'a str, depth: &'a Texture) -> Self {
         assert!(
             depth.format().is_depth(),
             "a depth only pass writes into a depth attachment",
         );
         Self {
+            label,
             color: ArrayVec::new(),
             level: 0,
             depth: Some((depth, DepthOps::KEEP)),
@@ -441,25 +446,43 @@ impl Render<'_> {
 
 pub struct Submission {
     device: Device,
+    label: String,
     encoder: wgpu::CommandEncoder,
     surface: Option<wgpu::SurfaceTexture>,
+    scope: Option<wgpu::ErrorScopeGuard>,
+    fault: Option<SubmissionFailure>,
     draws: u32,
 }
 
 impl Submission {
     pub fn new(device: &Device, label: &str) -> Self {
+        let scope = device
+            .native()
+            .push_error_scope(wgpu::ErrorFilter::Validation);
         Self {
             device: device.clone(),
+            label: String::from(label),
             encoder: device
                 .native()
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) }),
             surface: None,
+            scope: Some(scope),
+            fault: None,
             draws: 0,
         }
     }
 
     pub fn draws(&self) -> u32 {
         self.draws
+    }
+
+    fn close(&mut self, pass: Option<&str>, scope: wgpu::ErrorScopeGuard) {
+        let Some(error) = pollster::block_on(scope.pop()) else {
+            return;
+        };
+        if self.fault.is_none() {
+            self.fault = Some(SubmissionFailure::of(&self.label, pass, error.to_string()));
+        }
     }
 
     pub(crate) fn resolve(&mut self, set: &wgpu::QuerySet, range: Range<u32>, target: &GpuBuffer) {
@@ -552,32 +575,51 @@ impl Submission {
     }
 
     pub fn dispatch(&mut self, pipeline: &ComputePipeline, group: &BindGroup, groups: [u32; 3]) {
-        self.compute().dispatch(pipeline, group, groups);
+        self.compute(pipeline.label())
+            .dispatch(pipeline, group, groups);
     }
 
-    pub fn compute(&mut self) -> Compute<'_> {
-        self.timed_compute(None)
+    pub fn compute<'a>(&'a mut self, label: &'a str) -> Compute<'a> {
+        self.timed_compute(label, None)
     }
 
-    pub fn timed_compute(&mut self, timestamps: Option<PassTimestamps<'_>>) -> Compute<'_> {
+    pub fn timed_compute<'a>(
+        &'a mut self,
+        label: &'a str,
+        timestamps: Option<PassTimestamps<'a>>,
+    ) -> Compute<'a> {
+        let scope = self
+            .device
+            .native()
+            .push_error_scope(wgpu::ErrorFilter::Validation);
         Compute {
-            pass: self
-                .encoder
-                .begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: None,
-                    timestamp_writes: timestamps.as_ref().map(|held| held.compute_writes()),
-                }),
+            pass: Some(
+                self.encoder
+                    .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some(label),
+                        timestamp_writes: timestamps.as_ref().map(|held| held.compute_writes()),
+                    }),
+            ),
             device: self.device.clone(),
+            label,
+            scope: Some(scope),
+            fault: &mut self.fault,
+            submission: &self.label,
         }
     }
 
     pub fn render(&mut self, pass: Pass<'_>, record: impl FnOnce(&mut Render<'_>)) -> u32 {
         let Pass {
+            label,
             color,
             level,
             depth,
             timestamps,
         } = pass;
+        let scope = self
+            .device
+            .native()
+            .push_error_scope(wgpu::ErrorFilter::Validation);
         assert!(
             !color.is_empty() || depth.is_some(),
             "a render pass paints a colour or a depth attachment"
@@ -673,7 +715,7 @@ impl Submission {
         });
         let mut render = Render {
             native: self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
+                label: Some(label),
                 color_attachments: &color_attachments,
                 depth_stencil_attachment: depth_attachment,
                 timestamp_writes: timestamps.as_ref().map(|held| held.render_writes()),
@@ -688,8 +730,11 @@ impl Submission {
             draws: 0,
         };
         record(&mut render);
-        self.draws += render.draws;
-        render.draws
+        let draws = render.draws;
+        drop(render);
+        self.draws += draws;
+        self.close(Some(label), scope);
+        draws
     }
 
     pub fn write_texture(&mut self, texture: &Texture, level: u32, pixels: &[u8]) {
@@ -819,15 +864,25 @@ impl Submission {
         self.surface = frame.surface.take();
     }
 
-    pub fn submit(self, queue: &Queue) -> SubmissionIndex {
+    pub fn submit(mut self, queue: &Queue) -> Result<SubmissionIndex, SubmissionFailure> {
         assert!(
             self.device.same(queue.device()),
             "a submission crosses compute devices"
         );
+        if let Some(scope) = self.scope.take() {
+            self.close(None, scope);
+        }
+        if let Some(fault) = self.fault.take() {
+            self.device.cache().begin_frame();
+            return Err(fault);
+        }
         let Self {
             device,
+            label: _,
             encoder,
             surface,
+            scope: _,
+            fault: _,
             draws: _,
         } = self;
         let index = queue.native().submit([encoder.finish()]);
@@ -835,13 +890,36 @@ impl Submission {
             queue.native().present(surface);
         }
         device.cache().begin_frame();
-        index
+        Ok(index)
     }
 }
 
 pub struct Compute<'a> {
-    pass: wgpu::ComputePass<'a>,
+    pass: Option<wgpu::ComputePass<'a>>,
     device: Device,
+    label: &'a str,
+    scope: Option<wgpu::ErrorScopeGuard>,
+    fault: &'a mut Option<SubmissionFailure>,
+    submission: &'a str,
+}
+
+impl Drop for Compute<'_> {
+    fn drop(&mut self) {
+        drop(self.pass.take());
+        let Some(scope) = self.scope.take() else {
+            return;
+        };
+        let Some(error) = pollster::block_on(scope.pop()) else {
+            return;
+        };
+        if self.fault.is_none() {
+            *self.fault = Some(SubmissionFailure::of(
+                self.submission,
+                Some(self.label),
+                error.to_string(),
+            ));
+        }
+    }
 }
 
 impl Compute<'_> {
@@ -868,9 +946,11 @@ impl Compute<'_> {
                 .all(|count| *count > 0 && *count <= limits.max_compute_workgroups_per_dimension),
             "a dispatch exceeds the workgroup grid"
         );
-        self.pass.set_pipeline(pipeline.native());
-        self.pass.set_bind_group(0, &group.native, &[]);
-        self.pass
-            .dispatch_workgroups(groups[0], groups[1], groups[2]);
+        let Some(pass) = self.pass.as_mut() else {
+            return;
+        };
+        pass.set_pipeline(pipeline.native());
+        pass.set_bind_group(0, &group.native, &[]);
+        pass.dispatch_workgroups(groups[0], groups[1], groups[2]);
     }
 }

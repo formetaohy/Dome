@@ -39,7 +39,7 @@ pub use graph::{
 };
 pub use image::{ImageEntry, ImageSource};
 pub use material::{MaterialAsset, MaterialEntry, MaterialTexture};
-pub use mesh::{Geometry, MeshAsset, MeshEntry};
+pub use mesh::{Geometry, MeshAsset, MeshEntry, MeshSkin};
 pub use model::{ModelEntry, ModelExpansion};
 pub use node::{InstanceOverride, Node};
 pub use nodes::Nodes;

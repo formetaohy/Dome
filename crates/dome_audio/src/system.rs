@@ -2,6 +2,7 @@ use crate::bus::{AudioBus, BusState};
 use crate::command::{Command, Voice};
 use crate::component::{AudioListener, AudioSource};
 use crate::deck::Deck;
+use crate::device::Hangup;
 use crate::graph::{self, BusParams, Layout};
 use crate::mixer::MAX_VOICES;
 use crate::playback::{Playback, State};
@@ -26,6 +27,7 @@ pub struct Audio {
     playback: Arc<Playback>,
     voices: Voices,
     beat: u64,
+    underruns: u64,
     master: f32,
     paused: bool,
     sent: Option<(f32, bool)>,
@@ -58,6 +60,7 @@ impl Audio {
             playback: Playback::new(MAX_VOICES),
             voices: Voices::new(MAX_VOICES),
             beat: 0,
+            underruns: 0,
             master: 1.0,
             paused: false,
             sent: None,
@@ -82,6 +85,10 @@ impl Audio {
 
     pub fn take_stream_failure(&mut self) -> Option<String> {
         self.stream_failure.take()
+    }
+
+    pub fn underruns(&self) -> u64 {
+        self.underruns
     }
 
     pub fn alive(&self) -> bool {
@@ -159,14 +166,21 @@ impl Audio {
     }
 
     fn supervise(&mut self) {
-        if let Some(deck) = &mut self.deck
-            && deck.alive()
-        {
+        if let Some(deck) = &mut self.deck {
             deck.drain();
             if let Some(reason) = deck.take_failure() {
                 self.stream_failure = Some(String::from(reason));
             }
-            return;
+            match deck.take_hangup() {
+                Some(Hangup::Device(error)) => self.failure = Some(error),
+                Some(Hangup::Callback(reason)) => {
+                    panic!("the audio mixer stops mid frame: {reason}")
+                }
+                None => {}
+            }
+            if deck.alive() {
+                return;
+            }
         }
         if self.deck.is_some() {
             self.deck = None;
@@ -342,6 +356,7 @@ impl Audio {
                 voice,
                 state: State::Pending,
                 position: start,
+                starved: 0,
                 missing: 0,
                 sequence,
                 generation: source.generation(),
@@ -406,6 +421,7 @@ impl Audio {
             }
         }
         let mut confirmed = vec![false; self.voices.stopping.len()];
+        let mut starved = 0u64;
         for slot in 0..self.playback.len() {
             let Some(report) = self.playback.report(slot) else {
                 continue;
@@ -437,7 +453,12 @@ impl Audio {
                 playing.position = report.position;
             }
             playing.state = report.state;
+            if report.starved > playing.starved {
+                starved = starved.saturating_add(report.starved - playing.starved);
+                playing.starved = report.starved;
+            }
         }
+        self.underruns = self.underruns.saturating_add(starved);
         let mut at = self.voices.stopping.len();
         while at > 0 {
             at -= 1;
@@ -628,11 +649,11 @@ impl Audio {
     }
 }
 
-pub fn sync(world: &mut World) {
+pub fn sync(world: &mut World, phase: f32) {
     if !world.contains_resource::<Audio>() {
         return;
     }
-    let listener = listener(world);
+    let listener = listener(world, phase);
     let Some(mut audio) = world.remove_resource::<Audio>() else {
         return;
     };
@@ -641,7 +662,7 @@ pub fn sync(world: &mut World) {
     audio.sync_mixer();
     audio.reconcile();
     for (entity, generation) in audio.take_finished() {
-        if let Some(source) = world.get_mut::<AudioSource>(entity) {
+        if let Some(mut source) = world.get_mut::<AudioSource>(entity) {
             source.finished(generation);
         }
     }
@@ -706,16 +727,16 @@ fn resume_at(position: u64, source: &AudioSource) -> u64 {
     position.min(source.source().frame_count())
 }
 
-fn listener(world: &World) -> Option<Listener> {
+fn listener(world: &World, phase: f32) -> Option<Listener> {
     let entity = world
         .iter::<AudioListener>()
         .map(|(entity, _)| entity)
         .min()?;
-    let transform = world.get::<Transform>(entity).unwrap_or_else(|| {
+    let transform = dome_ecs::pose(world, entity, phase).unwrap_or_else(|| {
         panic!(
             "the audio listener of entity {} holds no transform",
             entity.index()
         )
     });
-    Some(Listener::of(transform))
+    Some(Listener::of(&transform))
 }

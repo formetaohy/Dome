@@ -413,6 +413,18 @@ fn mesh_rule(scene: &Scene, mesh: &MeshEntry, what: &str) -> Result<(), String> 
 }
 
 fn material_rule(scene: &Scene, material: &MaterialEntry, what: &str) -> Result<(), String> {
+    if !(0.0..=1.0).contains(&material.asset.alpha) {
+        return Err(format!(
+            "{what} holds the material {} of alpha {}",
+            material.id, material.asset.alpha,
+        ));
+    }
+    if !(0.0..=1.0).contains(&material.asset.alpha_cutoff) {
+        return Err(format!(
+            "{what} holds the material {} of alpha cutoff {}",
+            material.id, material.asset.alpha_cutoff,
+        ));
+    }
     if !(0.0..=1.0).contains(&material.asset.metallic) {
         return Err(format!(
             "{what} holds the material {} of metallic {}",

@@ -414,7 +414,9 @@ impl Palettes {
                     submission.copy(previous, at as u64 * span, &pool, at as u64 * half, span);
                 }
             }
-            submission.submit(queue);
+            submission
+                .submit(queue)
+                .unwrap_or_else(|failure| panic!("{failure}"));
         }
         self.joints = (grown / HALVES as u64 / JOINT_BYTES) as u32;
         self.pool = Some(pool);

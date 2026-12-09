@@ -3,9 +3,34 @@ use crate::shape::Shape;
 use dome_render::Vertex;
 use std::sync::Arc;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MeshSkin {
+    joint_bound: u32,
+}
+
+impl MeshSkin {
+    pub fn of(primitive: &dome_gltf::Primitive) -> Option<Self> {
+        let skin = primitive.skin.as_ref()?;
+        let mut bound = 0u32;
+        for vertex in skin {
+            for (joint, weight) in vertex.joints.iter().zip(vertex.weights.iter()) {
+                if *weight > 0.0 {
+                    bound = bound.max(joint.saturating_add(1));
+                }
+            }
+        }
+        (bound > 0).then_some(Self { joint_bound: bound })
+    }
+
+    pub fn joint_bound(&self) -> u32 {
+        self.joint_bound
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshAsset {
     pub(crate) geometry: Geometry,
+    pub(crate) skin: Option<MeshSkin>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -23,12 +48,14 @@ impl MeshAsset {
     pub fn shape(shape: Shape) -> Self {
         Self {
             geometry: Geometry::Shape(shape),
+            skin: None,
         }
     }
 
     pub fn vertices(vertices: Vec<Vertex>) -> Self {
         Self {
             geometry: Geometry::Vertices(Arc::from(vertices)),
+            skin: None,
         }
     }
 
@@ -39,7 +66,16 @@ impl MeshAsset {
                 mesh,
                 primitive,
             },
+            skin: None,
         }
+    }
+
+    pub fn skin(&self) -> Option<MeshSkin> {
+        self.skin
+    }
+
+    pub(crate) fn pose(&mut self, skin: Option<MeshSkin>) {
+        self.skin = skin;
     }
 
     pub fn geometry(&self) -> &Geometry {

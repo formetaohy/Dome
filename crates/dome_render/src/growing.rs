@@ -35,7 +35,9 @@ impl Growing {
         let buffer = GpuBuffer::new(device, self.label, grown, self.usage);
         let mut migration = Submission::new(device, "dome growing migration");
         migration.copy(&self.buffer, 0, &buffer, 0, self.bytes);
-        migration.submit(queue);
+        migration
+            .submit(queue)
+            .unwrap_or_else(|failure| panic!("{failure}"));
         self.buffer = buffer;
         self.bytes = grown;
         true

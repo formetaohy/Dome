@@ -1,7 +1,23 @@
-use crate::{Entity, Parent, World};
+use crate::{Entity, LocalTransform, Parent, PreviousTransform, World};
+use dome_math::Transform;
 
 pub fn children(world: &World, entity: Entity) -> &[Entity] {
     world.tree.children(entity)
+}
+
+pub fn pose(world: &World, entity: Entity, phase: f32) -> Option<Transform> {
+    assert!(
+        phase.is_finite() && (0.0..=1.0).contains(&phase),
+        "an entity poses at {phase} outside the span of its fixed step",
+    );
+    let current = *world.get::<Transform>(entity)?;
+    if phase >= 1.0 {
+        return Some(current);
+    }
+    Some(match world.get::<PreviousTransform>(entity) {
+        Some(previous) => Transform::interpolate(previous.0, current, phase),
+        None => current,
+    })
 }
 
 pub fn set_parent(world: &mut World, child: Entity, parent: Entity) {
@@ -10,6 +26,17 @@ pub fn set_parent(world: &mut World, child: Entity, parent: Entity) {
         "a parent joins two live entities",
     );
     assert!(child != parent, "entity {} parents itself", child.index(),);
+    assert!(
+        world.contains::<LocalTransform>(parent),
+        "the parent of entity {} holds entity {}, which holds no local transform",
+        child.index(),
+        parent.index(),
+    );
+    assert!(
+        world.contains::<LocalTransform>(child),
+        "the child of entity {} holds no local transform",
+        child.index(),
+    );
     let mut ancestor = Some(parent);
     let mut steps = 0;
     while let Some(held) = ancestor {

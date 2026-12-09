@@ -27,8 +27,8 @@ use crate::environment::{
     Atmosphere, AtmosphereBaker, AtmospherePanorama, BakeRequest, Baked, Baker, Environment,
 };
 use crate::frame::{
-    Batch, Placement, Screen, ambient_of, camera_of, direction_record, light_of, pose_of,
-    record_of, record_of_cascade, record_of_main_view, record_of_view, vector,
+    Batch, Placement, Screen, ambient_of, camera_of, direction_record, light_of, record_of,
+    record_of_cascade, record_of_main_view, record_of_view, vector,
 };
 use crate::growing::Growing;
 use crate::hidden::Hidden;
@@ -589,7 +589,9 @@ impl Renderer {
         if let Some(held) = timings {
             held.resolve(&mut submission, drawn);
         }
-        let index = submission.submit(&self.queue);
+        let index = submission
+            .submit(&self.queue)
+            .unwrap_or_else(|failure| panic!("{failure}"));
         self.transparency.submitted();
         if let Some(held) = timings {
             held.submitted();
@@ -982,7 +984,7 @@ impl Renderer {
             let sky_groups = &self.sky_groups;
             self.transparency.prepare(&mut submission);
             submission.render(
-                Pass::new(self.post.hdr(), [clear[0], clear[1], clear[2], 0.0])
+                Pass::new("sky", self.post.hdr(), [clear[0], clear[1], clear[2], 0.0])
                     .cleared(self.temporality.target(), [0.0, 0.0, 0.0, 0.0])
                     .depth(&depth, DepthOps::CLEAR)
                     .timed(timings.map(|held| held.pass("sky"))),

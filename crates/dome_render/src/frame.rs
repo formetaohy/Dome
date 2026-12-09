@@ -11,7 +11,7 @@ use crate::probe::PROBE_LIMIT;
 use crate::shadow::Cascade;
 use crate::view::View;
 use arrayvec::ArrayVec;
-use dome_ecs::{Entity, PreviousTransform, World};
+use dome_ecs::{Entity, World, pose};
 use dome_math::{Mat4, Transform, Vec3, Vec4};
 
 #[derive(Clone, Copy)]
@@ -41,23 +41,12 @@ pub(crate) fn vertical() -> f32 {
     -0.5
 }
 
-pub(crate) fn pose_of(world: &World, entity: Entity, phase: f32) -> Option<Transform> {
-    let current = *world.get::<Transform>(entity)?;
-    if phase >= 1.0 {
-        return Some(current);
-    }
-    Some(match world.get::<PreviousTransform>(entity) {
-        Some(previous) => Transform::interpolate(previous.0, current, phase),
-        None => current,
-    })
-}
-
 pub(crate) fn camera_of(world: &World, phase: f32) -> (Camera, Transform) {
     world
         .iter::<Camera>()
         .filter(|(entity, _)| !world.contains::<Hidden>(*entity))
         .filter_map(|(entity, camera)| {
-            pose_of(world, entity, phase).map(|transform| (entity, *camera, transform))
+            pose(world, entity, phase).map(|transform| (entity, *camera, transform))
         })
         .min_by_key(|(entity, ..)| *entity)
         .map(|(_, camera, transform)| (camera, transform))
@@ -69,7 +58,7 @@ pub(crate) fn light_of(world: &World, phase: f32) -> (DirectionalLight, Transfor
         .iter::<DirectionalLight>()
         .filter(|(entity, _)| !world.contains::<Hidden>(*entity))
         .filter_map(|(entity, light)| {
-            pose_of(world, entity, phase).map(|transform| (entity, *light, transform))
+            pose(world, entity, phase).map(|transform| (entity, *light, transform))
         })
         .min_by_key(|(entity, ..)| *entity)
         .map(|(_, light, transform)| (light, transform))
@@ -89,23 +78,38 @@ pub(crate) struct Ambient<'a> {
 }
 
 pub(crate) fn ambient_of(world: &World, phase: f32) -> Ambient<'_> {
-    let mut ambient = Ambient {
-        global: None,
-        local: ArrayVec::new(),
-    };
+    let mut found = ArrayVec::<(Entity, &Environment), PROBE_LIMIT>::new();
+    let mut global = None;
     for (entity, environment) in world.iter::<Environment>() {
         if world.contains::<Hidden>(entity) {
             continue;
         }
-        let transform = pose_of(world, entity, phase).unwrap_or(Transform::IDENTITY);
         if environment.local {
-            ambient
-                .local
-                .try_push((environment, transform))
+            found
+                .try_push((entity, environment))
                 .expect("a frame holds no more local environments than its probes");
-        } else if ambient.global.is_none() {
-            ambient.global = Some((environment, transform));
+        } else if global.is_none_or(|held: Entity| entity < held) {
+            global = Some(entity);
         }
+    }
+    found.sort_unstable_by_key(|(entity, _)| *entity);
+    let mut ambient = Ambient {
+        global: global.and_then(|entity| {
+            world.get::<Environment>(entity).map(|environment| {
+                (
+                    environment,
+                    pose(world, entity, phase).unwrap_or(Transform::IDENTITY),
+                )
+            })
+        }),
+        local: ArrayVec::new(),
+    };
+    for (entity, environment) in found {
+        let transform = pose(world, entity, phase).unwrap_or(Transform::IDENTITY);
+        ambient
+            .local
+            .try_push((environment, transform))
+            .expect("a frame holds no more local environments than its probes");
     }
     ambient
 }

@@ -1,6 +1,6 @@
 use dome_project::Project;
 use dome_scene::{Folder, Scene, Schema};
-use dome_schema::{CAMERA, Registry};
+use dome_schema::Registry;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -35,17 +35,7 @@ pub fn validate(root: &Path) -> Result<String, String> {
     for document in &documents {
         let name = document.strip_prefix(&root).unwrap_or(document).display();
         match Scene::load(document, &root, Arc::clone(&schema)) {
-            Ok(scene) => {
-                if !scene.is_prefab()
-                    && !scene.nodes().iter().any(|node| node.has_component(CAMERA))
-                {
-                    failures.push(format!(
-                        "{}: the scene holds no {} node",
-                        name.to_string().replace('\\', "/"),
-                        CAMERA,
-                    ));
-                }
-            }
+            Ok(_) => {}
             Err(error) => {
                 failures.push(format!("{}: {error}", name.to_string().replace('\\', "/")))
             }

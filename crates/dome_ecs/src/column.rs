@@ -1,12 +1,16 @@
 use crate::entity::Entity;
-use std::slice;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::{ops, slice};
 
 const VACANT: u32 = u32::MAX;
+const WORD: usize = u64::BITS as usize;
 
 pub struct Column<T> {
     sparse: Vec<u32>,
     entities: Vec<Entity>,
     values: Vec<T>,
+    marks: Vec<AtomicU64>,
+    written: AtomicBool,
 }
 
 impl<T> Column<T> {
@@ -15,6 +19,8 @@ impl<T> Column<T> {
             sparse: Vec::new(),
             entities: Vec::new(),
             values: Vec::new(),
+            marks: Vec::new(),
+            written: AtomicBool::new(false),
         }
     }
 
@@ -34,9 +40,20 @@ impl<T> Column<T> {
         self.values.get(self.dense(entity)?)
     }
 
-    pub fn get_mut(&mut self, entity: Entity) -> Option<&mut T> {
-        let index = self.dense(entity)?;
-        self.values.get_mut(index)
+    pub fn get_mut(&mut self, entity: Entity) -> Option<Mut<'_, T>> {
+        let dense = self.dense(entity)?;
+        let Self {
+            values,
+            marks,
+            written,
+            ..
+        } = self;
+        Some(Mut {
+            value: values.get_mut(dense)?,
+            mark: marks.get(dense / WORD)?,
+            written,
+            bit: bit(dense),
+        })
     }
 
     pub fn insert(&mut self, entity: Entity, value: T) -> Option<T> {
@@ -51,6 +68,8 @@ impl<T> Column<T> {
         self.sparse[slot] = dense as u32;
         self.entities.push(entity);
         self.values.push(value);
+        self.marks
+            .resize_with(self.values.len().div_ceil(WORD), || AtomicU64::new(0));
         None
     }
 
@@ -59,9 +78,14 @@ impl<T> Column<T> {
         self.sparse[entity.index() as usize] = VACANT;
         self.entities.swap_remove(dense);
         let removed = self.values.swap_remove(dense);
-        if let Some(moved) = self.entities.get(dense) {
-            self.sparse[moved.index() as usize] = dense as u32;
+        let moved = self.values.len();
+        if let Some(last) = self.entities.get(dense) {
+            self.sparse[last.index() as usize] = dense as u32;
         }
+        if dense < moved && self.marked(moved) {
+            self.marks[dense / WORD].fetch_or(bit(dense), Ordering::Relaxed);
+        }
+        self.marks.truncate(moved.div_ceil(WORD));
         Some(removed)
     }
 
@@ -77,10 +101,46 @@ impl<T> Column<T> {
     }
 
     pub fn iter_mut(&mut self) -> IterMut<'_, T> {
+        let Self {
+            entities,
+            values,
+            marks,
+            written,
+            ..
+        } = self;
         IterMut {
-            entities: self.entities.iter().copied(),
-            values: self.values.as_mut_slice(),
+            entities,
+            values: values.iter_mut(),
+            marks,
+            written,
+            at: 0,
         }
+    }
+
+    pub(crate) fn drain_marks(&mut self, out: &mut Vec<Entity>) {
+        if !self.written.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        for (word, held) in self.marks.iter_mut().enumerate() {
+            let mut rest = *held.get_mut();
+            if rest == 0 {
+                continue;
+            }
+            *held.get_mut() = 0;
+            while rest != 0 {
+                let dense = word * WORD + rest.trailing_zeros() as usize;
+                rest &= rest - 1;
+                if let Some(entity) = self.entities.get(dense) {
+                    out.push(*entity);
+                }
+            }
+        }
+    }
+
+    fn marked(&self, dense: usize) -> bool {
+        self.marks
+            .get(dense / WORD)
+            .is_some_and(|held| held.load(Ordering::Relaxed) & bit(dense) != 0)
     }
 
     fn dense(&self, entity: Entity) -> Option<usize> {
@@ -93,9 +153,53 @@ impl<T> Column<T> {
     }
 }
 
+fn bit(dense: usize) -> u64 {
+    1 << (dense % WORD)
+}
+
 impl<T> Default for Column<T> {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+pub struct Mut<'a, T> {
+    value: &'a mut T,
+    mark: &'a AtomicU64,
+    written: &'a AtomicBool,
+    bit: u64,
+}
+
+impl<'a, T> Mut<'a, T> {
+    pub fn into_inner(self) -> &'a mut T {
+        self.marked();
+        self.value
+    }
+
+    fn marked(&self) {
+        self.mark.fetch_or(self.bit, Ordering::Relaxed);
+        self.written.store(true, Ordering::Relaxed);
+    }
+}
+
+impl<T> ops::Deref for Mut<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        self.value
+    }
+}
+
+impl<T> ops::DerefMut for Mut<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.marked();
+        self.value
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for Mut<'_, T> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.value.fmt(out)
     }
 }
 
@@ -121,24 +225,35 @@ impl<'a, T> Iterator for Iter<'a, T> {
 impl<T> ExactSizeIterator for Iter<'_, T> {}
 
 pub struct IterMut<'a, T> {
-    entities: std::iter::Copied<slice::Iter<'a, Entity>>,
-    values: &'a mut [T],
+    entities: &'a [Entity],
+    values: slice::IterMut<'a, T>,
+    marks: &'a [AtomicU64],
+    written: &'a AtomicBool,
+    at: usize,
 }
 
 impl<'a, T> Iterator for IterMut<'a, T> {
-    type Item = (Entity, &'a mut T);
+    type Item = (Entity, Mut<'a, T>);
 
     fn next(&mut self) -> Option<Self::Item> {
-        let entity = self.entities.next()?;
-        let values = std::mem::take(&mut self.values);
-        let (value, rest) = values.split_first_mut()?;
-        self.values = rest;
-        Some((entity, value))
+        let entity = *self.entities.get(self.at)?;
+        let value = self.values.next()?;
+        let mark = self.marks.get(self.at / WORD)?;
+        let bit = bit(self.at);
+        self.at += 1;
+        Some((
+            entity,
+            Mut {
+                value,
+                mark,
+                written: self.written,
+                bit,
+            },
+        ))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let remaining = self.values.len();
-        (remaining, Some(remaining))
+        self.values.size_hint()
     }
 }
 

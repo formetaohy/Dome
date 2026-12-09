@@ -324,38 +324,52 @@ impl AtmosphereBaker {
         let radiance = panorama();
         let background = panorama();
         let mut submission = Submission::new(&self.device, "dome atmosphere");
-        submission.render(Pass::new(&self.transmittance, CLEAR), |render| {
-            render.draw(Draw::new(
-                &self.transmittance_pass,
-                std::slice::from_ref(&self.transmittance_group),
-                FULLSCREEN_VERTICES,
-            ));
-        });
-        submission.render(Pass::new(&self.scattering, CLEAR), |render| {
-            render.draw(Draw::new(
-                &self.scattering_pass,
-                &[
-                    self.scattering_group.clone(),
-                    self.scattering_source.clone(),
-                ],
-                FULLSCREEN_VERTICES,
-            ));
-        });
-        submission.render(Pass::new(&radiance, CLEAR), |render| {
-            render.draw(Draw::new(
-                &self.sky,
-                &[self.radiance_group.clone(), self.sky_source.clone()],
-                FULLSCREEN_VERTICES,
-            ));
-        });
-        submission.render(Pass::new(&background, CLEAR), |render| {
-            render.draw(Draw::new(
-                &self.sky,
-                &[self.background_group.clone(), self.sky_source.clone()],
-                FULLSCREEN_VERTICES,
-            ));
-        });
-        submission.submit(&self.queue);
+        submission.render(
+            Pass::new("atmosphere transmittance", &self.transmittance, CLEAR),
+            |render| {
+                render.draw(Draw::new(
+                    &self.transmittance_pass,
+                    std::slice::from_ref(&self.transmittance_group),
+                    FULLSCREEN_VERTICES,
+                ));
+            },
+        );
+        submission.render(
+            Pass::new("atmosphere scattering", &self.scattering, CLEAR),
+            |render| {
+                render.draw(Draw::new(
+                    &self.scattering_pass,
+                    &[
+                        self.scattering_group.clone(),
+                        self.scattering_source.clone(),
+                    ],
+                    FULLSCREEN_VERTICES,
+                ));
+            },
+        );
+        submission.render(
+            Pass::new("atmosphere radiance", &radiance, CLEAR),
+            |render| {
+                render.draw(Draw::new(
+                    &self.sky,
+                    &[self.radiance_group.clone(), self.sky_source.clone()],
+                    FULLSCREEN_VERTICES,
+                ));
+            },
+        );
+        submission.render(
+            Pass::new("atmosphere background", &background, CLEAR),
+            |render| {
+                render.draw(Draw::new(
+                    &self.sky,
+                    &[self.background_group.clone(), self.sky_source.clone()],
+                    FULLSCREEN_VERTICES,
+                ));
+            },
+        );
+        submission
+            .submit(&self.queue)
+            .unwrap_or_else(|failure| panic!("{failure}"));
         AtmospherePanorama {
             radiance,
             background,

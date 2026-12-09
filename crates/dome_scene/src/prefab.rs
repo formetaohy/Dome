@@ -43,8 +43,52 @@ impl Loader {
         let mut scene =
             crate::parse::document(text, self.root.clone(), what, Arc::clone(&self.schema))?;
         self.expand(&mut scene, what)?;
+        self.pose_meshes(&mut scene, what)?;
         scene.validate(what)?;
         Ok(scene)
+    }
+
+    fn pose_meshes(&mut self, scene: &mut Scene, what: &str) -> Result<(), String> {
+        let mut pending = Vec::new();
+        for entry in scene.meshes() {
+            let Some((model, mesh, primitive)) = entry.asset.model_of() else {
+                continue;
+            };
+            if entry.asset.skin().is_some() {
+                continue;
+            }
+            pending.push((
+                String::from(entry.id.as_str()),
+                model.clone(),
+                mesh,
+                primitive,
+            ));
+        }
+        let mut posed = Vec::with_capacity(pending.len());
+        for (id, model, mesh, primitive) in pending {
+            let Some(entry) = scene.model(model.as_str()).cloned() else {
+                continue;
+            };
+            let held = self
+                .model(scene, &entry)
+                .map_err(|error| format!("{what}: {error}"))?;
+            let source = held
+                .meshes
+                .get(mesh as usize)
+                .and_then(|held| held.primitives.get(primitive as usize))
+                .ok_or_else(|| {
+                    format!(
+                        "{what} holds the mesh {id} of the primitive {primitive} in the mesh {mesh} of the model {model}, which the model does not hold",
+                    )
+                })?;
+            posed.push((id, crate::mesh::MeshSkin::of(source)));
+        }
+        for (id, skin) in posed {
+            if let Some(entry) = MeshEntry::table(scene).get_mut(&id) {
+                entry.asset.pose(skin);
+            }
+        }
+        Ok(())
     }
 
     fn load(&mut self, path: &Path, what: &str) -> Result<Scene, String> {
