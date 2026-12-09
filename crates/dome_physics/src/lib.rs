@@ -8,6 +8,7 @@ mod collider;
 mod contact;
 mod debug;
 mod event;
+mod feature;
 mod filter;
 mod gjk;
 mod gravity;

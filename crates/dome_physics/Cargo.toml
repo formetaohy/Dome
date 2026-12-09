@@ -13,3 +13,4 @@ workspace = true
 arrayvec = { workspace = true }
 dome_ecs = { workspace = true }
 dome_math = { workspace = true }
+dome_time = { workspace = true }

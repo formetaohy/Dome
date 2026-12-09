@@ -10,8 +10,8 @@ pub fn apply(world: &mut World, machine: &mut AnimationMachine) {
     }
 }
 
-pub fn advance(world: &mut World, delta: f32) {
-    assert!(delta.is_finite(), "an animation delta of {delta} is finite");
+pub fn advance(world: &mut World, step: dome_time::Step) {
+    let delta = step.seconds();
     let Some(mut machines) = world.detach_column::<AnimationMachine>() else {
         return;
     };

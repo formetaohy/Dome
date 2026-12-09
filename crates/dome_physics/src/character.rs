@@ -143,7 +143,7 @@ impl Default for Character {
 }
 
 pub(crate) fn advance(world: &mut World, delta: f32) {
-    let gravity = world.resource::<Gravity>().copied().unwrap_or_default().0;
+    let gravity = world.resource::<Gravity>().copied().unwrap_or_default();
     let mut characters = world
         .iter::<Character>()
         .map(|(entity, _)| entity)
@@ -159,7 +159,14 @@ pub(crate) fn advance(world: &mut World, delta: f32) {
     }
 }
 
-fn walk(world: &mut World, entity: Entity, character: &mut Character, gravity: Vec3, delta: f32) {
+fn walk(
+    world: &mut World,
+    entity: Entity,
+    character: &mut Character,
+    gravity: Gravity,
+    delta: f32,
+) {
+    let up = gravity.up();
     assert!(
         world.get::<Parent>(entity).is_none(),
         "the character of entity {} follows a parent",
@@ -182,17 +189,14 @@ fn walk(world: &mut World, entity: Entity, character: &mut Character, gravity: V
     subtree(world, entity, &mut skip);
     let mut probe = Probe::new(&shape, filter, &skip);
     let start = depart(world, &shape, local.translation, rotation, filter, &skip);
+    let rise = character.velocity.dot(up);
     let mut vertical = if character.grounded {
-        if character.velocity.y > 0.0 {
-            character.velocity.y
-        } else {
-            0.0
-        }
+        if rise > 0.0 { rise } else { 0.0 }
     } else {
-        character.vertical + gravity.y * delta
+        character.vertical - gravity.magnitude() * delta
     };
     let mut position = start;
-    let mut motion = Vec3::new(character.velocity.x, vertical, character.velocity.z) * delta;
+    let mut motion = (character.velocity - up * rise + up * vertical) * delta;
     let mut slides = SLIDES;
     while motion.length_squared() > STILL * STILL && slides > 0 {
         slides -= 1;
@@ -205,8 +209,10 @@ fn walk(world: &mut World, entity: Entity, character: &mut Character, gravity: V
         position += motion * used;
         let leftover = motion * (1.0 - used);
         if character.step_height > 0.0
-            && hit.normal.y < character.walkable()
-            && let Some(climbed) = climb(&mut probe, world, position, rotation, leftover, character)
+            && hit.normal.dot(up) < character.walkable()
+            && let Some(climbed) = climb(
+                &mut probe, world, position, rotation, leftover, character, up,
+            )
         {
             position = climbed;
             motion = Vec3::ZERO;
@@ -218,19 +224,19 @@ fn walk(world: &mut World, entity: Entity, character: &mut Character, gravity: V
         } else {
             Vec3::ZERO
         };
-        if hit.normal.y < character.walkable() {
-            rest.y = rest.y.min(0.0);
+        if hit.normal.dot(up) < character.walkable() {
+            rest -= up * rest.dot(up).min(0.0);
         }
         motion = rest;
     }
     let mut landed = false;
     if vertical <= 0.0 {
         let reach = character.snap_distance + SKIN * 2.0;
-        if let Some(hit) = probe.cast(world, position, rotation, -Vec3::Y, reach)
+        if let Some(hit) = probe.cast(world, position, rotation, -up, reach)
             && hit.distance <= character.snap_distance
-            && hit.normal.y >= character.walkable()
+            && hit.normal.dot(up) >= character.walkable()
         {
-            position -= Vec3::Y * hit.distance;
+            position -= up * hit.distance;
             vertical = 0.0;
             character.ground_normal = hit.normal;
             landed = true;
@@ -256,13 +262,13 @@ fn climb(
     rotation: Quat,
     forward: Vec3,
     character: &Character,
+    up: Vec3,
 ) -> Option<Vec3> {
-    let up = Vec3::Y;
     let step = character.step_height;
     if probe.cast(world, position, rotation, up, step).is_some() {
         return None;
     }
-    let level = Vec3::new(forward.x, 0.0, forward.z);
+    let level = forward - up * forward.dot(up);
     if level.length_squared() <= STILL * STILL {
         return None;
     }
@@ -277,11 +283,11 @@ fn climb(
     }
     let ahead = lifted + direction * used;
     let down = probe.cast(world, ahead, rotation, -up, step + SKIN * 2.0)?;
-    if down.normal.y < character.walkable() {
+    if down.normal.dot(up) < character.walkable() {
         return None;
     }
     let landed = ahead - up * down.distance;
-    (landed.y >= position.y).then_some(landed)
+    ((landed - position).dot(up) >= 0.0).then_some(landed)
 }
 
 fn depart(

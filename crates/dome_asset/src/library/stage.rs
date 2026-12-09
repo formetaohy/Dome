@@ -1,0 +1,765 @@
+use super::work::{
+    Charged, EnvironmentData, Event, Item, Kind, Manifest, PreparedEnvironment, PreparedMaterial,
+    PreparedMesh, PreparedTexture, Removed, TextureKey, image_modes,
+};
+use super::{
+    AnimationRecord, AssetError, EnvironmentRecord, Library, MaterialRecord, MeshRecord, Refresh,
+    Retired, SkinRecord, SoundRecord, Sources,
+};
+use crate::digest::Digest;
+use dome_image::ColorSpace;
+use dome_render::environment::BakeRequest;
+use dome_render::{
+    Environment, MaterialDesc, MaterialImage, Mesh, Renderer, Sampler, SamplerDesc, Texture,
+    TextureUsages,
+};
+use dome_scene::{Changed, MaterialEntry, MaterialTexture, ReferenceKind};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::OnceLock;
+
+const ITEM_LIMIT: usize = 64;
+
+struct PendingEnvironment {
+    id: String,
+    fingerprint: Digest,
+    request: BakeRequest,
+    panorama: Texture,
+    sampler: Sampler,
+    atmosphere: Option<dome_render::environment::Atmosphere>,
+}
+
+struct TextureUpload {
+    texture: Texture,
+    level: u32,
+    row: u32,
+}
+
+pub(super) struct Staging {
+    materials: BTreeMap<String, MaterialRecord>,
+    meshes: BTreeMap<String, MeshRecord>,
+    skins: BTreeMap<String, SkinRecord>,
+    animations: BTreeMap<String, AnimationRecord>,
+    sounds: BTreeMap<String, SoundRecord>,
+    environments: BTreeMap<String, EnvironmentRecord>,
+    textures: HashMap<TextureKey, Texture>,
+    samplers: HashMap<SamplerDesc, Sampler>,
+    descriptors: HashMap<String, SamplerDesc>,
+    queued_materials: VecDeque<PreparedMaterial>,
+    queued_textures: VecDeque<Charged>,
+    queued_meshes: VecDeque<Charged>,
+    queued_skins: VecDeque<Charged>,
+    queued_animations: VecDeque<Charged>,
+    queued_sounds: VecDeque<Charged>,
+    queued_environments: VecDeque<Charged>,
+    upload: Option<TextureUpload>,
+    uploading: Vec<Mesh>,
+    pending: Vec<PendingEnvironment>,
+    images: HashMap<String, Digest>,
+    live: HashSet<TextureKey>,
+    removed: Removed,
+    changed: Changed,
+    errors: Vec<AssetError>,
+    sources: Option<Sources>,
+    files: BTreeSet<PathBuf>,
+    spent: u64,
+    items: usize,
+    done: bool,
+}
+
+impl Staging {
+    pub(super) fn new(library: &Library) -> Self {
+        Self {
+            materials: BTreeMap::new(),
+            meshes: BTreeMap::new(),
+            skins: BTreeMap::new(),
+            animations: BTreeMap::new(),
+            sounds: BTreeMap::new(),
+            environments: BTreeMap::new(),
+            textures: HashMap::new(),
+            samplers: library.samplers.clone(),
+            descriptors: HashMap::new(),
+            queued_materials: VecDeque::new(),
+            queued_textures: VecDeque::new(),
+            queued_meshes: VecDeque::new(),
+            queued_skins: VecDeque::new(),
+            queued_animations: VecDeque::new(),
+            queued_sounds: VecDeque::new(),
+            queued_environments: VecDeque::new(),
+            upload: None,
+            uploading: Vec::new(),
+            pending: Vec::new(),
+            images: HashMap::new(),
+            live: HashSet::new(),
+            removed: Removed::default(),
+            changed: Changed::none(),
+            errors: Vec::new(),
+            sources: None,
+            files: BTreeSet::new(),
+            spent: 0,
+            items: 0,
+            done: false,
+        }
+    }
+
+    pub(super) fn apply(&mut self, event: Event) {
+        match event {
+            Event::Manifest(manifest) => self.manifest(*manifest),
+            Event::Fault(error) => self.errors.push(error),
+            Event::Ready(charged) => match charged.item.kind() {
+                Kind::Texture => self.queued_textures.push_back(charged),
+                Kind::Mesh => self.queued_meshes.push_back(charged),
+                Kind::Skin => self.queued_skins.push_back(charged),
+                Kind::Animation => self.queued_animations.push_back(charged),
+                Kind::Sound => self.queued_sounds.push_back(charged),
+                Kind::Environment => self.queued_environments.push_back(charged),
+            },
+            Event::Done { sources, files } => {
+                self.done = true;
+                self.sources = Some(sources);
+                self.files = files;
+            }
+        }
+    }
+
+    fn manifest(&mut self, manifest: Manifest) {
+        for item in manifest.materials {
+            self.changed.insert(ReferenceKind::Material, &item.entry.id);
+            self.queued_materials.push_back(item);
+        }
+        self.images = manifest.images;
+        self.descriptors = manifest.samplers;
+        self.live = manifest.live;
+        for id in &manifest.changed_images {
+            self.changed.insert(ReferenceKind::Image, id);
+        }
+        for id in &manifest.removed.images {
+            self.changed.insert(ReferenceKind::Image, id);
+        }
+        for id in &manifest.removed.materials {
+            self.changed.insert(ReferenceKind::Material, id);
+        }
+        for id in &manifest.removed.meshes {
+            self.changed.insert(ReferenceKind::Mesh, id);
+        }
+        for id in &manifest.removed.skins {
+            self.changed.insert(ReferenceKind::Skin, id);
+        }
+        for id in &manifest.removed.animations {
+            self.changed.insert(ReferenceKind::Animation, id);
+        }
+        for id in &manifest.removed.sounds {
+            self.changed.insert(ReferenceKind::Sound, id);
+        }
+        for id in &manifest.removed.environments {
+            self.changed.insert(ReferenceKind::Environment, id);
+        }
+        self.removed = manifest.removed;
+        self.errors.extend(manifest.faults);
+    }
+
+    pub(super) fn run(&mut self, library: &Library, renderer: &mut Renderer, budget: u64) {
+        self.spent = 0;
+        self.items = 0;
+        loop {
+            if self.items >= ITEM_LIMIT {
+                break;
+            }
+            if !self.progress(library, renderer, budget) {
+                break;
+            }
+        }
+    }
+
+    pub(super) fn finished(&self, renderer: &Renderer) -> bool {
+        self.done
+            && self.queued_textures.is_empty()
+            && self.upload.is_none()
+            && self.queued_materials.is_empty()
+            && self.queued_meshes.is_empty()
+            && self.queued_skins.is_empty()
+            && self.queued_animations.is_empty()
+            && self.queued_sounds.is_empty()
+            && self.queued_environments.is_empty()
+            && self.pending.is_empty()
+            && self
+                .uploading
+                .iter()
+                .all(|mesh| renderer.mesh_uploaded(*mesh))
+    }
+
+    pub(super) fn commit(self, library: &mut Library) -> Refresh {
+        let mut retired = Vec::new();
+        for id in &self.removed.materials {
+            if let Some(record) = library.materials.remove(id) {
+                retired.push(Retired::Material(record.material));
+            }
+        }
+        for id in &self.removed.meshes {
+            if let Some(record) = library.meshes.remove(id)
+                && let Some(mesh) = record.mesh
+            {
+                retired.push(Retired::Mesh(mesh));
+            }
+        }
+        for id in &self.removed.skins {
+            library.skins.remove(id);
+        }
+        for id in &self.removed.animations {
+            library.animations.remove(id);
+        }
+        for id in &self.removed.sounds {
+            library.sounds.remove(id);
+        }
+        for id in &self.removed.environments {
+            library.environments.remove(id);
+        }
+        for (id, record) in self.materials {
+            if let Some(previous) = library.materials.insert(id, record) {
+                retired.push(Retired::Material(previous.material));
+            }
+        }
+        for (id, record) in self.meshes {
+            if let Some(previous) = library.meshes.insert(id, record)
+                && let Some(mesh) = previous.mesh
+            {
+                retired.push(Retired::Mesh(mesh));
+            }
+        }
+        library.skins.extend(self.skins);
+        library.animations.extend(self.animations);
+        library.sounds.extend(self.sounds);
+        library.environments.extend(self.environments);
+        library.textures.extend(self.textures);
+        library.textures.retain(|key, _| self.live.contains(key));
+        library.samplers.extend(self.samplers);
+        library.images = self.images;
+        let mut sources = self.sources.unwrap_or_default();
+        sources.retain(&self.files);
+        library.sources = sources;
+        library.retired.extend(retired);
+        Refresh {
+            changed: self.changed,
+            errors: self.errors,
+        }
+    }
+
+    pub(super) fn abort(self, renderer: &mut Renderer) {
+        for (_, record) in self.materials {
+            renderer.retire_material(record.material);
+        }
+        for (_, record) in self.meshes {
+            if let Some(mesh) = record.mesh {
+                renderer.retire_mesh(mesh);
+            }
+        }
+    }
+
+    fn progress(&mut self, library: &Library, renderer: &mut Renderer, budget: u64) -> bool {
+        self.settle_environments(renderer);
+        if self.progress_texture(renderer, budget) {
+            return true;
+        }
+        if self.progress_mesh(renderer) {
+            return true;
+        }
+        if self.progress_environment(renderer, budget) {
+            return true;
+        }
+        let drained = self.queued_textures.is_empty() && self.upload.is_none();
+        let item = if drained {
+            let textures = &self.textures;
+            self.queued_materials
+                .pop_front_if(|item| ready(textures, library, item))
+        } else {
+            None
+        };
+        if let Some(item) = item {
+            self.commit_material(library, renderer, item);
+            self.items += 1;
+            return true;
+        }
+        if drained
+            && self.done
+            && let Some(item) = self.queued_materials.pop_front()
+        {
+            self.errors.push(AssetError {
+                kind: "material",
+                id: item.entry.id,
+                message: String::from("samples an image the batch installs no texture of"),
+            });
+            self.items += 1;
+            return true;
+        }
+        if let Some(charged) = self.queued_skins.pop_front() {
+            let Item::Skin(item) = charged.take() else {
+                unreachable!("the skin queue of a batch holds skins")
+            };
+            self.skins.insert(
+                item.entry.id.clone(),
+                SkinRecord {
+                    fingerprint: item.fingerprint,
+                    data: item.data,
+                },
+            );
+            self.changed.insert(ReferenceKind::Skin, &item.entry.id);
+            self.items += 1;
+            return true;
+        }
+        if let Some(charged) = self.queued_animations.pop_front() {
+            let Item::Animation(item) = charged.take() else {
+                unreachable!("the animation queue of a batch holds animations")
+            };
+            self.animations.insert(
+                item.entry.id.clone(),
+                AnimationRecord {
+                    fingerprint: item.fingerprint,
+                    clip: Arc::clone(&item.clip),
+                },
+            );
+            self.changed
+                .insert(ReferenceKind::Animation, &item.entry.id);
+            self.items += 1;
+            return true;
+        }
+        if let Some(charged) = self.queued_sounds.pop_front() {
+            let Item::Sound(item) = charged.take() else {
+                unreachable!("the sound queue of a batch holds sounds")
+            };
+            self.sounds.insert(
+                item.entry.id.clone(),
+                SoundRecord {
+                    fingerprint: item.fingerprint,
+                    source: item.source,
+                },
+            );
+            self.changed.insert(ReferenceKind::Sound, &item.entry.id);
+            self.items += 1;
+            return true;
+        }
+        false
+    }
+
+    fn progress_mesh(&mut self, renderer: &mut Renderer) -> bool {
+        let Some(charged) = self.queued_meshes.pop_front() else {
+            return false;
+        };
+        let Item::Mesh(item) = charged.take() else {
+            unreachable!("the mesh queue of a batch holds meshes")
+        };
+        self.commit_mesh(renderer, item);
+        self.items += 1;
+        true
+    }
+
+    fn progress_environment(&mut self, renderer: &mut Renderer, budget: u64) -> bool {
+        let Some(charged) = self.queued_environments.front() else {
+            return false;
+        };
+        let Item::Environment(item) = &charged.item else {
+            unreachable!("the environment queue of a batch holds environments")
+        };
+        let cost = super::work::environment_bytes(&item.data);
+        if !self.allows(cost, budget) {
+            return false;
+        }
+        let charged = self
+            .queued_environments
+            .pop_front()
+            .expect("a measured environment queue holds its environment");
+        let Item::Environment(item) = charged.take() else {
+            unreachable!("the environment queue of a batch holds environments")
+        };
+        self.changed
+            .insert(ReferenceKind::Environment, &item.entry.id);
+        self.submit_environment(renderer, item);
+        self.charge(cost);
+        true
+    }
+
+    fn progress_texture(&mut self, renderer: &mut Renderer, budget: u64) -> bool {
+        if self.upload.is_none() {
+            let Some(charged) = self.queued_textures.front_mut() else {
+                return false;
+            };
+            let Item::Texture(item) = &mut charged.item else {
+                unreachable!("the texture queue of a batch holds textures")
+            };
+            fit_texture(&mut self.errors, item, renderer.max_texture_side());
+            self.upload = Some(TextureUpload {
+                texture: renderer.texture(
+                    &item.key.0,
+                    item.width,
+                    item.height,
+                    item.levels.len() as u32,
+                    item.key.1,
+                    TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                ),
+                level: 0,
+                row: 0,
+            });
+        }
+        let mut done = false;
+        {
+            let upload = self
+                .upload
+                .as_mut()
+                .expect("an uploading texture holds its upload");
+            let Some(charged) = self.queued_textures.front_mut() else {
+                unreachable!("an upload in flight holds its texture item")
+            };
+            let Item::Texture(item) = &mut charged.item else {
+                unreachable!("the texture queue of a batch holds textures")
+            };
+            loop {
+                if upload.level as usize >= item.levels.len() {
+                    done = true;
+                    break;
+                }
+                let (_, height) = upload.texture.level_extent(upload.level);
+                let row = upload.texture.level_row_bytes(upload.level);
+                let rows = (budget.saturating_sub(self.spent) / row)
+                    .max(1)
+                    .min(u64::from(height - upload.row)) as u32;
+                let start = (u64::from(upload.row) * row) as usize;
+                let end = start + (u64::from(rows) * row) as usize;
+                renderer.write_texture_rows(
+                    &upload.texture,
+                    upload.level,
+                    upload.row,
+                    rows,
+                    &item.levels[upload.level as usize][start..end],
+                );
+                self.spent = self.spent.saturating_add(u64::from(rows) * row);
+                upload.row += rows;
+                if upload.row == height {
+                    upload.level += 1;
+                    upload.row = 0;
+                }
+                if upload.level as usize >= item.levels.len() {
+                    done = true;
+                    break;
+                }
+                if self.spent >= budget {
+                    break;
+                }
+            }
+        }
+        if !done {
+            return false;
+        }
+        let upload = self
+            .upload
+            .take()
+            .expect("a completed texture holds its upload");
+        let charged = self
+            .queued_textures
+            .pop_front()
+            .expect("a completed texture holds its item");
+        let Item::Texture(item) = charged.take() else {
+            unreachable!("the texture queue of a batch holds textures")
+        };
+        self.textures.insert(item.key, upload.texture);
+        self.items += 1;
+        true
+    }
+
+    fn submit_environment(&mut self, renderer: &mut Renderer, item: PreparedEnvironment) {
+        let side = renderer.max_texture_side();
+        let oversized = match &item.data {
+            EnvironmentData::Panorama(panorama) => (panorama.width() > side
+                || panorama.height() > side)
+                .then(|| (panorama.width(), panorama.height())),
+            EnvironmentData::Empty | EnvironmentData::Atmosphere(_) => None,
+        };
+        if let Some((width, height)) = oversized {
+            self.errors.push(AssetError {
+                kind: "environment",
+                id: item.entry.id.clone(),
+                message: format!(
+                    "spans a {width} by {height} panorama where the device holds {side} texels a side",
+                ),
+            });
+            return;
+        }
+        let sampler = self.sampler(renderer, super::environment_sampler_desc());
+        let (panorama, background, atmosphere) = match &item.data {
+            EnvironmentData::Empty => {
+                let radiance = super::empty_texture(renderer, &item.entry.id);
+                let panorama =
+                    super::empty_texture(renderer, &format!("{}.panorama", item.entry.id));
+                self.environments.insert(
+                    item.entry.id.clone(),
+                    EnvironmentRecord {
+                        fingerprint: item.fingerprint,
+                        capture: item.entry.capture(),
+                        environment: Environment::new(
+                            radiance,
+                            panorama,
+                            sampler,
+                            1,
+                            [dome_math::Vec3::ZERO; 9],
+                        ),
+                    },
+                );
+                return;
+            }
+            EnvironmentData::Panorama(panorama) => {
+                let texture = panorama.texture(renderer, &item.entry.id);
+                (texture.clone(), texture, None)
+            }
+            EnvironmentData::Atmosphere(held) => {
+                let panoramas = renderer.atmosphere(held);
+                (panoramas.radiance, panoramas.background, Some(*held))
+            }
+        };
+        let request = renderer.bake(&panorama, &sampler);
+        self.pending.push(PendingEnvironment {
+            id: item.entry.id.clone(),
+            fingerprint: item.fingerprint,
+            request,
+            panorama: background,
+            sampler,
+            atmosphere,
+        });
+    }
+
+    fn settle_environments(&mut self, renderer: &mut Renderer) {
+        let mut held = Vec::with_capacity(self.pending.len());
+        for mut pending in std::mem::take(&mut self.pending) {
+            let Some(baked) = renderer.take_baked(&mut pending.request) else {
+                held.push(pending);
+                continue;
+            };
+            let mut environment = Environment::new(
+                baked.radiance,
+                pending.panorama,
+                pending.sampler,
+                baked.levels,
+                baked.irradiance,
+            );
+            if let Some(atmosphere) = pending.atmosphere {
+                environment = environment
+                    .lit(atmosphere.sun_intensity, true)
+                    .air(atmosphere);
+            }
+            self.environments.insert(
+                pending.id,
+                EnvironmentRecord {
+                    fingerprint: pending.fingerprint,
+                    capture: false,
+                    environment,
+                },
+            );
+        }
+        self.pending = held;
+    }
+
+    fn allows(&self, cost: u64, budget: u64) -> bool {
+        if self.items >= ITEM_LIMIT {
+            return false;
+        }
+        self.items == 0 || self.spent.saturating_add(cost) <= budget
+    }
+
+    fn charge(&mut self, cost: u64) {
+        self.spent = self.spent.saturating_add(cost);
+        self.items += 1;
+    }
+
+    fn commit_material(
+        &mut self,
+        library: &Library,
+        renderer: &mut Renderer,
+        item: PreparedMaterial,
+    ) {
+        match self.material_desc(library, renderer, &item.entry) {
+            Ok(desc) => {
+                let material = renderer.material(desc);
+                self.materials.insert(
+                    item.entry.id,
+                    MaterialRecord {
+                        fingerprint: item.fingerprint,
+                        material,
+                    },
+                );
+            }
+            Err(message) => self.errors.push(AssetError {
+                kind: "material",
+                id: item.entry.id,
+                message,
+            }),
+        }
+    }
+
+    fn commit_mesh(&mut self, renderer: &mut Renderer, item: PreparedMesh) {
+        let mesh = match item.data.skin.as_deref() {
+            Some(skin) => renderer.skinned_mesh(&item.data.vertices, &item.data.indices, skin),
+            None => renderer.mesh(&item.data.vertices, &item.data.indices),
+        };
+        let id = item.entry.id;
+        match mesh {
+            Ok(mesh) => {
+                self.uploading.push(mesh);
+                self.meshes.insert(
+                    id.clone(),
+                    MeshRecord {
+                        fingerprint: item.fingerprint,
+                        mesh: Some(mesh),
+                        positions: Arc::clone(&item.data.positions),
+                        indices: Arc::clone(&item.data.indices),
+                        shape: OnceLock::new(),
+                    },
+                );
+            }
+            Err(error) => self.errors.push(AssetError {
+                kind: "mesh",
+                id: id.clone(),
+                message: error.to_string(),
+            }),
+        }
+        self.changed.insert(ReferenceKind::Mesh, &id);
+    }
+
+    fn material_desc(
+        &mut self,
+        library: &Library,
+        renderer: &Renderer,
+        entry: &MaterialEntry,
+    ) -> Result<MaterialDesc, String> {
+        let asset = &entry.asset;
+        let mut desc = MaterialDesc::new(asset.base_color)
+            .alpha(asset.alpha)
+            .alpha_mode(asset.alpha_mode)
+            .alpha_cutoff(asset.alpha_cutoff)
+            .double_sided(asset.double_sided)
+            .metallic(asset.metallic)
+            .roughness(asset.roughness)
+            .normal_scale(asset.normal_scale)
+            .occlusion_strength(asset.occlusion_strength)
+            .emissive(asset.emissive);
+        if let Some(image) = self.material_texture(
+            library,
+            renderer,
+            asset.base_color_image.as_ref(),
+            ColorSpace::Srgb,
+        )? {
+            desc = desc.base_color_image(image);
+        }
+        if let Some(image) = self.material_texture(
+            library,
+            renderer,
+            asset.metallic_roughness_image.as_ref(),
+            ColorSpace::Linear,
+        )? {
+            desc = desc.metallic_roughness_image(image);
+        }
+        if let Some(image) = self.material_texture(
+            library,
+            renderer,
+            asset.normal_image.as_ref(),
+            ColorSpace::Linear,
+        )? {
+            desc = desc.normal_image(image);
+        }
+        if let Some(image) = self.material_texture(
+            library,
+            renderer,
+            asset.occlusion_image.as_ref(),
+            ColorSpace::Linear,
+        )? {
+            desc = desc.occlusion_image(image);
+        }
+        if let Some(image) = self.material_texture(
+            library,
+            renderer,
+            asset.emissive_image.as_ref(),
+            ColorSpace::Srgb,
+        )? {
+            desc = desc.emissive_image(image);
+        }
+        Ok(desc)
+    }
+
+    fn material_texture(
+        &mut self,
+        library: &Library,
+        renderer: &Renderer,
+        held: Option<&MaterialTexture>,
+        color: ColorSpace,
+    ) -> Result<Option<MaterialImage>, String> {
+        let Some(held) = held else {
+            return Ok(None);
+        };
+        let image = self.material_image(library, renderer, held.image.as_str(), color)?;
+        Ok(Some(
+            image.coordinate(held.coordinate).transform(held.transform),
+        ))
+    }
+
+    fn material_image(
+        &mut self,
+        library: &Library,
+        renderer: &Renderer,
+        id: &str,
+        color: ColorSpace,
+    ) -> Result<MaterialImage, String> {
+        let desc = self.descriptors.get(id).copied().ok_or_else(|| {
+            format!("the material samples the image {id}, which the scene holds no sampler of")
+        })?;
+        let key = super::work::texture_key(id, color);
+        let sampler = self.sampler(renderer, desc);
+        let texture = self
+            .textures
+            .get(&key)
+            .or_else(|| library.textures.get(&key))
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "the material samples the image {}, which the library holds no texture of",
+                    key.0,
+                )
+            })?;
+        Ok(MaterialImage::new(texture, sampler))
+    }
+
+    fn sampler(&mut self, renderer: &Renderer, desc: SamplerDesc) -> Sampler {
+        if let Some(sampler) = self.samplers.get(&desc) {
+            return sampler.clone();
+        }
+        let sampler = renderer.sampler(desc);
+        self.samplers.insert(desc, sampler.clone());
+        sampler
+    }
+}
+
+fn ready(
+    textures: &HashMap<TextureKey, Texture>,
+    library: &Library,
+    item: &PreparedMaterial,
+) -> bool {
+    image_modes(&item.entry).into_iter().all(|(id, color)| {
+        id.is_none_or(|id| {
+            let key = super::work::texture_key(id, color);
+            textures.contains_key(&key) || library.textures.contains_key(&key)
+        })
+    })
+}
+
+fn fit_texture(errors: &mut Vec<AssetError>, item: &mut PreparedTexture, side: u32) {
+    if item.width <= side && item.height <= side {
+        return;
+    }
+    let (width, height) = (item.width, item.height);
+    errors.push(AssetError {
+        kind: "image",
+        id: item.key.0.clone(),
+        message: format!(
+            "spans a {width} by {height} picture where the device holds {side} texels a side",
+        ),
+    });
+    item.width = 1;
+    item.height = 1;
+    item.levels = vec![super::placeholder::texel()];
+}

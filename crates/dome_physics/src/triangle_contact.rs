@@ -1,4 +1,5 @@
 use crate::contact::{Candidates, Manifold, candidate};
+use crate::feature::{self, Reference};
 use crate::segment::closest_segment_segment;
 use arrayvec::ArrayVec;
 use dome_math::Vec3;
@@ -304,6 +305,11 @@ fn box_face(
     axis: usize,
     gap: f32,
 ) -> Candidates {
+    let identity = Reference::Face {
+        on_second: false,
+        axis,
+        side: best.normal.to_array()[axis] < 0.0,
+    };
     let face_normal = -best.normal;
     let extents = half_extents.to_array();
     let mut polygon = Polygon::new();
@@ -328,7 +334,11 @@ fn box_face(
     for (point, feature) in polygon {
         let separation = point.dot(face_normal) - extents[axis];
         if separation <= gap {
-            points.push((point, separation, u64::from(feature)));
+            points.push((
+                point,
+                separation,
+                feature::feature(identity, u64::from(feature)),
+            ));
         }
     }
     if points.is_empty() {
@@ -339,7 +349,11 @@ fn box_face(
         if let Some(point) = deepest {
             let separation = point.dot(face_normal) - extents[axis];
             if separation <= gap {
-                points.push((point, separation, u64::from(SUPPORT)));
+                points.push((
+                    point,
+                    separation,
+                    feature::feature(identity, u64::from(SUPPORT)),
+                ));
             }
         }
     }
@@ -361,6 +375,11 @@ fn triangle_face(best: &Axis, half_extents: Vec3, triangle: [Vec3; 3], gap: f32)
         -1.0
     } else {
         1.0
+    };
+    let identity = Reference::Face {
+        on_second: true,
+        axis,
+        side: sign > 0.0,
     };
     let (first, second) = match axis {
         0 => (1, 2),
@@ -399,14 +418,22 @@ fn triangle_face(best: &Axis, half_extents: Vec3, triangle: [Vec3; 3], gap: f32)
     for (point, feature) in polygon {
         let separation = (point - triangle[0]).dot(normal);
         if separation <= gap {
-            points.push((point, separation, u64::from(feature)));
+            points.push((
+                point,
+                separation,
+                feature::feature(identity, u64::from(feature)),
+            ));
         }
     }
     if points.is_empty() {
         let support = support(half_extents, -normal);
         let separation = (support - triangle[0]).dot(normal);
         if separation <= gap {
-            points.push((support, separation, u64::from(SUPPORT)));
+            points.push((
+                support,
+                separation,
+                feature::feature(identity, u64::from(SUPPORT)),
+            ));
         }
     }
     points
@@ -441,7 +468,15 @@ fn edge_contact(
             Vec3::from_array(corner) + reach,
         ),
     );
-    candidate((held + other) * 0.5, -best.overlap, 0)
+    let identity = Reference::Edge {
+        first: axis,
+        second: edge,
+    };
+    candidate(
+        (held + other) * 0.5,
+        -best.overlap,
+        feature::feature(identity, 0),
+    )
 }
 
 fn support(half_extents: Vec3, direction: Vec3) -> Vec3 {

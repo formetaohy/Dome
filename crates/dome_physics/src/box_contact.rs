@@ -1,5 +1,6 @@
 use crate::Shape;
 use crate::contact::{Candidates, Manifold, candidate};
+use crate::feature::{self, Reference};
 use crate::segment::closest_segment_segment;
 use crate::solid::Solid;
 use arrayvec::ArrayVec;
@@ -7,8 +8,6 @@ use dome_math::Vec3;
 
 const AXES: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
 const EDGE_BIAS: f32 = 1.05;
-const FACE_SECOND: u32 = 1 << 9;
-const EDGE: u32 = 1 << 10;
 const SUPPORT: u32 = 1 << 8;
 const POLYGON_POINTS: usize = 8;
 
@@ -26,6 +25,7 @@ struct Axis {
     normal: Vec3,
     overlap: f32,
     kind: Kind,
+    side: bool,
     score: f32,
 }
 
@@ -46,36 +46,57 @@ pub(crate) fn box_box(first: &Solid, second: &Solid, gap: f32) -> Option<Manifol
     let second_he = half_extents(&second.shape);
     let normal = first.rotation.rotate_vec3(best.normal);
     let points = match best.kind {
-        Kind::FaceFirst(axis) => face_points(
-            Face {
-                solid: first,
-                half_extents: first_he,
+        Kind::FaceFirst(axis) => {
+            let reference = Reference::Face {
+                on_second: false,
                 axis,
-                normal: best.normal,
-            },
-            second,
-            second_he,
-            gap,
-            0,
-        ),
-        Kind::FaceSecond(axis) => face_points(
-            Face {
-                solid: second,
-                half_extents: second_he,
+                side: best.side,
+            };
+            face_points(
+                Face {
+                    solid: first,
+                    half_extents: first_he,
+                    axis,
+                    normal: best.normal,
+                },
+                second,
+                second_he,
+                gap,
+                reference,
+            )
+        }
+        Kind::FaceSecond(axis) => {
+            let reference = Reference::Face {
+                on_second: true,
                 axis,
-                normal: second.rotation.inverse().rotate_vec3(-normal),
-            },
-            first,
-            first_he,
-            gap,
-            FACE_SECOND,
-        ),
+                side: best.side,
+            };
+            face_points(
+                Face {
+                    solid: second,
+                    half_extents: second_he,
+                    axis,
+                    normal: second.rotation.inverse().rotate_vec3(-normal),
+                },
+                first,
+                first_he,
+                gap,
+                reference,
+            )
+        }
         Kind::Edge(first_axis, second_axis) => {
+            let reference = Reference::Edge {
+                first: first_axis,
+                second: second_axis,
+            };
             let first_edge = support_edge(first, first_he, first_axis, normal);
             let second_edge = support_edge(second, second_he, second_axis, -normal);
             let (held, other) = closest_segment_segment(first_edge, second_edge);
-            let feature = u64::from(EDGE + (first_axis * 3 + second_axis) as u32);
-            candidate((held + other) * 0.5, -best.overlap, feature)
+            candidate(
+                (held + other) * 0.5,
+                -best.overlap,
+                feature::feature(reference, 0),
+            )
         }
     };
     Manifold::new(normal, points, gap)
@@ -102,6 +123,7 @@ fn best_axis(first: &Solid, second: &Solid) -> Option<Axis> {
         normal: Vec3::ZERO,
         overlap: 0.0,
         kind: Kind::FaceFirst(0),
+        side: false,
         score: 0.0,
     }; 15];
     let mut count = 0;
@@ -113,6 +135,7 @@ fn best_axis(first: &Solid, second: &Solid) -> Option<Axis> {
             normal: direction * sign(distance),
             overlap,
             kind: Kind::FaceFirst(axis),
+            side: distance >= 0.0,
             score: overlap,
         };
         count += 1;
@@ -125,6 +148,7 @@ fn best_axis(first: &Solid, second: &Solid) -> Option<Axis> {
             normal: direction * sign(distance),
             overlap,
             kind: Kind::FaceSecond(axis),
+            side: distance >= 0.0,
             score: overlap,
         };
         count += 1;
@@ -151,6 +175,7 @@ fn best_axis(first: &Solid, second: &Solid) -> Option<Axis> {
                 normal: direction * sign(distance),
                 overlap,
                 kind: Kind::Edge(first_axis, second_axis),
+                side: distance >= 0.0,
                 score: overlap * EDGE_BIAS,
             };
             count += 1;
@@ -198,7 +223,7 @@ fn face_points(
     incident: &Solid,
     incident_half_extents: Vec3,
     gap: f32,
-    base: u32,
+    identity: Reference,
 ) -> Candidates {
     let incident_normal = -reference.solid.rotation.rotate_vec3(reference.normal);
     let mut incident_axis = 0;
@@ -254,7 +279,7 @@ fn face_points(
             points.push((
                 reference.solid.position + reference.solid.rotation.rotate_vec3(point),
                 separation,
-                u64::from(base | feature),
+                feature::feature(identity, u64::from(feature)),
             ));
         }
     }
@@ -268,7 +293,11 @@ fn face_points(
         let separation =
             reference.normal.dot(local) - reference.half_extents.to_array()[reference.axis];
         if separation <= gap {
-            points.push((support, separation, u64::from(base | SUPPORT)));
+            points.push((
+                support,
+                separation,
+                feature::feature(identity, u64::from(SUPPORT)),
+            ));
         }
     }
     points

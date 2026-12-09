@@ -5,6 +5,7 @@ mod key;
 mod wake;
 mod window;
 
+pub use dome_time::{Elapsed, Span, Step};
 pub use event::{Event, Gesture, GestureKind, Ime, MouseButton, TouchPhase};
 pub use host::{Flow, Handler, run};
 pub use input::{

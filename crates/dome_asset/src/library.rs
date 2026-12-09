@@ -1,27 +1,25 @@
-mod commit;
 mod placeholder;
 mod plan;
 mod prepare;
+mod stage;
 mod work;
 
 use crate::digest::Digest;
 use crate::source::Sources;
 use dome_animation::{Clip, Interpolation, Property, Track};
 use dome_audio::Source;
-use dome_image::ColorSpace;
 use dome_math::{Mat4, Vec3};
 use dome_physics::TriangleMesh;
 use dome_render::{
-    Environment, Material, MaterialDesc, MaterialImage, Mesh, MipFilter, Renderer, Sampler,
-    SamplerDesc, Texture, TextureFormat, TextureUsages,
+    Environment, Material, Mesh, MipFilter, Renderer, Sampler, SamplerDesc, Texture, TextureFormat,
+    TextureUsages,
 };
 use dome_scene::Changed;
-use dome_scene::MaterialEntry;
-use dome_scene::MaterialTexture;
 use dome_scene::NodeId;
 use dome_scene::Scene;
 use dome_scene::SkinData;
 use dome_schema::Assets;
+use stage::Staging;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
@@ -48,7 +46,7 @@ pub struct Library {
     samplers: HashMap<SamplerDesc, Sampler>,
     sources: Sources,
     worker: Worker,
-    batch: Option<commit::Batch>,
+    batch: Option<Staging>,
     generation: u64,
     fallback: Option<Fallback>,
     retired: Vec<Retired>,
@@ -72,7 +70,6 @@ impl fmt::Display for AssetError {
 }
 
 pub struct Refresh {
-    pub applied: bool,
     pub changed: Changed,
     pub errors: Vec<AssetError>,
 }
@@ -185,7 +182,7 @@ impl Library {
             sources: self.sources.clone(),
         });
         self.generation = self.worker.generation();
-        self.batch = Some(commit::Batch::new());
+        self.batch = Some(Staging::new(self));
         true
     }
 
@@ -195,12 +192,14 @@ impl Library {
 
     fn advance(&mut self, renderer: &mut Renderer, budget: u64) -> Option<Refresh> {
         self.drain();
-        let mut batch = self.batch.take()?;
-        batch.run(self, renderer, budget);
-        if batch.finished(renderer) {
-            return Some(batch.finish(self));
+        self.ensure_fallback(renderer);
+        let mut staging = self.batch.take()?;
+        renderer.progress_mesh_uploads(budget);
+        staging.run(self, renderer, budget);
+        if staging.finished(renderer) {
+            return Some(staging.commit(self));
         }
-        self.batch = Some(batch);
+        self.batch = Some(staging);
         None
     }
 
@@ -243,11 +242,12 @@ impl Library {
                 return WaitOutcome::Ready(refresh);
             }
             if cancelled() {
-                self.cancel();
+                self.cancel(renderer);
                 return WaitOutcome::Cancelled;
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
+                self.cancel(renderer);
                 return WaitOutcome::Timeout;
             }
             if let Some((generation, event)) = self.worker.wait(remaining.min(WAIT_SLICE)) {
@@ -267,8 +267,10 @@ impl Library {
         self.batch.is_some()
     }
 
-    pub fn cancel(&mut self) {
-        self.batch = None;
+    pub fn cancel(&mut self, renderer: &mut Renderer) {
+        if let Some(staging) = self.batch.take() {
+            staging.abort(renderer);
+        }
         self.worker.forget();
         self.drain();
     }
@@ -360,106 +362,6 @@ impl Library {
         let sampler = renderer.sampler(desc);
         self.samplers.insert(desc, sampler.clone());
         sampler
-    }
-
-    fn texture(&self, key: &TextureKey) -> Result<Texture, String> {
-        self.textures.get(key).cloned().ok_or_else(|| {
-            format!(
-                "the material samples the image {}, which the library holds no texture of",
-                key.0,
-            )
-        })
-    }
-
-    fn material_desc(
-        &mut self,
-        renderer: &Renderer,
-        entry: &MaterialEntry,
-        samplers: &HashMap<String, SamplerDesc>,
-    ) -> Result<MaterialDesc, String> {
-        let asset = &entry.asset;
-        let mut desc = MaterialDesc::new(asset.base_color)
-            .alpha(asset.alpha)
-            .alpha_mode(asset.alpha_mode)
-            .alpha_cutoff(asset.alpha_cutoff)
-            .double_sided(asset.double_sided)
-            .metallic(asset.metallic)
-            .roughness(asset.roughness)
-            .normal_scale(asset.normal_scale)
-            .occlusion_strength(asset.occlusion_strength)
-            .emissive(asset.emissive);
-        if let Some(image) = self.material_texture(
-            renderer,
-            asset.base_color_image.as_ref(),
-            ColorSpace::Srgb,
-            samplers,
-        )? {
-            desc = desc.base_color_image(image);
-        }
-        if let Some(image) = self.material_texture(
-            renderer,
-            asset.metallic_roughness_image.as_ref(),
-            ColorSpace::Linear,
-            samplers,
-        )? {
-            desc = desc.metallic_roughness_image(image);
-        }
-        if let Some(image) = self.material_texture(
-            renderer,
-            asset.normal_image.as_ref(),
-            ColorSpace::Linear,
-            samplers,
-        )? {
-            desc = desc.normal_image(image);
-        }
-        if let Some(image) = self.material_texture(
-            renderer,
-            asset.occlusion_image.as_ref(),
-            ColorSpace::Linear,
-            samplers,
-        )? {
-            desc = desc.occlusion_image(image);
-        }
-        if let Some(image) = self.material_texture(
-            renderer,
-            asset.emissive_image.as_ref(),
-            ColorSpace::Srgb,
-            samplers,
-        )? {
-            desc = desc.emissive_image(image);
-        }
-        Ok(desc)
-    }
-
-    fn material_texture(
-        &mut self,
-        renderer: &Renderer,
-        held: Option<&MaterialTexture>,
-        color: ColorSpace,
-        samplers: &HashMap<String, SamplerDesc>,
-    ) -> Result<Option<MaterialImage>, String> {
-        let Some(held) = held else {
-            return Ok(None);
-        };
-        let image = self.material_image(renderer, held.image.as_str(), color, samplers)?;
-        Ok(Some(
-            image.coordinate(held.coordinate).transform(held.transform),
-        ))
-    }
-
-    fn material_image(
-        &mut self,
-        renderer: &Renderer,
-        id: &str,
-        color: ColorSpace,
-        samplers: &HashMap<String, SamplerDesc>,
-    ) -> Result<MaterialImage, String> {
-        let sampler = samplers.get(id).copied().ok_or_else(|| {
-            format!("the material samples the image {id}, which the scene holds no sampler of")
-        })?;
-        let sampler = self.sampler(renderer, sampler);
-        let texture = self.texture(&work::texture_key(id, color))?;
-        Ok(MaterialImage::new(texture, sampler))
     }
 }
 
@@ -579,11 +481,6 @@ impl Library {
             WaitOutcome::Timeout => panic!("the library loads its scene within its deadline"),
             WaitOutcome::Cancelled => unreachable!("an uncancelled library load is not cancelled"),
         };
-        assert!(
-            refresh.applied,
-            "the library adopts the assets of its scene: {}",
-            refresh.message(),
-        );
         assert!(
             refresh.errors.is_empty(),
             "the scene builds its assets: {}",

@@ -6,6 +6,9 @@ description = "Native windows, event loops and input"
 license.workspace = true
 repository.workspace = true
 
+[dependencies]
+dome_time = { workspace = true }
+
 [lints]
 workspace = true
 

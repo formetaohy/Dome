@@ -21,5 +21,6 @@ dome_physics = { workspace = true }
 dome_render = { workspace = true }
 dome_scene = { workspace = true }
 dome_schema = { workspace = true }
+dome_time = { workspace = true }
 dome_toml = { workspace = true }
 dome_window = { workspace = true }

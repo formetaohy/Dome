@@ -49,6 +49,7 @@ dome_render = { version = "0.1.1", path = "crates/dome_render" }
 dome_scene = { version = "0.1.1", path = "crates/dome_scene" }
 dome_schema = { version = "0.1.1", path = "crates/dome_schema" }
 dome_schema_macro = { version = "0.1.1", path = "crates/dome_schema_macro" }
+dome_time = { version = "0.1.1", path = "crates/dome_time" }
 dome_toml = { version = "0.1.1", path = "crates/dome_toml" }
 dome_window = { version = "0.1.1", path = "crates/dome_window" }
 

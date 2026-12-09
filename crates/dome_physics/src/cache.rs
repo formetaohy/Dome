@@ -1,11 +1,14 @@
 use dome_ecs::Entity;
+use dome_math::Vec3;
 
 pub(crate) type ContactKey = (Entity, Entity, Entity, Entity, u64);
 
 #[derive(Clone, Copy)]
 pub(crate) struct CachedPoint {
-    pub normal: f32,
-    pub tangent: [f32; 2],
+    pub normal: Vec3,
+    pub tangent: [Vec3; 2],
+    pub normal_impulse: f32,
+    pub tangent_impulse: [f32; 2],
 }
 
 struct Held {

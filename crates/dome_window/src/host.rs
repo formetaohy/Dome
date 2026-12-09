@@ -1,6 +1,7 @@
 use crate::event::{Event, Gesture, GestureKind, Ime, TouchPhase};
 use crate::wake::{Wake, Waker};
 use crate::window::{Window, WindowConfig};
+use dome_time::Span;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -21,7 +22,7 @@ pub enum Flow {
 pub trait Handler: 'static {
     fn opened(&mut self, window: &Window, waker: Waker);
 
-    fn frame(&mut self, window: &Window, real: Duration) -> Flow;
+    fn frame(&mut self, window: &Window, span: Span) -> Flow;
 
     fn event(&mut self, _window: &Window, _event: Event) {}
 
@@ -188,14 +189,16 @@ impl<H: Handler> ApplicationHandler<Wake> for Host<H> {
                 self.hold(event_loop, Flow::Idle);
                 return;
             }
-            let real = self.last.map_or(Duration::ZERO, |last| last.elapsed());
+            let span = self
+                .last
+                .map_or(Span::Restart, |last| Span::of(Some(last.elapsed())));
             self.last = Some(Instant::now());
             let flow = {
                 let window = self
                     .window
                     .as_ref()
                     .expect("a redraw names the window it draws");
-                self.handler.frame(window, real)
+                self.handler.frame(window, span)
             };
             self.hold(event_loop, flow);
             return;

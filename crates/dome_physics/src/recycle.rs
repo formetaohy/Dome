@@ -29,6 +29,7 @@ struct RecycledPoint {
     feature: u64,
     local_first: Vec3,
     local_second: Vec3,
+    tangent: [Vec3; 2],
     separation: f32,
     normal_impulse: f32,
     tangent_impulse: [f32; 2],
@@ -119,6 +120,10 @@ fn manifold_of(contact: &Contact, ordered: bool) -> RecycledManifold {
                 feature: point.feature,
                 local_first,
                 local_second,
+                tangent: [
+                    anchor.inverse().rotate_vec3(point.tangent[0]),
+                    anchor.inverse().rotate_vec3(point.tangent[1]),
+                ],
                 separation: point.separation,
                 normal_impulse: point.normal_impulse,
                 tangent_impulse: point.tangent_impulse,
@@ -219,7 +224,6 @@ pub(crate) fn revive(
             manifold.normal
         };
         let normal = anchor.rotate_vec3(signed);
-        let tangent = solver::tangent_basis(normal);
         let mut points = ArrayVec::<ContactPoint, MANIFOLD_POINTS>::new();
         for point in &manifold.points {
             let (local_first, local_second) = if flipped {
@@ -238,7 +242,13 @@ pub(crate) fn revive(
                 local_first,
                 local_second,
                 separation: point.separation,
-                tangent,
+                tangent: solver::aligned(
+                    [
+                        anchor.rotate_vec3(point.tangent[0]),
+                        anchor.rotate_vec3(point.tangent[1]),
+                    ],
+                    normal,
+                ),
                 normal_mass: 0.0,
                 tangent_mass: [0.0; 2],
                 normal_impulse: point.normal_impulse,

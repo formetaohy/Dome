@@ -416,6 +416,7 @@ version = "0.1.1"
 dependencies = [
  "dome_ecs",
  "dome_math",
+ "dome_time",
 ]
 
 [[package]]
@@ -433,6 +434,7 @@ dependencies = [
  "dome_render",
  "dome_scene",
  "dome_schema",
+ "dome_time",
  "dome_toml",
  "dome_window",
 ]
@@ -511,6 +513,7 @@ dependencies = [
  "arrayvec",
  "dome_ecs",
  "dome_math",
+ "dome_time",
 ]
 
 [[package]]
@@ -572,6 +575,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "dome_time"
+version = "0.1.1"
+
+[[package]]
 name = "dome_toml"
 version = "0.1.1"
 dependencies = [
@@ -582,6 +589,7 @@ dependencies = [
 name = "dome_window"
 version = "0.1.1"
 dependencies = [
+ "dome_time",
  "winit",
 ]
 

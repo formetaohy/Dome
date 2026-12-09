@@ -13,16 +13,13 @@ use crate::table::Table;
 use dome_ecs::{Entity, World};
 use dome_math::Vec3;
 
-pub fn step(world: &mut World, delta: f32) {
-    assert!(
-        delta.is_finite() && delta > 0.0,
-        "a physics step of {delta} spans no time",
-    );
-    let gravity = world.resource::<Gravity>().copied().unwrap_or_default().0;
-    assert!(
-        gravity.x.is_finite() && gravity.y.is_finite() && gravity.z.is_finite(),
-        "a physics step falls under gravity {gravity:?}",
-    );
+pub fn step(world: &mut World, step: dome_time::Step) {
+    let delta = step.seconds();
+    let gravity = world
+        .resource::<Gravity>()
+        .copied()
+        .unwrap_or_default()
+        .acceleration();
     let mut collisions = world.remove_resource::<Collisions>().unwrap_or_default();
     dome_ecs::propagate_step(world);
     crate::character::advance(world, delta);
@@ -185,24 +182,8 @@ impl Simulation {
         self.level();
         let bodies = self.table.bodies();
         let levels = &self.levels;
-        self.contacts.sort_by_key(|held| {
-            let feature = held
-                .points
-                .iter()
-                .map(|point| point.feature())
-                .min()
-                .unwrap_or(0);
-            (
-                levels[held.first].min(levels[held.second]),
-                cache::contact_key(
-                    bodies[held.first].entity,
-                    bodies[held.second].entity,
-                    bodies[held.first].parts[held.first_part].entity,
-                    bodies[held.second].parts[held.second_part].entity,
-                    feature,
-                ),
-            )
-        });
+        self.contacts
+            .sort_by_key(|held| contact_order(bodies, levels, held));
         self.constraints.clear();
         self.joints.clear();
         for (entity, joint) in &joints {
@@ -247,6 +228,7 @@ impl Simulation {
                 &mut self.manifolds,
                 &mut self.retired,
                 &mut self.stale,
+                &self.levels,
                 solver::SUBSTEPS - step_index,
             );
             solver::separate(self.table.bodies_mut(), &self.contacts, budget);
@@ -543,12 +525,32 @@ fn collide(
     }
 }
 
+fn contact_order(bodies: &[Body], levels: &[u32], contact: &Contact) -> (u32, cache::ContactKey) {
+    let feature = contact
+        .points
+        .iter()
+        .map(|point| point.feature())
+        .min()
+        .unwrap_or(0);
+    (
+        levels[contact.first].min(levels[contact.second]),
+        cache::contact_key(
+            bodies[contact.first].entity,
+            bodies[contact.second].entity,
+            bodies[contact.first].parts[contact.first_part].entity,
+            bodies[contact.second].parts[contact.second_part].entity,
+            feature,
+        ),
+    )
+}
+
 fn rebuild(
     bodies: &[Body],
     contacts: &mut Vec<Contact>,
     manifolds: &mut Vec<Manifold>,
     retired: &mut Vec<Contact>,
     stale: &mut Vec<(usize, usize, usize, usize)>,
+    levels: &[u32],
     remaining: usize,
 ) {
     stale.clear();
@@ -612,6 +614,7 @@ fn rebuild(
         }
     }
     retired.clear();
+    contacts.sort_by_key(|held| contact_order(bodies, levels, held));
 }
 
 #[allow(clippy::too_many_arguments)]

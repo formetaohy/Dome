@@ -11,9 +11,11 @@ use dome_math::{Transform, Vec3};
 use dome_render::{Camera, Lines, Renderer, Target};
 use dome_scene::{Changed, Scene};
 use dome_schema::{Registry, SceneSync};
+use dome_time::{Elapsed, Span, Step};
 use dome_window::{
     Event, Flow, FrameEdges, Handler, Input, Waker, Window, WindowConfig, run as run_window,
 };
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -28,7 +30,7 @@ pub struct AppConfig {
     pub window: WindowConfig,
     pub gpu: GpuRequest,
     pub fixed_hz: f64,
-    pub max_fixed_steps: u32,
+    pub max_fixed_steps: NonZeroU32,
     pub scene: Option<SceneConfig>,
     pub audio: bool,
     pub debug: bool,
@@ -44,7 +46,7 @@ impl Default for AppConfig {
             window: WindowConfig::default(),
             gpu: GpuRequest::default(),
             fixed_hz: 60.0,
-            max_fixed_steps: 8,
+            max_fixed_steps: NonZeroU32::new(8).expect("an application steps a fixed system"),
             scene: None,
             audio: true,
             debug: false,
@@ -63,7 +65,7 @@ pub struct HeadlessConfig {
     pub realtime: bool,
     pub screenshot: bool,
     pub asset_timeout: Duration,
-    pub frame_delta: Option<Duration>,
+    pub frame_delta: Option<Elapsed>,
 }
 
 impl Default for HeadlessConfig {
@@ -109,7 +111,7 @@ pub struct App {
     journal: Journal,
     replay: Option<Journal>,
     replayed: usize,
-    fixed_step: Duration,
+    fixed_step: Step,
     wake: Option<Waker>,
     session: Option<Session>,
     live: Option<LiveScene>,
@@ -153,6 +155,7 @@ impl GpuHealth<'_> {
 const ASSET_UPLOAD_BYTES: u64 = 8 << 20;
 const ASSET_TIMEOUT: Duration = Duration::from_secs(30);
 const RECOVERY_POLL: Duration = Duration::from_millis(2);
+const SKIPPED_FRAME_POLL: Duration = Duration::from_millis(2);
 
 struct LiveScene {
     path: PathBuf,
@@ -206,11 +209,6 @@ impl LiveScene {
             );
             match outcome {
                 WaitOutcome::Ready(refresh) => {
-                    assert!(
-                        refresh.applied,
-                        "the library adopts the assets of its scene: {}",
-                        refresh.message(),
-                    );
                     if !refresh.errors.is_empty() {
                         messages.push(refresh.message());
                     }
@@ -300,11 +298,6 @@ impl LiveScene {
         );
         match outcome {
             WaitOutcome::Ready(refresh) => {
-                assert!(
-                    refresh.applied,
-                    "a recovered library adopts the assets of its scene: {}",
-                    refresh.message(),
-                );
                 if !refresh.errors.is_empty() {
                     self.messages.push(refresh.message());
                 }
@@ -346,6 +339,7 @@ impl LiveScene {
             }
             let change = report.change;
             self.renew = true;
+            self.abandoned = false;
             self.change.absorb(change);
             self.changed_asset |= change.asset;
             self.dirty.extend(report.paths);
@@ -359,7 +353,10 @@ impl LiveScene {
                 }
             }
         }
-        if !self.assets.loading() && (self.changed_asset || self.wanted.is_some()) {
+        if !self.abandoned
+            && !self.assets.loading()
+            && (self.changed_asset || self.wanted.is_some())
+        {
             let wanted = self
                 .wanted
                 .clone()
@@ -392,10 +389,13 @@ impl LiveScene {
                     load.timeout,
                 ),
                 WaitOutcome::Cancelled => {
-                    self.abandon(format!(
-                        "the scene {} stops loading its assets while its device fails",
-                        self.path.display(),
-                    ));
+                    self.abandon(
+                        renderer,
+                        format!(
+                            "the scene {} stops loading its assets while its device fails",
+                            self.path.display(),
+                        ),
+                    );
                     return Some(self.reloaded());
                 }
             }
@@ -410,11 +410,14 @@ impl LiveScene {
                         .deadline
                         .is_some_and(|deadline| deadline <= Instant::now())
                     {
-                        self.abandon(format!(
-                            "the scene {} loads its assets within {:?}",
-                            self.path.display(),
-                            load.timeout,
-                        ));
+                        self.abandon(
+                            renderer,
+                            format!(
+                                "the scene {} loads its assets within {:?}",
+                                self.path.display(),
+                                load.timeout,
+                            ),
+                        );
                         return Some(self.reloaded());
                     }
                     return None;
@@ -422,24 +425,6 @@ impl LiveScene {
             }
         };
         let failed = self.requested.take();
-        if !refresh.applied {
-            assert!(
-                !self.recovering,
-                "the scene {} adopts the assets it recovers: {}",
-                self.path.display(),
-                refresh.message(),
-            );
-            assert!(
-                self.sync.applied().is_some(),
-                "the library adopts the assets of its scene: {}",
-                refresh.message(),
-            );
-            if wanted_revision(self.wanted.as_ref()) == wanted_revision(failed.as_ref()) {
-                self.wanted = None;
-            }
-            self.messages.push(refresh.message());
-            return Some(self.reloaded());
-        }
         let requested = failed.expect("a polled refresh completes the request the scene made");
         if !refresh.errors.is_empty() {
             self.messages.push(refresh.message());
@@ -466,16 +451,12 @@ impl LiveScene {
         Some(self.reloaded())
     }
 
-    fn abandon(&mut self, message: String) {
-        self.assets.cancel();
+    fn abandon(&mut self, renderer: &mut Renderer, message: String) {
+        self.assets.cancel(renderer);
         self.deadline = None;
         self.abandoned = true;
+        self.requested = None;
         self.messages.push(message);
-        if !self.recovering {
-            self.wanted = None;
-            self.requested = None;
-            self.changed_asset = false;
-        }
     }
 
     fn reconcile(&mut self, world: &mut World) {
@@ -509,10 +490,6 @@ impl LiveScene {
 
 fn joined(messages: &[String]) -> Option<String> {
     (!messages.is_empty()).then(|| messages.join("; "))
-}
-
-fn wanted_revision(scene: Option<&Arc<Scene>>) -> Option<u64> {
-    scene.map(|held| held.revision())
 }
 
 fn phase_of(world: &World) -> f32 {
@@ -589,7 +566,7 @@ impl Session {
         clear: [f32; 4],
         width: u32,
         height: u32,
-    ) -> Result<(), GpuFailure> {
+    ) -> Result<bool, GpuFailure> {
         let frame = {
             let Presentation::Window(surface) = &mut self.presentation else {
                 panic!("a windowed application presents its surface");
@@ -600,7 +577,7 @@ impl Session {
             surface.acquire()?
         };
         let Some(frame) = frame else {
-            return Ok(());
+            return Ok(false);
         };
         self.width = frame.width();
         self.height = frame.height();
@@ -611,7 +588,7 @@ impl Session {
         self.renderer.set_interpolation(phase_of(world));
         self.renderer
             .render(world, Target::Surface(Box::new(frame)), clear, None);
-        Ok(())
+        Ok(true)
     }
 
     fn draw_headless(
@@ -697,9 +674,9 @@ impl App {
         Self::with_config(AppConfig::default())
     }
 
-    fn fresh_world(fixed_hz: f64) -> World {
+    fn fresh_world(step: Step, steps: NonZeroU32) -> World {
         let mut world = World::new();
-        world.insert_resource(Time::new(fixed_hz));
+        world.insert_resource(Time::new(step, steps));
         world.insert_resource(Input::default());
         world.insert_resource(FrameEdges::default());
         world.insert_resource(ClearColor::default());
@@ -709,21 +686,16 @@ impl App {
 
     pub fn with_config(mut config: AppConfig) -> Self {
         assert!(
-            config.max_fixed_steps > 0,
-            "an application steps no fixed system"
-        );
-        assert!(
             config.record.is_none() || config.replay.is_none(),
             "an application records a journal or replays one, not both",
         );
         config.gpu.timestamps |= config.stats;
-        let world = Self::fresh_world(config.fixed_hz);
-        let fixed_seconds = 1.0 / config.fixed_hz as f32;
-        let fixed_delta = Duration::from_secs_f64(1.0 / config.fixed_hz);
+        let fixed_step = Step::from_hz(config.fixed_hz);
+        let world = Self::fresh_world(fixed_step, config.max_fixed_steps);
         let mut fixed = Schedule::new();
-        fixed.add(move |world: &mut World| dome_animation::advance(world, fixed_seconds));
-        fixed.add(move |world: &mut World| dome_physics::step(world, fixed_seconds));
-        let journal = Journal::new(fixed_delta);
+        fixed.add(move |world: &mut World| dome_animation::advance(world, fixed_step));
+        fixed.add(move |world: &mut World| dome_physics::step(world, fixed_step));
+        let journal = Journal::new(fixed_step.duration());
         let replay = config.replay.as_ref().map(|path| {
             let held = Journal::load(path).unwrap_or_else(|error| panic!("{error}"));
             assert_eq!(
@@ -751,7 +723,7 @@ impl App {
             journal,
             replay,
             replayed: 0,
-            fixed_step: fixed_delta,
+            fixed_step,
             wake: None,
             session: None,
             live: None,
@@ -830,12 +802,12 @@ impl App {
             self.config.stats,
         );
         self.start(&mut session, true, config.asset_timeout);
-        let fixed = self
+        let step = self
             .world
             .resource::<Time>()
             .expect("an application keeps its time")
-            .fixed_delta();
-        let frame_delta = config.frame_delta.unwrap_or(fixed);
+            .step();
+        let frame_span = config.frame_delta.unwrap_or_else(|| Elapsed::from(step));
         let started = Instant::now();
         let mut frame = 0u64;
         let mut screenshot = None;
@@ -853,7 +825,7 @@ impl App {
             if loading || session.pending_shot() {
                 self.input_mut().resume();
             } else {
-                self.step(frame_delta);
+                self.step(frame_span);
             }
             let exit = self.world.remove_resource::<Exit>().is_some();
             let clear = self
@@ -884,7 +856,7 @@ impl App {
                 }
             }
             if config.realtime {
-                let next = started + frame_delta.mul_f64(frame as f64);
+                let next = started + frame_span.duration().mul_f64(frame as f64);
                 let now = Instant::now();
                 if next > now {
                     std::thread::sleep(next - now);
@@ -1073,19 +1045,19 @@ impl App {
         println!("{line}");
     }
 
-    fn step(&mut self, real: Duration) {
+    fn step(&mut self, span: Elapsed) {
         let replaying = self.replay.is_some();
         let recording = self.config.record.is_some();
-        let real = if replaying || recording {
-            self.fixed_step
+        let span = if replaying || recording {
+            Elapsed::from(self.fixed_step)
         } else {
-            real
+            span
         };
         let steps = self
             .world
             .resource_mut::<Time>()
             .expect("an application keeps its time")
-            .advance(real, self.config.max_fixed_steps);
+            .advance(span);
         if replaying || recording {
             assert_eq!(
                 steps, 1,
@@ -1112,16 +1084,12 @@ impl App {
             recorded
         };
         if steps > 0 {
-            self.world
-                .resource_mut::<Time>()
-                .expect("an application keeps its time")
-                .enter_fixed();
+            capture(&mut self.world);
         }
         for at in 0..steps {
             if at == 1 {
                 self.world.insert_resource(FrameEdges::default());
             }
-            capture(&mut self.world);
             self.fixed.run(&mut self.world);
             propagate_step(&mut self.world);
             self.world
@@ -1142,15 +1110,11 @@ impl App {
         if let Some(edges) = restore {
             self.world.insert_resource(edges);
         }
-        self.world
-            .resource_mut::<Time>()
-            .expect("an application keeps its time")
-            .enter_update();
         self.update.run(&mut self.world);
         if let Some(collisions) = self.world.resource_mut::<dome_physics::Collisions>() {
             collisions.take_events();
         }
-        propagate(&mut self.world);
+        propagate_step(&mut self.world);
         dome_audio::sync(&mut self.world);
         if let Some(reason) = self
             .world
@@ -1308,7 +1272,7 @@ impl Handler for App {
         self.input_mut().resume();
     }
 
-    fn frame(&mut self, window: &Window, real: Duration) -> Flow {
+    fn frame(&mut self, window: &Window, span: Span) -> Flow {
         let Some(mut session) = self.session.take() else {
             return Flow::Continuous;
         };
@@ -1320,7 +1284,7 @@ impl Handler for App {
             }
             GpuCondition::Fault(message) => panic!("the graphics device fails: {message}"),
         }
-        match self.frame_session(&mut session, window, real) {
+        match self.frame_session(&mut session, window, span) {
             Ok(flow) => {
                 self.session = Some(session);
                 flow
@@ -1380,7 +1344,7 @@ impl App {
         &mut self,
         session: &mut Session,
         window: &Window,
-        real: Duration,
+        span: Span,
     ) -> Result<Flow, GpuFailure> {
         self.reload_scene(session, ASSET_TIMEOUT);
         let (width, height) = window.size();
@@ -1390,10 +1354,10 @@ impl App {
         }
         let loading = self.loading();
         self.set_audio_paused(loading);
-        if loading {
-            self.input_mut().resume();
-        } else {
-            self.step(real);
+        match span.elapsed() {
+            None => {}
+            Some(_) if loading => self.input_mut().resume(),
+            Some(span) => self.step(span),
         }
         let exit = self.world.remove_resource::<Exit>().is_some();
         let clear = self
@@ -1405,10 +1369,16 @@ impl App {
         if self.recovering() {
             return Ok(Flow::Wait(RECOVERY_POLL));
         }
-        session.draw_window(&mut self.world, clear, width, height)?;
+        let drawn = session.draw_window(&mut self.world, clear, width, height)?;
         dome_render::install_captures(&mut self.world, session.renderer.take_captures());
         self.print_stats(session);
-        Ok(if exit { Flow::Exit } else { Flow::Continuous })
+        Ok(if exit {
+            Flow::Exit
+        } else if drawn {
+            Flow::Continuous
+        } else {
+            Flow::Wait(SKIPPED_FRAME_POLL)
+        })
     }
 }
 

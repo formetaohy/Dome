@@ -1,5 +1,4 @@
-use super::AssetError;
-use super::placeholder;
+﻿use super::AssetError;
 use super::prepare::{
     animation_data, animation_fingerprint, atmosphere_fingerprint, decode_image, environment_data,
     environment_fingerprint, image_fingerprint, image_source, material_fingerprint, mesh_data,
@@ -65,7 +64,7 @@ pub(super) fn stream(
                         ) {
                             return;
                         }
-                        placeholder::mesh()
+                        continue;
                     }
                 };
                 if !ready(
@@ -97,7 +96,7 @@ pub(super) fn stream(
                         ) {
                             return;
                         }
-                        placeholder::skin(&entry)
+                        continue;
                     }
                 };
                 if !ready(
@@ -129,7 +128,7 @@ pub(super) fn stream(
                         ) {
                             return;
                         }
-                        placeholder::animation(decode.scene, &entry)
+                        continue;
                     }
                 };
                 if !ready(
@@ -158,7 +157,7 @@ pub(super) fn stream(
                         ) {
                             return;
                         }
-                        placeholder::sound()
+                        continue;
                     }
                 };
                 if !ready(
@@ -187,7 +186,7 @@ pub(super) fn stream(
                         ) {
                             return;
                         }
-                        placeholder::environment()
+                        continue;
                     }
                 };
                 if !ready(
@@ -232,10 +231,8 @@ fn stream_image(
     let bytes = match decoded {
         Ok(bytes) => bytes,
         Err(message) => {
-            if !emit(generation, Event::Fault(fail("image", id, message)), events) {
-                return false;
-            }
-            placeholder::image()
+            emit(generation, Event::Fault(fail("image", id, message)), events);
+            return true;
         }
     };
     let mipmapped = entry.sampler.mipmapped();
@@ -336,10 +333,6 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
         match rejected {
             Some(message) => {
                 faults.push(fail("material", &entry.id, message));
-                materials.push(PreparedMaterial {
-                    entry: placeholder::material(entry),
-                    fingerprint,
-                });
             }
             None => {
                 for (id, color) in image_modes(entry) {

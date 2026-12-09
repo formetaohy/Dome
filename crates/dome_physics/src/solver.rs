@@ -10,6 +10,7 @@ pub(crate) const LINEAR_SLOP: f32 = 0.005;
 pub(crate) const MAX_CORRECTION: f32 = 0.2;
 const CORRECTION_RATE: f32 = 0.2;
 const RESTITUTION_VELOCITY: f32 = 1.0;
+const CACHE_ALIGNMENT: f32 = 0.98;
 
 pub(crate) struct Contact {
     pub first: usize,
@@ -88,9 +89,14 @@ impl Contact {
     }
 
     pub(crate) fn transfer(&mut self, stale: &Contact) {
+        let normal = self.normal;
+        if stale.normal.dot(normal) < CACHE_ALIGNMENT {
+            return;
+        }
         for point in &mut self.points {
             for old in &stale.points {
                 if old.feature == point.feature {
+                    point.tangent = aligned(old.tangent, normal);
                     point.normal_impulse = old.normal_impulse;
                     point.tangent_impulse = old.tangent_impulse;
                     break;
@@ -160,10 +166,15 @@ pub(crate) fn contact(
             other.parts[second_part].entity,
             point.feature,
         );
-        if let Some(cached) = cached {
-            point.normal_impulse = cached.normal;
-            point.tangent_impulse = cached.tangent;
+        let Some(cached) = cached else {
+            continue;
+        };
+        if cached.normal.dot(contact.normal) < CACHE_ALIGNMENT {
+            continue;
         }
+        point.tangent = aligned(cached.tangent, contact.normal);
+        point.normal_impulse = cached.normal_impulse;
+        point.tangent_impulse = cached.tangent_impulse;
     }
     contact
 }
@@ -511,12 +522,21 @@ pub(crate) fn errors(bodies: &[Body], contacts: &[Contact], error: &mut [f32]) {
 pub(crate) fn cache(contact: &Contact) -> impl Iterator<Item = (u64, CachedPoint)> + '_ {
     contact.points.iter().filter_map(|point| {
         let held = CachedPoint {
-            normal: point.normal_impulse,
-            tangent: point.tangent_impulse,
+            normal: contact.normal,
+            tangent: point.tangent,
+            normal_impulse: point.normal_impulse,
+            tangent_impulse: point.tangent_impulse,
         };
-        (held.normal > 0.0 || held.tangent[0] != 0.0 || held.tangent[1] != 0.0)
+        (held.normal_impulse > 0.0
+            || held.tangent_impulse[0] != 0.0
+            || held.tangent_impulse[1] != 0.0)
             .then_some((point.feature, held))
     })
+}
+
+pub(crate) fn aligned(tangent: [Vec3; 2], normal: Vec3) -> [Vec3; 2] {
+    let first = (tangent[0] - normal * tangent[0].dot(normal)).normalize();
+    [first, normal.cross(first)]
 }
 
 pub(crate) fn effective_mass(
