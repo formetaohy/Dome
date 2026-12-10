@@ -8,14 +8,20 @@ pub(super) struct Queued {
     pub(super) batches: u32,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Regions {
+    pub(super) capture: u32,
+    pub(super) cluster: u32,
+    pub(super) capture_cluster: u32,
+    pub(super) transparency: u32,
+}
+
 fn stats_of(
     passes: Vec<dome_gpu::PassTime>,
     queued: Queued,
     counted: &[Region],
-    capture_statistics: u32,
-    cluster_statistics: u32,
-    capture_cluster_statistics: u32,
-    transparency_statistics: u32,
+    regions: Regions,
+    memory: Memory,
 ) -> FrameStats {
     let at = |index: u32| crate::statistics::workload(&counted[index as usize]);
     let sum = |start: u32, end: u32| {
@@ -41,10 +47,11 @@ fn stats_of(
         batches: queued.batches,
         main: at(STATISTICS_DRAW),
         depth: at(STATISTICS_DEPTH),
-        shadow: sum(STATISTICS_CASCADE, capture_statistics),
-        capture: sum(capture_statistics, cluster_statistics),
-        lights: lights(cluster_statistics).joined(lights(capture_cluster_statistics)),
-        transparency: counted[transparency_statistics as usize][0],
+        shadow: sum(STATISTICS_CASCADE, regions.capture),
+        capture: sum(regions.capture, regions.cluster),
+        lights: lights(regions.cluster).joined(lights(regions.capture_cluster)),
+        transparency: counted[regions.transparency as usize][0],
+        memory,
     }
 }
 
@@ -113,10 +120,13 @@ impl Renderer {
             passes,
             queued,
             &counts,
-            self.capture_statistics,
-            self.cluster_statistics,
-            self.capture_cluster_statistics,
-            self.transparency_statistics,
+            Regions {
+                capture: self.capture_statistics,
+                cluster: self.cluster_statistics,
+                capture_cluster: self.capture_cluster_statistics,
+                transparency: self.transparency_statistics,
+            },
+            self.memory,
         ))
     }
 

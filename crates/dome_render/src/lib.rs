@@ -36,6 +36,7 @@ mod stats;
 mod temporality;
 mod transparency;
 mod view;
+mod watermark;
 
 pub use abi::{SkinVertexRecord, Vertex};
 pub use camera::Camera;
@@ -58,5 +59,5 @@ pub use pick::Pick;
 pub use point_shadow::POINT_SHADOW_SIDE;
 pub use renderer::{Renderer, Target};
 pub use skin::{Joint, Skin};
-pub use stats::FrameStats;
+pub use stats::{Footprint, FrameStats, Memory};
 pub use view::View;

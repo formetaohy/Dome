@@ -1,16 +1,15 @@
+use crate::watermark::Watermark;
 use dome_gpu::{BufferUsages, Device, GpuBuffer, Queue, Submission};
 
 const INITIAL_BYTES: u64 = 256;
 const BLOCK_BYTES: u64 = 4096;
-const IDLE_FRAMES: u32 = 240;
-const SPARE: u64 = 4;
 
 pub(crate) struct Growing {
     buffer: GpuBuffer,
     bytes: u64,
     label: &'static str,
     usage: BufferUsages,
-    idle: u32,
+    watermark: Watermark,
 }
 
 impl Growing {
@@ -31,7 +30,7 @@ impl Growing {
             bytes,
             label,
             usage,
-            idle: 0,
+            watermark: Watermark::new(),
         }
     }
 
@@ -39,23 +38,20 @@ impl Growing {
         &self.buffer
     }
 
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
     pub(crate) fn fit(&mut self, device: &Device, queue: &Queue, bytes: u64) -> bool {
         if bytes > self.bytes {
-            self.idle = 0;
             let grown = bytes
                 .next_multiple_of(BLOCK_BYTES)
                 .max(self.bytes.saturating_mul(2));
             return self.resize(device, queue, grown);
         }
-        if self.bytes <= bytes.saturating_mul(SPARE) {
-            self.idle = 0;
+        if !self.watermark.due(self.bytes, bytes) {
             return false;
         }
-        self.idle += 1;
-        if self.idle < IDLE_FRAMES {
-            return false;
-        }
-        self.idle = 0;
         let held = bytes.next_multiple_of(BLOCK_BYTES).max(INITIAL_BYTES);
         if held >= self.bytes {
             return false;

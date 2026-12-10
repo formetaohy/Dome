@@ -1,6 +1,7 @@
+use crate::image::{Image, Images};
 use crate::limit::DecodeLimit;
-use crate::mip::ColorSpace;
 use crate::resample;
+use crate::space::{ColorSpace, Spaces};
 use crate::srgb;
 
 #[derive(Clone, Copy, Default)]
@@ -117,7 +118,43 @@ fn spans(source: u32, target: u32) -> Vec<(u32, u32)> {
         .collect()
 }
 
-pub(crate) struct Rgba {
+pub(crate) struct Group {
+    parts: Vec<Accumulator>,
+}
+
+impl Group {
+    pub(crate) fn new(
+        limit: DecodeLimit,
+        width: u32,
+        height: u32,
+        spaces: Spaces,
+        what: &str,
+    ) -> Self {
+        Self {
+            parts: spaces
+                .each()
+                .map(|color| Accumulator::new(Rows::of(limit, width, height), color, what))
+                .collect(),
+        }
+    }
+
+    pub(crate) fn push(&mut self, source_row: u32, row: &[[u8; 4]]) {
+        for part in &mut self.parts {
+            part.push(source_row, row);
+        }
+    }
+
+    pub(crate) fn finish(self) -> Images {
+        let mut images = Images::new();
+        for part in self.parts {
+            let (color, image) = part.finish();
+            images.insert(color, image);
+        }
+        images
+    }
+}
+
+struct Accumulator {
     rows: Rows,
     color: ColorSpace,
     sums: Vec<Sum>,
@@ -125,8 +162,8 @@ pub(crate) struct Rgba {
     what: String,
 }
 
-impl Rgba {
-    pub(crate) fn new(rows: Rows, color: ColorSpace, what: &str) -> Self {
+impl Accumulator {
+    fn new(rows: Rows, color: ColorSpace, what: &str) -> Self {
         let sums = vec![Sum::default(); rows.width as usize];
         let rgba = vec![0u8; rows.width as usize * rows.height as usize * 4];
         Self {
@@ -138,7 +175,7 @@ impl Rgba {
         }
     }
 
-    pub(crate) fn push(&mut self, source_row: u32, row: &[[u8; 4]]) {
+    fn push(&mut self, source_row: u32, row: &[[u8; 4]]) {
         assert_eq!(
             row.len() as u32,
             self.rows.source_width,
@@ -185,11 +222,13 @@ impl Rgba {
         }
     }
 
-    pub(crate) fn finish(mut self) -> (u32, u32, Vec<u8>) {
+    fn finish(mut self) -> (ColorSpace, Image) {
         self.flush();
         self.rows.finished(&self.what);
-        let Self { rows, rgba, .. } = self;
-        (rows.width, rows.height, rgba)
+        let Self {
+            rows, color, rgba, ..
+        } = self;
+        (color, Image::from_rgba(rows.width, rows.height, rgba))
     }
 
     fn flush(&mut self) {

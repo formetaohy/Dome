@@ -1,7 +1,10 @@
 use crate::abi::BatchRecord;
 use crate::frame::Batch;
 use crate::mesh::Mesh;
+use crate::stats::Footprint;
+use crate::watermark::Watermark;
 use std::collections::HashMap;
+use std::mem::size_of;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Identity {
@@ -33,6 +36,12 @@ struct Slot {
     index_count: u32,
 }
 
+const SLOT_BYTES: u64 = size_of::<Option<Slot>>() as u64;
+const RECORD_BYTES: u64 = size_of::<BatchRecord>() as u64;
+const ROW_BYTES: u64 = size_of::<Batch>() as u64;
+const SPAN_BYTES: u64 = size_of::<(u32, u32)>() as u64;
+const PAGE_BYTES: u64 = size_of::<PageBatches>() as u64;
+
 pub(crate) struct Batches {
     epoch: u32,
     pages: Vec<PageBatches>,
@@ -51,6 +60,7 @@ pub(crate) struct Batches {
     mesh_stamps: Vec<u32>,
     mesh_slots: HashMap<Mesh, Vec<u32>>,
     depth: u32,
+    watermark: Watermark,
 }
 
 impl Batches {
@@ -73,7 +83,74 @@ impl Batches {
             mesh_stamps: Vec::new(),
             mesh_slots: HashMap::new(),
             depth: 0,
+            watermark: Watermark::new(),
         }
+    }
+
+    pub(crate) fn reclaim(&mut self) {
+        if !self
+            .watermark
+            .due(self.footprint().resident, self.footprint().used)
+        {
+            return;
+        }
+        self.trim();
+    }
+
+    pub(crate) fn footprint(&self) -> Footprint {
+        let resident = self.slots.capacity() as u64 * SLOT_BYTES
+            + self.records.capacity() as u64 * RECORD_BYTES
+            + self.table.capacity() as u64 * ROW_BYTES
+            + self.spans.capacity() as u64 * SPAN_BYTES
+            + self.mesh_stamps.capacity() as u64 * size_of::<u32>() as u64
+            + self.pages.capacity() as u64 * PAGE_BYTES;
+        let used = self.slots.len() as u64 * SLOT_BYTES + self.records.len() as u64 * RECORD_BYTES;
+        Footprint::of(resident, used)
+    }
+
+    fn trim(&mut self) {
+        while self.slots.last().is_none() {
+            self.slots.pop();
+        }
+        let slots = self.slots.len() as u32;
+        self.free.retain(|id| *id < slots);
+        self.ids.retain(|_, id| *id < slots);
+        self.records.truncate(self.slots.len());
+        self.mesh_slots.retain(|_, held| !held.is_empty());
+        let meshes = self
+            .mesh_slots
+            .keys()
+            .map(|mesh| mesh.index() as usize + 1)
+            .max()
+            .unwrap_or(0);
+        self.mesh_stamps.truncate(meshes);
+        for page in &mut self.pages {
+            page.stamps.truncate(meshes * 4);
+            page.counts.truncate(meshes * 4);
+            page.stamps.shrink_to_fit();
+            page.counts.shrink_to_fit();
+        }
+        let pages = self
+            .slots
+            .iter()
+            .flatten()
+            .map(|slot| slot.identity.page as usize + 1)
+            .max()
+            .unwrap_or(1);
+        self.pages.truncate(pages);
+        self.pages.shrink_to_fit();
+        self.slots.shrink_to_fit();
+        self.records.shrink_to_fit();
+        self.table.shrink_to_fit();
+        self.order.shrink_to_fit();
+        self.touched.shrink_to_fit();
+        self.claimed.shrink_to_fit();
+        self.record_dirty.shrink_to_fit();
+        self.record_runs.shrink_to_fit();
+        self.spans.shrink_to_fit();
+        self.ids.shrink_to_fit();
+        self.free.shrink_to_fit();
+        self.mesh_slots.shrink_to_fit();
     }
 
     pub(crate) fn begin(&mut self) {

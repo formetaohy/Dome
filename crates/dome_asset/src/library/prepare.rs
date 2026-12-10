@@ -4,10 +4,10 @@ use crate::source::{Bundle, Sources};
 use dome_animation::{Clip, Track};
 use dome_audio::Sound;
 use dome_gltf::Model;
-use dome_image::ColorSpace;
 use dome_image::DecodeLimit;
-use dome_image::Image;
+use dome_image::Images;
 use dome_image::Radiance;
+use dome_image::Spaces;
 use dome_render::environment::Panorama;
 use dome_render::{AddressMode, FilterMode, MipFilter, SamplerDesc, SkinVertexRecord, Vertex};
 use dome_scene::AnimationEntry;
@@ -21,12 +21,6 @@ use dome_scene::{SkinData, SkinEntry};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
-
-pub(super) struct ImageBytes {
-    pub(super) width: u32,
-    pub(super) height: u32,
-    pub(super) rgba: Arc<[u8]>,
-}
 
 pub(super) struct MeshData {
     pub(super) vertices: Vec<Vertex>,
@@ -165,8 +159,8 @@ impl<'a> Models<'a> {
         what: &str,
         sources: &mut Sources,
         limit: DecodeLimit,
-        color: ColorSpace,
-    ) -> Result<Image, String> {
+        spaces: Spaces,
+    ) -> Result<Images, String> {
         let loaded = self.load_entry(id, sources)?;
         let source = loaded
             .model
@@ -178,7 +172,7 @@ impl<'a> Models<'a> {
             None => Arc::from(&[][..]),
         };
         let bytes = source.resolve(&loaded.bytes, file, what)?;
-        Image::decode(&bytes, what, limit, color)
+        Images::decode(&bytes, what, limit, spaces)
     }
 }
 
@@ -226,23 +220,18 @@ pub(super) fn decode_image(
     models: &mut Models<'_>,
     sources: &mut Sources,
     limit: DecodeLimit,
-    color: ColorSpace,
-) -> Result<ImageBytes, String> {
+    spaces: Spaces,
+) -> Result<Images, String> {
     let what = format!("the image {}", entry.id);
-    let decoded = match &entry.source {
+    match &entry.source {
         ImageSource::Path(path) => {
             let (_, bytes) = sources.read(&scene.asset(path))?;
-            Image::decode(&bytes, &what, limit, color)?
+            Images::decode(&bytes, &what, limit, spaces)
         }
         ImageSource::Model { model, image } => {
-            models.image(model.as_str(), *image, &what, sources, limit, color)?
+            models.image(model.as_str(), *image, &what, sources, limit, spaces)
         }
-    };
-    Ok(ImageBytes {
-        width: decoded.width(),
-        height: decoded.height(),
-        rgba: decoded.shared(),
-    })
+    }
 }
 
 pub(super) fn mesh_data(

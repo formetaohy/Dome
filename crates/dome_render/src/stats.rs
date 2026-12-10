@@ -57,6 +57,74 @@ impl Display for LightWorkload {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Footprint {
+    pub resident: u64,
+    pub used: u64,
+}
+
+impl Footprint {
+    pub const fn of(resident: u64, used: u64) -> Self {
+        Self { resident, used }
+    }
+
+    pub fn joined(self, other: Self) -> Self {
+        Self {
+            resident: self.resident.saturating_add(other.resident),
+            used: self.used.saturating_add(other.used),
+        }
+    }
+}
+
+impl Display for Footprint {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{:.1}/{:.1}MB",
+            self.resident as f64 / 1e6,
+            self.used as f64 / 1e6,
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Memory {
+    pub geometry: Footprint,
+    pub materials: Footprint,
+    pub batches: Footprint,
+    peak: u64,
+}
+
+impl Memory {
+    pub fn resident(self) -> Footprint {
+        self.geometry.joined(self.materials).joined(self.batches)
+    }
+
+    pub fn peak(self) -> u64 {
+        self.peak
+    }
+
+    pub(crate) fn hold(&mut self, geometry: Footprint, materials: Footprint, batches: Footprint) {
+        self.geometry = geometry;
+        self.materials = materials;
+        self.batches = batches;
+        self.peak = self.peak.max(self.resident().resident);
+    }
+}
+
+impl Display for Memory {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "geometry {} materials {} batches {} peak {:.1}MB",
+            self.geometry,
+            self.materials,
+            self.batches,
+            self.peak as f64 / 1e6,
+        )
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct FrameStats {
     pub frame: u64,
@@ -70,6 +138,7 @@ pub struct FrameStats {
     pub capture: Workload,
     pub lights: LightWorkload,
     pub transparency: u32,
+    pub memory: Memory,
 }
 
 impl FrameStats {

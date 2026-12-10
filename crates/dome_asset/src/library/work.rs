@@ -5,6 +5,7 @@ use dome_audio::Source;
 use dome_gltf::Model;
 use dome_image::ColorSpace;
 use dome_image::DecodeLimit;
+use dome_image::Spaces;
 use dome_render::SamplerDesc;
 use dome_render::TextureFormat;
 use dome_render::environment::{Atmosphere, Panorama};
@@ -77,7 +78,21 @@ pub(super) struct PreparedTexture {
     pub(super) key: TextureKey,
     pub(super) width: u32,
     pub(super) height: u32,
-    pub(super) levels: Vec<Vec<u8>>,
+    pub(super) base: Arc<[u8]>,
+    pub(super) mips: Vec<Vec<u8>>,
+}
+
+impl PreparedTexture {
+    pub(super) fn levels(&self) -> u32 {
+        1 + self.mips.len() as u32
+    }
+
+    pub(super) fn level(&self, level: u32) -> &[u8] {
+        match level {
+            0 => self.base.as_ref(),
+            held => &self.mips[held as usize - 1],
+        }
+    }
 }
 
 pub(super) struct PreparedMesh {
@@ -186,7 +201,7 @@ pub(super) enum Event {
 pub(super) enum Work {
     Image {
         id: String,
-        colors: Vec<ColorSpace>,
+        spaces: Spaces,
     },
     Mesh {
         entry: MeshEntry,
@@ -224,7 +239,12 @@ pub(super) struct Decode<'scene> {
 }
 
 pub(super) fn texture_bytes(item: &PreparedTexture) -> u64 {
-    item.levels.iter().map(|level| level.len() as u64).sum()
+    item.base.len() as u64
+        + item
+            .mips
+            .iter()
+            .map(|level| level.len() as u64)
+            .sum::<u64>()
 }
 
 pub(super) fn mesh_bytes(data: &super::prepare::MeshData) -> u64 {

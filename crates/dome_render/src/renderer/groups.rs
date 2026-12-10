@@ -19,6 +19,10 @@ impl Slots {
         Self { held: Vec::new() }
     }
 
+    pub(super) fn forget_from(&mut self, from: u32) {
+        self.held.truncate(from as usize);
+    }
+
     pub(super) fn at(&mut self, index: u32) -> &mut Resident {
         let at = index as usize;
         if self.held.len() <= at {
@@ -73,6 +77,10 @@ impl Groups {
 }
 
 impl Renderer {
+    pub(super) fn forget_pages(&mut self, pages: u32) {
+        self.groups.pages.forget_from(pages);
+    }
+
     pub(super) fn geometry_group(&mut self) -> BindGroup {
         let material_bytes = self.material_bytes();
         let entries = crate::batch::GeometryScene {

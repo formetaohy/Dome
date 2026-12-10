@@ -1,5 +1,7 @@
 use crate::abi::Fvec4;
 use crate::abi::{ALPHA_BLEND, ALPHA_MASK, ALPHA_OPAQUE, MaterialRecord, MaterialTextureRecord};
+use crate::stats::Footprint;
+use crate::watermark::Watermark;
 use dome_gpu::{
     AddressMode, Device, FilterMode, MipFilter, Queue, Sampler, SamplerDesc, SamplerTable,
     TableCapacity, Texture, TextureFormat, TextureRange, TextureTable, TextureUsages,
@@ -329,6 +331,13 @@ struct Page {
 }
 
 impl Page {
+    fn bytes(&self) -> u64 {
+        self.textures.bytes()
+            + self.samplers.bytes()
+            + (self.texture_counts.capacity() + self.sampler_counts.capacity()) as u64
+                * std::mem::size_of::<u32>() as u64
+    }
+
     fn new(device: &Device, capacity: TableCapacity, defaults: &Defaults) -> Self {
         let mut textures = TextureTable::new(device, capacity.textures, &defaults.white_srgb);
         let mut samplers = SamplerTable::new(device, capacity.samplers, &defaults.clamp);
@@ -604,6 +613,7 @@ pub(crate) struct MaterialLibrary {
     free: Vec<u32>,
     material_pages: Vec<u32>,
     dirty: Vec<u32>,
+    watermark: Watermark,
 }
 
 impl MaterialLibrary {
@@ -680,6 +690,7 @@ impl MaterialLibrary {
             free: Vec::new(),
             material_pages: Vec::new(),
             dirty: Vec::new(),
+            watermark: Watermark::new(),
         }
     }
 
@@ -884,6 +895,35 @@ impl MaterialLibrary {
 
     pub(crate) fn page_count(&self) -> u32 {
         self.pages.len() as u32
+    }
+
+    pub(crate) fn reclaim(&mut self) {
+        if !self
+            .watermark
+            .due(self.footprint().resident, self.footprint().used)
+        {
+            return;
+        }
+        while self.pages.len() > 1 && self.trailing_page_empty() {
+            self.pages.pop();
+        }
+    }
+
+    fn trailing_page_empty(&self) -> bool {
+        let last = self.pages.len() as u32 - 1;
+        !self
+            .occupied
+            .iter()
+            .enumerate()
+            .any(|(at, held)| *held && self.material_pages[at] == last)
+    }
+
+    pub(crate) fn footprint(&self) -> Footprint {
+        let rows = (self.records.capacity() * std::mem::size_of::<MaterialRecord>()) as u64;
+        let pages = self.pages.iter().map(Page::bytes).sum::<u64>();
+        let used = (self.occupied.iter().filter(|held| **held).count()
+            * std::mem::size_of::<MaterialRecord>()) as u64;
+        Footprint::of(rows + pages, used)
     }
 
     pub(crate) fn textures(&self, page: u32) -> &TextureTable {

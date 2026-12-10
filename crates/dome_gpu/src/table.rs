@@ -2,6 +2,7 @@ use crate::context::Device;
 use crate::identity::Liveness;
 use crate::sampler::{Sampler, SamplerDesc};
 use crate::texture::{Texture, TextureUsages};
+use std::mem::size_of;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -146,6 +147,12 @@ impl TextureTable {
 
     pub fn filled(&self) -> u32 {
         self.filled
+    }
+
+    pub fn bytes(&self) -> u64 {
+        (self.entries.capacity() * size_of::<Texture>()
+            + self.occupied.capacity()
+            + self.free.capacity() * size_of::<u32>()) as u64
     }
 
     pub(crate) fn device(&self) -> &Device {
@@ -321,6 +328,12 @@ impl SamplerTable {
 
     pub fn filled(&self) -> u32 {
         self.filled
+    }
+
+    pub fn bytes(&self) -> u64 {
+        (self.entries.capacity() * size_of::<Sampler>()
+            + self.occupied.capacity()
+            + self.free.capacity() * size_of::<u32>()) as u64
     }
 
     pub(crate) fn device(&self) -> &Device {

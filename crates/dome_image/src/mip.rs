@@ -1,13 +1,8 @@
 use crate::resample;
+use crate::space::ColorSpace;
 use crate::srgb;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum ColorSpace {
-    Srgb,
-    Linear,
-}
-
-pub fn mip_chain(width: u32, height: u32, color: ColorSpace, pixels: &[u8]) -> Vec<Vec<u8>> {
+pub fn chain(width: u32, height: u32, color: ColorSpace, pixels: &[u8]) -> Vec<Vec<u8>> {
     assert!(
         width > 0 && height > 0,
         "a {width} by {height} image spans no texel",
@@ -18,23 +13,22 @@ pub fn mip_chain(width: u32, height: u32, color: ColorSpace, pixels: &[u8]) -> V
         "an image of {width} by {height} texels spans {} bytes",
         u64::from(width) * u64::from(height) * 4,
     );
-    let mut levels = vec![pixels.to_vec()];
+    let mut levels: Vec<Vec<u8>> = Vec::new();
     let mut held_width = width;
     let mut held_height = height;
     while held_width > 1 || held_height > 1 {
         let next_width = (held_width / 2).max(1);
         let next_height = (held_height / 2).max(1);
-        let previous = levels
-            .last()
-            .expect("a mip chain holds the level it downsamples");
-        levels.push(downsample(
+        let source = levels.last().map_or(pixels, Vec::as_slice);
+        let next = downsample(
             color,
             held_width,
             held_height,
-            previous,
+            source,
             next_width,
             next_height,
-        ));
+        );
+        levels.push(next);
         held_width = next_width;
         held_height = next_height;
     }

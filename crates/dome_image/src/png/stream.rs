@@ -4,7 +4,7 @@ use crate::png::expand::{self, Key};
 use crate::png::header::Header;
 use crate::png::inflate;
 use crate::png::pass::{Layout, unfilter_row};
-use crate::reduce::Rgba;
+use crate::reduce::Group;
 use flate2::read::ZlibDecoder;
 use std::io::Read;
 use std::mem::size_of;
@@ -14,7 +14,7 @@ pub(crate) fn rows(
     key: &Key,
     layout: &Layout,
     data: &[&[u8]],
-    reduce: &mut Rgba,
+    group: &mut Group,
     limit: DecodeLimit,
     what: &str,
 ) -> Result<(), String> {
@@ -43,7 +43,7 @@ pub(crate) fn rows(
             .map_err(|error| format!("{what} inflates no row {row} of its scanlines: {error}"))?;
         unfilter_row(&mut line, Some(&previous), filter[0], layout.bpp, what)?;
         expand::row(header, key, &line, &mut texels, what)?;
-        reduce.push(row as u32, &texels);
+        group.push(row as u32, &texels);
         std::mem::swap(&mut previous, &mut line);
     }
     let mut beyond = [0u8; 1];

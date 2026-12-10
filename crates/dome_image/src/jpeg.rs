@@ -1,7 +1,7 @@
+use crate::image::{Images, JPEG_MAGIC};
 use crate::limit::DecodeLimit;
-use crate::mip::ColorSpace;
-use crate::png::Image;
-use crate::reduce::{Rgba, Rows};
+use crate::reduce::Group;
+use crate::space::Spaces;
 use jpeg_decoder::PixelFormat;
 use std::io::Cursor;
 
@@ -12,8 +12,11 @@ pub(crate) fn decode(
     bytes: &[u8],
     what: &str,
     limit: DecodeLimit,
-    color: ColorSpace,
-) -> Result<Image, String> {
+    spaces: Spaces,
+) -> Result<Images, String> {
+    if !bytes.starts_with(&JPEG_MAGIC) {
+        return Err(format!("{what} holds no jointly photographed expert group"));
+    }
     let (mut decoder, info) = header(bytes, what)?;
     let width = u32::from(info.width);
     let height = u32::from(info.height);
@@ -31,7 +34,7 @@ pub(crate) fn decode(
     if pixels.len() as u64 != texels * plane {
         return Err(format!("{what} holds a JPEG of another size"));
     }
-    let mut reduce = Rgba::new(Rows::of(limit, width, height), color, what);
+    let mut group = Group::new(limit, width, height, spaces, what);
     let mut row = vec![[0u8; 4]; width as usize];
     for y in 0..height as usize {
         let at = y * width as usize;
@@ -50,10 +53,9 @@ pub(crate) fn decode(
                 }
             }
         }
-        reduce.push(y as u32, &row);
+        group.push(y as u32, &row);
     }
-    let (width, height, rgba) = reduce.finish();
-    Ok(Image::from_rgba(width, height, rgba))
+    Ok(group.finish())
 }
 
 type Header<'a> = (

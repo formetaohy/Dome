@@ -1,5 +1,7 @@
 use crate::abi::{SkinVertexRecord, VERTEX_FLOATS, Vertex};
 use crate::span;
+use crate::stats::Footprint;
+use crate::watermark::Watermark;
 use dome_gpu::{BufferUsages, Device, GpuBuffer, Queue, Submission};
 use dome_math::{Aabb, Vec3};
 use std::collections::VecDeque;
@@ -9,8 +11,6 @@ use std::mem::size_of;
 const VERTEX_BYTES: u64 = VERTEX_FLOATS as u64 * 4;
 const SKIN_BYTES: u64 = size_of::<SkinVertexRecord>() as u64;
 const INDEX_BYTES: u64 = size_of::<u32>() as u64;
-const INITIAL_BLOCKS: u32 = 4;
-const SKIN_BLOCKS: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GeometryError {
@@ -115,6 +115,25 @@ impl Arena {
         Some(u64::from(self.blocks) + blocks)
     }
 
+    fn live(&self) -> u32 {
+        self.blocks - self.free.iter().map(|held| held.blocks).sum::<u32>()
+    }
+
+    fn tail(&self) -> u32 {
+        match self.free.last() {
+            Some(held) if held.first + held.blocks == self.blocks => held.blocks,
+            _ => 0,
+        }
+    }
+
+    fn trim(&mut self) -> u32 {
+        if self.tail() > 0 {
+            self.blocks -= self.tail();
+            self.free.pop();
+        }
+        self.blocks
+    }
+
     fn release(&mut self, block: Block) {
         self.free.push(block);
         self.free.sort_unstable_by_key(|held| held.first);
@@ -156,23 +175,129 @@ impl Pending {
     }
 }
 
-pub(crate) struct MeshLibrary {
-    device: Device,
-    stride: u32,
+struct Pool {
     buffer: GpuBuffer,
     capacity: u32,
-    vertex_arena: Arena,
-    skin_stride: u32,
-    skin_buffer: GpuBuffer,
-    skin_capacity: u32,
-    skin_arena: Arena,
-    index_buffer: GpuBuffer,
-    index_capacity: u32,
-    index_arena: Arena,
+    arena: Arena,
+    block: u32,
+    record: u64,
+    label: &'static str,
+    usage: BufferUsages,
+    max: u32,
+    watermark: Watermark,
+}
+
+impl Pool {
+    fn new(
+        device: &Device,
+        label: &'static str,
+        block: u32,
+        record: u64,
+        usage: BufferUsages,
+        max: u32,
+    ) -> Self {
+        let usage = usage | BufferUsages::COPY_SRC | BufferUsages::COPY_DST;
+        let capacity = block;
+        Self {
+            buffer: GpuBuffer::new(device, label, u64::from(capacity) * record, usage),
+            capacity,
+            arena: Arena::new(0),
+            block,
+            record,
+            label,
+            usage,
+            max,
+            watermark: Watermark::new(),
+        }
+    }
+
+    fn buffer(&self) -> &GpuBuffer {
+        &self.buffer
+    }
+
+    fn claim(&mut self, records: u32) -> Block {
+        self.arena.claim(records.div_ceil(self.block))
+    }
+
+    fn release(&mut self, block: Block) {
+        self.arena.release(block);
+    }
+
+    fn check(&self, records: u64) -> Result<(), GeometryError> {
+        let Some(head) = self.arena.head(records.div_ceil(u64::from(self.block))) else {
+            return Ok(());
+        };
+        let held = head * u64::from(self.block);
+        if held <= u64::from(self.max) {
+            return Ok(());
+        }
+        Err(GeometryError::Arena {
+            bytes: held * self.record,
+            limit: u64::from(self.max) * self.record,
+        })
+    }
+
+    fn fit(&mut self, device: &Device, queue: &Queue) {
+        let needed = u64::from(self.arena.blocks) * u64::from(self.block);
+        if needed <= u64::from(self.capacity) {
+            return;
+        }
+        let capacity = grown(needed.min(u64::from(u32::MAX)) as u32, self.max);
+        if capacity > self.capacity {
+            self.resize(device, queue, capacity);
+        }
+    }
+
+    fn reclaim(&mut self, device: &Device, queue: &Queue) {
+        if !self.watermark.due(self.resident(), self.used()) {
+            return;
+        }
+        let capacity = self.arena.trim().max(1) * self.block;
+        if capacity < self.capacity {
+            self.resize(device, queue, capacity);
+        }
+    }
+
+    fn resident(&self) -> u64 {
+        u64::from(self.capacity) * self.record
+    }
+
+    fn used(&self) -> u64 {
+        u64::from(self.arena.live()) * u64::from(self.block) * self.record
+    }
+
+    fn resize(&mut self, device: &Device, queue: &Queue, capacity: u32) {
+        let carried = self.capacity.min(capacity);
+        let buffer = GpuBuffer::new(
+            device,
+            self.label,
+            u64::from(capacity) * self.record,
+            self.usage,
+        );
+        if carried > 0 {
+            let mut migration = Submission::new(device, "dome geometry migration");
+            migration.copy(
+                &self.buffer,
+                0,
+                &buffer,
+                0,
+                u64::from(carried) * self.record,
+            );
+            migration
+                .submit(queue)
+                .unwrap_or_else(|failure| panic!("{failure}"));
+        }
+        self.buffer = buffer;
+        self.capacity = capacity;
+    }
+}
+
+pub(crate) struct MeshLibrary {
+    device: Device,
+    vertices: Pool,
+    skins: Pool,
+    indices: Pool,
     slice_bytes: u64,
-    max_vertices: u64,
-    max_skins: u64,
-    max_indices: u64,
     slots: Vec<Slot>,
     free: Vec<u32>,
     pending: VecDeque<Pending>,
@@ -186,21 +311,31 @@ impl MeshLibrary {
         let slice_bytes = buffer_bytes.min(device.limits().max_storage_buffer_binding_size);
         Self {
             device: device.clone(),
-            stride,
-            buffer: Self::allocate(device, (INITIAL_BLOCKS * stride) as usize),
-            capacity: INITIAL_BLOCKS * stride,
-            vertex_arena: Arena::new(0),
-            skin_stride,
-            skin_buffer: Self::allocate_skins(device, (SKIN_BLOCKS * skin_stride) as usize),
-            skin_capacity: SKIN_BLOCKS * skin_stride,
-            skin_arena: Arena::new(SKIN_BLOCKS),
-            index_buffer: Self::allocate_indices(device, (INITIAL_BLOCKS * stride) as usize),
-            index_capacity: INITIAL_BLOCKS * stride,
-            index_arena: Arena::new(0),
+            vertices: Pool::new(
+                device,
+                "dome mesh vertices",
+                stride,
+                VERTEX_BYTES,
+                BufferUsages::STORAGE,
+                records_of(buffer_bytes, VERTEX_BYTES),
+            ),
+            skins: Pool::new(
+                device,
+                "dome skin vertices",
+                skin_stride,
+                SKIN_BYTES,
+                BufferUsages::STORAGE,
+                records_of(buffer_bytes, SKIN_BYTES),
+            ),
+            indices: Pool::new(
+                device,
+                "dome mesh indices",
+                1,
+                INDEX_BYTES,
+                BufferUsages::INDEX,
+                records_of(buffer_bytes, INDEX_BYTES),
+            ),
             slice_bytes,
-            max_vertices: (buffer_bytes / VERTEX_BYTES).min(u64::from(u32::MAX)),
-            max_skins: (buffer_bytes / SKIN_BYTES).min(u64::from(u32::MAX)),
-            max_indices: (buffer_bytes / INDEX_BYTES).min(u64::from(u32::MAX)),
             slots: Vec::new(),
             free: Vec::new(),
             pending: VecDeque::new(),
@@ -242,14 +377,7 @@ impl MeshLibrary {
         skin: Option<&[SkinVertexRecord]>,
     ) -> Result<Mesh, GeometryError> {
         Self::shape(vertices, indices);
-        self.validate(
-            &self.vertex_arena.clone(),
-            &self.skin_arena.clone(),
-            &self.index_arena.clone(),
-            vertices,
-            indices,
-            skin,
-        )?;
+        self.validate(vertices, indices, skin)?;
         let index = match self.free.pop() {
             Some(index) => index,
             None => {
@@ -297,14 +425,7 @@ impl MeshLibrary {
             );
         }
         self.checked(mesh);
-        self.validate(
-            &self.vertex_arena.clone(),
-            &self.skin_arena.clone(),
-            &self.index_arena.clone(),
-            vertices,
-            indices,
-            skin,
-        )?;
+        self.validate(vertices, indices, skin)?;
         self.cancel(mesh.index);
         self.stage(mesh.index, vertices, indices, skin);
         Ok(())
@@ -330,19 +451,15 @@ impl MeshLibrary {
         indices: &[u32],
         skin: Option<&[SkinVertexRecord]>,
     ) {
-        let vertex_block = self
-            .vertex_arena
-            .claim((vertices.len() as u32).div_ceil(self.stride));
-        let first = vertex_block.first * self.stride;
-        let index_block = self.index_arena.claim(indices.len() as u32);
+        let vertex_block = self.vertices.claim(vertices.len() as u32);
+        let first = vertex_block.first * self.vertices.block;
+        let index_block = self.indices.claim(indices.len() as u32);
         let index_first = index_block.first;
         let (skin_first, skin_count) = match skin {
             None => (0, 0),
             Some(skin) => {
-                let skin_block = self
-                    .skin_arena
-                    .claim((skin.len() as u32).div_ceil(self.skin_stride));
-                (skin_block.first * self.skin_stride, skin.len() as u32)
+                let skin_block = self.skins.claim(skin.len() as u32);
+                (skin_block.first * self.skins.block, skin.len() as u32)
             }
         };
         let (center, radius) = Self::bounds(vertices);
@@ -380,10 +497,12 @@ impl MeshLibrary {
     }
 
     pub(crate) fn advance(&mut self, queue: &Queue, mut budget: u64) -> (u32, u32) {
+        self.vertices.fit(&self.device, queue);
+        self.skins.fit(&self.device, queue);
+        self.indices.fit(&self.device, queue);
         if self.pending.is_empty() {
             return (0, 0);
         }
-        self.migrate(queue);
         let mut added = 0;
         let mut updated = 0;
         loop {
@@ -395,7 +514,7 @@ impl MeshLibrary {
                 break;
             };
             pour(
-                &self.buffer,
+                self.vertices.buffer(),
                 queue,
                 &front.vertices,
                 &mut front.written_vertices,
@@ -404,7 +523,7 @@ impl MeshLibrary {
                 &mut budget,
             );
             pour(
-                &self.index_buffer,
+                self.indices.buffer(),
                 queue,
                 &front.indices,
                 &mut front.written_indices,
@@ -414,7 +533,7 @@ impl MeshLibrary {
             );
             if let Some(skin) = front.skin.as_ref() {
                 pour(
-                    &self.skin_buffer,
+                    self.skins.buffer(),
                     queue,
                     skin,
                     &mut front.written_skins,
@@ -443,82 +562,31 @@ impl MeshLibrary {
         (added, updated)
     }
 
-    fn migrate(&mut self, queue: &Queue) {
-        let vertices = self
+    pub(crate) fn reclaim(&mut self, queue: &Queue) {
+        if !self.pending.is_empty() {
+            return;
+        }
+        self.vertices.reclaim(&self.device, queue);
+        self.skins.reclaim(&self.device, queue);
+        self.indices.reclaim(&self.device, queue);
+    }
+
+    pub(crate) fn footprint(&self) -> Footprint {
+        let staged = self
             .pending
             .iter()
-            .map(|held| u64::from(held.geometry.first) + u64::from(held.geometry.count))
-            .fold(0, u64::max);
-        if vertices > u64::from(self.capacity) {
-            let capacity = grown(
-                vertices.min(u64::from(u32::MAX)) as u32,
-                self.max_vertices.min(u64::from(u32::MAX)) as u32,
-            );
-            let buffer = Self::allocate(&self.device, capacity as usize);
-            let mut migration = Submission::new(&self.device, "dome mesh vertex migration");
-            migration.copy(
-                &self.buffer,
-                0,
-                &buffer,
-                0,
-                u64::from(self.capacity) * VERTEX_BYTES,
-            );
-            migration
-                .submit(queue)
-                .unwrap_or_else(|failure| panic!("{failure}"));
-            self.buffer = buffer;
-            self.capacity = capacity;
-        }
-        let indices = self
-            .pending
-            .iter()
-            .map(|held| u64::from(held.geometry.index_first) + u64::from(held.geometry.index_count))
-            .fold(0, u64::max);
-        if indices > u64::from(self.index_capacity) {
-            let capacity = grown(
-                indices.min(u64::from(u32::MAX)) as u32,
-                self.max_indices.min(u64::from(u32::MAX)) as u32,
-            );
-            let buffer = Self::allocate_indices(&self.device, capacity as usize);
-            let mut migration = Submission::new(&self.device, "dome mesh index migration");
-            migration.copy(
-                &self.index_buffer,
-                0,
-                &buffer,
-                0,
-                u64::from(self.index_capacity) * INDEX_BYTES,
-            );
-            migration
-                .submit(queue)
-                .unwrap_or_else(|failure| panic!("{failure}"));
-            self.index_buffer = buffer;
-            self.index_capacity = capacity;
-        }
-        let skins = self
-            .pending
-            .iter()
-            .map(|held| u64::from(held.geometry.skin_first) + u64::from(held.geometry.skin_count))
-            .fold(0, u64::max);
-        if skins > u64::from(self.skin_capacity) {
-            let capacity = grown(
-                skins.min(u64::from(u32::MAX)) as u32,
-                self.max_skins.min(u64::from(u32::MAX)) as u32,
-            );
-            let buffer = Self::allocate_skins(&self.device, capacity as usize);
-            let mut migration = Submission::new(&self.device, "dome mesh skin migration");
-            migration.copy(
-                &self.skin_buffer,
-                0,
-                &buffer,
-                0,
-                u64::from(self.skin_capacity) * SKIN_BYTES,
-            );
-            migration
-                .submit(queue)
-                .unwrap_or_else(|failure| panic!("{failure}"));
-            self.skin_buffer = buffer;
-            self.skin_capacity = capacity;
-        }
+            .map(|held| {
+                held.vertices.len() as u64 * VERTEX_BYTES
+                    + held.indices.len() as u64 * INDEX_BYTES
+                    + held
+                        .skin
+                        .as_ref()
+                        .map_or(0, |skin| skin.len() as u64 * SKIN_BYTES)
+            })
+            .sum::<u64>();
+        let resident = self.vertices.resident() + self.skins.resident() + self.indices.resident();
+        let used = self.vertices.used() + self.skins.used() + self.indices.used();
+        Footprint::of(resident + staged, used + staged)
     }
 
     fn shape(vertices: &[Vertex], indices: &[u32]) {
@@ -543,9 +611,6 @@ impl MeshLibrary {
 
     fn validate(
         &self,
-        vertex_arena: &Arena,
-        skin_arena: &Arena,
-        index_arena: &Arena,
         vertices: &[Vertex],
         indices: &[u32],
         skin: Option<&[SkinVertexRecord]>,
@@ -565,44 +630,30 @@ impl MeshLibrary {
                     limit: self.slice_bytes,
                 });
             }
+            self.skins.check(skin.len() as u64)?;
         }
-        arena(
-            vertex_arena,
-            (vertices.len() as u64).div_ceil(u64::from(self.stride)),
-            u64::from(self.stride),
-            self.max_vertices,
-            VERTEX_BYTES,
-        )?;
-        if let Some(skin) = skin {
-            arena(
-                skin_arena,
-                (skin.len() as u64).div_ceil(u64::from(self.skin_stride)),
-                u64::from(self.skin_stride),
-                self.max_skins,
-                SKIN_BYTES,
-            )?;
-        }
-        arena(
-            index_arena,
-            indices.len() as u64,
-            1,
-            self.max_indices,
-            INDEX_BYTES,
-        )?;
+        self.vertices.check(vertices.len() as u64)?;
+        self.indices.check(indices.len() as u64)?;
         Ok(())
     }
 
     fn return_spans(&mut self, geometry: Geometry) {
-        let stride = self.stride;
-        let skin_stride = self.skin_stride;
-        release_spans(
-            &mut self.vertex_arena,
-            &mut self.skin_arena,
-            &mut self.index_arena,
-            geometry,
-            stride,
-            skin_stride,
-        );
+        let vertex_block = self.vertices.block;
+        self.vertices.release(Block {
+            first: geometry.first / vertex_block,
+            blocks: geometry.count.div_ceil(vertex_block),
+        });
+        self.indices.release(Block {
+            first: geometry.index_first,
+            blocks: geometry.index_count,
+        });
+        if geometry.skin_count > 0 {
+            let skin_block = self.skins.block;
+            self.skins.release(Block {
+                first: geometry.skin_first / skin_block,
+                blocks: geometry.skin_count.div_ceil(skin_block),
+            });
+        }
     }
 
     pub(crate) fn published(&self, mesh: Mesh) -> bool {
@@ -619,14 +670,14 @@ impl MeshLibrary {
     }
 
     pub(crate) fn vertex_binding(&self, geometry: &Geometry) -> dome_gpu::BufferBinding<'_> {
-        self.buffer.binding(
+        self.vertices.buffer().binding(
             u64::from(geometry.first) * VERTEX_BYTES,
             u64::from(geometry.count) * VERTEX_BYTES,
         )
     }
 
     pub(crate) fn index_binding(&self, geometry: &Geometry) -> dome_gpu::BufferBinding<'_> {
-        self.index_buffer.binding(
+        self.indices.buffer().binding(
             u64::from(geometry.index_first) * INDEX_BYTES,
             u64::from(geometry.index_count) * INDEX_BYTES,
         )
@@ -634,9 +685,9 @@ impl MeshLibrary {
 
     pub(crate) fn skin_binding(&self, geometry: &Geometry) -> dome_gpu::BufferBinding<'_> {
         if geometry.skin_count == 0 {
-            self.skin_buffer.binding(0, SKIN_BYTES)
+            self.skins.buffer().binding(0, SKIN_BYTES)
         } else {
-            self.skin_buffer.binding(
+            self.skins.buffer().binding(
                 u64::from(geometry.skin_first) * SKIN_BYTES,
                 u64::from(geometry.skin_count) * SKIN_BYTES,
             )
@@ -653,33 +704,6 @@ impl MeshLibrary {
         span::blocks(alignment, SKIN_BYTES)
     }
 
-    fn allocate(device: &Device, records: usize) -> GpuBuffer {
-        GpuBuffer::new(
-            device,
-            "dome mesh vertices",
-            records as u64 * VERTEX_BYTES,
-            BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
-        )
-    }
-
-    fn allocate_skins(device: &Device, records: usize) -> GpuBuffer {
-        GpuBuffer::new(
-            device,
-            "dome skin vertices",
-            records as u64 * SKIN_BYTES,
-            BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
-        )
-    }
-
-    fn allocate_indices(device: &Device, records: usize) -> GpuBuffer {
-        GpuBuffer::new(
-            device,
-            "dome mesh indices",
-            records as u64 * INDEX_BYTES,
-            BufferUsages::INDEX | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
-        )
-    }
-
     fn bounds(vertices: &[Vertex]) -> (Vec3, f32) {
         let points = vertices
             .iter()
@@ -692,6 +716,10 @@ impl MeshLibrary {
             .fold(0.0, f32::max);
         (center, radius)
     }
+}
+
+fn records_of(bytes: u64, record: u64) -> u32 {
+    (bytes / record).min(u64::from(u32::MAX)) as u32
 }
 
 fn pour<T: bytemuck::Pod>(
@@ -716,50 +744,6 @@ fn pour<T: bytemuck::Pod>(
     );
     *written += count;
     *budget = budget.saturating_sub(u64::from(count) * bytes);
-}
-
-fn arena(
-    arena: &Arena,
-    blocks: u64,
-    stride: u64,
-    max_records: u64,
-    record_bytes: u64,
-) -> Result<(), GeometryError> {
-    let Some(head) = arena.head(blocks) else {
-        return Ok(());
-    };
-    let records = head * stride;
-    if records <= max_records {
-        return Ok(());
-    }
-    Err(GeometryError::Arena {
-        bytes: records * record_bytes,
-        limit: max_records * record_bytes,
-    })
-}
-
-fn release_spans(
-    vertex_arena: &mut Arena,
-    skin_arena: &mut Arena,
-    index_arena: &mut Arena,
-    geometry: Geometry,
-    stride: u32,
-    skin_stride: u32,
-) {
-    vertex_arena.release(Block {
-        first: geometry.first / stride,
-        blocks: geometry.count.div_ceil(stride),
-    });
-    index_arena.release(Block {
-        first: geometry.index_first,
-        blocks: geometry.index_count,
-    });
-    if geometry.skin_count > 0 {
-        skin_arena.release(Block {
-            first: geometry.skin_first / skin_stride,
-            blocks: geometry.skin_count.div_ceil(skin_stride),
-        });
-    }
 }
 
 fn grown(records: u32, cap: u32) -> u32 {

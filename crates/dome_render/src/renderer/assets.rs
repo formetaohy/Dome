@@ -64,6 +64,21 @@ impl Renderer {
         self.pick_frame = None;
     }
 
+    pub(super) fn settle_memory(&mut self) {
+        self.meshes.reclaim(&self.queue);
+        self.materials.reclaim();
+        self.forget_pages(self.materials.page_count());
+        self.batches.reclaim();
+        self.memory.hold(
+            self.meshes.footprint(),
+            self.materials.footprint().joined(Footprint::of(
+                self.material_records.bytes(),
+                self.material_records.bytes(),
+            )),
+            self.batches.footprint(),
+        );
+    }
+
     pub(super) fn release_retired(&mut self) {
         let mut released = None;
         while let Some((frame, index)) = self.frames.front() {

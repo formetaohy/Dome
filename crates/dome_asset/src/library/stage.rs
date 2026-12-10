@@ -402,7 +402,7 @@ impl Staging {
                     &item.key.0,
                     item.width,
                     item.height,
-                    item.levels.len() as u32,
+                    item.levels(),
                     item.key.1,
                     TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
                 ),
@@ -423,7 +423,7 @@ impl Staging {
                 unreachable!("the texture queue of a batch holds textures")
             };
             loop {
-                if upload.level as usize >= item.levels.len() {
+                if upload.level >= item.levels() {
                     done = true;
                     break;
                 }
@@ -439,7 +439,7 @@ impl Staging {
                     upload.level,
                     upload.row,
                     rows,
-                    &item.levels[upload.level as usize][start..end],
+                    &item.level(upload.level)[start..end],
                 );
                 self.spent = self.spent.saturating_add(u64::from(rows) * row);
                 upload.row += rows;
@@ -447,7 +447,7 @@ impl Staging {
                     upload.level += 1;
                     upload.row = 0;
                 }
-                if upload.level as usize >= item.levels.len() {
+                if upload.level >= item.levels() {
                     done = true;
                     break;
                 }

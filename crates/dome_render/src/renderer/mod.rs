@@ -60,7 +60,7 @@ use crate::shadow_view::{Due, PHASES, Phase, ShadowPlan, ShadowViews};
 use crate::skin::Skin;
 use crate::span;
 use crate::statistics::Statistics;
-use crate::stats::{FrameStats, LightWorkload, Workload};
+use crate::stats::{Footprint, FrameStats, LightWorkload, Memory, Workload};
 use crate::temporality::{Frame, Pose, Temporality};
 use crate::transparency::Transparency;
 use crate::view::View;
@@ -225,6 +225,7 @@ pub struct Renderer {
     capture_statistics: u32,
     transparency_statistics: u32,
     frame: u64,
+    memory: Memory,
 }
 
 impl Renderer {
@@ -241,6 +242,7 @@ impl Renderer {
         };
         self.release_retired();
         self.progress_mesh_uploads(MESH_UPLOAD_BYTES);
+        self.settle_memory();
         self.flush_materials();
         self.settle_captures();
         let drawn = self.frame.wrapping_add(1);

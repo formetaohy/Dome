@@ -9,13 +9,11 @@ use super::work::{
     PreparedMesh, PreparedSkin, PreparedSound, PreparedTexture, Removed, Window, Work, image_modes,
     measure, texture_key,
 };
-use dome_image::{ColorSpace, mip_chain};
+use dome_image::{Spaces, chain};
 use dome_scene::EnvironmentSource;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc::Sender};
-
-const COLOR_SPACES: [ColorSpace; 2] = [ColorSpace::Srgb, ColorSpace::Linear];
 
 pub(super) fn stream(
     generation: u64,
@@ -39,16 +37,8 @@ pub(super) fn stream(
             return;
         }
         match item {
-            Work::Image { id, colors } => {
-                if !stream_image(
-                    generation,
-                    &id,
-                    &colors,
-                    &mut decode,
-                    latest,
-                    window,
-                    events,
-                ) {
+            Work::Image { id, spaces } => {
+                if !stream_image(generation, &id, spaces, &mut decode, latest, window, events) {
                     return;
                 }
             }
@@ -219,7 +209,7 @@ pub(super) fn stream(
 fn stream_image(
     generation: u64,
     id: &str,
-    colors: &[ColorSpace],
+    spaces: Spaces,
     decode: &mut Decode<'_>,
     latest: &AtomicU64,
     window: &Arc<Window>,
@@ -231,29 +221,31 @@ fn stream_image(
         .image(id)
         .expect("a scanned image keeps the entry its scene holds");
     let mipmapped = entry.sampler.mipmapped();
-    for color in COLOR_SPACES {
-        if !colors.contains(&color) {
-            continue;
+    let mut decoded = match decode_image(
+        entry,
+        scene,
+        &mut decode.models,
+        &mut decode.sources,
+        limit,
+        spaces,
+    ) {
+        Ok(decoded) => decoded,
+        Err(message) => {
+            return emit(generation, Event::Fault(fail("image", id, message)), events);
         }
-        let decoded = decode_image(
-            entry,
-            scene,
-            &mut decode.models,
-            &mut decode.sources,
-            limit,
-            color,
-        );
-        let bytes = match decoded {
-            Ok(bytes) => bytes,
-            Err(message) => {
-                return emit(generation, Event::Fault(fail("image", id, message)), events);
-            }
-        };
+    };
+    for color in spaces.each() {
+        let image = decoded.take(color);
         let texture = PreparedTexture {
             key: texture_key(id, color),
-            width: bytes.width,
-            height: bytes.height,
-            levels: levels(&bytes, color, mipmapped),
+            width: image.width(),
+            height: image.height(),
+            base: image.shared(),
+            mips: if mipmapped {
+                chain(image.width(), image.height(), color, image.rgba())
+            } else {
+                Vec::new()
+            },
         };
         if !ready(generation, Item::Texture(texture), latest, window, events) {
             return false;
@@ -307,7 +299,7 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
         images.insert(entry.id.clone(), fingerprint);
     }
 
-    let mut requests: HashMap<String, HashSet<ColorSpace>> = HashMap::new();
+    let mut requests: HashMap<String, Spaces> = HashMap::new();
     let mut materials = Vec::new();
     let mut live = HashSet::new();
     for entry in scene.materials() {
@@ -348,7 +340,10 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
                     };
                     let key = texture_key(id, color);
                     if changed_images.contains(id) || !job.textures.contains(&key) {
-                        requests.entry(String::from(id)).or_default().insert(color);
+                        requests
+                            .entry(String::from(id))
+                            .and_modify(|held| *held = held.with(color))
+                            .or_insert(Spaces::of(color));
                     }
                     live.insert(key);
                 }
@@ -362,12 +357,12 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
 
     let mut work = Vec::new();
     for entry in scene.images() {
-        let Some(colors) = requests.get(&entry.id) else {
+        let Some(spaces) = requests.get(&entry.id).copied() else {
             continue;
         };
         work.push(Work::Image {
             id: entry.id.clone(),
-            colors: colors.iter().copied().collect(),
+            spaces,
         });
     }
 
@@ -507,13 +502,6 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
         limit: job.limit,
     };
     (manifest, work, decode)
-}
-
-fn levels(bytes: &super::prepare::ImageBytes, color: ColorSpace, mipmapped: bool) -> Vec<Vec<u8>> {
-    if !mipmapped {
-        return vec![bytes.rgba.to_vec()];
-    }
-    mip_chain(bytes.width, bytes.height, color, &bytes.rgba)
 }
 
 fn fail(kind: &'static str, id: &str, message: String) -> AssetError {

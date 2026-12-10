@@ -359,6 +359,7 @@ impl Renderer {
             capture_statistics,
             transparency_statistics,
             frame: 0,
+            memory: Memory::default(),
         }
     }
 }
