@@ -242,9 +242,6 @@ impl Staging {
         library.textures.retain(|key, _| self.live.contains(key));
         library.samplers.extend(self.samplers);
         library.images = self.images;
-        library
-            .images
-            .retain(|id, _| !self.faulted.contains_key(id));
         let mut sources = self.sources.unwrap_or_default();
         sources.retain(&self.files);
         library.sources = sources;

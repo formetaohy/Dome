@@ -216,30 +216,10 @@ impl Readbacks {
         self.queue.extend(pending);
     }
 
-    pub fn drain(&mut self) -> usize {
-        let mut drained = 0;
-        while self
-            .queue
-            .front_mut()
-            .is_some_and(|held| held.ready().unwrap_or_else(|failure| panic!("{failure}")))
-        {
-            let mut readback = self
-                .queue
-                .pop_front()
-                .expect("a drained readback stands at the front of its queue");
-            match readback.take() {
-                Ok(Some(_)) => {
-                    drained += 1;
-                    self.free.push(readback);
-                }
-                Ok(None) => {
-                    self.queue.push_front(readback);
-                    break;
-                }
-                Err(failure) => panic!("{failure}"),
-            }
-        }
-        drained
+    pub fn abandon(&mut self) {
+        self.queue
+            .pop_front()
+            .expect("a pool abandons the readback standing at the front of its queue");
     }
 
     pub fn take(&mut self) -> Option<Vec<u8>> {

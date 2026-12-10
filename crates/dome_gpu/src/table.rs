@@ -74,14 +74,21 @@ impl TextureTable {
     }
 
     pub fn reset(&mut self, fallback: &Texture) {
-        for index in self.indices().collect::<Vec<_>>() {
-            self.fill(index, fallback);
-        }
+        assert!(
+            fallback.device().same(&self.device),
+            "a texture table fills from another device"
+        );
+        assert!(
+            fallback.usages().contains(TextureUsages::TEXTURE_BINDING),
+            "a texture table fills from an unsampled texture"
+        );
+        self.entries.fill(fallback.clone());
+        self.fallback = fallback.clone();
         self.occupied.fill(false);
         self.free.clear();
         self.grown = 0;
         self.filled = 0;
-        self.fallback = fallback.clone();
+        self.retire();
     }
 
     pub fn add(&mut self, texture: &Texture) -> u32 {
@@ -252,14 +259,17 @@ impl SamplerTable {
     }
 
     pub fn reset(&mut self, fallback: &Sampler) {
-        for index in self.indices().collect::<Vec<_>>() {
-            self.fill(index, fallback);
-        }
+        assert!(
+            fallback.device().same(&self.device),
+            "a sampler table fills from another device"
+        );
+        self.entries.fill(fallback.clone());
+        self.fallback = fallback.clone();
         self.occupied.fill(false);
         self.free.clear();
         self.grown = 0;
         self.filled = 0;
-        self.fallback = fallback.clone();
+        self.retire();
     }
 
     pub fn add(&mut self, sampler: &Sampler) -> u32 {

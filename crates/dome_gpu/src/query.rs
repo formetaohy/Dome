@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 
 const CAPACITY: u32 = 128;
+const PENDING: usize = 8;
 const TICK_BYTES: u64 = std::mem::size_of::<u64>() as u64;
 const NANOS_PER_SECOND: f64 = 1_000_000_000.0;
 
@@ -137,13 +138,6 @@ impl Timestamps {
     pub fn begin(&self) {
         self.used.set(0);
         self.spans.borrow_mut().clear();
-        let drained = self.readbacks.borrow_mut().drain();
-        for _ in 0..drained {
-            self.frames
-                .borrow_mut()
-                .pop_front()
-                .expect("a drained timestamp readback answers the frame it profiled");
-        }
     }
 
     pub fn pass(&self, label: &'static str) -> PassTimestamps<'_> {
@@ -179,6 +173,10 @@ impl Timestamps {
         let used = self.used.get();
         if used == 0 {
             return;
+        }
+        while self.frames.borrow().len() >= PENDING {
+            self.frames.borrow_mut().pop_front();
+            self.readbacks.borrow_mut().abandon();
         }
         let bytes = u64::from(used) * TICK_BYTES;
         let mut readback = self

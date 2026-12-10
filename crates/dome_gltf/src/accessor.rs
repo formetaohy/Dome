@@ -463,12 +463,6 @@ impl Accessor<'_> {
                 self.what, self.index,
             ));
         };
-        if self.component.maximum() == Some(held) {
-            return Err(format!(
-                "{} holds the accessor {} of the restart index {held}",
-                self.what, self.index,
-            ));
-        }
         Ok(held)
     }
 
@@ -546,15 +540,6 @@ impl Component {
             Self::U8 => Some(1),
             Self::U16 => Some(2),
             Self::U32 => Some(4),
-            _ => None,
-        }
-    }
-
-    fn maximum(self) -> Option<u32> {
-        match self {
-            Self::U8 => Some(255),
-            Self::U16 => Some(65_535),
-            Self::U32 => Some(u32::MAX),
             _ => None,
         }
     }

@@ -118,9 +118,9 @@ impl Surface {
             match native.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(frame)
                 | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
-                    let width = self.width;
-                    let height = self.height;
-                    let format = self.format;
+                    let width = frame.texture.width();
+                    let height = frame.texture.height();
+                    let format = frame.texture.format();
                     let token = PresentToken::of(&self.generation);
                     let texture = Texture::of(
                         &self.device,

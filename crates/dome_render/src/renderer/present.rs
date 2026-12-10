@@ -153,10 +153,10 @@ impl Renderer {
         if let Some(frame) = surface {
             submission.present(frame);
         }
-        if let Some(held) = timings {
+        let sampled = self.profiling && self.statistics.sample(&mut submission, drawn);
+        if sampled && let Some(held) = timings {
             held.resolve(&mut submission, drawn);
         }
-        let sampled = self.profiling && self.statistics.sample(&mut submission, drawn);
         let index = submission
             .submit(&self.queue)
             .unwrap_or_else(|failure| panic!("{failure}"));

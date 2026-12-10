@@ -416,6 +416,9 @@ impl Audio {
         };
         let resume = (held.generation, held.position.max(held.start));
         let voice = held.voice;
+        if matches!(end, End::Lost) {
+            self.send_with(|| Command::Stop { voice });
+        }
         match (end, held.fate, held.looping) {
             (End::Played, Fate::Stopped, _) => {
                 self.playback.release(voice.slot as usize, voice.token);
@@ -428,7 +431,11 @@ impl Audio {
                 self.playback.release(voice.slot as usize, voice.token);
                 self.voices.finished.push((entity, held.generation));
             }
-            (End::Played, Fate::Preempted, true) | (End::Lost, _, true) => {
+            (End::Played, Fate::Preempted, true) => {
+                self.playback.release(voice.slot as usize, voice.token);
+                self.voices.suspended.insert(entity, resume);
+            }
+            (End::Lost, _, true) => {
                 self.voices.suspended.insert(entity, resume);
             }
             (End::Lost, _, false) => self.voices.finished.push((entity, held.generation)),

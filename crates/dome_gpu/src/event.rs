@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::fmt::{self, Display, Formatter};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,6 +12,9 @@ pub enum GpuEvent {
     SurfaceOutdated,
     SurfaceLost,
     Fault(String),
+    Dropped {
+        count: u64,
+    },
 }
 
 impl GpuEvent {
@@ -35,6 +39,10 @@ impl Display for GpuEvent {
             Self::SurfaceOutdated => write!(out, "the present surface is outdated"),
             Self::SurfaceLost => write!(out, "the present surface is lost"),
             Self::Fault(message) => write!(out, "the graphics device fails: {message}"),
+            Self::Dropped { count } => write!(
+                out,
+                "the graphics event log drops {count} events before a cursor reads them"
+            ),
         }
     }
 }
@@ -43,8 +51,30 @@ const LOG_CAPACITY: usize = 64;
 
 #[derive(Default)]
 struct Ledger {
-    base: u64,
-    events: Vec<GpuEvent>,
+    dropped: u64,
+    notices: VecDeque<GpuEvent>,
+    fault: Option<String>,
+}
+
+impl Ledger {
+    fn cursor(&self) -> u64 {
+        self.dropped + self.notices.len() as u64
+    }
+
+    fn hold(&mut self, event: GpuEvent) {
+        if let Some(message) = event.fault() {
+            if self.fault.is_none() {
+                self.fault = Some(String::from(message));
+            }
+            return;
+        }
+        self.notices.push_back(event);
+        if self.notices.len() > LOG_CAPACITY {
+            let over = self.notices.len() - LOG_CAPACITY;
+            self.notices.drain(..over);
+            self.dropped += over as u64;
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -62,15 +92,10 @@ impl EventLog {
             .log
             .lock()
             .expect("a graphics event log is never poisoned");
-        if event.device_lost() && log.events.iter().any(GpuEvent::device_lost) {
+        if event.device_lost() && log.notices.iter().any(GpuEvent::device_lost) {
             return;
         }
-        log.events.push(event);
-        if log.events.len() > LOG_CAPACITY {
-            let dropped = log.events.len() - LOG_CAPACITY;
-            log.events.drain(..dropped);
-            log.base += dropped as u64;
-        }
+        log.hold(event);
     }
 
     pub(crate) fn cursor(&self) -> GpuEventCursor {
@@ -79,11 +104,12 @@ impl EventLog {
                 .log
                 .lock()
                 .expect("a graphics event log is never poisoned");
-            log.base + log.events.len() as u64
+            log.cursor()
         };
         GpuEventCursor {
             log: self.clone(),
             next,
+            fault: false,
             lost: false,
         }
     }
@@ -103,6 +129,7 @@ pub enum GpuCondition {
 pub struct GpuEventCursor {
     log: EventLog,
     next: u64,
+    fault: bool,
     lost: bool,
 }
 
@@ -113,13 +140,7 @@ impl GpuEventCursor {
             .log
             .lock()
             .expect("a graphics event log is never poisoned");
-        self.log.device_lost()
-            || self.next < log.base
-            || log
-                .events
-                .iter()
-                .skip(self.next.saturating_sub(log.base) as usize)
-                .any(|event| event.fault().is_some())
+        self.log.device_lost() || (!self.fault && log.fault.is_some())
     }
 
     pub fn condition(&mut self) -> GpuCondition {
@@ -144,26 +165,29 @@ impl GpuEventCursor {
             .log
             .lock()
             .expect("a graphics event log is never poisoned");
-        let dropped = log.base.saturating_sub(self.next);
         let start = self
             .next
-            .saturating_sub(log.base)
-            .min(log.events.len() as u64);
-        let mut unread = log.events[start as usize..].to_vec();
-        if dropped > 0 {
-            unread.insert(
-                0,
-                GpuEvent::Fault(format!(
-                    "the graphics event log drops {dropped} events before a cursor reads them",
-                )),
-            );
+            .saturating_sub(log.dropped)
+            .min(log.notices.len() as u64);
+        let mut unread = Vec::with_capacity(log.notices.len() - start as usize + 2);
+        if log.dropped > self.next {
+            unread.push(GpuEvent::Dropped {
+                count: log.dropped - self.next,
+            });
         }
-        self.next = log.base + log.events.len() as u64;
+        unread.extend(log.notices.range(start as usize..).cloned());
+        self.next = log.cursor();
+        if !self.fault
+            && let Some(message) = &log.fault
+        {
+            self.fault = true;
+            unread.push(GpuEvent::Fault(message.clone()));
+        }
         if !self.lost && self.log.device_lost() {
             self.lost = true;
             if !unread.iter().any(GpuEvent::device_lost) {
                 unread.push(
-                    log.events
+                    log.notices
                         .iter()
                         .find(|event| event.device_lost())
                         .cloned()

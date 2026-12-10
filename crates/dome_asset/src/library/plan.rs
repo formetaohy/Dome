@@ -302,6 +302,7 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
     let mut requests: HashMap<String, Spaces> = HashMap::new();
     let mut materials = Vec::new();
     let mut live = HashSet::new();
+    let mut rejected_ids = Vec::new();
     for entry in scene.materials() {
         let mut dependencies = Vec::new();
         let mut missing = None;
@@ -332,6 +333,7 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
         match rejected {
             Some(message) => {
                 faults.push(fail("material", &entry.id, message));
+                rejected_ids.push(entry.id.clone());
             }
             None => {
                 for (id, color) in image_modes(entry) {
@@ -473,7 +475,10 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
             }),
             materials: absent(&job.fingerprints.materials, scene.materials(), |entry| {
                 entry.id.as_str()
-            }),
+            })
+            .into_iter()
+            .chain(rejected_ids)
+            .collect(),
             meshes: absent(&job.fingerprints.meshes, scene.meshes(), |entry| {
                 entry.id.as_str()
             }),

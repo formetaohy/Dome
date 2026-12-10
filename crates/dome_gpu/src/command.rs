@@ -514,12 +514,12 @@ impl Submission {
         self.draws
     }
 
-    fn close(&mut self, scope: wgpu::ErrorScopeGuard) {
+    fn close(label: &str, fault: &mut Option<SubmissionFailure>, scope: wgpu::ErrorScopeGuard) {
         let Some(error) = pollster::block_on(scope.pop()) else {
             return;
         };
-        if self.fault.is_none() {
-            self.fault = Some(SubmissionFailure::of(&self.label, None, error.to_string()));
+        if fault.is_none() {
+            *fault = Some(SubmissionFailure::of(label, None, error.to_string()));
         }
     }
 
@@ -897,28 +897,38 @@ impl Submission {
             self.device.same(queue.device()),
             "a submission crosses compute devices"
         );
-        if let Some(scope) = self.scope.take() {
-            self.close(scope);
-        }
-        if let Some(fault) = self.fault.take() {
+        if self.fault.is_some() {
+            if let Some(scope) = self.scope.take() {
+                Self::close(&self.label, &mut self.fault, scope);
+            }
+            let fault = self
+                .fault
+                .take()
+                .expect("a submission reports the fault its commands raised");
             self.device.cache().begin_frame();
             return Err(fault);
         }
         let Self {
             device,
-            label: _,
+            label,
             encoder,
             surface,
-            scope: _,
+            scope,
             fault: _,
             draws: _,
         } = self;
+        let scope = scope.expect("a submission holds the error scope it opened");
         let index = queue.native().submit([encoder.finish()]);
+        let mut fault = None;
+        Self::close(&label, &mut fault, scope);
         if let Some(surface) = surface {
             queue.native().present(surface);
         }
         device.cache().begin_frame();
-        Ok(index)
+        match fault {
+            Some(fault) => Err(fault),
+            None => Ok(index),
+        }
     }
 }
 

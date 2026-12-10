@@ -52,12 +52,13 @@ impl Bus {
 
     fn follow(&mut self, params: BusParams) {
         self.params = params;
-        self.gain.set(if params.mute {
-            0.0
+        let (gain, send) = if params.mute {
+            (0.0, 0.0)
         } else {
-            decibels(params.gain_db)
-        });
-        self.send.set(decibels(params.send_db));
+            (decibels(params.gain_db), decibels(params.send_db))
+        };
+        self.gain.set(gain);
+        self.send.set(send);
         self.filter.follow(&params.filter);
         self.compressor.follow(&params.compressor);
         self.reverb.follow(&params.reverb);

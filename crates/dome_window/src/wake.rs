@@ -21,9 +21,6 @@ impl Waker {
             .proxy
             .lock()
             .expect("the waker of a window holds its event loop");
-        assert!(
-            proxy.send_event(Wake).is_ok(),
-            "a waker wakes the event loop it belongs to"
-        );
+        let _ = proxy.send_event(Wake);
     }
 }
