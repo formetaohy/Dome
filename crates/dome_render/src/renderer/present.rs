@@ -96,6 +96,7 @@ impl Renderer {
         if let Some(held) = timings {
             held.resolve(&mut submission, drawn);
         }
+        let sampled = self.profiling && self.statistics.sample(&mut submission, drawn);
         let index = submission
             .submit(&self.queue)
             .unwrap_or_else(|failure| panic!("{failure}"));
@@ -103,18 +104,12 @@ impl Renderer {
         if let Some(held) = timings {
             held.submitted(&index);
         }
-        self.queued.push_back(queued);
+        if sampled {
+            self.statistics.submitted(&index);
+            self.queued.push_back(queued);
+        }
         self.frame = drawn;
         self.issue(index);
-    }
-
-    pub(super) fn collect_counts(&mut self) {
-        let mut submission = Submission::new(&self.device, "dome statistics");
-        self.statistics.copy(&mut submission, self.frame);
-        let index = submission
-            .submit(&self.queue)
-            .unwrap_or_else(|failure| panic!("{failure}"));
-        self.statistics.submitted(&index);
     }
 
     pub(super) fn issue(&mut self, index: SubmissionIndex) {

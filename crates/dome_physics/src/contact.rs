@@ -492,7 +492,7 @@ fn capsule_capsule(first: &Solid, second: &Solid, gap: f32) -> Option<Manifold> 
                 points.push((
                     endpoint + normal * (first_radius + held * 0.5),
                     held,
-                    at as u64,
+                    1 + at as u64,
                 ));
             }
         }
@@ -503,7 +503,7 @@ fn capsule_capsule(first: &Solid, second: &Solid, gap: f32) -> Option<Manifold> 
                 points.push((
                     closest + normal * (first_radius + held * 0.5),
                     held,
-                    2 + at as u64,
+                    3 + at as u64,
                 ));
             }
         }

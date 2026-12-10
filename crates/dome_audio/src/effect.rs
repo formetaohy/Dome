@@ -30,6 +30,10 @@ impl Blend {
         let wet = self.amount.advance();
         (1.0 - wet, wet)
     }
+
+    fn idle(self) -> bool {
+        self.amount.value() == 0.0 && self.amount.target() == 0.0
+    }
 }
 
 pub(crate) struct Filter {
@@ -113,6 +117,22 @@ impl Filter {
             self.switch(settings);
         }
         self.follow(settings);
+        if self.enabled.idle() {
+            self.frequency.settle();
+            self.q.settle();
+            self.gain_db.settle();
+            self.coefficients = Coefficients::of(
+                self.kind,
+                self.frequency.value(),
+                self.q.value(),
+                self.gain_db.value(),
+                self.rate,
+            );
+            self.biquad = Biquad::new();
+            self.previous = None;
+            self.swap.snap(1.0);
+            return;
+        }
         let frames = buffer.len() / 2;
         let mut at = 0;
         while at < frames {
@@ -294,6 +314,16 @@ impl Compressor {
             return;
         }
         self.follow(settings);
+        if self.enabled.idle() {
+            self.threshold_db.settle();
+            self.ratio.settle();
+            self.attack_ms.settle();
+            self.release_ms.settle();
+            self.makeup_db.settle();
+            self.envelope = 0.0;
+            self.controls = self.levels();
+            return;
+        }
         let frames = buffer.len() / 2;
         let span = self
             .threshold_db
@@ -529,6 +559,14 @@ impl Reverb {
             return;
         }
         self.follow(settings);
+        if self.enabled.idle() {
+            self.room.settle();
+            self.damping.settle();
+            self.mix.settle();
+            self.controls = Mix::of(self.room.value(), self.damping.value(), self.mix.value());
+            self.reset();
+            return;
+        }
         let frames = buffer.len() / 2;
         let span = self
             .room

@@ -113,13 +113,16 @@ impl Batches {
         );
         self.touched.sort_unstable_by_key(Identity::order);
         self.touched.dedup();
-        for (mesh, index_count) in std::mem::take(&mut self.indices) {
+        self.indices.sort_unstable_by_key(|(mesh, _)| mesh.index());
+        self.indices.dedup_by_key(|(mesh, _)| mesh.index());
+        for (mesh, index_count) in self.indices.iter().copied() {
             for slot in self.slots.iter_mut().flatten() {
                 if slot.identity.mesh == mesh {
                     slot.index_count = index_count;
                 }
             }
         }
+        self.indices.clear();
         self.order.clear();
         let epoch = self.epoch;
         for identity in &self.touched {

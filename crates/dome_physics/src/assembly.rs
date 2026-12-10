@@ -1,5 +1,6 @@
 use crate::Joint;
 use crate::body::Body;
+use crate::link::JointBodies;
 use dome_ecs::{Entity, World};
 
 pub(crate) fn joints(world: &mut World, joints: &mut Vec<(Entity, Joint)>) {
@@ -27,16 +28,11 @@ pub(crate) fn joints(world: &mut World, joints: &mut Vec<(Entity, Joint)>) {
     joints.retain(|(entity, _)| world.contains::<Joint>(*entity));
 }
 
-pub(crate) fn drive(
-    bodies: &mut [Body],
-    pairs: &[(usize, usize)],
-    motors: &[bool],
-    driven: &mut Vec<bool>,
-) {
+pub(crate) fn drive(bodies: &mut [Body], joints: &[JointBodies], driven: &mut Vec<bool>) {
     driven.clear();
     driven.resize(bodies.len(), false);
-    for ((first, second), motor) in pairs.iter().zip(motors) {
-        if !motor {
+    for (_, joint, first, second) in joints {
+        if !joint.driven() {
             continue;
         }
         driven[*first] = true;
@@ -46,20 +42,31 @@ pub(crate) fn drive(
     }
 }
 
-pub(crate) fn wake(
-    bodies: &mut [Body],
-    pairs: &[(usize, usize)],
+pub(crate) fn adjacent_joints(
+    count: usize,
+    joints: &[JointBodies],
     adjacency: &mut Vec<Vec<usize>>,
-    pending: &mut Vec<usize>,
 ) {
-    adjacency.resize_with(bodies.len(), Vec::new);
-    for held in adjacency.iter_mut() {
-        held.clear();
-    }
-    for (first, second) in pairs {
+    clear(count, adjacency);
+    for (_, _, first, second) in joints {
         adjacency[*first].push(*second);
         adjacency[*second].push(*first);
     }
+}
+
+pub(crate) fn adjacent_links(
+    count: usize,
+    links: &[(usize, usize)],
+    adjacency: &mut Vec<Vec<usize>>,
+) {
+    clear(count, adjacency);
+    for (first, second) in links {
+        adjacency[*first].push(*second);
+        adjacency[*second].push(*first);
+    }
+}
+
+pub(crate) fn propagate(bodies: &mut [Body], adjacency: &[Vec<usize>], pending: &mut Vec<usize>) {
     pending.clear();
     pending.extend(
         bodies
@@ -75,5 +82,12 @@ pub(crate) fn wake(
                 pending.push(*next);
             }
         }
+    }
+}
+
+fn clear(count: usize, adjacency: &mut Vec<Vec<usize>>) {
+    adjacency.resize_with(count, Vec::new);
+    for held in adjacency.iter_mut() {
+        held.clear();
     }
 }

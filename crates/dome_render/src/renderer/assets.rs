@@ -223,23 +223,36 @@ impl Renderer {
         self.materials.take_shadow_dirty(&mut self.material_shadow);
         self.material_shadow.sort_unstable();
         self.material_shadow.dedup();
-        let Some(dirty) = self.materials.take_dirty() else {
-            return;
-        };
-        let records = self.materials.records();
-        if records.is_empty() {
+        let mut dirty = std::mem::take(&mut self.material_dirty);
+        self.materials.take_dirty(&mut dirty);
+        if dirty.is_empty() {
+            self.material_dirty = dirty;
             return;
         }
+        dirty.sort_unstable();
+        dirty.dedup();
+        let mut runs = std::mem::take(&mut self.material_runs);
+        runs.clear();
+        super::scene::runs_of(&dirty, &mut runs);
+        let records = self.materials.records();
         self.material_records.fit(
             &self.device,
             &self.queue,
             records.len() as u64 * MATERIAL_BYTES,
         );
-        self.material_records.buffer().write_at(
-            &self.queue,
-            u64::from(dirty.start) * MATERIAL_BYTES,
-            bytemuck::cast_slice(&records[dirty.start as usize..dirty.end as usize]),
-        );
+        for run in runs.iter() {
+            let end = (run.end as usize).min(records.len());
+            if run.start as usize >= end {
+                continue;
+            }
+            self.material_records.buffer().write_at(
+                &self.queue,
+                u64::from(run.start) * MATERIAL_BYTES,
+                bytemuck::cast_slice(&records[run.start as usize..end]),
+            );
+        }
+        self.material_runs = runs;
+        self.material_dirty = dirty;
     }
 
     pub(super) fn material_bytes(&self) -> u64 {

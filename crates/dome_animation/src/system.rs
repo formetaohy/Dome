@@ -16,7 +16,8 @@ pub fn advance(world: &mut World, step: dome_time::Step) {
         return;
     };
     for (_, mut machine) in machines.iter_mut() {
-        if machine.stale() || machine.advance(delta) {
+        let stepped = machine.advance(delta);
+        if machine.stale() || stepped {
             apply(world, &mut machine);
         }
     }

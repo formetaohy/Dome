@@ -1,8 +1,9 @@
+pub(crate) use crate::abi::CUBE_FACES;
 pub use crate::abi::PROBE_RESOLUTION;
 use crate::abi::{
-    ARGUMENT_WORDS, AtlasRecord, BatchRecord, CAPTURE_SHADOW_SIDE, CUBE_FACES, CascadeRecord,
-    LIGHT_SLICES, LIGHT_STRIDE, LIGHT_TILE, MotionRecord, NO_HIGHLIGHT, PointLightRecord,
-    SHADOW_CASCADES, SkyRecord, TransparentSetupRecord, ViewRecord,
+    ARGUMENT_WORDS, AtlasRecord, BatchRecord, CAPTURE_SHADOW_SIDE, CascadeRecord, LIGHT_SLICES,
+    LIGHT_STRIDE, LIGHT_TILE, MotionRecord, NO_HIGHLIGHT, PointLightRecord, SHADOW_CASCADES,
+    SkyRecord, TransparentSetupRecord, ViewRecord,
 };
 use crate::camera::Camera;
 use crate::environment::{BakeRequest, Baked, Environment};
@@ -17,7 +18,7 @@ use dome_ecs::{Entity, World};
 use dome_gpu::{
     AddressMode, BufferBinding, BufferUsages, ColorTarget, CompareFunction, Device, FilterMode,
     Gpu, GpuBuffer, GraphicsPipeline, MipFilter, PipelineState, Queue, Sampler, SamplerDesc,
-    Texture, TextureFormat, TextureUsages,
+    Scissor, Texture, TextureFormat, TextureUsages, Viewport,
 };
 use dome_math::{Mat4, Quat, Transform, Vec3};
 use std::collections::HashMap;
@@ -123,12 +124,24 @@ pub(crate) struct CaptureFrame<'a> {
 
 pub(crate) struct Pending {
     pub(crate) entity: Entity,
-    pub(crate) probe: CaptureProbe,
-    pub(crate) intensity: f32,
-    pub(crate) background: bool,
-    pub(crate) blend: f32,
+    pub(crate) probe: Probe,
     pub(crate) panorama: Texture,
-    pub(crate) request: BakeRequest,
+    pub(crate) face: u32,
+    pub(crate) request: Option<BakeRequest>,
+}
+
+impl Pending {
+    pub(crate) fn drawn(&self) -> bool {
+        self.face < CUBE_FACES
+    }
+
+    pub(crate) fn next_face(&self) -> u32 {
+        self.face
+    }
+
+    pub(crate) fn shadowed(&self) -> bool {
+        self.face == 0
+    }
 }
 
 struct Slot {
@@ -368,20 +381,79 @@ impl Captures {
         self.slots[slot].pending.as_mut()
     }
 
-    pub(crate) fn begin(&mut self, slot: usize, pending: Pending) {
+    pub(crate) fn begin(&mut self, mut probe: Probe) -> Option<usize> {
+        let slot = self.free()?;
+        probe.probe.captured(probe.transform);
         assert!(
-            self.slots[slot].pending.is_none(),
-            "a capture renders into the slot it settles",
-        );
-        let held = pending
-            .probe
-            .captured
-            .expect("a capture claims the pose it bakes");
-        assert!(
-            self.claims.insert(pending.entity, held).is_none(),
+            self.claims.insert(probe.entity, probe.transform).is_none(),
             "a capture renders the probe it claims once",
         );
-        self.slots[slot].pending = Some(pending);
+        self.slots[slot].pending = Some(Pending {
+            entity: probe.entity,
+            probe,
+            panorama: self.slots[slot].panorama.clone(),
+            face: 0,
+            request: None,
+        });
+        Some(slot)
+    }
+
+    pub(crate) fn next_face(&self) -> Option<usize> {
+        let mut best: Option<(u32, usize)> = None;
+        for (slot, held) in self.slots.iter().enumerate() {
+            let Some(pending) = &held.pending else {
+                continue;
+            };
+            if !pending.drawn() {
+                continue;
+            }
+            if best.is_none_or(|(face, _)| pending.face < face) {
+                best = Some((pending.face, slot));
+            }
+        }
+        best.map(|(_, slot)| slot)
+    }
+
+    pub(crate) fn face(&self, slot: usize) -> u32 {
+        self.slots[slot]
+            .pending
+            .as_ref()
+            .map_or(CUBE_FACES, Pending::next_face)
+    }
+
+    pub(crate) fn probe(&self, slot: usize) -> &Probe {
+        &self.slots[slot]
+            .pending
+            .as_ref()
+            .expect("a rendered capture holds the probe it renders")
+            .probe
+    }
+
+    pub(crate) fn shadowed(&self, slot: usize) -> bool {
+        self.slots[slot]
+            .pending
+            .as_ref()
+            .is_some_and(Pending::shadowed)
+    }
+
+    pub(crate) fn drawn_face(&mut self, slot: usize) {
+        let pending = self.slots[slot]
+            .pending
+            .as_mut()
+            .expect("a drawn face belongs to a pending capture");
+        pending.face += 1;
+    }
+
+    pub(crate) fn baked(&mut self, slot: usize, request: BakeRequest) {
+        let pending = self.slots[slot]
+            .pending
+            .as_mut()
+            .expect("a baked capture holds its pending panorama");
+        assert!(
+            pending.request.is_none(),
+            "a capture bakes the panorama it converted once",
+        );
+        pending.request = Some(request);
     }
 
     pub(crate) fn settle(&mut self, slot: usize, baked: Baked, sampler: &Sampler) {
@@ -389,6 +461,7 @@ impl Captures {
             .pending
             .take()
             .expect("a settled capture answers the bake it submitted");
+        let held = &pending.probe.environment;
         let mut environment = Environment::new(
             baked.radiance,
             pending.panorama,
@@ -396,14 +469,14 @@ impl Captures {
             baked.levels,
             baked.irradiance,
         );
-        environment.intensity = pending.intensity;
-        environment.background = pending.background;
+        environment.intensity = held.intensity;
+        environment.background = held.background;
         environment.local = true;
-        environment.blend = pending.blend;
+        environment.blend = held.blend;
         self.slots[slot].panorama = panorama(&self.device);
         self.results.push(Capture {
             entity: pending.entity,
-            probe: pending.probe,
+            probe: pending.probe.probe,
             environment,
         });
     }
@@ -504,8 +577,8 @@ impl Captures {
             .binding(u64::from(face) * self.cluster_span, FACE_CLUSTER_BYTES)
     }
 
-    pub(crate) fn cluster_region(&self) -> (u64, u64) {
-        (0, u64::from(CUBE_FACES) * self.cluster_span)
+    pub(crate) fn cluster_face(&self, face: u32) -> (u64, u64) {
+        (u64::from(face) * self.cluster_span, self.cluster_span)
     }
 
     pub(crate) fn lighting(&self) -> BufferBinding<'_> {
@@ -647,10 +720,6 @@ impl Captures {
     pub(crate) fn shadow_arguments(&self, batch: u32) -> BufferBinding<'_> {
         self.arguments(SHADOW_VIEW, batch)
     }
-
-    pub(crate) fn view_count(&self) -> u32 {
-        VIEWS
-    }
 }
 
 fn panorama(device: &Device) -> Texture {
@@ -662,6 +731,24 @@ fn panorama(device: &Device) -> Texture {
         1,
         TextureFormat::Rgba16Float,
         TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
+    )
+}
+
+pub(crate) fn face_viewport(face: u32) -> Viewport {
+    Viewport::new(
+        (face * PROBE_RESOLUTION) as f32,
+        0.0,
+        PROBE_RESOLUTION as f32,
+        PROBE_RESOLUTION as f32,
+    )
+}
+
+pub(crate) fn face_scissor(face: u32) -> Scissor {
+    Scissor::new(
+        face * PROBE_RESOLUTION,
+        0,
+        PROBE_RESOLUTION,
+        PROBE_RESOLUTION,
     )
 }
 

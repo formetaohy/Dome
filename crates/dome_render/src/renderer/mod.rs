@@ -199,6 +199,8 @@ pub struct Renderer {
     spheres: Vec<(Entity, (Vec3, f32))>,
     damage: Damage,
     material_shadow: Vec<u32>,
+    material_dirty: Vec<u32>,
+    material_runs: Vec<std::ops::Range<u32>>,
     probes: Probes,
     interpolation: f32,
     frames: VecDeque<(u64, SubmissionIndex)>,
@@ -281,10 +283,10 @@ impl Renderer {
             self.palettes.base(),
             self.palettes.previous_base(),
         );
-        let probe = if self.captures.free().is_none() {
-            None
-        } else {
+        let probe = if self.captures_ready() {
             self.stale_probe(world)
+        } else {
+            None
         };
         let recorded = self.record(FrameRecord {
             texture: &texture,
@@ -397,7 +399,7 @@ impl Renderer {
             self.timestamps = clock;
             self.palettes.finish();
             self.temporality.finish(pose);
-            self.capture(
+            self.advance_captures(
                 probe,
                 &CaptureInputs {
                     batches: &[],
@@ -412,7 +414,6 @@ impl Renderer {
                 capture_rotation,
                 capture_intensity,
             );
-            self.collect_counts();
             self.scratch = scratch;
             return;
         }
@@ -488,7 +489,7 @@ impl Renderer {
         self.timestamps = clock;
         self.palettes.finish();
         self.temporality.finish(pose);
-        self.capture(
+        self.advance_captures(
             probe,
             &CaptureInputs {
                 batches: collection.batches,
@@ -503,7 +504,6 @@ impl Renderer {
             capture_rotation,
             capture_intensity,
         );
-        self.collect_counts();
         self.scratch = scratch;
     }
 }

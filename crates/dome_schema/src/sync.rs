@@ -167,7 +167,6 @@ impl SceneSync {
         }
         world.insert_resource(nodes);
         let visual = Visual::of(scene, &changed);
-        let shared = !self.stale;
         for (index, node) in scene.nodes().iter().enumerate() {
             let entity = entities[index];
             let reused = !fresh[index];
@@ -202,14 +201,13 @@ impl SceneSync {
                         .is_some_and(|component| (registration.runtime)(component).stale(&changed));
                 let replaced = !reused
                     || self.stale
-                    || (!shared
-                        && previous.is_none_or(|previous| {
-                            match (previous.component_by_name(spec.name), authored) {
-                                (None, None) => false,
-                                (Some(held), Some(next)) => !held.equals(next),
-                                _ => true,
-                            }
-                        }));
+                    || previous.is_none_or(|previous| {
+                        match (previous.component_by_name(spec.name), authored) {
+                            (None, None) => false,
+                            (Some(held), Some(next)) => !held.equals(next),
+                            _ => true,
+                        }
+                    });
                 if !refreshed && !replaced {
                     continue;
                 }

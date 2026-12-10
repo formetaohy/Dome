@@ -99,7 +99,12 @@ impl Input {
     }
 
     pub fn resume(&mut self) {
-        self.edges = FrameEdges::default();
+        let held = std::mem::take(&mut self.edges);
+        self.edges = FrameEdges {
+            keys_released: held.keys_released,
+            buttons_released: held.buttons_released,
+            ..FrameEdges::default()
+        };
     }
 
     pub fn handle(&mut self, event: Event) {

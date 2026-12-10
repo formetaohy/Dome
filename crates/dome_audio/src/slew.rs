@@ -39,6 +39,10 @@ impl Slew {
         self.value
     }
 
+    pub(crate) fn target(self) -> f32 {
+        self.target
+    }
+
     pub(crate) fn set(&mut self, target: f32) {
         assert!(target.is_finite(), "a slew aims at the value {target}");
         if target == self.target {

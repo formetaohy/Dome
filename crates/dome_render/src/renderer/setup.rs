@@ -310,6 +310,8 @@ impl Renderer {
             spheres: Vec::new(),
             damage: Damage::default(),
             material_shadow: Vec::new(),
+            material_dirty: Vec::new(),
+            material_runs: Vec::new(),
             probes,
             interpolation: 1.0,
             captures,

@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 const WORDS: u64 = 4;
 const WORD_BYTES: u64 = 4;
 const REGION_BYTES: u64 = WORDS * WORD_BYTES;
+const IN_FLIGHT: usize = 3;
 
 pub(crate) struct Statistics {
     regions: GpuBuffer,
@@ -51,12 +52,16 @@ impl Statistics {
         submission.clear(&self.regions, 0, self.regions.size());
     }
 
-    pub(crate) fn copy(&mut self, submission: &mut Submission, frame: u64) {
+    pub(crate) fn sample(&mut self, submission: &mut Submission, frame: u64) -> bool {
+        if self.frames.len() >= IN_FLIGHT {
+            return false;
+        }
         let size = self.regions.size();
         let mut readback = self.readbacks.acquire("dome statistics readback", size);
         readback.copy(submission, &self.regions, size);
         self.readbacks.submit(readback);
         self.frames.push_back(frame);
+        true
     }
 
     pub(crate) fn submitted(&mut self, index: &SubmissionIndex) {

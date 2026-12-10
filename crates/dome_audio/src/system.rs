@@ -94,7 +94,7 @@ impl Audio {
 
     pub fn reduction(&self) -> f32 {
         self.deck.as_ref().map_or(0.0, |deck| {
-            f32::from_bits(deck.reduction.load(Ordering::Relaxed) as u32)
+            f32::from_bits(deck.reduction.swap(0, Ordering::Relaxed) as u32)
         })
     }
 

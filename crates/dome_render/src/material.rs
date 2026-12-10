@@ -5,7 +5,6 @@ use dome_gpu::{
     SamplerTable, TableCapacity, Texture, TextureFormat, TextureTable, TextureUsages,
 };
 use dome_math::{Vec2, Vec3};
-use std::ops::Range;
 
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 const FLAT_NORMAL: [u8; 4] = [128, 128, 255, 255];
@@ -604,7 +603,7 @@ pub(crate) struct MaterialLibrary {
     occupied: Vec<bool>,
     free: Vec<u32>,
     material_pages: Vec<u32>,
-    dirty: Option<Range<u32>>,
+    dirty: Vec<u32>,
 }
 
 impl MaterialLibrary {
@@ -680,7 +679,7 @@ impl MaterialLibrary {
             occupied: Vec::new(),
             free: Vec::new(),
             material_pages: Vec::new(),
-            dirty: None,
+            dirty: Vec::new(),
         }
     }
 
@@ -817,14 +816,12 @@ impl MaterialLibrary {
     }
 
     fn touch(&mut self, index: u32) {
-        self.dirty = Some(match self.dirty.take() {
-            Some(range) => range.start.min(index)..range.end.max(index + 1),
-            None => index..index + 1,
-        });
+        self.dirty.push(index);
     }
 
-    pub(crate) fn take_dirty(&mut self) -> Option<Range<u32>> {
-        self.dirty.take()
+    pub(crate) fn take_dirty(&mut self, out: &mut Vec<u32>) {
+        out.clear();
+        out.append(&mut self.dirty);
     }
 
     fn validate(&self, desc: &MaterialDesc) {

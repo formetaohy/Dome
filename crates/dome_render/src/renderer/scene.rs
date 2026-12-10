@@ -311,7 +311,7 @@ impl Renderer {
     }
 }
 
-fn runs_of(dirty: &[u32], runs: &mut Vec<Range<u32>>) {
+pub(super) fn runs_of(dirty: &[u32], runs: &mut Vec<Range<u32>>) {
     let mut start = 0;
     while start < dirty.len() {
         let mut end = start + 1;

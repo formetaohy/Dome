@@ -21,7 +21,7 @@ pub(crate) struct Table {
     active: Vec<bool>,
     dirty: Vec<bool>,
     wandering: Vec<bool>,
-    queries: Vec<u32>,
+    requery: Vec<bool>,
     pairs: Vec<(u32, u32)>,
     found: Vec<Entity>,
     stale: Vec<Entity>,
@@ -47,7 +47,7 @@ impl Table {
             active: Vec::new(),
             dirty: Vec::new(),
             wandering: Vec::new(),
-            queries: Vec::new(),
+            requery: Vec::new(),
             pairs: Vec::new(),
             found: Vec::new(),
             stale: Vec::new(),
@@ -189,6 +189,7 @@ impl Table {
         self.active.push(false);
         self.dirty.push(true);
         self.wandering.push(true);
+        self.requery.push(false);
         let at = self.bodies.len() - 1;
         self.link(at);
     }
@@ -223,6 +224,7 @@ impl Table {
         self.active.swap_remove(at);
         self.dirty.swap_remove(at);
         self.wandering.swap_remove(at);
+        self.requery.swap_remove(at);
         if at != last {
             self.link(at);
         }
@@ -241,7 +243,7 @@ impl Table {
             if self.bodies[other].sleeping() {
                 self.bodies[other].wake();
             }
-            self.queries.push(other as u32);
+            self.requery[other] = true;
         }
         self.found = found;
     }
@@ -340,11 +342,10 @@ impl Table {
     }
 
     pub(crate) fn advance(&mut self, gravity: Vec3, delta: f32, broad: &mut Broad) {
-        self.queries.clear();
         for at in 0..self.bodies.len() {
             let wandered = std::mem::replace(&mut self.wandering[at], false);
             let moving = self.bodies[at].moving();
-            let active = self.bodies[at].swept.is_some() && (moving || self.bodies[at].senses());
+            let was_active = self.active[at];
             if wandered
                 || moving
                 || self.bodies[at].swept.is_none()
@@ -360,26 +361,28 @@ impl Table {
                             broad.sweep(handle, Aabb::new(reach.min - margin, reach.max + margin));
                         }
                     }
-                    if wandered || (!active && self.bodies[at].moved()) {
+                    if wandered || (!was_active && self.bodies[at].moved()) {
                         self.wake_neighbours(aabb, at, broad);
                     }
                 }
             } else {
                 self.bodies[at].rest();
             }
-            if active || self.active[at] {
-                self.queries.push(at as u32);
+            let active = self.bodies[at].swept.is_some() && (moving || self.bodies[at].senses());
+            if active || was_active {
+                self.requery[at] = true;
             }
             self.active[at] = active;
         }
     }
 
     pub(crate) fn pairs(&mut self, broad: &mut Broad) {
-        for index in 0..self.queries.len() {
-            let at = self.queries[index] as usize;
+        for at in 0..self.requery.len() {
+            if !std::mem::replace(&mut self.requery[at], false) {
+                continue;
+            }
             self.refresh_pairs(at, broad);
         }
-        self.queries.clear();
         self.flatten();
         #[cfg(debug_assertions)]
         self.check_pairs(broad);
@@ -491,8 +494,8 @@ impl Table {
             .sort_unstable_by_key(|(at, other)| (*at, self.bodies[*other as usize].entity));
     }
 
-    pub(crate) fn split(&mut self) -> (&[Body], &[(u32, u32)]) {
-        (&self.bodies, &self.pairs)
+    pub(crate) fn overlaps(&self) -> &[(u32, u32)] {
+        &self.pairs
     }
 }
 

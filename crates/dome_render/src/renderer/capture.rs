@@ -58,7 +58,11 @@ impl Renderer {
         best.map(|(_, _, probe)| probe)
     }
 
-    pub(super) fn capture(
+    pub(super) fn captures_ready(&self) -> bool {
+        self.captures.free().is_some() && self.captures.next_face().is_none()
+    }
+
+    pub(super) fn advance_captures(
         &mut self,
         probe: Option<Probe>,
         inputs: &CaptureInputs<'_>,
@@ -66,19 +70,36 @@ impl Renderer {
         rotation: Mat4,
         intensity: f32,
     ) {
-        let Some(slot) = self.captures.free() else {
+        if let Some(probe) = probe {
+            self.captures.begin(probe);
+        }
+        let Some(slot) = self.captures.next_face() else {
             return;
         };
-        let Some(probe) = probe else {
-            return;
+        self.capture_face(slot, inputs, travel, rotation, intensity);
+    }
+
+    fn capture_face(
+        &mut self,
+        slot: usize,
+        inputs: &CaptureInputs<'_>,
+        travel: &Travel,
+        rotation: Mat4,
+        intensity: f32,
+    ) {
+        let face = self.captures.face(slot);
+        let shadowed = self.captures.shadowed(slot);
+        let (entity, transform) = {
+            let probe = self.captures.probe(slot);
+            (probe.entity, probe.transform)
         };
-        let radius = probe.transform.scale.length();
-        let shadow = shadow::probe(probe.transform.translation, radius, travel, radius);
+        let radius = transform.scale.length();
+        let shadow = shadow::probe(transform.translation, radius, travel, radius);
         self.captures.prepare(&CaptureFrame {
             device: self.device.clone(),
             queue: self.queue.clone(),
-            eye: probe.transform.translation,
-            basis: probe.transform.rotation.normalize(),
+            eye: transform.translation,
+            basis: transform.rotation.normalize(),
             rotation,
             intensity,
             shadow,
@@ -89,18 +110,22 @@ impl Renderer {
             points: inputs.points,
         });
         let mut submission = Submission::new(&self.device, "dome capture");
-        if inputs.opaque > 0 {
+        let argument_bytes = (inputs.records.len().max(1) as u64) * ARGUMENT_BYTES;
+        if inputs.instances > 0 {
+            let instances = super::groups::instances_binding(&self.instance_buffer);
+            let culled = inputs.instances.div_ceil(WORKGROUP);
             let hzb = self
                 .hzb
                 .as_ref()
                 .expect("a captured scene culls against the depth pyramid of its frame");
-            let instances = super::groups::instances_binding(&self.instance_buffer);
-            let culled = inputs.instances.div_ceil(WORKGROUP);
-            for view in 0..self.captures.view_count() {
+            for view in [face, crate::capture::SHADOW_VIEW] {
+                if view == crate::capture::SHADOW_VIEW && !shadowed {
+                    continue;
+                }
                 submission.clear(
                     self.captures.arguments_buffer(),
                     u64::from(view) * self.captures.argument_span_of(),
-                    (inputs.records.len().max(1) as u64) * ARGUMENT_BYTES,
+                    argument_bytes,
                 );
                 let group = hzb.current_cull(
                     &self.cull,
@@ -117,29 +142,27 @@ impl Renderer {
                 submission.dispatch(&self.cull, &group, [culled, 1, 1]);
             }
         }
-        if inputs.opaque > 0 && !inputs.points.is_empty() {
-            let (offset, bytes) = self.captures.cluster_region();
+        if inputs.instances > 0 && !inputs.points.is_empty() {
+            let (offset, bytes) = self.captures.cluster_face(face);
             submission.clear(self.captures.lighting.buffer(), offset, bytes);
             let points = self.captures.point_lights();
-            for face in 0..crate::abi::CUBE_FACES {
-                let group = self.light_clusters.bind_group(
-                    0,
-                    &[
-                        Binding::buffer(program::CLUSTER_VIEW, self.captures.view(face)),
-                        Binding::buffer(program::CLUSTER_POINTS, points),
-                        Binding::buffer(program::CLUSTER_GRID, self.captures.clusters(face)),
-                    ],
-                );
-                submission.dispatch(
-                    &self.light_clusters,
-                    &group,
-                    [
-                        self.captures.cluster_columns() * self.captures.cluster_rows(),
-                        LIGHT_SLICES,
-                        1,
-                    ],
-                );
-            }
+            let group = self.light_clusters.bind_group(
+                0,
+                &[
+                    Binding::buffer(program::CLUSTER_VIEW, self.captures.view(face)),
+                    Binding::buffer(program::CLUSTER_POINTS, points),
+                    Binding::buffer(program::CLUSTER_GRID, self.captures.clusters(face)),
+                ],
+            );
+            submission.dispatch(
+                &self.light_clusters,
+                &group,
+                [
+                    self.captures.cluster_columns() * self.captures.cluster_rows(),
+                    LIGHT_SLICES,
+                    1,
+                ],
+            );
         }
         let geometry_scene = self.geometry_group();
         let capture_scene = self.captured_group(inputs.probe_count);
@@ -147,12 +170,8 @@ impl Renderer {
         let tables = (0..pages)
             .map(|page| self.page_group(page))
             .collect::<Vec<_>>();
-        let face_view_groups = (0..crate::abi::CUBE_FACES)
-            .map(|face| self.capture_view_group(face))
-            .collect::<Vec<_>>();
-        let face_sky_groups = (0..crate::abi::CUBE_FACES)
-            .map(|face| self.capture_sky_group(face))
-            .collect::<Vec<_>>();
+        let face_view_group = self.capture_view_group(face);
+        let face_sky_group = self.capture_sky_group(face);
         let shadow_view_group = self.capture_view_group(crate::capture::SHADOW_VIEW);
         let batch_groups = inputs
             .batches
@@ -160,7 +179,7 @@ impl Renderer {
             .map(|batch| self.batch_group(batch.id, batch.mesh))
             .collect::<Vec<_>>();
         let opaque = inputs.batches.len().min(inputs.opaque as usize);
-        if opaque > 0 {
+        if shadowed && opaque > 0 {
             submission.render(
                 Pass::depth_only("capture shadow", &self.captures.shadow),
                 |render| {
@@ -188,116 +207,96 @@ impl Renderer {
         }
         submission.clear(&self.captures.heads, 0, self.captures.heads.size());
         self.captures.pool.reset(&mut submission);
-        {
-            let opaque = inputs.batches.len().min(inputs.opaque as usize);
-            submission.render(
-                Pass::new("capture atlas", &self.captures.atlas, [0.0, 0.0, 0.0, 1.0])
-                    .depth(&self.captures.depth, DepthOps::CLEAR_STORED),
-                |render| {
-                    for face in 0..crate::abi::CUBE_FACES {
-                        let viewport = Viewport::new(
-                            (face * crate::capture::PROBE_RESOLUTION) as f32,
-                            0.0,
-                            crate::capture::PROBE_RESOLUTION as f32,
-                            crate::capture::PROBE_RESOLUTION as f32,
-                        );
-                        let sky = [
-                            face_sky_groups[face as usize].clone(),
-                            self.sky_shade.clone(),
-                        ];
-                        render.draw(
-                            Draw::new(&self.capture_sky, &sky, SKY_VERTICES).viewport(viewport),
-                        );
-                        for (at, batch) in inputs.batches.iter().enumerate().take(opaque) {
-                            let geometry = self.meshes.geometry(batch.mesh);
-                            let pipeline = if batch.two_sided {
-                                &self.capture_draw_two_sided
-                            } else {
-                                &self.capture_draw
-                            };
-                            render.draw(
-                                Draw::indirect(
-                                    pipeline,
-                                    &[
-                                        capture_scene.clone(),
-                                        tables[batch.page as usize].clone(),
-                                        face_view_groups[face as usize].clone(),
-                                        batch_groups[at].clone(),
-                                    ],
-                                    self.meshes.index_binding(geometry),
-                                    self.captures.arguments(face, batch.id),
-                                )
-                                .viewport(viewport),
-                            );
-                        }
-                        for (at, batch) in inputs.batches.iter().enumerate().skip(opaque) {
-                            let geometry = self.meshes.geometry(batch.mesh);
-                            let pipeline = if batch.two_sided {
-                                &self.capture_blended_two_sided
-                            } else {
-                                &self.capture_blended
-                            };
-                            render.draw(
-                                Draw::indirect(
-                                    pipeline,
-                                    &[
-                                        capture_scene.clone(),
-                                        tables[batch.page as usize].clone(),
-                                        face_view_groups[face as usize].clone(),
-                                        batch_groups[at].clone(),
-                                    ],
-                                    self.meshes.index_binding(geometry),
-                                    self.captures.arguments(face, batch.id),
-                                )
-                                .viewport(viewport),
-                            );
-                        }
-                    }
-                },
-            );
-        }
+        let viewport = crate::capture::face_viewport(face);
+        submission.render(
+            Pass::keep("capture atlas", &self.captures.atlas)
+                .depth(&self.captures.depth, DepthOps::CLEAR_STORED),
+            |render| {
+                let sky = [face_sky_group, self.sky_shade.clone()];
+                render.draw(Draw::new(&self.capture_sky, &sky, SKY_VERTICES).viewport(viewport));
+                for (at, batch) in inputs.batches.iter().enumerate().take(opaque) {
+                    let geometry = self.meshes.geometry(batch.mesh);
+                    let pipeline = if batch.two_sided {
+                        &self.capture_draw_two_sided
+                    } else {
+                        &self.capture_draw
+                    };
+                    render.draw(
+                        Draw::indirect(
+                            pipeline,
+                            &[
+                                capture_scene.clone(),
+                                tables[batch.page as usize].clone(),
+                                face_view_group.clone(),
+                                batch_groups[at].clone(),
+                            ],
+                            self.meshes.index_binding(geometry),
+                            self.captures.arguments(face, batch.id),
+                        )
+                        .viewport(viewport),
+                    );
+                }
+                for (at, batch) in inputs.batches.iter().enumerate().skip(opaque) {
+                    let geometry = self.meshes.geometry(batch.mesh);
+                    let pipeline = if batch.two_sided {
+                        &self.capture_blended_two_sided
+                    } else {
+                        &self.capture_blended
+                    };
+                    render.draw(
+                        Draw::indirect(
+                            pipeline,
+                            &[
+                                capture_scene.clone(),
+                                tables[batch.page as usize].clone(),
+                                face_view_group.clone(),
+                                batch_groups[at].clone(),
+                            ],
+                            self.meshes.index_binding(geometry),
+                            self.captures.arguments(face, batch.id),
+                        )
+                        .viewport(viewport),
+                    );
+                }
+            },
+        );
         let resolve = [self.capture_resolve_data(), self.capture_resolve_source()];
         submission.render(
-            Pass::new(
-                "capture transparency",
-                &self.captures.resolved,
-                [0.0, 0.0, 0.0, 1.0],
-            ),
+            Pass::keep("capture transparency", &self.captures.resolved),
             |render| {
-                render.draw(Draw::new(&self.captures.resolve, &resolve, SKY_VERTICES));
+                render.draw(
+                    Draw::new(&self.captures.resolve, &resolve, SKY_VERTICES)
+                        .scissor(crate::capture::face_scissor(face)),
+                );
             },
         );
-        let panorama = self.captures.panorama(slot);
-        let resolved = self.captures.resolved.clone();
-        let convert = [self.conversion_group(), self.atlas_group(&resolved)];
-        submission.render(
-            Pass::new("capture panorama", &panorama, [0.0, 0.0, 0.0, 1.0]),
-            |render| {
-                render.draw(Draw::new(&self.captures.convert, &convert, 3));
-            },
-        );
+        self.captures.drawn_face(slot);
+        if self.captures.face(slot) == crate::capture::CUBE_FACES {
+            let panorama = self.captures.panorama(slot);
+            let resolved = self.captures.resolved.clone();
+            let convert = [self.conversion_group(), self.atlas_group(&resolved)];
+            submission.render(
+                Pass::new("capture panorama", &panorama, [0.0, 0.0, 0.0, 1.0]),
+                |render| {
+                    render.draw(Draw::new(&self.captures.convert, &convert, 3));
+                },
+            );
+            self.issue(
+                submission
+                    .submit(&self.queue)
+                    .unwrap_or_else(|failure| panic!("{failure}")),
+            );
+            let sampler = self.shading.sampler().clone();
+            let request = self.bake(&panorama, &sampler);
+            self.captures.baked(slot, request);
+            self.damage.covered(entity);
+            self.captures.stamp(entity);
+            return;
+        }
         self.issue(
             submission
                 .submit(&self.queue)
                 .unwrap_or_else(|failure| panic!("{failure}")),
-        );
-        let sampler = self.shading.sampler().clone();
-        let request = self.bake(&panorama, &sampler);
-        let mut marker = probe.probe;
-        marker.captured(probe.transform);
-        self.damage.covered(probe.entity);
-        self.captures.stamp(probe.entity);
-        self.captures.begin(
-            slot,
-            crate::capture::Pending {
-                entity: probe.entity,
-                probe: marker,
-                intensity: probe.environment.intensity,
-                background: probe.environment.background,
-                blend: probe.environment.blend,
-                panorama,
-                request,
-            },
         );
     }
 
@@ -307,12 +306,15 @@ impl Renderer {
                 let Some(pending) = self.captures.pending(slot) else {
                     continue;
                 };
-                let Some(job) = pending.request.job() else {
+                let Some(request) = pending.request.as_mut() else {
+                    continue;
+                };
+                let Some(job) = request.job() else {
                     continue;
                 };
                 let baked = self.baker.take(job);
                 if baked.is_some() {
-                    pending.request.claim();
+                    request.claim();
                 }
                 baked
             };
