@@ -61,7 +61,7 @@ impl Renderer {
                 .all(|record| record.material < self.materials.records().len() as u32),
             "a rendered instance names a material this renderer does not hold"
         );
-        let reallocated = self.upload(&collection.uploads, records, slots);
+        let reallocated = self.upload(&collection.uploads, records, collection.batch_runs, slots);
         self.main_ids.clear();
         self.main_ids.extend(batches.iter().map(|batch| batch.id));
         let lost = reallocated || self.shadow_stale;
@@ -112,11 +112,11 @@ impl Renderer {
             submission.clear(self.shadow_arguments.buffer(), at, argument_bytes);
             submission.clear(self.shadow_rest_arguments.buffer(), at, argument_bytes);
         }
-        for row in self.point_shadows.claimed_rows() {
+        for cell in plan.cells() {
             submission.clear(
                 self.point_shadows.arguments_buffer(),
-                self.point_shadows.row_arguments_offset(*row),
-                self.point_shadows.row_arguments_bytes(),
+                self.point_shadows.arguments_offset(*cell),
+                self.point_shadows.arguments_bytes(),
             );
         }
         {
@@ -141,6 +141,10 @@ impl Renderer {
                             program::CLUSTER_GRID,
                             self.lighting.buffer().binding(0, cluster_bytes),
                         ),
+                        Binding::buffer(
+                            program::CLUSTER_STATS,
+                            self.statistics.region(self.cluster_statistics),
+                        ),
                     ],
                 );
                 compute.dispatch(
@@ -163,13 +167,13 @@ impl Renderer {
                 statistics: self.statistics.region(STATISTICS_DEPTH),
             };
             let depth_cull = hzb.current_cull(
-                &self.cull,
+                &self.depth_cull,
                 &self.hzb_sampler,
                 instances,
                 groups::bases_binding(&self.batch_bases, base_bytes),
                 depth_target,
             );
-            compute.dispatch(&self.cull, &depth_cull, workgroups);
+            compute.dispatch(&self.depth_cull, &depth_cull, workgroups);
             for cascade in 0..CASCADE_COUNT {
                 if !plan.cascade(cascade as usize) {
                     continue;
@@ -188,33 +192,30 @@ impl Renderer {
                     );
                 compute.dispatch(&self.shadow_occluder, &group, workgroups);
             }
-            for row in self.point_shadows.claimed_rows() {
-                let row = *row;
+            for cell in plan.cells() {
+                let cell = *cell;
                 let group = self.cube_cull.bind_group(
                     0,
                     &[
+                        Binding::buffer(program::CULL_VIEW, self.point_shadows.view(cell)),
+                        Binding::buffer(program::CULL_INSTANCES, instances),
                         Binding::buffer(
-                            program::CUBE_CULL_VIEW,
-                            self.point_shadows.cube_views(row),
-                        ),
-                        Binding::buffer(program::CUBE_CULL_INSTANCES, instances),
-                        Binding::buffer(
-                            program::CUBE_CULL_VISIBLE,
-                            self.point_shadows.cube_visible(row),
+                            program::CULL_VISIBLE,
+                            self.point_shadows.visible_view(cell),
                         ),
                         Binding::buffer(
-                            program::CUBE_CULL_ARGUMENTS,
-                            self.point_shadows.cube_arguments(row),
+                            program::CULL_ARGUMENTS,
+                            self.point_shadows.arguments_view(cell),
                         ),
                         Binding::buffer(
-                            program::CUBE_CULL_BASES,
+                            program::CULL_BASES,
                             groups::bases_binding(&self.batch_bases, base_bytes),
                         ),
                         Binding::buffer(
-                            program::CUBE_CULL_STATS,
-                            self.statistics.region(STATISTICS_CELL + row),
+                            program::CULL_STATS,
+                            self.statistics
+                                .region(STATISTICS_CELL + cell / crate::abi::POINT_SHADOW_FACES),
                         ),
-                        Binding::buffer(program::CUBE_CULL_LAYOUT, self.point_shadows.faces()),
                     ],
                 );
                 compute.dispatch(&self.cube_cull, &group, workgroups);
@@ -230,17 +231,25 @@ impl Renderer {
             .map(|page| self.page_group(page))
             .collect::<Vec<_>>();
         let depth_view_group = self.depth_view_group(slots);
-        let occluder_views = (0..CASCADE_COUNT)
-            .map(|cascade| self.cascade_view_group(Phase::Occluder, cascade, slots))
-            .collect::<Vec<_>>();
-        let remainder_views = (0..CASCADE_COUNT)
-            .map(|cascade| self.cascade_view_group(Phase::Remainder, cascade, slots))
-            .collect::<Vec<_>>();
+        let mut occluder_views: [Option<BindGroup>; CASCADE_COUNT as usize] =
+            std::array::from_fn(|_| None);
+        let mut remainder_views: [Option<BindGroup>; CASCADE_COUNT as usize] =
+            std::array::from_fn(|_| None);
+        for cascade in 0..CASCADE_COUNT {
+            if !plan.cascade(cascade as usize) {
+                continue;
+            }
+            occluder_views[cascade as usize] =
+                Some(self.cascade_view_group(Phase::Occluder, cascade, slots));
+            remainder_views[cascade as usize] =
+                Some(self.cascade_view_group(Phase::Remainder, cascade, slots));
+        }
         let cells = self.point_shadows.cells().to_vec();
-        let cell_view_groups = cells
-            .iter()
-            .map(|cell| self.cell_view_group(*cell))
-            .collect::<Vec<_>>();
+        let mut cell_view_groups: Vec<Option<BindGroup>> = vec![None; cells.len()];
+        for at in plan.cells() {
+            let at = *at as usize;
+            cell_view_groups[at] = Some(self.cell_view_group(cells[at]));
+        }
         let main_view_group = self.lit_view_group(slots);
         let batch_groups = batches
             .iter()
@@ -348,7 +357,9 @@ impl Renderer {
                                     &[
                                         geometry_scene.clone(),
                                         table,
-                                        occluder_views[cascade as usize].clone(),
+                                        occluder_views[cascade as usize]
+                                            .clone()
+                                            .expect("a planned cascade holds its occluder view"),
                                         batch_group,
                                     ],
                                     self.meshes.index_binding(self.meshes.geometry(batch.mesh)),
@@ -430,7 +441,9 @@ impl Renderer {
                                     &[
                                         geometry_scene.clone(),
                                         table,
-                                        remainder_views[cascade as usize].clone(),
+                                        remainder_views[cascade as usize]
+                                            .clone()
+                                            .expect("a planned cascade holds its remainder view"),
                                         batch_group,
                                     ],
                                     self.meshes.index_binding(self.meshes.geometry(batch.mesh)),
@@ -473,7 +486,9 @@ impl Renderer {
                                     &[
                                         geometry_scene.clone(),
                                         table,
-                                        cell_view_groups[at].clone(),
+                                        cell_view_groups[at]
+                                            .clone()
+                                            .expect("a planned cell holds its view group"),
                                         batch_group,
                                     ],
                                     self.meshes.index_binding(self.meshes.geometry(batch.mesh)),

@@ -163,7 +163,7 @@ impl Renderer {
     pub(super) fn depth_view_group(&mut self, slots: u32) -> BindGroup {
         let bytes = u64::from(slots.max(1)) * INDEX_BYTES;
         let entries = crate::batch::view_entries(
-            self.views.binding(VIEW_BYTES, VIEW_BYTES),
+            self.views.binding(0, VIEW_BYTES),
             self.depth_visible.buffer().binding(0, bytes),
         );
         let layout = self.depth.group_layout(2);

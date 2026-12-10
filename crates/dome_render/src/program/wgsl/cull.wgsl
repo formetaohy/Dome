@@ -2,23 +2,10 @@
 @group(0) @binding(CULL_INSTANCES) var<storage, read> instances: array<Instance>;
 @group(0) @binding(CULL_VISIBLE) var<storage, read_write> visible: array<u32>;
 @group(0) @binding(CULL_ARGUMENTS) var<storage, read_write> arguments: array<atomic<u32>>;
-@group(0) @binding(CULL_HZB) var hzb: texture_2d<f32>;
-@group(0) @binding(CULL_FILTER) var hzb_sampler: sampler;
 @group(0) @binding(CULL_BASES) var<storage, read> batches: array<Batch>;
 @group(0) @binding(CULL_STATS) var<storage, read_write> counted: array<atomic<u32>>;
-
-struct CubeFaces {
-    argument_words: u32,
-    slot_words: u32,
-};
-
-@group(0) @binding(CUBE_CULL_VIEW) var<storage, read> cube_views: array<View>;
-@group(0) @binding(CUBE_CULL_INSTANCES) var<storage, read> cube_instances: array<Instance>;
-@group(0) @binding(CUBE_CULL_VISIBLE) var<storage, read_write> cube_visible: array<u32>;
-@group(0) @binding(CUBE_CULL_ARGUMENTS) var<storage, read_write> cube_arguments: array<atomic<u32>>;
-@group(0) @binding(CUBE_CULL_BASES) var<storage, read> cube_batches: array<Batch>;
-@group(0) @binding(CUBE_CULL_STATS) var<storage, read_write> cube_counted: array<atomic<u32>>;
-@group(0) @binding(CUBE_CULL_LAYOUT) var<storage, read> cube_layout: CubeFaces;
+@group(0) @binding(CULL_HZB) var hzb: texture_2d<f32>;
+@group(0) @binding(CULL_FILTER) var hzb_sampler: sampler;
 
 fn inside(plane: vec4<f32>, sphere: vec4<f32>) -> bool {
     return plane.x * sphere.x + plane.y * sphere.y + plane.z * sphere.z + plane.w > -sphere.w;
@@ -125,29 +112,18 @@ fn occluded(held: View, center: vec3<f32>, radius: f32) -> bool {
 @compute @workgroup_size(WORKGROUP)
 fn cube(@builtin(global_invocation_id) global: vec3<u32>) {
     let index = global.x;
-    let held = cube_views[0u];
+    let held = view[0u];
     if index >= held.instances {
         return;
     }
-    let instance = cube_instances[index];
-    let bounds = instance.bounds;
-    let batch = instance.batch;
-    for (var face = 0u; face < CUBE_FACES; face = face + 1u) {
-        let side = cube_views[face];
-        if !framed(side, bounds) {
-            continue;
-        }
-        let argument = face * cube_layout.argument_words + batch * ARGUMENT_WORDS;
-        let slot = atomicAdd(&cube_arguments[argument + 1u], 1u);
-        if slot == 0u {
-            atomicStore(&cube_arguments[argument], cube_batches[batch].index_count);
-            atomicStore(&cube_arguments[argument + 4u], cube_batches[batch].base);
-            atomicAdd(&cube_counted[0], 1u);
-        }
-        atomicAdd(&cube_counted[1], 1u);
-        atomicAdd(&cube_counted[2], cube_batches[batch].index_count / 3u);
-        cube_visible[face * cube_layout.slot_words + cube_batches[batch].base + slot] = index;
+    let instance = instances[index];
+    if instance.blended != 0u {
+        return;
     }
+    if !framed(held, instance.bounds) {
+        return;
+    }
+    emit(instance.batch, index);
 }
 
 @compute @workgroup_size(WORKGROUP)
@@ -169,6 +145,27 @@ fn compute(@builtin(global_invocation_id) global: vec3<u32>) {
 }
 
 @compute @workgroup_size(WORKGROUP)
+fn depth(@builtin(global_invocation_id) global: vec3<u32>) {
+    let index = global.x;
+    let held = view[0u];
+    if index >= held.instances {
+        return;
+    }
+    let instance = instances[index];
+    if instance.blended != 0u {
+        return;
+    }
+    let bounds = instance.bounds;
+    if !framed(held, bounds) {
+        return;
+    }
+    if occluded(held, bounds.xyz, bounds.w) {
+        return;
+    }
+    emit(instance.batch, index);
+}
+
+@compute @workgroup_size(WORKGROUP)
 fn shadow_occluder(@builtin(global_invocation_id) global: vec3<u32>) {
     let index = global.x;
     let held = view[0u];
@@ -176,6 +173,9 @@ fn shadow_occluder(@builtin(global_invocation_id) global: vec3<u32>) {
         return;
     }
     let instance = instances[index];
+    if instance.blended != 0u {
+        return;
+    }
     let bounds = instance.bounds;
     if bounds.w < occluder_radius(held) {
         return;
@@ -194,6 +194,9 @@ fn shadow_remainder(@builtin(global_invocation_id) global: vec3<u32>) {
         return;
     }
     let instance = instances[index];
+    if instance.blended != 0u {
+        return;
+    }
     let bounds = instance.bounds;
     if bounds.w >= occluder_radius(held) {
         return;

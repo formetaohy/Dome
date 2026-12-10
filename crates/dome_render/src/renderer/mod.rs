@@ -21,8 +21,9 @@ use scratch::Scratch;
 
 use crate::abi::Fvec4;
 use crate::abi::{
-    ARGUMENT_WORDS, BatchRecord, CascadeRecord, DebugLineRecord, InstanceRecord, JointRecord,
-    LIGHT_SLICES, LIGHT_STRIDE, LIGHT_TILE, LightRecord, MaterialRecord, NO_HIGHLIGHT,
+    ARGUMENT_WORDS, BatchRecord, CLUSTER_DROPPED_LIGHTS, CLUSTER_OVERFLOW_LIGHTS,
+    CLUSTER_PRIMARY_LIGHTS, CLUSTER_TILES, CascadeRecord, DebugLineRecord, InstanceRecord,
+    JointRecord, LIGHT_SLICES, LIGHT_STRIDE, LIGHT_TILE, LightRecord, MaterialRecord, NO_HIGHLIGHT,
     POINT_LIGHT_WORDS, PointLightRecord, SHADOW_ATLAS_COLUMNS, SHADOW_CASCADES, SkinVertexRecord,
     SkyRecord, ViewRecord, WORKGROUP,
 };
@@ -59,7 +60,7 @@ use crate::shadow_view::{Due, PHASES, Phase, ShadowPlan, ShadowViews};
 use crate::skin::Skin;
 use crate::span;
 use crate::statistics::Statistics;
-use crate::stats::{FrameStats, Workload};
+use crate::stats::{FrameStats, LightWorkload, Workload};
 use crate::temporality::{Frame, Pose, Temporality};
 use crate::transparency::Transparency;
 use crate::view::View;
@@ -122,6 +123,7 @@ pub struct Renderer {
     device: Device,
     queue: Queue,
     cull: ComputePipeline,
+    depth_cull: ComputePipeline,
     cube_cull: ComputePipeline,
     shadow_occluder: ComputePipeline,
     shadow_remainder: ComputePipeline,
@@ -215,6 +217,7 @@ pub struct Renderer {
     profiling: bool,
     queued: VecDeque<Queued>,
     statistics: Statistics,
+    cluster_statistics: u32,
     capture_statistics: u32,
     frame: u64,
 }
@@ -553,7 +556,7 @@ const _: () = assert!(
 );
 const _: () = assert!(
     CLUSTER_BYTES == LIGHT_STRIDE as u64 * WORD_BYTES,
-    "a light cluster keeps its count and every light beside it",
+    "a light cluster keeps its two counts and every light beside them",
 );
 const _: () = assert!(
     VIEW_BYTES == 256,

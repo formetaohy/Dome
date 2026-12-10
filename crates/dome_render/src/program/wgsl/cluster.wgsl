@@ -1,6 +1,7 @@
 @group(0) @binding(CLUSTER_VIEW) var<storage, read> view: array<View>;
 @group(0) @binding(CLUSTER_POINTS) var<storage, read> points: array<u32>;
 @group(0) @binding(CLUSTER_GRID) var<storage, read_write> clusters: array<atomic<u32>>;
+@group(0) @binding(CLUSTER_STATS) var<storage, read_write> counted: array<atomic<u32>>;
 
 @compute @workgroup_size(WORKGROUP)
 fn compute(
@@ -21,6 +22,9 @@ fn compute(
     let tile_y = tile / held.cluster_x;
     let index = (slice * held.cluster_y + tile_y) * held.cluster_x + tile_x;
     let cluster_base = index * LIGHT_STRIDE;
+    if lid == 0u {
+        atomicAdd(&counted[CLUSTER_TILES], 1u);
+    }
     let low_x = f32(tile_x) * f32(LIGHT_TILE);
     let high_x = low_x + f32(LIGHT_TILE);
     let low_y = f32(tile_y) * f32(LIGHT_TILE);
@@ -70,11 +74,24 @@ fn compute(
                 }
             }
             if covers {
-                let slot = atomicAdd(&clusters[cluster_base], 1u);
-                if slot < LIGHT_CAPACITY {
-                    atomicStore(&clusters[cluster_base + 1u + slot], light);
-                }
+                place(cluster_base, light);
             }
         }
     }
+}
+
+fn place(cluster_base: u32, light: u32) {
+    let slot = atomicAdd(&clusters[cluster_base + LIGHT_PRIMARY_WORD], 1u);
+    if slot < LIGHT_CAPACITY {
+        atomicStore(&clusters[cluster_base + LIGHT_PRIMARY_LIST + slot], light);
+        atomicAdd(&counted[CLUSTER_PRIMARY_LIGHTS], 1u);
+        return;
+    }
+    let over = atomicAdd(&clusters[cluster_base + LIGHT_OVERFLOW_WORD], 1u);
+    if over < LIGHT_OVERFLOW_CAPACITY {
+        atomicStore(&clusters[cluster_base + LIGHT_OVERFLOW_LIST + over], light);
+        atomicAdd(&counted[CLUSTER_OVERFLOW_LIGHTS], 1u);
+        return;
+    }
+    atomicAdd(&counted[CLUSTER_DROPPED_LIGHTS], 1u);
 }

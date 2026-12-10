@@ -142,10 +142,10 @@ impl Pyramid {
                 Binding::buffer(program::CULL_INSTANCES, instances),
                 Binding::buffer(program::CULL_VISIBLE, target.visible),
                 Binding::buffer(program::CULL_ARGUMENTS, target.arguments),
-                Binding::texture(program::CULL_HZB, &self.texture),
-                Binding::sampler(program::CULL_FILTER, sampler),
                 Binding::buffer(program::CULL_BASES, bases),
                 Binding::buffer(program::CULL_STATS, target.statistics),
+                Binding::texture(program::CULL_HZB, &self.texture),
+                Binding::sampler(program::CULL_FILTER, sampler),
             ],
         )
     }

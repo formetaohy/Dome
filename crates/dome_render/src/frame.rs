@@ -237,6 +237,7 @@ pub(crate) fn record_of_cascade(cascade: &Cascade) -> CascadeRecord {
 pub(crate) struct Placement {
     pub(crate) batch: u32,
     pub(crate) skinning: Skinning,
+    pub(crate) blended: bool,
 }
 
 pub(crate) fn record_of(
@@ -295,8 +296,8 @@ pub(crate) fn record_of(
         palette: placement.skinning.palette,
         joints: placement.skinning.joints,
         mirrored: u32::from(mirrored),
+        blended: u32::from(placement.blended),
         pad0: 0,
-        pad1: 0,
     }
 }
 

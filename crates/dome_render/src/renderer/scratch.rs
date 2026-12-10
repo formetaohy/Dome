@@ -17,6 +17,7 @@ pub(super) struct Scratch {
     pub(super) runs: Vec<Range<u32>>,
     pub(super) batches: Vec<Batch>,
     pub(super) batch_records: Vec<BatchRecord>,
+    pub(super) batch_runs: Vec<Range<u32>>,
     pub(super) lights: Vec<PointLightRecord>,
     pub(super) gathered_lights: Vec<(Entity, PointLightRecord)>,
     pub(super) light_entities: Vec<Entity>,

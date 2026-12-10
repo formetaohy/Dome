@@ -28,6 +28,35 @@ impl Display for Workload {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LightWorkload {
+    pub clusters: u32,
+    pub lights: u32,
+    pub overflow: u32,
+    pub dropped: u32,
+}
+
+impl LightWorkload {
+    pub fn joined(self, other: Self) -> Self {
+        Self {
+            clusters: self.clusters.saturating_add(other.clusters),
+            lights: self.lights.saturating_add(other.lights),
+            overflow: self.overflow.saturating_add(other.overflow),
+            dropped: self.dropped.saturating_add(other.dropped),
+        }
+    }
+}
+
+impl Display for LightWorkload {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{} clusters {} lights {} overflow {} dropped",
+            self.clusters, self.lights, self.overflow, self.dropped,
+        )
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct FrameStats {
     pub frame: u64,
@@ -39,6 +68,8 @@ pub struct FrameStats {
     pub depth: Workload,
     pub shadow: Workload,
     pub capture: Workload,
+    pub lights: LightWorkload,
+    pub transparency: u32,
 }
 
 impl FrameStats {

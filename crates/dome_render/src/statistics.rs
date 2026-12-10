@@ -4,10 +4,12 @@ use dome_gpu::{
 };
 use std::collections::VecDeque;
 
-const WORDS: u64 = 4;
+pub(crate) const WORDS: usize = 4;
 const WORD_BYTES: u64 = 4;
-const REGION_BYTES: u64 = WORDS * WORD_BYTES;
+const REGION_BYTES: u64 = WORDS as u64 * WORD_BYTES;
 const IN_FLIGHT: usize = 3;
+
+pub(crate) type Region = [u32; WORDS];
 
 pub(crate) struct Statistics {
     regions: GpuBuffer,
@@ -80,7 +82,7 @@ impl Statistics {
         )
     }
 
-    pub(crate) fn take(&mut self) -> Option<(u64, Vec<Workload>)> {
+    pub(crate) fn take(&mut self) -> Option<(u64, Vec<Region>)> {
         let bytes = self.readbacks.take()?;
         let frame = self
             .frames
@@ -90,21 +92,24 @@ impl Statistics {
         let counted = (0..self.count as usize)
             .map(|region| {
                 let base = region * stride;
-                let word = |at: usize| {
+                std::array::from_fn(|at| {
                     u32::from_ne_bytes(
                         bytes[base + at * WORD_BYTES as usize
                             ..base + (at + 1) * WORD_BYTES as usize]
                             .try_into()
                             .expect("a counted word spans four bytes"),
                     )
-                };
-                Workload {
-                    draws: word(0),
-                    instances: word(1),
-                    triangles: u64::from(word(2)),
-                }
+                })
             })
             .collect();
         Some((frame, counted))
+    }
+}
+
+pub(crate) fn workload(words: &Region) -> Workload {
+    Workload {
+        draws: words[0],
+        instances: words[1],
+        triangles: u64::from(words[2]),
     }
 }

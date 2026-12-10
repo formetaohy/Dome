@@ -1,4 +1,5 @@
 use super::*;
+use crate::statistics::Region;
 
 pub(super) struct Queued {
     pub(super) frame: u64,
@@ -10,16 +11,19 @@ pub(super) struct Queued {
 fn stats_of(
     passes: Vec<dome_gpu::PassTime>,
     queued: Queued,
-    counted: &[Workload],
+    counted: &[Region],
+    cluster_statistics: u32,
     capture_start: u32,
+    transparency: u32,
 ) -> FrameStats {
-    let at = |index: u32| counted[index as usize];
+    let at = |index: u32| crate::statistics::workload(&counted[index as usize]);
     let sum = |start: u32, end: u32| {
         counted[start as usize..end as usize]
             .iter()
-            .copied()
+            .map(crate::statistics::workload)
             .fold(Workload::default(), Workload::joined)
     };
+    let cluster = counted[cluster_statistics as usize];
     FrameStats {
         frame: queued.frame,
         width: queued.width,
@@ -30,6 +34,13 @@ fn stats_of(
         depth: at(STATISTICS_DEPTH),
         shadow: sum(STATISTICS_CASCADE, capture_start),
         capture: sum(capture_start, counted.len() as u32),
+        lights: LightWorkload {
+            clusters: cluster[CLUSTER_TILES as usize],
+            lights: cluster[CLUSTER_PRIMARY_LIGHTS as usize],
+            overflow: cluster[CLUSTER_OVERFLOW_LIGHTS as usize],
+            dropped: cluster[CLUSTER_DROPPED_LIGHTS as usize],
+        },
+        transparency,
     }
 }
 
@@ -67,7 +78,14 @@ impl Renderer {
             queued.frame, frame,
             "a sample reads back the passes of the frame it queued",
         );
-        Some(stats_of(passes, queued, &counts, self.capture_statistics))
+        Some(stats_of(
+            passes,
+            queued,
+            &counts,
+            self.cluster_statistics,
+            self.capture_statistics,
+            self.transparency.dropped(),
+        ))
     }
 
     pub(super) fn passes_of(&self, frame: u64) -> Option<Vec<dome_gpu::PassTime>> {

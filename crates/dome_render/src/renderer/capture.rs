@@ -152,6 +152,10 @@ impl Renderer {
                     Binding::buffer(program::CLUSTER_VIEW, self.captures.view(face)),
                     Binding::buffer(program::CLUSTER_POINTS, points),
                     Binding::buffer(program::CLUSTER_GRID, self.captures.clusters(face)),
+                    Binding::buffer(
+                        program::CLUSTER_STATS,
+                        self.statistics.region(self.cluster_statistics),
+                    ),
                 ],
             );
             submission.dispatch(

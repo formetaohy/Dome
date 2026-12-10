@@ -1038,7 +1038,7 @@ impl App {
             .resource::<Audio>()
             .map_or(0, dome_audio::Audio::underruns);
         let mut line = format!(
-            "frame {} {}x{} gpu {:.2}ms batches {} starved {} | main {} | depth {} | shadow {} | capture {}",
+            "frame {} {}x{} gpu {:.2}ms batches {} starved {} | main {} | depth {} | shadow {} | capture {} | lights {} | oit {} dropped",
             stats.frame,
             stats.width,
             stats.height,
@@ -1049,6 +1049,8 @@ impl App {
             stats.depth,
             stats.shadow,
             stats.capture,
+            stats.lights,
+            stats.transparency,
         );
         for pass in &stats.passes {
             line.push_str(&format!(" {} {:.2}ms", pass.label, pass.seconds * 1e3));

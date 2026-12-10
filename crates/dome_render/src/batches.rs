@@ -45,6 +45,8 @@ pub(crate) struct Batches {
     order: Vec<u32>,
     table: Vec<Batch>,
     records: Vec<BatchRecord>,
+    record_dirty: Vec<u32>,
+    record_runs: Vec<std::ops::Range<u32>>,
     claimed: Vec<(Mesh, u32)>,
     mesh_stamps: Vec<u32>,
     mesh_slots: HashMap<Mesh, Vec<u32>>,
@@ -65,6 +67,8 @@ impl Batches {
             order: Vec::new(),
             table: Vec::new(),
             records: Vec::new(),
+            record_dirty: Vec::new(),
+            record_runs: Vec::new(),
             claimed: Vec::new(),
             mesh_stamps: Vec::new(),
             mesh_slots: HashMap::new(),
@@ -76,6 +80,8 @@ impl Batches {
         self.epoch = self.epoch.wrapping_add(1);
         self.touched.clear();
         self.claimed.clear();
+        self.record_dirty.clear();
+        self.record_runs.clear();
     }
 
     pub(crate) fn claim(
@@ -124,13 +130,6 @@ impl Batches {
         );
         self.touched.sort_unstable_by_key(Identity::order);
         self.touched.dedup();
-        for (mesh, index_count) in self.claimed.drain(..) {
-            for id in self.mesh_slots.get(&mesh).into_iter().flatten() {
-                if let Some(slot) = self.slots[*id as usize].as_mut() {
-                    slot.index_count = index_count;
-                }
-            }
-        }
         self.order.clear();
         let epoch = self.epoch;
         for identity in &self.touched {
@@ -151,9 +150,42 @@ impl Batches {
             };
             self.order.push(id);
         }
+        for (mesh, index_count) in self.claimed.drain(..) {
+            for id in self.mesh_slots.get(&mesh).into_iter().flatten() {
+                if let Some(slot) = self.slots[*id as usize].as_mut() {
+                    slot.index_count = index_count;
+                }
+            }
+        }
         for at in 0..self.order.len() {
             self.fit(self.order[at], blocks);
         }
+        for at in 0..self.order.len() {
+            let id = self.order[at];
+            let slot = self.slots[id as usize]
+                .as_ref()
+                .expect("a fitted batch holds the slot it fits");
+            let held = BatchRecord {
+                index_count: slot.index_count,
+                base: slot.base,
+            };
+            if self.records.len() <= id as usize {
+                self.records.resize(
+                    id as usize + 1,
+                    BatchRecord {
+                        index_count: 0,
+                        base: 0,
+                    },
+                );
+            }
+            if self.records[id as usize] != held {
+                self.records[id as usize] = held;
+                self.record_dirty.push(id);
+            }
+        }
+        self.record_dirty.sort_unstable();
+        self.record_dirty.dedup();
+        crate::runs::of(&self.record_dirty, &mut self.record_runs);
         self.table.clear();
         self.depth = 0;
         for (position, id) in self.order.iter().enumerate() {
@@ -171,22 +203,6 @@ impl Batches {
                 self.depth = position as u32 + 1;
             }
         }
-        self.records.clear();
-        self.records.resize(
-            self.slots.len(),
-            BatchRecord {
-                index_count: 0,
-                base: 0,
-            },
-        );
-        for (id, slot) in self.slots.iter().enumerate() {
-            if let Some(held) = slot {
-                self.records[id] = BatchRecord {
-                    index_count: held.index_count,
-                    base: held.base,
-                };
-            }
-        }
     }
 
     pub(crate) fn table(&self) -> &[Batch] {
@@ -195,6 +211,10 @@ impl Batches {
 
     pub(crate) fn records(&self) -> &[BatchRecord] {
         &self.records
+    }
+
+    pub(crate) fn record_runs(&self) -> &[std::ops::Range<u32>] {
+        &self.record_runs
     }
 
     pub(crate) fn slots(&self) -> u32 {

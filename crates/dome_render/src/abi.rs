@@ -117,8 +117,8 @@ record!(InstanceRecord {
     palette: u32,
     joints: u32,
     mirrored: u32,
+    blended: u32,
     pad0: u32,
-    pad1: u32,
 });
 
 record!(SkinVertexRecord {
@@ -355,11 +355,6 @@ record!(AtlasRecord {
     vertical: f32,
     texel: f32,
     pad0: f32,
-});
-
-record!(CubeFacesRecord {
-    argument_words: u32,
-    slot_words: u32,
 });
 
 record!(AtmosphereRecord {

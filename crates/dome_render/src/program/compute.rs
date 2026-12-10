@@ -6,10 +6,10 @@ const CULL_BINDINGS: &[BindingSpec] = &[
     BindingSpec::storage(0, CULL_INSTANCES),
     BindingSpec::writable_storage(0, CULL_VISIBLE),
     BindingSpec::writable_storage(0, CULL_ARGUMENTS),
-    BindingSpec::unfilterable_texture(0, CULL_HZB),
-    BindingSpec::non_filtering_sampler(0, CULL_FILTER),
     BindingSpec::storage(0, CULL_BASES),
     BindingSpec::writable_storage(0, CULL_STATS),
+    BindingSpec::unfilterable_texture(0, CULL_HZB),
+    BindingSpec::non_filtering_sampler(0, CULL_FILTER),
 ];
 
 const CULL: ComputeShader = ComputeShader {
@@ -24,6 +24,14 @@ const SHADOW_OCCLUDER: ComputeShader = ComputeShader {
     label: "shadow occluder",
     source: shader!(cull),
     entry: "shadow_occluder",
+    bindings: CULL_BINDINGS,
+    workgroup: WORKGROUP,
+};
+
+const DEPTH_CULL: ComputeShader = ComputeShader {
+    label: "depth cull",
+    source: shader!(cull),
+    entry: "depth",
     bindings: CULL_BINDINGS,
     workgroup: WORKGROUP,
 };
@@ -44,6 +52,7 @@ const CLUSTER: ComputeShader = ComputeShader {
         BindingSpec::storage(0, CLUSTER_VIEW),
         BindingSpec::storage(0, CLUSTER_POINTS),
         BindingSpec::writable_storage(0, CLUSTER_GRID),
+        BindingSpec::writable_storage(0, CLUSTER_STATS),
     ],
     workgroup: WORKGROUP,
 };
@@ -53,19 +62,21 @@ const CUBE_CULL: ComputeShader = ComputeShader {
     source: shader!(cull),
     entry: "cube",
     bindings: &[
-        BindingSpec::storage(0, CUBE_CULL_VIEW),
-        BindingSpec::storage(0, CUBE_CULL_INSTANCES),
-        BindingSpec::writable_storage(0, CUBE_CULL_VISIBLE),
-        BindingSpec::writable_storage(0, CUBE_CULL_ARGUMENTS),
-        BindingSpec::storage(0, CUBE_CULL_BASES),
-        BindingSpec::writable_storage(0, CUBE_CULL_STATS),
-        BindingSpec::storage(0, CUBE_CULL_LAYOUT),
+        BindingSpec::storage(0, CULL_VIEW),
+        BindingSpec::storage(0, CULL_INSTANCES),
+        BindingSpec::writable_storage(0, CULL_VISIBLE),
+        BindingSpec::writable_storage(0, CULL_ARGUMENTS),
+        BindingSpec::storage(0, CULL_BASES),
+        BindingSpec::writable_storage(0, CULL_STATS),
     ],
     workgroup: WORKGROUP,
 };
 
 pub(crate) fn culling() -> &'static ComputeShader {
     &CULL
+}
+pub(crate) fn depth_culling() -> &'static ComputeShader {
+    &DEPTH_CULL
 }
 pub(crate) fn shadow_occluding() -> &'static ComputeShader {
     &SHADOW_OCCLUDER

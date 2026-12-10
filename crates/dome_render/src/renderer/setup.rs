@@ -172,7 +172,8 @@ impl Renderer {
         let captures = Captures::new(context);
         let point_shadows = PointShadows::new(&device);
         let point_rows = point_shadows.rows();
-        let capture_statistics = STATISTICS_CELL + point_rows;
+        let cluster_statistics = STATISTICS_CELL + point_rows;
+        let capture_statistics = cluster_statistics + 1;
         let statistics =
             Statistics::new(&device, capture_statistics + crate::capture::view_count());
         let sky_record = GpuBuffer::new(
@@ -183,6 +184,7 @@ impl Renderer {
         );
         let sky_shade = shading.sky(&sky);
         let cull = ComputePipeline::new(&device, program::culling());
+        let depth_cull = ComputePipeline::new(&device, program::depth_culling());
         let shadow_occluder = ComputePipeline::new(&device, program::shadow_occluding());
         let shadow_remainder = ComputePipeline::new(&device, program::shadow_remaining());
         let cube_cull = ComputePipeline::new(&device, program::cube_culling());
@@ -236,6 +238,7 @@ impl Renderer {
         let timestamps = device.timestamps().then(|| Timestamps::new(&device));
         Self {
             cull,
+            depth_cull,
             shadow_occluder,
             shadow_remainder,
             cube_cull,
@@ -336,6 +339,7 @@ impl Renderer {
             profiling: false,
             queued: VecDeque::new(),
             statistics,
+            cluster_statistics,
             capture_statistics,
             frame: 0,
         }

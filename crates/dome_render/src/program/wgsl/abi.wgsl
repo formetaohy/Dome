@@ -49,8 +49,8 @@ struct Instance {
     palette: u32,
     joints: u32,
     mirrored: u32,
+    blended: u32,
     pad0: u32,
-    pad1: u32,
 };
 
 struct SkinVertex {

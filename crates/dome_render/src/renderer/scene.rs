@@ -15,6 +15,7 @@ pub(super) struct Collection<'a> {
     pub(super) entities: &'a [Entity],
     pub(super) batches: &'a [Batch],
     pub(super) batch_records: &'a [BatchRecord],
+    pub(super) batch_runs: &'a [Range<u32>],
     pub(super) slots: u32,
     pub(super) depth_batches: u32,
     pub(super) total: u32,
@@ -58,6 +59,7 @@ impl Renderer {
             runs,
             batches: held_batches,
             batch_records,
+            batch_runs,
             lights,
             gathered_lights,
             light_entities,
@@ -176,6 +178,7 @@ impl Renderer {
             let placement = Placement {
                 batch,
                 skinning: slot.skinning,
+                blended: source.blended,
             };
             let bounds = slot
                 .bounds
@@ -237,7 +240,7 @@ impl Renderer {
         dirty.dedup();
         records.clear();
         runs.clear();
-        runs_of(dirty, runs);
+        crate::runs::of(dirty, runs);
         for run in runs.iter() {
             for index in run.clone() {
                 records.push(
@@ -277,6 +280,8 @@ impl Renderer {
         held_batches.extend_from_slice(batches.table());
         batch_records.clear();
         batch_records.extend_from_slice(batches.records());
+        batch_runs.clear();
+        batch_runs.extend_from_slice(batches.record_runs());
         fill_lights(
             world,
             phase,
@@ -294,6 +299,7 @@ impl Renderer {
             entities,
             batches: held_batches,
             batch_records,
+            batch_runs,
             slots: batches.slots(),
             depth_batches: batches.depth(),
             total,
@@ -308,18 +314,6 @@ impl Renderer {
             adopted,
             uploads: Uploads { records, runs },
         }
-    }
-}
-
-pub(super) fn runs_of(dirty: &[u32], runs: &mut Vec<Range<u32>>) {
-    let mut start = 0;
-    while start < dirty.len() {
-        let mut end = start + 1;
-        while end < dirty.len() && dirty[end] == dirty[end - 1] + 1 {
-            end += 1;
-        }
-        runs.push(dirty[start]..dirty[end - 1] + 1);
-        start = end;
     }
 }
 

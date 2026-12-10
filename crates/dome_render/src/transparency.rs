@@ -122,6 +122,10 @@ impl Transparency {
         self.pool.feedback(submission);
     }
 
+    pub(crate) fn dropped(&self) -> u32 {
+        self.pool.dropped()
+    }
+
     pub(crate) fn submitted(&mut self, submission: &dome_gpu::SubmissionIndex) {
         self.pool.submitted(submission);
     }

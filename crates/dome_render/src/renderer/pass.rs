@@ -54,6 +54,7 @@ impl Renderer {
         &mut self,
         uploads: &Uploads<'_>,
         records: &[BatchRecord],
+        record_runs: &[std::ops::Range<u32>],
         slots: u32,
     ) -> bool {
         let mut at = 0;
@@ -80,10 +81,12 @@ impl Renderer {
             &self.queue,
             records.len() as u64 * BATCH_BYTES,
         );
-        if !records.is_empty() {
-            self.batch_bases
-                .buffer()
-                .write(&self.queue, bytemuck::cast_slice(records));
+        for run in record_runs {
+            self.batch_bases.buffer().write_at(
+                &self.queue,
+                u64::from(run.start) * BATCH_BYTES,
+                bytemuck::cast_slice(&records[run.start as usize..run.end as usize]),
+            );
         }
         let cascade_visible = u64::from(CASCADE_COUNT) * u64::from(slots) * INDEX_BYTES;
         let visible = self

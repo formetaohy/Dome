@@ -233,7 +233,7 @@ impl Renderer {
         dirty.dedup();
         let mut runs = std::mem::take(&mut self.material_runs);
         runs.clear();
-        super::scene::runs_of(&dirty, &mut runs);
+        crate::runs::of(&dirty, &mut runs);
         let records = self.materials.records();
         self.material_records.fit(
             &self.device,

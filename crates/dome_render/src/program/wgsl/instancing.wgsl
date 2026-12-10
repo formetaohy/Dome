@@ -384,6 +384,65 @@ struct Shaded {
     motion: vec4<f32>,
 }
 
+fn point_term(
+    position: vec4<f32>,
+    normal: vec4<f32>,
+    eye_direction: vec4<f32>,
+    base: vec4<f32>,
+    metallic: f32,
+    roughness: f32,
+    light: u32,
+) -> vec4<f32> {
+    let at = light * POINT_LIGHT_WORDS;
+    let point = vec4<f32>(
+        bitcast<f32>(point_light[at]),
+        bitcast<f32>(point_light[at + 1u]),
+        bitcast<f32>(point_light[at + 2u]),
+        bitcast<f32>(point_light[at + 3u]),
+    );
+    let radiance = vec4<f32>(
+        bitcast<f32>(point_light[at + 4u]),
+        bitcast<f32>(point_light[at + 5u]),
+        bitcast<f32>(point_light[at + 6u]),
+        0.0,
+    );
+    let shadow = vec4<f32>(
+        bitcast<f32>(point_light[at + 8u]),
+        bitcast<f32>(point_light[at + 9u]),
+        bitcast<f32>(point_light[at + 10u]),
+        bitcast<f32>(point_light[at + 11u]),
+    );
+    let delta = vec4<f32>(
+        point.x - position.x,
+        point.y - position.y,
+        point.z - position.z,
+        0.0,
+    );
+    let distance2 = dot3(delta, delta);
+    let distance = sqrt(distance2);
+    let direction = delta * (1.0 / max(distance, 0.0001));
+    let n_dot_l = max(dot3(normal, direction), 0.0);
+    let falloff = max(0.0, 1.0 - pow(distance / point.w, 4.0));
+    let attenuation = falloff * falloff / max(distance2, 0.0001);
+    let slope = sqrt(max(0.0, 1.0 - n_dot_l * n_dot_l)) / max(n_dot_l, 0.2);
+    let visible = point_visible(
+        point_shadows,
+        point_shadower,
+        position,
+        vec4<f32>(point.x, point.y, point.z, 0.0),
+        shadow,
+        slope,
+    );
+    let term = pbr(normal, eye_direction, direction, base, metallic, roughness);
+    let shaded = n_dot_l * attenuation * visible;
+    return vec4<f32>(
+        term.x * radiance.x * shaded,
+        term.y * radiance.y * shaded,
+        term.z * radiance.z * shaded,
+        0.0,
+    );
+}
+
 fn shaded(input: FragmentIn) -> Shaded {
     let position = input.world;
     let direction = input.surface;
@@ -523,6 +582,11 @@ fn shaded(input: FragmentIn) -> Shaded {
     let occlusion = sampled_texture(entry.occlusion_texture, first, second);
     let openness = 1.0 + entry.occlusion_strength * (occlusion.x - 1.0);
     let view_dot = dot3(normal, eye_direction);
+    let glint = clamped(
+        pow(max(view_dot + openness, 0.0001), exp2(-16.0 * roughness - 1.0)) - 1.0 + openness,
+        0.0,
+        1.0,
+    );
     let reflected = normalized(vec4<f32>(
         normal.x * 2.0 * view_dot - eye_direction.x,
         normal.y * 2.0 * view_dot - eye_direction.y,
@@ -572,8 +636,8 @@ fn shaded(input: FragmentIn) -> Shaded {
             * (1.0 / PI),
         vec4<f32>(0.0),
     );
-    let global_ambient =
-        (environment_diffuse + environment_specular) * (lamp.intensity * openness);
+    let global_ambient = environment_diffuse * (lamp.intensity * openness)
+        + environment_specular * (lamp.intensity * glint);
     var local_red = 0.0;
     var local_green = 0.0;
     var local_blue = 0.0;
@@ -634,10 +698,10 @@ fn shaded(input: FragmentIn) -> Shaded {
                 0.0,
             );
             let rank = 1.0 / max(held.extent.x, max(held.extent.y, held.extent.z));
-            let scale = held.extent.w * openness * fade * rank;
-            local_red += (held_diffuse.x + held_specular.x) * scale;
-            local_green += (held_diffuse.y + held_specular.y) * scale;
-            local_blue += (held_diffuse.z + held_specular.z) * scale;
+            let scale = held.extent.w * fade * rank;
+            local_red += (held_diffuse.x * openness + held_specular.x * glint) * scale;
+            local_green += (held_diffuse.y * openness + held_specular.y * glint) * scale;
+            local_blue += (held_diffuse.z * openness + held_specular.z * glint) * scale;
             local_weight += fade * rank;
             local_coverage = max(local_coverage, fade);
         }
@@ -657,9 +721,7 @@ fn shaded(input: FragmentIn) -> Shaded {
         glow.z * entry.emissive.z,
         0.0,
     );
-    var emitted_x = 0.0;
-    var emitted_y = 0.0;
-    var emitted_z = 0.0;
+    var emitted = vec4<f32>(0.0);
     if camera.point_lights > 0u
         && camera.cluster_x > 0u
         && camera.cluster_y > 0u
@@ -680,61 +742,41 @@ fn shaded(input: FragmentIn) -> Shaded {
         }
         let clustered = (slice * camera.cluster_y + tile_y) * camera.cluster_x + tile_x;
         let cluster_base = camera.cluster_offset + clustered * LIGHT_STRIDE;
-        var count = lights[cluster_base];
+        var count = lights[cluster_base + LIGHT_PRIMARY_WORD];
         if count > LIGHT_CAPACITY {
             count = LIGHT_CAPACITY;
         }
         for (var slot = 0u; slot < count; slot = slot + 1u) {
-            let light = lights[cluster_base + 1u + slot];
-            let at = light * POINT_LIGHT_WORDS;
-            let point_x = bitcast<f32>(point_light[at]);
-            let point_y = bitcast<f32>(point_light[at + 1u]);
-            let point_z = bitcast<f32>(point_light[at + 2u]);
-            let point_range = bitcast<f32>(point_light[at + 3u]);
-            let radiance = vec4<f32>(
-                bitcast<f32>(point_light[at + 4u]),
-                bitcast<f32>(point_light[at + 5u]),
-                bitcast<f32>(point_light[at + 6u]),
-                0.0,
-            );
-            let shadow = vec4<f32>(
-                bitcast<f32>(point_light[at + 8u]),
-                bitcast<f32>(point_light[at + 9u]),
-                bitcast<f32>(point_light[at + 10u]),
-                bitcast<f32>(point_light[at + 11u]),
-            );
-            let delta = vec4<f32>(
-                point_x - position.x,
-                point_y - position.y,
-                point_z - position.z,
-                0.0,
-            );
-            let distance2 = dot3(delta, delta);
-            let distance = sqrt(distance2);
-            let direction = delta * (1.0 / max(distance, 0.0001));
-            let n_dot_l = max(dot3(normal, direction), 0.0);
-            let falloff = max(0.0, 1.0 - pow(distance / point_range, 4.0));
-            let attenuation = falloff * falloff / max(distance2, 0.0001);
-            let slope = sqrt(max(0.0, 1.0 - n_dot_l * n_dot_l)) / max(n_dot_l, 0.2);
-            let visible = point_visible(
-                point_shadows,
-                point_shadower,
+            emitted += point_term(
                 position,
-                vec4<f32>(point_x, point_y, point_z, 0.0),
-                shadow,
-                slope,
+                normal,
+                eye_direction,
+                base,
+                metallic,
+                roughness,
+                lights[cluster_base + LIGHT_PRIMARY_LIST + slot],
             );
-            let term = pbr(normal, eye_direction, direction, base, metallic, roughness);
-            let shaded = n_dot_l * attenuation * visible;
-            emitted_x += term.x * radiance.x * shaded;
-            emitted_y += term.y * radiance.y * shaded;
-            emitted_z += term.z * radiance.z * shaded;
+        }
+        var over = lights[cluster_base + LIGHT_OVERFLOW_WORD];
+        if over > LIGHT_OVERFLOW_CAPACITY {
+            over = LIGHT_OVERFLOW_CAPACITY;
+        }
+        for (var slot = 0u; slot < over; slot = slot + 1u) {
+            emitted += point_term(
+                position,
+                normal,
+                eye_direction,
+                base,
+                metallic,
+                roughness,
+                lights[cluster_base + LIGHT_OVERFLOW_LIST + slot],
+            );
         }
     }
     let lit = vec4<f32>(
-        sun.x + emitted_x + ambient.x + emissive.x,
-        sun.y + emitted_y + ambient.y + emissive.y,
-        sun.z + emitted_z + ambient.z + emissive.z,
+        sun.x + emitted.x + ambient.x + emissive.x,
+        sun.y + emitted.y + ambient.y + emissive.y,
+        sun.z + emitted.z + ambient.z + emissive.z,
         coverage,
     );
     let fog_travel = vec4<f32>(
