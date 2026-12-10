@@ -2,6 +2,7 @@ mod binding;
 mod buffer;
 mod cache;
 mod command;
+mod commit;
 mod context;
 mod event;
 mod failure;
@@ -22,6 +23,7 @@ pub use command::{
     ColorAttachment, ColorLoad, Count, DepthLoad, DepthOps, Draw, Pass, Render, Scissor,
     Submission, Viewport,
 };
+pub use commit::{Committed, SubmissionId};
 pub use context::{Device, Gpu, GpuRequest, GpuUnavailable, Queue};
 pub use event::{GpuCondition, GpuEvent, GpuEventCursor};
 pub use failure::{GpuFailure, SubmissionFailure};

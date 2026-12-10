@@ -157,19 +157,19 @@ impl Renderer {
         if sampled && let Some(held) = timings {
             held.resolve(&mut submission, drawn);
         }
-        let index = submission
+        let committed = submission
             .submit(&self.queue)
             .unwrap_or_else(|failure| panic!("{failure}"));
-        self.transparency.submitted(&index);
+        self.transparency.committed(&committed);
         if let Some(held) = timings {
-            held.submitted(&index);
+            held.committed(&committed);
         }
         if sampled {
-            self.statistics.submitted(&index);
+            self.statistics.committed(&committed);
             self.queued.push_back(queued);
         }
         self.frame = drawn;
-        self.issue(index);
+        self.issue(committed.submission());
     }
 
     pub(super) fn issue(&mut self, index: SubmissionIndex) {

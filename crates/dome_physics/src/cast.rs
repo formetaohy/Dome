@@ -197,7 +197,8 @@ impl<'a> Probe<'a> {
                 );
                 match held {
                     Swept::Hit(hit) => Some((hit.distance, hit.point, hit.normal)),
-                    Swept::Clear | Swept::Overlap => None,
+                    Swept::Clear => None,
+                    Swept::Overlap => self.penetration(&moving, &obstacle, query),
                 }
             }
         }

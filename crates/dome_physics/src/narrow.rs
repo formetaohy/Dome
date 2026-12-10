@@ -248,10 +248,13 @@ impl Narrow {
         &mut self.contacts
     }
 
-    pub(crate) fn touching(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+    pub(crate) fn touching<'a>(
+        &'a self,
+        bodies: &'a [Body],
+    ) -> impl Iterator<Item = (usize, usize)> + 'a {
         self.contacts
             .iter()
-            .filter(|held| held.touching())
+            .filter(|held| held.live_touching(bodies))
             .map(|held| (held.pair.first, held.pair.second))
     }
 

@@ -80,11 +80,15 @@ impl Simulation {
             delta,
             &mut self.scratch,
         );
-        self.link
-            .gather(self.broad.joints(), self.narrow.touching());
+        self.link.gather(
+            self.broad.joints(),
+            self.narrow.touching(self.broad.bodies()),
+        );
+        self.link.connect(self.broad.bodies().len());
         self.link.wake_links(self.broad.bodies_mut());
-        self.link.level(self.broad.bodies());
-        self.narrow.order(self.broad.bodies(), self.link.levels());
+        self.island
+            .build(self.broad.bodies(), self.link.adjacency());
+        self.narrow.order(self.broad.bodies(), self.island.levels());
         self.solve.prepare(
             self.broad.bodies(),
             self.narrow.contacts_mut(),
@@ -98,11 +102,15 @@ impl Simulation {
         }
         self.solve
             .errors(self.broad.bodies(), self.narrow.contacts());
-        self.link
-            .gather(self.broad.joints(), self.narrow.touching());
+        self.link.gather(
+            self.broad.joints(),
+            self.narrow.touching(self.broad.bodies()),
+        );
+        self.link.connect(self.broad.bodies().len());
+        self.island
+            .build(self.broad.bodies(), self.link.adjacency());
         self.island.settle(
             self.broad.bodies_mut(),
-            self.link.links(),
             self.link.driven(),
             self.solve.error(),
             delta,
@@ -144,7 +152,7 @@ impl Simulation {
             }
             self.narrow.refine(
                 self.broad.bodies(),
-                self.link.levels(),
+                self.island.levels(),
                 solver::SUBSTEPS - step_index,
                 &mut self.scratch,
             );

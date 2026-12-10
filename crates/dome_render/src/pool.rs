@@ -3,7 +3,7 @@ use crate::abi::{
     OIT_SHRINK_FRAMES, OitNodeRecord,
 };
 use dome_gpu::{
-    BufferBinding, BufferUsages, Device, GpuBuffer, Queue, Readbacks, Submission, SubmissionIndex,
+    BufferBinding, BufferUsages, Committed, Device, GpuBuffer, Queue, Readbacks, Submission,
 };
 use std::mem::size_of;
 
@@ -20,7 +20,6 @@ pub(crate) struct Pool {
     capacity: u32,
     floor: u32,
     quiet: u32,
-    inflight: bool,
 }
 
 impl Pool {
@@ -33,7 +32,6 @@ impl Pool {
             capacity: 0,
             floor: floor_of(device, 0),
             quiet: 0,
-            inflight: false,
         }
     }
 
@@ -64,27 +62,22 @@ impl Pool {
     }
 
     pub(crate) fn feedback(&mut self, submission: &mut Submission) {
-        if self.inflight {
+        if self.readbacks.pending() > 0 {
             return;
         }
         let mut readback = self.readbacks.acquire("dome oit feedback", FEEDBACK_BYTES);
         readback.copy(submission, &self.control, FEEDBACK_BYTES);
         self.readbacks.submit(readback);
-        self.inflight = true;
     }
 
-    pub(crate) fn submitted(&mut self, submission: &SubmissionIndex) {
-        self.readbacks.submitted(submission);
+    pub(crate) fn committed(&mut self, committed: &Committed) {
+        self.readbacks.committed(committed);
     }
 
     pub(crate) fn adapt(&mut self, device: &Device, queue: &Queue) {
-        if !self.inflight {
-            return;
-        }
         let Some(bytes) = self.readbacks.take() else {
             return;
         };
-        self.inflight = false;
         let usage = u32::from_ne_bytes(bytes[..WORD_BYTES as usize].try_into().unwrap());
         let overflow = u32::from_ne_bytes(
             bytes[WORD_BYTES as usize..FEEDBACK_BYTES as usize]

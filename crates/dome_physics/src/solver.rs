@@ -110,12 +110,6 @@ impl Contact {
         }
     }
 
-    pub(crate) fn touching(&self) -> bool {
-        self.points
-            .iter()
-            .any(|point| point.separation <= LINEAR_SLOP)
-    }
-
     pub(crate) fn moved(&self, bodies: &[Body]) -> bool {
         crate::contacts::displaced(
             &bodies[self.pair.first],

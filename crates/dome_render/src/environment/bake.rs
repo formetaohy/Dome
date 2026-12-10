@@ -219,10 +219,10 @@ impl Baker {
         );
         submission.dispatch(&self.reduction, &reduction, [1, 1, 1]);
         readback.copy(&mut submission, &self.total, IRRADIANCE_TOTAL_BYTES);
-        let index = submission
+        let committed = submission
             .submit(&self.queue)
             .unwrap_or_else(|failure| panic!("{failure}"));
-        readback.begin(index);
+        readback.commit(&committed);
         BakeJob { radiance, readback }
     }
 

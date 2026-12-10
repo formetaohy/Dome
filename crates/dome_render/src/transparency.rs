@@ -125,8 +125,8 @@ impl Transparency {
         self.screen.as_ref().map(|_| self.pool.overflow())
     }
 
-    pub(crate) fn submitted(&mut self, submission: &dome_gpu::SubmissionIndex) {
-        self.pool.submitted(submission);
+    pub(crate) fn committed(&mut self, committed: &dome_gpu::Committed) {
+        self.pool.committed(committed);
     }
 
     pub(crate) fn settings(&self) -> BufferBinding<'_> {

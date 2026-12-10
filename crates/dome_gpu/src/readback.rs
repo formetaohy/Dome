@@ -1,4 +1,6 @@
 use crate::buffer::GpuBuffer;
+use crate::command::Submission;
+use crate::commit::{Committed, SubmissionId};
 use crate::context::{Device, Queue};
 use crate::failure::GpuFailure;
 use crate::texture::Texture;
@@ -7,8 +9,8 @@ use std::sync::{Arc, Mutex};
 
 enum Stage {
     Free,
-    Staged,
-    Mapped { submission: wgpu::SubmissionIndex },
+    Staged { owner: SubmissionId },
+    Mapped { commit: Committed },
 }
 
 pub struct Readback {
@@ -52,7 +54,7 @@ impl Readback {
         );
     }
 
-    pub fn copy(&mut self, submission: &mut crate::Submission, source: &GpuBuffer, bytes: u64) {
+    pub fn copy(&mut self, submission: &mut Submission, source: &GpuBuffer, bytes: u64) {
         assert!(
             matches!(self.stage, Stage::Free),
             "a readback stages one copy before it is collected",
@@ -64,10 +66,12 @@ impl Readback {
         );
         submission.copy(source, 0, &self.buffer, 0, bytes);
         self.copied = bytes;
-        self.stage = Stage::Staged;
+        self.stage = Stage::Staged {
+            owner: submission.id(),
+        };
     }
 
-    pub fn copy_texture(&mut self, submission: &mut crate::Submission, source: &Texture) {
+    pub fn copy_texture(&mut self, submission: &mut Submission, source: &Texture) {
         assert!(
             matches!(self.stage, Stage::Free),
             "a readback stages one copy before it is collected",
@@ -80,13 +84,20 @@ impl Readback {
         );
         submission.copy_texture(source, &self.buffer, 0);
         self.copied = source.readback_bytes();
-        self.stage = Stage::Staged;
+        self.stage = Stage::Staged {
+            owner: submission.id(),
+        };
     }
 
-    pub fn begin(&mut self, submission: wgpu::SubmissionIndex) {
+    pub fn commit(&mut self, committed: &Committed) {
+        let Stage::Staged { owner } = self.stage else {
+            panic!("a readback commits the copy it staged");
+        };
         assert!(
-            matches!(self.stage, Stage::Staged),
-            "a readback maps the submission its copy belongs to",
+            owner == committed.id(),
+            "a readback staged for submission {} commits against {}",
+            owner.get(),
+            committed.id().get(),
         );
         self.mapped
             .lock()
@@ -99,12 +110,22 @@ impl Readback {
             .map_async(wgpu::MapMode::Read, move |result| {
                 *mapped.lock().expect("a readback mapping is never poisoned") = Some(result);
             });
-        self.stage = Stage::Mapped { submission };
+        self.stage = Stage::Mapped {
+            commit: committed.clone(),
+        };
+    }
+
+    pub fn owner(&self) -> Option<SubmissionId> {
+        match &self.stage {
+            Stage::Staged { owner } => Some(*owner),
+            Stage::Mapped { commit } => Some(commit.id()),
+            Stage::Free => None,
+        }
     }
 
     pub fn submission(&self) -> Option<&wgpu::SubmissionIndex> {
         match &self.stage {
-            Stage::Mapped { submission } => Some(submission),
+            Stage::Mapped { commit } => Some(commit.index()),
             _ => None,
         }
     }
@@ -114,7 +135,7 @@ impl Readback {
     }
 
     pub fn staged(&self) -> bool {
-        matches!(self.stage, Stage::Staged)
+        matches!(self.stage, Stage::Staged { .. })
     }
 
     pub fn ready(&mut self) -> Result<bool, GpuFailure> {
@@ -174,11 +195,12 @@ impl Readbacks {
         Self {
             device: device.clone(),
             free: Vec::new(),
-            queue: std::collections::VecDeque::new(),
+            queue: VecDeque::new(),
         }
     }
 
     pub fn acquire(&mut self, label: &str, bytes: u64) -> Readback {
+        self.prune();
         let readback = match self.free.pop() {
             Some(mut held) => {
                 held.fit(bytes);
@@ -205,15 +227,17 @@ impl Readbacks {
         self.queue.push_back(readback);
     }
 
-    pub fn submitted(&mut self, submission: &wgpu::SubmissionIndex) {
-        let mut pending = Vec::new();
-        for mut readback in self.queue.drain(..) {
-            if readback.submission().is_none() {
-                readback.begin(submission.clone());
+    pub fn committed(&mut self, committed: &Committed) {
+        let mut held = Vec::with_capacity(self.queue.len());
+        while let Some(mut readback) = self.queue.pop_front() {
+            if readback.staged() && readback.owner() == Some(committed.id()) {
+                readback.commit(committed);
             }
-            pending.push(readback);
+            if !self.orphaned(&readback) {
+                held.push(readback);
+            }
         }
-        self.queue.extend(pending);
+        self.queue.extend(held);
     }
 
     pub fn abandon(&mut self) {
@@ -223,6 +247,7 @@ impl Readbacks {
     }
 
     pub fn take(&mut self) -> Option<Vec<u8>> {
+        self.prune();
         let mut readback = self.queue.pop_front()?;
         match readback.take() {
             Ok(Some(bytes)) => {
@@ -238,6 +263,7 @@ impl Readbacks {
     }
 
     pub fn wait_next(&mut self, queue: &Queue) -> Vec<u8> {
+        self.prune();
         let mut readback = self
             .queue
             .pop_front()
@@ -260,6 +286,7 @@ impl Readbacks {
     }
 
     pub fn front_ready(&mut self) -> bool {
+        self.prune();
         match self.queue.front_mut() {
             Some(readback) => readback
                 .ready()
@@ -270,5 +297,22 @@ impl Readbacks {
 
     pub fn discard(&mut self) {
         self.queue.clear();
+    }
+
+    fn prune(&mut self) {
+        let mut held = Vec::with_capacity(self.queue.len());
+        while let Some(readback) = self.queue.pop_front() {
+            if !self.orphaned(&readback) {
+                held.push(readback);
+            }
+        }
+        self.queue.extend(held);
+    }
+
+    fn orphaned(&self, readback: &Readback) -> bool {
+        match readback.owner() {
+            Some(owner) => readback.staged() && !self.device.submission_open(owner),
+            None => false,
+        }
     }
 }

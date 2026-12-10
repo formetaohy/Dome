@@ -1,7 +1,5 @@
 use crate::stats::Workload;
-use dome_gpu::{
-    BufferBinding, BufferUsages, Device, GpuBuffer, Readbacks, Submission, SubmissionIndex,
-};
+use dome_gpu::{BufferBinding, BufferUsages, Committed, Device, GpuBuffer, Readbacks, Submission};
 use std::collections::VecDeque;
 
 pub(crate) const WORDS: usize = 4;
@@ -103,11 +101,18 @@ impl Statistics {
         true
     }
 
-    pub(crate) fn submitted(&mut self, index: &SubmissionIndex) {
-        self.readbacks.submitted(index);
+    pub(crate) fn committed(&mut self, committed: &Committed) {
+        self.readbacks.committed(committed);
+    }
+
+    fn align(&mut self) {
+        while self.frames.len() > self.readbacks.pending() {
+            self.frames.pop_front();
+        }
     }
 
     pub(crate) fn ready_frame(&mut self) -> Option<u64> {
+        self.align();
         if !self.readbacks.front_ready() {
             return None;
         }
@@ -120,6 +125,7 @@ impl Statistics {
     }
 
     pub(crate) fn take(&mut self) -> Option<(u64, Vec<Region>)> {
+        self.align();
         let bytes = self.readbacks.take()?;
         let frame = self
             .frames

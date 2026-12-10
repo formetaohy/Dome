@@ -18,6 +18,7 @@ pub(crate) struct BroadPhase {
 
 impl BroadPhase {
     pub(crate) fn sync(&mut self, world: &mut World, tree: &mut Broad, delta: f32) {
+        tree.sync(world);
         let mut sources = std::mem::take(&mut self.sources);
         assembly::joints(world, &mut sources);
         self.table.sync(world, tree, &sources, delta);

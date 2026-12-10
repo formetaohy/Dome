@@ -8,6 +8,8 @@ pub(crate) const SLEEP_PENETRATION: f32 = 0.01;
 #[derive(Default)]
 pub(crate) struct Islands {
     parents: Vec<usize>,
+    levels: Vec<u32>,
+    frontier: Vec<usize>,
     slow: Vec<bool>,
     moving: Vec<bool>,
     clock: Vec<f32>,
@@ -15,25 +17,90 @@ pub(crate) struct Islands {
 }
 
 impl Islands {
+    pub(crate) fn build(&mut self, bodies: &[Body], adjacency: &[Vec<usize>]) {
+        assert!(
+            bodies.len() == adjacency.len(),
+            "the islands of {} bodies walk a graph of {}",
+            bodies.len(),
+            adjacency.len(),
+        );
+        self.join(bodies, adjacency);
+        self.level(bodies, adjacency);
+    }
+
+    fn join(&mut self, bodies: &[Body], adjacency: &[Vec<usize>]) {
+        let count = bodies.len();
+        self.parents.clear();
+        self.parents.extend(0..count);
+        for (at, neighbours) in adjacency.iter().enumerate() {
+            if bodies[at].rigid.kind != BodyKind::Dynamic {
+                continue;
+            }
+            for other in neighbours.iter().copied() {
+                if bodies[other].rigid.kind == BodyKind::Dynamic {
+                    self.attach(at, other);
+                }
+            }
+        }
+    }
+
+    fn level(&mut self, bodies: &[Body], adjacency: &[Vec<usize>]) {
+        let count = bodies.len();
+        self.levels.clear();
+        self.levels.resize(count, u32::MAX);
+        self.frontier.clear();
+        for (at, body) in bodies.iter().enumerate() {
+            if body.rigid.kind == BodyKind::Dynamic {
+                continue;
+            }
+            self.levels[at] = 0;
+            self.frontier.push(at);
+        }
+        self.walk(adjacency);
+        for at in 0..count {
+            if self.levels[at] != u32::MAX {
+                continue;
+            }
+            self.levels[at] = 0;
+            self.frontier.push(at);
+            self.walk(adjacency);
+        }
+        self.frontier.clear();
+    }
+
+    fn walk(&mut self, adjacency: &[Vec<usize>]) {
+        let mut head = 0;
+        while head < self.frontier.len() {
+            let at = self.frontier[head];
+            head += 1;
+            let next = self.levels[at] + 1;
+            for other in &adjacency[at] {
+                if self.levels[*other] == u32::MAX {
+                    self.levels[*other] = next;
+                    self.frontier.push(*other);
+                }
+            }
+        }
+        self.frontier.clear();
+    }
+
+    pub(crate) fn levels(&self) -> &[u32] {
+        &self.levels
+    }
+
     pub(crate) fn settle(
         &mut self,
         bodies: &mut [Body],
-        links: &[(usize, usize)],
         driven: &[bool],
         error: &[f32],
         delta: f32,
     ) {
         let count = bodies.len();
-        self.parents.clear();
-        self.parents.extend(0..count);
-        for (first, second) in links {
-            if bodies[*first].rigid.kind != BodyKind::Dynamic
-                || bodies[*second].rigid.kind != BodyKind::Dynamic
-            {
-                continue;
-            }
-            self.join(*first, *second);
-        }
+        assert!(
+            self.parents.len() == count,
+            "the islands of {count} bodies settle {}",
+            self.parents.len(),
+        );
         self.slow.clear();
         self.slow.resize(count, true);
         self.moving.clear();
@@ -89,6 +156,14 @@ impl Islands {
         }
     }
 
+    fn attach(&mut self, first: usize, second: usize) {
+        let left = self.root(first);
+        let right = self.root(second);
+        if left != right {
+            self.parents[right] = left;
+        }
+    }
+
     fn root(&mut self, at: usize) -> usize {
         let mut held = at;
         while self.parents[held] != held {
@@ -96,14 +171,6 @@ impl Islands {
             held = self.parents[held];
         }
         held
-    }
-
-    fn join(&mut self, first: usize, second: usize) {
-        let left = self.root(first);
-        let right = self.root(second);
-        if left != right {
-            self.parents[right] = left;
-        }
     }
 
     fn owns(&mut self, at: usize) -> bool {

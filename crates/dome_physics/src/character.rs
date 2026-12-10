@@ -244,26 +244,31 @@ fn walk(
             position += motion;
             break;
         };
+        let blocked = hit.normal.dot(up) < character.walkable();
+        if blocked
+            && character.step_height > 0.0
+            && let Some(climbed) =
+                climb(&mut probe, world, position, rotation, motion, character, up)
+        {
+            let used = climbed - position;
+            if used.length_squared() <= STILL * STILL {
+                break;
+            }
+            position = climbed;
+            motion -= used;
+            motion -= up * motion.dot(up);
+            continue;
+        }
         let used = (hit.distance / reach).clamp(0.0, 1.0);
         position += motion * used;
         let leftover = motion * (1.0 - used);
-        if character.step_height > 0.0
-            && hit.normal.dot(up) < character.walkable()
-            && let Some(climbed) = climb(
-                &mut probe, world, position, rotation, leftover, character, up,
-            )
-        {
-            position = climbed;
-            motion = Vec3::ZERO;
-            continue;
-        }
         let closing = leftover.dot(hit.normal);
         let mut rest = if closing < 0.0 {
             leftover - hit.normal * closing
         } else {
             Vec3::ZERO
         };
-        if hit.normal.dot(up) < character.walkable() {
+        if blocked {
             rest -= up * rest.dot(up).min(0.0);
         }
         motion = rest;
@@ -301,20 +306,20 @@ fn climb(
     world: &World,
     position: Vec3,
     rotation: Quat,
-    forward: Vec3,
+    motion: Vec3,
     character: &Character,
     up: Vec3,
 ) -> Option<Vec3> {
     let step = character.step_height;
-    if probe.cast(world, position, rotation, up, step).is_some() {
-        return None;
-    }
-    let level = forward - up * forward.dot(up);
+    let level = motion - up * motion.dot(up);
     if level.length_squared() <= STILL * STILL {
         return None;
     }
-    let direction = level.normalize();
-    let reach = level.length().max(character.radius);
+    if probe.cast(world, position, rotation, up, step).is_some() {
+        return None;
+    }
+    let reach = level.length();
+    let direction = level / reach;
     let lifted = position + up * step;
     let used = probe
         .cast(world, lifted, rotation, direction, reach)
@@ -324,11 +329,21 @@ fn climb(
     }
     let ahead = lifted + direction * used;
     let down = probe.cast(world, ahead, rotation, -up, step + SKIN * 2.0)?;
-    if down.normal.dot(up) < character.walkable() {
+    if down.normal.dot(up) < character.walkable()
+        && probe
+            .cast(
+                world,
+                ahead + direction * character.radius,
+                rotation,
+                -up,
+                step + SKIN * 2.0,
+            )
+            .is_none_or(|beyond| beyond.normal.dot(up) < character.walkable())
+    {
         return None;
     }
     let landed = ahead - up * down.distance;
-    ((landed - position).dot(up) >= 0.0).then_some(landed)
+    ((landed - position).dot(up) > STILL).then_some(landed)
 }
 
 fn subtree(world: &World, entity: Entity, buffers: &mut Walk) {

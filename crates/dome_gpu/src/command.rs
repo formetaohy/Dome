@@ -1,5 +1,6 @@
 use crate::binding::BindGroup;
 use crate::buffer::{BufferBinding, BufferUsages, GpuBuffer};
+use crate::commit::{Committed, SubmissionId, Ticket};
 use crate::context::{Device, Queue};
 use crate::failure::SubmissionFailure;
 use crate::pipeline::{ComputePipeline, GraphicsPipeline};
@@ -11,8 +12,6 @@ use std::ops::Range;
 
 const ATTACHMENTS: usize = 4;
 const GROUPS: usize = 4;
-
-pub use wgpu::SubmissionIndex;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DepthLoad {
@@ -490,6 +489,7 @@ pub struct Submission {
     scope: Option<wgpu::ErrorScopeGuard>,
     fault: Option<SubmissionFailure>,
     draws: u32,
+    ticket: Ticket,
 }
 
 impl Submission {
@@ -507,7 +507,12 @@ impl Submission {
             scope: Some(scope),
             fault: None,
             draws: 0,
+            ticket: Ticket::open(device),
         }
+    }
+
+    pub fn id(&self) -> SubmissionId {
+        self.ticket.id()
     }
 
     pub fn draws(&self) -> u32 {
@@ -892,7 +897,7 @@ impl Submission {
         self.surface = frame.surface.take();
     }
 
-    pub fn submit(mut self, queue: &Queue) -> Result<SubmissionIndex, SubmissionFailure> {
+    pub fn submit(mut self, queue: &Queue) -> Result<Committed, SubmissionFailure> {
         assert!(
             self.device.same(queue.device()),
             "a submission crosses compute devices"
@@ -916,6 +921,7 @@ impl Submission {
             scope,
             fault: _,
             draws: _,
+            mut ticket,
         } = self;
         let scope = scope.expect("a submission holds the error scope it opened");
         let index = queue.native().submit([encoder.finish()]);
@@ -925,9 +931,11 @@ impl Submission {
             queue.native().present(surface);
         }
         device.cache().begin_frame();
+        let id = ticket.id();
+        ticket.disarm();
         match fault {
             Some(fault) => Err(fault),
-            None => Ok(index),
+            None => Ok(Committed::new(id, index)),
         }
     }
 }

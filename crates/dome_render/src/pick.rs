@@ -255,10 +255,10 @@ impl Picker {
             None => Readback::new(device, "dome pick readback", self.target.readback_bytes()),
         };
         readback.copy_texture(&mut submission, &self.target);
-        let index = submission
+        let committed = submission
             .submit(queue)
             .unwrap_or_else(|failure| panic!("{failure}"));
-        readback.begin(index);
+        readback.commit(&committed);
         self.pending = Some(PickPending {
             readback,
             entities: self.entities.clone(),

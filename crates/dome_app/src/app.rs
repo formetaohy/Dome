@@ -629,11 +629,11 @@ impl Session {
                 .acquire("dome screenshot readback", shot.readback_bytes());
             let mut submission = Submission::new(&device, "dome screenshot");
             readback.copy_texture(&mut submission, shot);
-            let index = submission
+            let committed = submission
                 .submit(&self.context.queue())
                 .unwrap_or_else(|failure| panic!("{failure}"));
             self.shot_readback.submit(readback);
-            self.shot_readback.submitted(&index);
+            self.shot_readback.committed(&committed);
             return None;
         }
         if let Presentation::Offscreen(texture) = &self.presentation {

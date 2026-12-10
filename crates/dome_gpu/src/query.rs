@@ -1,5 +1,6 @@
 use crate::buffer::{BufferUsages, GpuBuffer};
 use crate::command::Submission;
+use crate::commit::Committed;
 use crate::context::{Device, Queue};
 use crate::failure::GpuFailure;
 use crate::readback::Readbacks;
@@ -174,6 +175,7 @@ impl Timestamps {
         if used == 0 {
             return;
         }
+        self.align();
         while self.frames.borrow().len() >= PENDING {
             self.frames.borrow_mut().pop_front();
             self.readbacks.borrow_mut().abandon();
@@ -203,8 +205,8 @@ impl Timestamps {
             .push_back(HeldReadback { spans, frame });
     }
 
-    pub fn submitted(&self, submission: &wgpu::SubmissionIndex) {
-        self.readbacks.borrow_mut().submitted(submission);
+    pub fn committed(&self, committed: &Committed) {
+        self.readbacks.borrow_mut().committed(committed);
     }
 
     pub fn discard(&self) {
@@ -222,6 +224,7 @@ impl Timestamps {
             self.device.same(queue.device()),
             "a queue reads the timestamps of another device"
         );
+        self.align();
         loop {
             let Some(front) = self.frames.borrow().front().map(|held| held.frame) else {
                 return Ok(Some(Vec::new()));
@@ -261,6 +264,12 @@ impl Timestamps {
             });
         }
         Ok(Some(times))
+    }
+
+    fn align(&self) {
+        while self.frames.borrow().len() > self.readbacks.borrow().pending() {
+            self.frames.borrow_mut().pop_front();
+        }
     }
 
     fn claim(&self) -> u32 {

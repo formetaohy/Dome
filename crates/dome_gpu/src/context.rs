@@ -1,7 +1,9 @@
 use crate::cache::Cache;
+use crate::commit::SubmissionId;
 use crate::event::{EventLog, GpuEvent, GpuEventCursor};
 use crate::failure::GpuFailure;
 use crate::surface::Surface;
+use std::collections::BTreeSet;
 use std::fmt::{self, Display, Formatter};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
@@ -67,6 +69,32 @@ struct State {
     features: wgpu::Features,
     cache: Cache,
     events: EventLog,
+    submissions: Mutex<Submissions>,
+}
+
+#[derive(Default)]
+struct Submissions {
+    next: u64,
+    live: BTreeSet<u64>,
+}
+
+impl Submissions {
+    fn open(&mut self) -> u64 {
+        self.next = self.next.wrapping_add(1);
+        self.live.insert(self.next);
+        self.next
+    }
+
+    fn close(&mut self, id: u64) {
+        assert!(
+            self.live.remove(&id),
+            "a submission closes the ticket {id} it never opened",
+        );
+    }
+
+    fn open_ticket(&self, id: SubmissionId) -> bool {
+        self.live.contains(&id.get())
+    }
 }
 
 #[derive(Clone)]
@@ -260,12 +288,39 @@ impl Device {
                 features: offered & required,
                 cache: Cache::default(),
                 events,
+                submissions: Mutex::default(),
             }),
         })
     }
 
     pub fn limits(&self) -> &wgpu::Limits {
         &self.state.limits
+    }
+
+    pub(crate) fn open_submission(&self) -> SubmissionId {
+        let id = self
+            .state
+            .submissions
+            .lock()
+            .expect("the submission register is never poisoned")
+            .open();
+        SubmissionId::new(id)
+    }
+
+    pub(crate) fn close_submission(&self, id: SubmissionId) {
+        self.state
+            .submissions
+            .lock()
+            .expect("the submission register is never poisoned")
+            .close(id.get());
+    }
+
+    pub(crate) fn submission_open(&self, id: SubmissionId) -> bool {
+        self.state
+            .submissions
+            .lock()
+            .expect("the submission register is never poisoned")
+            .open_ticket(id)
     }
 
     pub fn cached_bind_groups(&self) -> usize {
