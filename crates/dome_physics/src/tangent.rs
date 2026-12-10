@@ -77,7 +77,7 @@ pub(crate) fn coupling(
     first_axis: Vec3,
     second_axis: Vec3,
 ) -> f32 {
-    let mut mass = first.inverse_mass + second.inverse_mass;
+    let mut mass = (first.inverse_mass + second.inverse_mass) * first_axis.dot(second_axis);
     if first.movable() {
         mass += first_axis.dot(
             first

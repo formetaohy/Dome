@@ -597,21 +597,30 @@ fn shadow_texture_of(desc: &MaterialDesc) -> Option<(Texture, u64)> {
     Some((texture, revision))
 }
 
+#[derive(Clone)]
+struct Held {
+    page: u32,
+    mode: AlphaMode,
+    sided: bool,
+    shadow: ShadowMaterial,
+    shadow_texture: Option<(Texture, u64)>,
+}
+
+struct Slot {
+    generation: u32,
+    held: Option<Held>,
+}
+
 pub(crate) struct MaterialLibrary {
     device: Device,
     capacity: TableCapacity,
     defaults: Defaults,
     pages: Vec<Page>,
     records: Vec<MaterialRecord>,
-    modes: Vec<AlphaMode>,
-    sided: Vec<bool>,
-    shadow: Vec<ShadowMaterial>,
-    shadow_textures: Vec<Option<(Texture, u64)>>,
+    slots: Vec<Slot>,
+    neutral: Option<MaterialRecord>,
     shadow_dirty: Vec<u32>,
-    generations: Vec<u32>,
-    occupied: Vec<bool>,
     free: Vec<u32>,
-    material_pages: Vec<u32>,
     dirty: Vec<u32>,
     watermark: Watermark,
 }
@@ -680,15 +689,10 @@ impl MaterialLibrary {
             },
             pages: Vec::new(),
             records: Vec::new(),
-            modes: Vec::new(),
-            sided: Vec::new(),
-            shadow: Vec::new(),
-            shadow_textures: Vec::new(),
+            slots: Vec::new(),
+            neutral: None,
             shadow_dirty: Vec::new(),
-            generations: Vec::new(),
-            occupied: Vec::new(),
             free: Vec::new(),
-            material_pages: Vec::new(),
             dirty: Vec::new(),
             watermark: Watermark::new(),
         }
@@ -698,7 +702,7 @@ impl MaterialLibrary {
         if let Some(page) = (0..self.pages.len()).find(|page| self.pages[*page].accepts(desc)) {
             return page as u32;
         }
-        let page = Page::new(&self.device, self.capacity, &self.defaults);
+        let mut page = Page::new(&self.device, self.capacity, &self.defaults);
         let demand = page.demand(desc);
         assert!(
             page.fits(demand),
@@ -708,99 +712,94 @@ impl MaterialLibrary {
             self.capacity.textures,
             self.capacity.samplers,
         );
+        if self.neutral.is_none() {
+            let held = page.record(&MaterialDesc::new(Vec3::ONE));
+            page.release(&held);
+            self.neutral = Some(held);
+        }
         self.pages.push(page);
         (self.pages.len() - 1) as u32
     }
 
     pub(crate) fn add(&mut self, desc: MaterialDesc) -> Material {
         self.validate(&desc);
-        let reused = self.free.pop();
-        if let Some(index) = reused {
-            let held = self.records[index as usize];
-            let page = self.material_pages[index as usize];
-            self.pages[page as usize].release(&held);
-        }
         let page = self.page_for(&desc);
         let record = self.pages[page as usize].record(&desc);
-        let shadow = ShadowMaterial::of(&desc);
-        let shadow_texture = shadow_texture_of(&desc);
-        let index = match reused {
+        let held = held_of(page, &desc);
+        let index = match self.free.pop() {
             Some(index) => {
-                if self.shadow[index as usize].differs(shadow) {
+                let at = index as usize;
+                if held.shadow.mask {
                     self.shadow_dirty.push(index);
                 }
-                self.records[index as usize] = record;
-                self.modes[index as usize] = desc.alpha_mode;
-                self.sided[index as usize] = desc.double_sided;
-                self.shadow[index as usize] = shadow;
-                self.shadow_textures[index as usize] = shadow_texture;
-                self.generations[index as usize] += 1;
-                self.occupied[index as usize] = true;
-                self.material_pages[index as usize] = page;
+                self.records[at] = record;
+                self.slots[at] = Slot {
+                    generation: self.slots[at].generation.wrapping_add(1),
+                    held: Some(held),
+                };
                 index
             }
             None => {
                 let index = self.records.len() as u32;
                 self.records.push(record);
-                self.modes.push(desc.alpha_mode);
-                self.sided.push(desc.double_sided);
-                self.shadow.push(shadow);
-                self.shadow_textures.push(shadow_texture);
-                self.generations.push(1);
-                self.occupied.push(true);
-                self.material_pages.push(page);
+                self.slots.push(Slot {
+                    generation: 1,
+                    held: Some(held),
+                });
                 index
             }
         };
         self.touch(index);
         Material {
             index,
-            generation: self.generations[index as usize],
+            generation: self.slots[index as usize].generation,
         }
     }
 
     pub(crate) fn remove(&mut self, material: Material) {
-        self.assert_held(material);
+        let held = self.held(material).clone();
         let at = material.index as usize;
-        let held = self.records[at];
-        let page = &mut self.pages[self.material_pages[at] as usize];
-        page.release(&held);
-        self.records[at] = page.record(&MaterialDesc::new(Vec3::ONE));
-        self.modes[at] = AlphaMode::Opaque;
-        self.sided[at] = false;
-        self.shadow[at] = ShadowMaterial::of(&MaterialDesc::new(Vec3::ONE));
-        self.shadow_textures[at] = None;
-        self.occupied[at] = false;
+        let record = self.records[at];
+        self.pages[held.page as usize].release(&record);
+        self.records[at] = self
+            .neutral
+            .expect("a material table that frees a slot holds its neutral record");
+        self.slots[at].held = None;
+        self.shadow_dirty.push(material.index);
         self.free.push(material.index);
         self.touch(material.index);
     }
 
     pub(crate) fn set(&mut self, material: Material, desc: MaterialDesc) {
         self.validate(&desc);
-        self.assert_held(material);
+        let previous = self.held(material).clone();
         let at = material.index as usize;
-        let held = self.records[at];
-        self.pages[self.material_pages[at] as usize].release(&held);
+        let record = self.records[at];
+        self.pages[previous.page as usize].release(&record);
         let page = self.page_for(&desc);
         self.records[at] = self.pages[page as usize].record(&desc);
-        self.modes[at] = desc.alpha_mode;
-        self.sided[at] = desc.double_sided;
-        self.material_pages[at] = page;
-        let shadow = ShadowMaterial::of(&desc);
-        if self.shadow[at].differs(shadow) {
+        let held = held_of(page, &desc);
+        if previous.shadow.differs(held.shadow) {
             self.shadow_dirty.push(material.index);
         }
-        self.shadow[at] = shadow;
-        self.shadow_textures[at] = shadow_texture_of(&desc);
+        self.slots[at].held = Some(held);
         self.touch(material.index);
     }
 
     pub(crate) fn take_shadow_dirty(&mut self, out: &mut Vec<u32>) {
-        for at in 0..self.occupied.len() {
-            if !self.occupied[at] || !self.shadow[at].mask {
+        let Self {
+            slots,
+            shadow_dirty,
+            ..
+        } = self;
+        for (at, slot) in slots.iter_mut().enumerate() {
+            let Some(held) = slot.held.as_mut() else {
+                continue;
+            };
+            if !held.shadow.mask {
                 continue;
             }
-            let Some((texture, snapshot)) = self.shadow_textures[at].as_mut() else {
+            let Some((texture, snapshot)) = held.shadow_texture.as_mut() else {
                 continue;
             };
             let revision = texture.revision();
@@ -808,22 +807,28 @@ impl MaterialLibrary {
                 continue;
             }
             *snapshot = revision;
-            self.shadow_dirty.push(at as u32);
+            shadow_dirty.push(at as u32);
         }
         out.clear();
-        out.append(&mut self.shadow_dirty);
+        out.append(shadow_dirty);
     }
 
     fn assert_held(&self, material: Material) {
         assert!(
-            self.occupied
+            self.slots
                 .get(material.index as usize)
-                .copied()
-                .unwrap_or(false)
-                && self.generations[material.index as usize] == material.generation,
+                .is_some_and(|slot| slot.generation == material.generation && slot.held.is_some()),
             "material {} belongs to another renderer",
             material.index
         );
+    }
+
+    fn held(&self, material: Material) -> &Held {
+        self.assert_held(material);
+        self.slots[material.index as usize]
+            .held
+            .as_ref()
+            .expect("a held material slot holds its state")
     }
 
     fn touch(&mut self, index: u32) {
@@ -879,18 +884,15 @@ impl MaterialLibrary {
     }
 
     pub(crate) fn mode(&self, material: Material) -> AlphaMode {
-        self.assert_held(material);
-        self.modes[material.index as usize]
+        self.held(material).mode
     }
 
     pub(crate) fn double_sided(&self, material: Material) -> bool {
-        self.assert_held(material);
-        self.sided[material.index as usize]
+        self.held(material).sided
     }
 
     pub(crate) fn page(&self, material: Material) -> u32 {
-        self.assert_held(material);
-        self.material_pages[material.index as usize]
+        self.held(material).page
     }
 
     pub(crate) fn page_count(&self) -> u32 {
@@ -912,18 +914,18 @@ impl MaterialLibrary {
     fn trailing_page_empty(&self) -> bool {
         let last = self.pages.len() as u32 - 1;
         !self
-            .occupied
+            .slots
             .iter()
-            .enumerate()
-            .any(|(at, held)| *held && self.material_pages[at] == last)
+            .any(|slot| slot.held.as_ref().is_some_and(|held| held.page == last))
     }
 
     pub(crate) fn footprint(&self) -> Footprint {
         let rows = (self.records.capacity() * std::mem::size_of::<MaterialRecord>()) as u64;
+        let slots = (self.slots.capacity() * std::mem::size_of::<Slot>()) as u64;
         let pages = self.pages.iter().map(Page::bytes).sum::<u64>();
-        let used = (self.occupied.iter().filter(|held| **held).count()
-            * std::mem::size_of::<MaterialRecord>()) as u64;
-        Footprint::of(rows + pages, used)
+        let used = (self.records.len() - self.free.len()) as u64
+            * std::mem::size_of::<MaterialRecord>() as u64;
+        Footprint::of(rows + slots + pages, used)
     }
 
     pub(crate) fn textures(&self, page: u32) -> &TextureTable {
@@ -936,6 +938,16 @@ impl MaterialLibrary {
 
     pub(crate) fn records(&self) -> &[MaterialRecord] {
         &self.records
+    }
+}
+
+fn held_of(page: u32, desc: &MaterialDesc) -> Held {
+    Held {
+        page,
+        mode: desc.alpha_mode,
+        sided: desc.double_sided,
+        shadow: ShadowMaterial::of(desc),
+        shadow_texture: shadow_texture_of(desc),
     }
 }
 

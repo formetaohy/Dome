@@ -33,7 +33,6 @@ impl Narrow {
     pub(crate) fn gather(
         &mut self,
         broad: &BroadPhase,
-        previous: &[Touch],
         gravity: Vec3,
         delta: f32,
         scratch: &mut Scratch,
@@ -60,7 +59,6 @@ impl Narrow {
             if !Self::colliding(bodies, first, second) {
                 continue;
             }
-            let movable = bodies[first].movable() || bodies[second].movable();
             let window = Window::of(bodies, first, second, delta);
             let margin = Vec3::splat(window.gap);
             let first_motion = bodies[first].motion(gravity, delta);
@@ -76,14 +74,8 @@ impl Narrow {
                         continue;
                     }
                     if held.sensor || other.sensor {
-                        let unreported = previous
-                            .binary_search_by(|entry| {
-                                (entry.couple(), entry.senses()).cmp(&(key, true))
-                            })
-                            .is_err();
-                        if (movable || unreported)
-                            && let Some(touch) =
-                                Touch::sensor(bodies, first, second, held, other, window, scratch)
+                        if let Some(touch) =
+                            Touch::sensor(bodies, first, second, held, other, window, scratch)
                         {
                             touched.push(touch);
                         }

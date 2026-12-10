@@ -267,10 +267,13 @@ impl Renderer {
         }
         let geometry_scene = self.geometry_group();
         let draw_scene = self.lit_group(probe_count);
-        let pages = self.materials.page_count();
-        let tables = (0..pages)
-            .map(|page| self.page_group(page))
-            .collect::<Vec<_>>();
+        let mut tables = vec![None; self.materials.page_count() as usize];
+        for batch in batches {
+            let at = batch.page as usize;
+            if tables[at].is_none() {
+                tables[at] = Some(self.page_group(batch.page));
+            }
+        }
         let depth_view_group = self.depth_view_group(slots);
         let mut occluder_views: [Option<BindGroup>; CASCADE_COUNT as usize] =
             std::array::from_fn(|_| None);
@@ -298,7 +301,9 @@ impl Renderer {
         let batched = |at: usize, batch: &Batch| {
             [
                 batch_groups[at].clone(),
-                tables[batch.page as usize].clone(),
+                tables[batch.page as usize]
+                    .clone()
+                    .expect("a drawn batch names a page its tables hold"),
             ]
         };
         submission.render(

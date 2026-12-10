@@ -62,13 +62,8 @@ impl Simulation {
         let (bodies, joints) = self.broad.split();
         self.link.wake_joints(bodies, joints);
         self.broad.advance(gravity, delta, &mut tree);
-        self.narrow.gather(
-            &self.broad,
-            collisions.touching(),
-            gravity,
-            delta,
-            &mut self.scratch,
-        );
+        self.narrow
+            .gather(&self.broad, gravity, delta, &mut self.scratch);
         for at in self.narrow.wakes() {
             self.broad.wake(*at);
         }

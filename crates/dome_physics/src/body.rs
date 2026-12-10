@@ -651,8 +651,9 @@ impl Body {
         self.refresh_reaches();
         let aabb = self.aabb()?;
         let reach = (aabb.max - self.position)
-            .length()
-            .max((aabb.min - self.position).length());
+            .abs()
+            .max((aabb.min - self.position).abs())
+            .length();
         let velocity = self.velocity();
         let mut linear = velocity.linear;
         let mut angular = velocity.angular;

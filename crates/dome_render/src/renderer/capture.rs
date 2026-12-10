@@ -201,10 +201,13 @@ impl Renderer {
         }
         let geometry_scene = self.geometry_group();
         let capture_scene = self.captured_group(inputs.probe_count);
-        let pages = self.materials.page_count();
-        let tables = (0..pages)
-            .map(|page| self.page_group(page))
-            .collect::<Vec<_>>();
+        let mut tables = vec![None; self.materials.page_count() as usize];
+        for batch in inputs.batches {
+            let at = batch.page as usize;
+            if tables[at].is_none() {
+                tables[at] = Some(self.page_group(batch.page));
+            }
+        }
         let face_view_group = self.capture_view_group(face);
         let face_sky_group = self.capture_sky_group(face);
         let shadow_view_group = self.capture_view_group(crate::capture::SHADOW_VIEW);
@@ -229,7 +232,9 @@ impl Renderer {
                             pipeline,
                             &[
                                 geometry_scene.clone(),
-                                tables[batch.page as usize].clone(),
+                                tables[batch.page as usize]
+                                    .clone()
+                                    .expect("a captured batch names a page its tables hold"),
                                 shadow_view_group.clone(),
                                 batch_groups[at].clone(),
                             ],
@@ -263,7 +268,9 @@ impl Renderer {
                             pipeline,
                             &[
                                 capture_scene.clone(),
-                                tables[batch.page as usize].clone(),
+                                tables[batch.page as usize]
+                                    .clone()
+                                    .expect("a captured batch names a page its tables hold"),
                                 face_view_group.clone(),
                                 batch_groups[at].clone(),
                             ],
@@ -285,7 +292,9 @@ impl Renderer {
                             pipeline,
                             &[
                                 capture_scene.clone(),
-                                tables[batch.page as usize].clone(),
+                                tables[batch.page as usize]
+                                    .clone()
+                                    .expect("a captured batch names a page its tables hold"),
                                 face_view_group.clone(),
                                 batch_groups[at].clone(),
                             ],

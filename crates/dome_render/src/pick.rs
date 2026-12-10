@@ -50,7 +50,7 @@ pub(crate) struct PickResources<'a> {
     pub(crate) meshes: &'a MeshLibrary,
     pub(crate) palette: dome_gpu::BufferBinding<'a>,
     pub(crate) materials: dome_gpu::BufferBinding<'a>,
-    pub(crate) tables: &'a [BindGroup],
+    pub(crate) tables: &'a [Option<BindGroup>],
     pub(crate) depth: &'a GraphicsPipeline,
     pub(crate) depth_two_sided: &'a GraphicsPipeline,
 }
@@ -116,6 +116,13 @@ impl Picker {
             pending: None,
             spare: None,
         }
+    }
+
+    pub(crate) fn pages<'a>(&'a self, meshes: &'a MeshLibrary) -> impl Iterator<Item = u32> + 'a {
+        self.batches
+            .iter()
+            .filter(move |batch| meshes.published(batch.mesh))
+            .map(|batch| batch.page)
     }
 
     pub(crate) fn stage(&mut self, batches: &[Batch], entities: &[Entity]) {
@@ -192,7 +199,9 @@ impl Picker {
                         3,
                         &crate::batch::batch_entries(resources.meshes, batch.mesh),
                     ),
-                    table: resources.tables[batch.page as usize].clone(),
+                    table: resources.tables[batch.page as usize]
+                        .clone()
+                        .expect("a picked batch names a page its tables hold"),
                 }
             })
             .collect::<Vec<_>>();

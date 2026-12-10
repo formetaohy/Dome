@@ -21,10 +21,14 @@ impl Renderer {
         }
         self.pick_result = None;
         let materials = self.material_bytes();
-        let pages = self.materials.page_count();
-        let tables = (0..pages)
-            .map(|page| self.page_group(page))
-            .collect::<Vec<_>>();
+        let used = self.picker.pages(&self.meshes).collect::<Vec<_>>();
+        let mut tables = vec![None; self.materials.page_count() as usize];
+        for page in used {
+            let at = page as usize;
+            if tables[at].is_none() {
+                tables[at] = Some(self.page_group(page));
+            }
+        }
         let resources = PickResources {
             visible: self.main_visible.buffer(),
             instances: self.instance_buffer.buffer(),
