@@ -1,5 +1,8 @@
 use crate::abi::Fvec4;
-use crate::abi::{MotionRecord, TemporalRecord};
+use crate::abi::{
+    MotionRecord, TEMPORAL_HISTORY_MAX, TEMPORAL_HISTORY_MIN, TEMPORAL_MOTION_PIXELS,
+    TEMPORAL_SEARCH_TEXELS, TEMPORAL_VARIANCE, TemporalRecord,
+};
 use crate::program;
 use dome_gpu::{
     AddressMode, Binding, BufferBinding, BufferUsages, ColorTarget, Device, Draw, FilterMode,
@@ -15,7 +18,6 @@ const MOTION_BYTES: u64 = size_of::<MotionRecord>() as u64;
 const TEMPORAL_BYTES: u64 = size_of::<TemporalRecord>() as u64;
 const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
 const SAMPLE_COUNT: u32 = 8;
-const HISTORY_WEIGHT: f32 = 0.9;
 const DEPTH_TOLERANCE: f32 = 0.02;
 
 #[derive(Clone, Copy)]
@@ -40,7 +42,6 @@ struct Screen {
     motion_at: usize,
     width: u32,
     height: u32,
-    weight: f32,
 }
 
 pub(crate) struct Temporality {
@@ -140,7 +141,6 @@ impl Temporality {
             motion_at: 0,
             width,
             height,
-            weight: 0.0,
         });
         self.previous = None;
         self.frame = 0;
@@ -215,9 +215,14 @@ impl Temporality {
                 vertical: frame.vertical,
                 width: screen.width as f32,
                 height: screen.height as f32,
-                blend: screen.weight,
                 tolerance: DEPTH_TOLERANCE,
+                minimum: TEMPORAL_HISTORY_MIN,
+                maximum: TEMPORAL_HISTORY_MAX,
+                motion: TEMPORAL_MOTION_PIXELS,
+                variance: TEMPORAL_VARIANCE,
+                search: TEMPORAL_SEARCH_TEXELS,
                 pad0: 0,
+                pad1: 0,
             }),
         );
         let record = self.temporal_pipeline.bind_group(
@@ -250,7 +255,7 @@ impl Temporality {
             ],
         );
         submission.render(
-            Pass::new("temporal", &screen.history[1 - screen.history_at], CLEAR)
+            Pass::keep("temporal", &screen.history[1 - screen.history_at])
                 .timed(timings.map(|held| held.pass("temporal"))),
             |render| {
                 render.draw(Draw::new(
@@ -277,7 +282,6 @@ impl Temporality {
             .expect("a temporal frame holds its history");
         screen.history_at = 1 - screen.history_at;
         screen.motion_at = 1 - screen.motion_at;
-        screen.weight = HISTORY_WEIGHT;
         self.previous = Some(pose);
     }
 }

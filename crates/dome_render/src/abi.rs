@@ -255,9 +255,14 @@ record!(TemporalRecord {
     vertical: f32,
     width: f32,
     height: f32,
-    blend: f32,
     tolerance: f32,
+    minimum: f32,
+    maximum: f32,
+    motion: f32,
+    variance: f32,
+    search: u32,
     pad0: u32,
+    pad1: u32,
 });
 
 record!(LightRecord {

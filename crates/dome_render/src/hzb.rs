@@ -18,7 +18,7 @@ pub(crate) struct HzbPipelines<'a> {
     pub(crate) reduce: &'a GraphicsPipeline,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct DepthArea {
     pub(crate) width: u32,
     pub(crate) height: u32,
@@ -48,6 +48,7 @@ pub(crate) struct Pyramid {
     levels: Vec<Texture>,
     reductions: Vec<BindGroup>,
     source: GpuBuffer,
+    area: DepthArea,
 }
 
 impl Pyramid {
@@ -113,7 +114,12 @@ impl Pyramid {
             levels,
             reductions,
             source,
+            area,
         }
+    }
+
+    pub(crate) fn area(&self) -> DepthArea {
+        self.area
     }
 
     pub(crate) fn levels(&self) -> u32 {

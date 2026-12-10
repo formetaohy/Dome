@@ -11,7 +11,7 @@ impl Renderer {
     }
 
     pub fn pick(&mut self, point: Vec2) {
-        let Some(frame) = self.pick_frame.as_ref() else {
+        let Some(frame) = self.pick_frame else {
             self.pick_result = Some(Pick::Stale);
             return;
         };
@@ -23,16 +23,7 @@ impl Renderer {
         let materials = self.material_bytes();
         let pages = self.materials.page_count();
         let tables = (0..pages)
-            .map(|page| {
-                crate::batch::group(
-                    &self.depth,
-                    1,
-                    &crate::batch::table_entries(
-                        self.materials.textures(page),
-                        self.materials.samplers(page),
-                    ),
-                )
-            })
+            .map(|page| self.page_group(page))
             .collect::<Vec<_>>();
         let resources = PickResources {
             visible: self.main_visible.buffer(),
@@ -46,7 +37,7 @@ impl Renderer {
             depth_two_sided: &self.depth_two_sided,
         };
         self.picker
-            .pick(&self.device, &self.queue, frame, &resources, point);
+            .pick(&self.device, &self.queue, &frame, &resources, point);
     }
 
     pub fn take_pick(&mut self) -> Option<Pick> {

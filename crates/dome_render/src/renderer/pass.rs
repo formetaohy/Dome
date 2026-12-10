@@ -29,25 +29,30 @@ impl Renderer {
         }
     }
 
-    pub(super) fn cascade_hzb_levels(&mut self, side: u32, vertical: f32) -> u32 {
+    pub(super) fn cascade_hzb_levels(
+        &mut self,
+        cascades: &[Cascade; CASCADE_COUNT as usize],
+        vertical: f32,
+    ) -> [u32; CASCADE_COUNT as usize] {
         if self
             .cascade_hzb
             .as_ref()
-            .is_none_or(|held| !held.holds(side))
+            .is_none_or(|held| !held.holds(cascades, vertical))
         {
             self.cascade_hzb = Some(CascadeHzb::new(
                 &self.device,
                 &self.queue,
                 self.hzb_pipelines(),
                 &self.hzb_sampler,
-                side,
+                cascades,
                 vertical,
             ));
         }
-        self.cascade_hzb
+        let held = self
+            .cascade_hzb
             .as_ref()
-            .expect("a cascade pyramid set answers the side it holds")
-            .levels()
+            .expect("a cascade pyramid set answers the shape it holds");
+        std::array::from_fn(|cascade| held.levels(cascade as u32))
     }
 
     pub(super) fn upload(

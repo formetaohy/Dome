@@ -1,6 +1,7 @@
 use crate::abi::{
-    SHADOW_ATLAS_COLUMNS, SHADOW_CASCADES, SHADOW_DENSITY, SHADOW_DIRECTION_STEP,
-    SHADOW_OCCLUDER_FRACTION, SHADOW_REFERENCE_UP_LIMIT, SHADOW_SPLIT_LAMBDA,
+    SHADOW_ATLAS_COLUMNS, SHADOW_CASCADE_FADE, SHADOW_CASCADES, SHADOW_DENSITY,
+    SHADOW_DIRECTION_STEP, SHADOW_OCCLUDER_FRACTION, SHADOW_REFERENCE_UP_LIMIT,
+    SHADOW_SPLIT_LAMBDA,
 };
 use crate::camera::Sight;
 use crate::light::DirectionalLight;
@@ -11,6 +12,7 @@ pub(crate) struct Cascade {
     pub(crate) clip: Mat4,
     pub(crate) key: CascadeKey,
     pub(crate) split: f32,
+    pub(crate) side: u32,
     pub(crate) texel: f32,
     pub(crate) depth_span: f32,
     pub(crate) atlas_origin: Vec2,
@@ -99,7 +101,7 @@ pub(crate) fn cascades(
     height: u32,
     limit: u32,
     previous: &[Option<CascadeKey>; SHADOW_CASCADES as usize],
-) -> ([Cascade; SHADOW_CASCADES as usize], u32) {
+) -> ([Cascade; SHADOW_CASCADES as usize], ShadowAtlas) {
     let Sight {
         camera,
         transform,
@@ -126,7 +128,8 @@ pub(crate) fn cascades(
     let tan_horizontal = tan_vertical * aspect;
     let corner = (tan_vertical * tan_vertical + tan_horizontal * tan_horizontal).sqrt();
     let fits: [Fit; SHADOW_CASCADES as usize] = std::array::from_fn(|index| {
-        let near = splits[index];
+        let span = splits[index + 1] - splits[index];
+        let near = (splits[index] - SHADOW_CASCADE_FADE * span).max(camera.near);
         let far = splits[index + 1];
         let near_radius = corner * near;
         let far_radius = corner * far;
@@ -143,7 +146,12 @@ pub(crate) fn cascades(
             radius_log2: radius.log2().ceil() as i32,
         }
     });
-    let side = side_of(&fits, tan_vertical, height, limit);
+    let sides = sides_of(&fits, tan_vertical, height, limit);
+    let atlas = atlas_of(&sides);
+    let shadow_atlas = ShadowAtlas {
+        side: atlas.side,
+        sides,
+    };
     let quantized = travel.quantized();
     let cascades = std::array::from_fn(|index| {
         let fit = fits[index];
@@ -151,23 +159,13 @@ pub(crate) fn cascades(
             eye + forward * fit.center_depth,
             fit,
             &quantized,
-            side,
+            sides[index],
+            atlas.tiles[index],
             previous[index],
-            cascade_atlas(index as u32),
             splits[index + 1],
         )
     });
-    (cascades, side)
-}
-
-pub(crate) fn cascade_atlas(cascade: u32) -> Atlas {
-    let column = cascade % SHADOW_ATLAS_COLUMNS;
-    let row = cascade / SHADOW_ATLAS_COLUMNS;
-    let scale = 1.0 / SHADOW_ATLAS_COLUMNS as f32;
-    Atlas {
-        origin: Vec2::new(column as f32 * scale, row as f32 * scale),
-        scale,
-    }
+    (cascades, shadow_atlas)
 }
 
 pub(crate) fn probe(center: Vec3, radius: f32, travel: &Travel, split: f32) -> Cascade {
@@ -185,34 +183,90 @@ pub(crate) fn probe(center: Vec3, radius: f32, travel: &Travel, split: f32) -> C
         },
         &quantized,
         crate::abi::CAPTURE_SHADOW_SIDE,
-        None,
         Atlas {
             origin: Vec2::ZERO,
             scale: 1.0,
         },
+        None,
         split,
     )
 }
 
-fn side_of(fits: &[Fit], tan_vertical: f32, height: u32, limit: u32) -> u32 {
-    let cells = fits
-        .iter()
-        .map(|fit| {
-            let quantized = (fit.radius_log2 as f32).exp2();
-            let footprint = SHADOW_DENSITY * 2.0 * fit.center_depth * tan_vertical / height as f32;
-            (2.0 * quantized + (4.0 * quantized * quantized + 16.0 * quantized * footprint).sqrt())
-                / (8.0 * footprint)
-        })
-        .fold(0.0f32, f32::max)
-        .ceil();
-    assert!(
-        cells.is_finite(),
-        "a {height} pixel frame resolves cascades to no finite density",
-    );
+fn sides_of(
+    fits: &[Fit; SHADOW_CASCADES as usize],
+    tan_vertical: f32,
+    height: u32,
+    limit: u32,
+) -> [u32; SHADOW_CASCADES as usize] {
     let cap = crate::abi::SHADOW_SIDE_MAX
         .min(limit / SHADOW_ATLAS_COLUMNS)
         .max(4);
-    (cells as u32).saturating_mul(4).clamp(4, cap)
+    std::array::from_fn(|index| {
+        let fit = fits[index];
+        let quantized = (fit.radius_log2 as f32).exp2();
+        let footprint = SHADOW_DENSITY * 2.0 * fit.center_depth * tan_vertical / height as f32;
+        let cells = (2.0 * quantized
+            + (4.0 * quantized * quantized + 16.0 * quantized * footprint).sqrt())
+            / (8.0 * footprint);
+        assert!(
+            cells.is_finite(),
+            "cascade {index} of a {height} pixel frame resolves to no finite density",
+        );
+        (cells.ceil() as u32).saturating_mul(4).clamp(4, cap)
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShadowAtlas {
+    side: u32,
+    sides: [u32; SHADOW_CASCADES as usize],
+}
+
+impl ShadowAtlas {
+    pub(crate) const PLACEHOLDER: Self = Self {
+        side: 1,
+        sides: [1; SHADOW_CASCADES as usize],
+    };
+
+    pub(crate) fn side(&self) -> u32 {
+        self.side
+    }
+}
+
+struct Layout {
+    side: u32,
+    tiles: [Atlas; SHADOW_CASCADES as usize],
+}
+
+fn atlas_of(sides: &[u32; SHADOW_CASCADES as usize]) -> Layout {
+    let columns = SHADOW_ATLAS_COLUMNS as usize;
+    let rows = sides.len() / columns;
+    let mut origin = [(0u32, 0u32); SHADOW_CASCADES as usize];
+    let mut width = 0u32;
+    let mut height = 0u32;
+    for row in 0..rows {
+        let mut at = 0u32;
+        let mut tall = 0u32;
+        for column in 0..columns {
+            let tile = row * columns + column;
+            origin[tile] = (at, height);
+            at += sides[tile];
+            tall = tall.max(sides[tile]);
+        }
+        width = width.max(at);
+        height += tall;
+    }
+    let side = width.max(height);
+    Layout {
+        side,
+        tiles: std::array::from_fn(|tile| Atlas {
+            origin: Vec2::new(
+                origin[tile].0 as f32 / side as f32,
+                origin[tile].1 as f32 / side as f32,
+            ),
+            scale: sides[tile] as f32 / side as f32,
+        }),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -226,8 +280,8 @@ fn volume(
     fit: Fit,
     framed: &Framed,
     side: u32,
-    previous: Option<CascadeKey>,
     atlas: Atlas,
+    previous: Option<CascadeKey>,
     split: f32,
 ) -> Cascade {
     let radius_log2 = fit.radius_log2;
@@ -285,6 +339,7 @@ fn volume(
             side,
         },
         split,
+        side,
         texel: 2.0 * extent / side as f32,
         depth_span: span,
         atlas_origin: atlas.origin,

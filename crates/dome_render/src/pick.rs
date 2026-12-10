@@ -35,6 +35,7 @@ struct PickBatch<'a> {
     table: BindGroup,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct PickFrame {
     pub(crate) clip: Mat4,
     pub(crate) palette_base: u32,

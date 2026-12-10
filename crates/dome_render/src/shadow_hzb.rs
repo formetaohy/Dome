@@ -1,13 +1,12 @@
 use crate::abi::{Fvec4, SHADOW_CASCADES};
 use crate::hzb::{CullTarget, DepthArea, HzbPipelines, Pyramid};
-use crate::shadow::cascade_atlas;
+use crate::shadow::Cascade;
 use dome_gpu::{
     BindGroup, BufferBinding, ComputePipeline, Device, Queue, Sampler, Submission, Texture,
     Timestamps,
 };
 
 pub(crate) struct CascadeHzb {
-    side: u32,
     pyramids: Vec<Pyramid>,
 }
 
@@ -17,42 +16,32 @@ impl CascadeHzb {
         queue: &Queue,
         pipelines: HzbPipelines<'_>,
         sampler: &Sampler,
-        side: u32,
+        cascades: &[Cascade; SHADOW_CASCADES as usize],
         vertical: f32,
     ) -> Self {
         Self {
-            side,
-            pyramids: (0..SHADOW_CASCADES)
+            pyramids: cascades
+                .iter()
                 .map(|cascade| {
-                    let atlas = cascade_atlas(cascade);
-                    Pyramid::new(
-                        device,
-                        queue,
-                        pipelines,
-                        sampler,
-                        DepthArea {
-                            width: side,
-                            height: side,
-                            rect: Fvec4 {
-                                x: atlas.origin.x,
-                                y: atlas.origin.y,
-                                z: atlas.scale,
-                                w: atlas.scale,
-                            },
-                            vertical,
-                        },
-                    )
+                    Pyramid::new(device, queue, pipelines, sampler, area(cascade, vertical))
                 })
                 .collect(),
         }
     }
 
-    pub(crate) fn holds(&self, side: u32) -> bool {
-        self.side == side
+    pub(crate) fn holds(
+        &self,
+        cascades: &[Cascade; SHADOW_CASCADES as usize],
+        vertical: f32,
+    ) -> bool {
+        self.pyramids
+            .iter()
+            .zip(cascades)
+            .all(|(held, cascade)| held.area() == area(cascade, vertical))
     }
 
-    pub(crate) fn levels(&self) -> u32 {
-        self.pyramids.first().map_or(0, crate::hzb::Pyramid::levels)
+    pub(crate) fn levels(&self, cascade: u32) -> u32 {
+        self.pyramids[cascade as usize].levels()
     }
 
     pub(crate) fn cull(
@@ -83,6 +72,20 @@ impl CascadeHzb {
             sampler,
             timings.map(|held| held.open("shadow hzb")),
         );
+    }
+}
+
+fn area(cascade: &Cascade, vertical: f32) -> DepthArea {
+    DepthArea {
+        width: cascade.side,
+        height: cascade.side,
+        rect: Fvec4 {
+            x: cascade.atlas_origin.x,
+            y: cascade.atlas_origin.y,
+            z: cascade.atlas_scale,
+            w: cascade.atlas_scale,
+        },
+        vertical,
     }
 }
 

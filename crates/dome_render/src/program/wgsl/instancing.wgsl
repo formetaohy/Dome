@@ -201,6 +201,79 @@ fn shadowed(
     return total * (1.0 / 9.0);
 }
 
+fn cascade_band(index: u32) -> vec2<f32> {
+    var near = view[0u].near;
+    for (var level = 1u; level <= index; level = level + 1u) {
+        near = cascades[level - 1u].split;
+    }
+    return vec2<f32>(near, cascades[index].split);
+}
+
+fn cascade_visibility(
+    held: Cascade,
+    position: vec4<f32>,
+    unit: vec4<f32>,
+    incidence: f32,
+    vertical: f32,
+) -> f32 {
+    let offset = held.texel * 2.0;
+    let offset_position = vec4<f32>(
+        position.x + unit.x * offset,
+        position.y + unit.y * offset,
+        position.z + unit.z * offset,
+        1.0,
+    );
+    let placed = held.clip0 * offset_position.x
+        + held.clip1 * offset_position.y
+        + held.clip2 * offset_position.z
+        + held.clip3 * offset_position.w;
+    let inverse = 1.0 / placed.w;
+    let local = vec2<f32>(
+        placed.x * inverse * 0.5 + 0.5,
+        placed.y * inverse * vertical + 0.5,
+    );
+    let atlas = held.atlas;
+    let low = vec2<f32>(
+        atlas.x + held.atlas_texel * 0.5,
+        atlas.y + held.atlas_texel * 0.5,
+    );
+    let high = vec2<f32>(
+        atlas.x + atlas.z - held.atlas_texel * 0.5,
+        atlas.y + atlas.z - held.atlas_texel * 0.5,
+    );
+    let at = vec2<f32>(atlas.x + local.x * atlas.z, atlas.y + local.y * atlas.z);
+    let slope = sqrt(max(0.0, 1.0 - incidence * incidence)) / max(incidence, 0.1);
+    let depth = placed.z * inverse - 0.0005 - held.texel / held.depth_span * slope;
+    let outside = local.x < 0.0 || local.x > 1.0 || local.y < 0.0 || local.y > 1.0;
+    return select(
+        shadowed(shadows, shadower, at, depth, held.atlas_texel, low, high),
+        1.0,
+        outside,
+    );
+}
+
+fn sun_visibility(position: vec4<f32>, unit: vec4<f32>, incidence: f32, reach: f32) -> f32 {
+    var index = 0u;
+    for (var level = 0u; level < SHADOW_CASCADES - 1u; level = level + 1u) {
+        if reach > cascades[level].split {
+            index = level + 1u;
+        }
+    }
+    let vertical = light[0u].vertical;
+    let band = cascade_band(index);
+    var visibility = cascade_visibility(cascades[index], position, unit, incidence, vertical);
+    let fade = (band.y - band.x) * SHADOW_CASCADE_FADE;
+    let weight = smoothstep(band.y - fade, band.y, reach);
+    if weight > 0.0 {
+        var next = 1.0;
+        if index + 1u < SHADOW_CASCADES {
+            next = cascade_visibility(cascades[index + 1u], position, unit, incidence, vertical);
+        }
+        visibility = mix(visibility, next, weight);
+    }
+    return visibility;
+}
+
 fn point_compared(
     atlas: texture_depth_2d,
     atlas_sampler: sampler_comparison,
@@ -526,45 +599,7 @@ fn shaded(input: FragmentIn) -> Shaded {
     let travel = lamp.direction;
     let sun_direction = vec4<f32>(-travel.x, -travel.y, -travel.z, 0.0);
     let incidence = max(dot3(normal, sun_direction), 0.0);
-    var cascade = 0u;
-    for (var level = 0u; level < SHADOW_CASCADES - 1u; level = level + 1u) {
-        if reach > cascades[level].split {
-            cascade = level + 1u;
-        }
-    }
-    let shadow = cascades[cascade];
-    let offset = shadow.texel * 2.0;
-    let offset_position = vec4<f32>(
-        position.x + unit.x * offset,
-        position.y + unit.y * offset,
-        position.z + unit.z * offset,
-        1.0,
-    );
-    let placed = shadow.clip0 * offset_position.x
-        + shadow.clip1 * offset_position.y
-        + shadow.clip2 * offset_position.z
-        + shadow.clip3 * offset_position.w;
-    let inverse = 1.0 / placed.w;
-    let local = vec2<f32>(
-        placed.x * inverse * 0.5 + 0.5,
-        placed.y * inverse * lamp.vertical + 0.5,
-    );
-    let atlas = shadow.atlas;
-    let low = vec2<f32>(
-        atlas.x + shadow.atlas_texel * 0.5,
-        atlas.y + shadow.atlas_texel * 0.5,
-    );
-    let high = vec2<f32>(
-        atlas.x + atlas.z - shadow.atlas_texel * 0.5,
-        atlas.y + atlas.z - shadow.atlas_texel * 0.5,
-    );
-    let at = vec2<f32>(atlas.x + local.x * atlas.z, atlas.y + local.y * atlas.z);
-    let slope = sqrt(max(0.0, 1.0 - incidence * incidence)) / max(incidence, 0.1);
-    let depth = placed.z * inverse - 0.0005 - shadow.texel / shadow.depth_span * slope;
-    let sampled_shadow = shadowed(shadows, shadower, at, depth, shadow.atlas_texel, low, high);
-    let outside = local.x < 0.0 || local.x > 1.0 || local.y < 0.0 || local.y > 1.0;
-    let beyond = reach > cascades[SHADOW_CASCADES - 1u].split;
-    let visibility = select(sampled_shadow, 1.0, beyond || outside);
+    let visibility = sun_visibility(position, unit, incidence, reach);
     let direct = pbr(
         normal,
         eye_direction,

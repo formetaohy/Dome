@@ -11,7 +11,6 @@ use std::mem::size_of;
 const SETTINGS_BYTES: u64 = size_of::<TransparentSetupRecord>() as u64;
 const WORD_BYTES: u64 = 4;
 const RESOLVE_VERTICES: u32 = 3;
-const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const LIT_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 struct Screen {
@@ -180,7 +179,7 @@ impl Transparency {
             ],
         );
         submission.render(
-            Pass::new("transparency", lit, CLEAR)
+            Pass::keep("transparency", lit)
                 .kept(motion)
                 .timed(timings.map(|held| held.pass("transparency"))),
             |render| {

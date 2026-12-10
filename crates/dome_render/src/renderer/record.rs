@@ -32,7 +32,7 @@ pub(super) struct FrameShared {
     pub(super) cluster_y: u32,
     pub(super) cluster_view: ViewRecord,
     pub(super) cascades: [Cascade; CASCADE_COUNT as usize],
-    pub(super) cascade_side: u32,
+    pub(super) shadow_atlas: ShadowAtlas,
 }
 
 impl Renderer {
@@ -62,7 +62,7 @@ impl Renderer {
         let travel = Travel::of(light_transform);
         let keys: [Option<CascadeKey>; CASCADE_COUNT as usize] =
             std::array::from_fn(|at| self.cascade_shadows.key(at));
-        let (cascades, cascade_side) = shadow::cascades(
+        let (cascades, shadow_atlas) = shadow::cascades(
             Sight {
                 camera,
                 transform,
@@ -74,7 +74,7 @@ impl Renderer {
             self.device.limits().max_texture_dimension_2d,
             &keys,
         );
-        let cascade_hzb_levels = self.cascade_hzb_levels(cascade_side, vertical);
+        let cascade_hzb_levels = self.cascade_hzb_levels(&cascades, vertical);
         let direction = travel.direction();
         let radiance = light.color * light.intensity;
         let hzb_levels = if total == 0 {
@@ -191,9 +191,9 @@ impl Renderer {
                         ..held
                     },
                     Phase::Remainder => ViewRecord {
-                        hzb_levels: cascade_hzb_levels,
-                        view_width: cascade_side as f32,
-                        view_height: cascade_side as f32,
+                        hzb_levels: cascade_hzb_levels[cascade as usize],
+                        view_width: cascades[cascade as usize].side as f32,
+                        view_height: cascades[cascade as usize].side as f32,
                         vertical,
                         occluder: cascades[cascade as usize].occluder,
                         ..held
@@ -305,7 +305,7 @@ impl Renderer {
             cluster_y,
             cluster_view,
             cascades,
-            cascade_side,
+            shadow_atlas,
         }
     }
 }

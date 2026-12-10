@@ -24,8 +24,8 @@ use crate::abi::{
     ARGUMENT_WORDS, BatchRecord, CLUSTER_DROPPED_LIGHTS, CLUSTER_OVERFLOW_LIGHTS,
     CLUSTER_PRIMARY_LIGHTS, CLUSTER_TILES, CascadeRecord, DebugLineRecord, InstanceRecord,
     JointRecord, LIGHT_SLICES, LIGHT_STRIDE, LIGHT_TILE, LightRecord, MaterialRecord, NO_HIGHLIGHT,
-    POINT_LIGHT_WORDS, PointLightRecord, SHADOW_ATLAS_COLUMNS, SHADOW_CASCADES, SkinVertexRecord,
-    SkyRecord, ViewRecord, WORKGROUP,
+    POINT_LIGHT_WORDS, PointLightRecord, SHADOW_CASCADES, SkinVertexRecord, SkyRecord, ViewRecord,
+    WORKGROUP,
 };
 use crate::camera::Sight;
 use crate::capture::{Capture, CaptureFrame, CaptureProbe, Captures, Probe};
@@ -54,7 +54,7 @@ use crate::post::Post;
 use crate::probe::Probes;
 use crate::program;
 use crate::shading::Shading;
-use crate::shadow::{self, Cascade, CascadeKey, Travel};
+use crate::shadow::{self, Cascade, CascadeKey, ShadowAtlas, Travel};
 use crate::shadow_hzb::CascadeHzb;
 use crate::shadow_view::{Due, PHASES, Phase, ShadowPlan, ShadowViews};
 use crate::skin::Skin;
@@ -161,7 +161,7 @@ pub struct Renderer {
     materials: MaterialLibrary,
     material_records: Growing,
     shadow_map: Texture,
-    shadow_side: u32,
+    shadow_atlas: ShadowAtlas,
     views: GpuBuffer,
     shadow_views: GpuBuffer,
     light: GpuBuffer,
@@ -326,21 +326,22 @@ impl Renderer {
             cluster_y,
             cluster_view,
             cascades,
-            cascade_side,
+            shadow_atlas,
         } = recorded;
         self.lighting_capacity = cluster_bytes;
-        if cascade_side != self.shadow_side {
-            let atlas = cascade_side * SHADOW_ATLAS_COLUMNS;
+        if shadow_atlas != self.shadow_atlas {
+            let side = shadow_atlas.side();
             self.shadow_map = Texture::new(
                 &self.device,
                 "dome shadow map",
-                atlas,
-                atlas,
+                side,
+                side,
                 1,
                 TextureFormat::Depth32Float,
                 TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
             );
-            self.shadow_side = cascade_side;
+            self.shadow_atlas = shadow_atlas;
+            self.shadow_stale = true;
         }
         let depth = self.scene_depth(texture.width(), texture.height());
         let mut submission = Submission::new(&self.device, "dome frame");
@@ -447,7 +448,7 @@ impl Renderer {
                 depth: depth.clone(),
                 cluster_view,
                 cascades,
-                cascade_side,
+                shadow_atlas: shadow_atlas.side(),
             },
             timings,
         );

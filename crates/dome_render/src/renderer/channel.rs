@@ -12,7 +12,7 @@ pub(super) struct ChannelFrame<'a> {
     pub(super) probe_count: u32,
     pub(super) depth: Texture,
     pub(super) cascades: [Cascade; CASCADE_COUNT as usize],
-    pub(super) cascade_side: u32,
+    pub(super) shadow_atlas: u32,
 }
 
 impl Renderer {
@@ -34,7 +34,7 @@ impl Renderer {
             probe_count,
             depth,
             cascades,
-            cascade_side,
+            shadow_atlas,
         } = frame;
         let points = collection.lights;
         let batches = collection.batches;
@@ -342,7 +342,7 @@ impl Renderer {
                         if !plan.cascade(cascade as usize) {
                             continue;
                         }
-                        let viewport = cascade_viewport(cascade, cascade_side);
+                        let viewport = cascade_viewport(&cascades[cascade as usize], shadow_atlas);
                         render.draw(clear_draw.viewport(viewport));
                         for (at, batch) in batches.iter().enumerate().take(depth_batches as usize) {
                             let pipeline = if batch.two_sided {
@@ -427,7 +427,7 @@ impl Renderer {
                         if !plan.cascade(cascade as usize) {
                             continue;
                         }
-                        let viewport = cascade_viewport(cascade, cascade_side);
+                        let viewport = cascade_viewport(&cascades[cascade as usize], shadow_atlas);
                         for (at, batch) in batches.iter().enumerate().take(depth_batches as usize) {
                             let pipeline = if batch.two_sided {
                                 &self.shadow_two_sided
@@ -597,13 +597,12 @@ impl Renderer {
     }
 }
 
-fn cascade_viewport(cascade: u32, side: u32) -> Viewport {
-    let atlas = shadow::cascade_atlas(cascade);
-    let extent = (side * SHADOW_ATLAS_COLUMNS) as f32;
+fn cascade_viewport(cascade: &Cascade, atlas: u32) -> Viewport {
+    let extent = atlas as f32;
     Viewport::new(
-        atlas.origin.x * extent,
-        atlas.origin.y * extent,
-        atlas.scale * extent,
-        atlas.scale * extent,
+        cascade.atlas_origin.x * extent,
+        cascade.atlas_origin.y * extent,
+        cascade.atlas_scale * extent,
+        cascade.atlas_scale * extent,
     )
 }
