@@ -249,12 +249,8 @@ impl Hzb {
         &self.pyramids[at]
     }
 
-    pub(crate) fn history(&self) -> Option<&Pyramid> {
-        if self.built < PYRAMIDS as u64 {
-            return None;
-        }
-        let at = ((self.built + PYRAMIDS as u64 - 2) % PYRAMIDS as u64) as usize;
-        Some(&self.pyramids[at])
+    pub(crate) fn ready(&self) -> bool {
+        self.built > 0
     }
 
     pub(crate) fn current_cull(
@@ -266,19 +262,6 @@ impl Hzb {
         target: CullTarget<'_>,
     ) -> BindGroup {
         self.current()
-            .cull(pipeline, sampler, instances, bases, target)
-    }
-
-    pub(crate) fn history_cull(
-        &self,
-        pipeline: &ComputePipeline,
-        sampler: &Sampler,
-        instances: BufferBinding<'_>,
-        bases: BufferBinding<'_>,
-        target: CullTarget<'_>,
-    ) -> BindGroup {
-        self.history()
-            .unwrap_or_else(|| self.current())
             .cull(pipeline, sampler, instances, bases, target)
     }
 

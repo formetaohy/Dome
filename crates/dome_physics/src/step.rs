@@ -1,10 +1,12 @@
 use crate::Gravity;
 use crate::broad::Broad;
 use crate::broad_phase::BroadPhase;
+use crate::character::Walk;
 use crate::event::Collisions;
 use crate::island::Islands;
 use crate::link::Link;
 use crate::narrow::Narrow;
+use crate::scratch::Scratch;
 use crate::solve::Solve;
 use crate::solver;
 use dome_ecs::World;
@@ -12,14 +14,9 @@ use dome_math::Vec3;
 
 pub fn step(world: &mut World, step: dome_time::Step) {
     let delta = step.seconds();
-    let gravity = world
-        .resource::<Gravity>()
-        .copied()
-        .unwrap_or_default()
-        .acceleration();
+    let gravity = world.resource::<Gravity>().copied().unwrap_or_default();
     let mut collisions = world.remove_resource::<Collisions>().unwrap_or_default();
     dome_ecs::propagate_step(world);
-    crate::character::advance(world, delta);
     let mut simulation = world.remove_resource::<Simulation>().unwrap_or_default();
     simulation.run(world, gravity, delta, &mut collisions);
     world.insert_resource(simulation);
@@ -28,6 +25,8 @@ pub fn step(world: &mut World, step: dome_time::Step) {
 
 #[derive(Default)]
 pub(crate) struct Simulation {
+    walk: Walk,
+    scratch: Scratch,
     broad: BroadPhase,
     narrow: Narrow,
     link: Link,
@@ -36,7 +35,15 @@ pub(crate) struct Simulation {
 }
 
 impl Simulation {
-    fn run(&mut self, world: &mut World, gravity: Vec3, delta: f32, collisions: &mut Collisions) {
+    fn run(
+        &mut self,
+        world: &mut World,
+        gravity: Gravity,
+        delta: f32,
+        collisions: &mut Collisions,
+    ) {
+        self.walk.advance(world, gravity, delta, &mut self.scratch);
+        let gravity = gravity.acceleration();
         let mut tree = world.remove_resource::<Broad>().unwrap_or_default();
         self.broad.sync(world, &mut tree, delta);
         if self.broad.empty() {
@@ -56,12 +63,11 @@ impl Simulation {
         self.link.wake_joints(bodies, joints);
         self.broad.advance(gravity, delta, &mut tree);
         self.narrow.gather(
-            self.broad.bodies(),
-            self.broad.pairs(),
-            self.broad.jointed(),
+            &self.broad,
             collisions.touching(),
             gravity,
             delta,
+            &mut self.scratch,
         );
         for at in self.narrow.wakes() {
             self.broad.wake(*at);
@@ -72,6 +78,7 @@ impl Simulation {
             collisions.touching(),
             |entity| self.broad.index(entity),
             delta,
+            &mut self.scratch,
         );
         self.link
             .gather(self.broad.joints(), self.narrow.touching());
@@ -101,6 +108,9 @@ impl Simulation {
             delta,
         );
         self.narrow.remember(self.broad.bodies());
+        for body in self.broad.bodies_mut() {
+            body.settle_carried();
+        }
         collisions.settle(self.narrow.settled());
         self.solve.store(world);
         self.broad.store(world);
@@ -134,6 +144,7 @@ impl Simulation {
                 self.broad.bodies(),
                 self.link.levels(),
                 solver::SUBSTEPS - step_index,
+                &mut self.scratch,
             );
             self.solve
                 .separate(self.broad.bodies_mut(), self.narrow.contacts(), budget);

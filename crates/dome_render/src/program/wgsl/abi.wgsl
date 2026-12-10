@@ -21,7 +21,7 @@ struct View {
     aspect: f32,
     vertical: f32,
     palette_base: u32,
-    pad0: u32,
+    occluder: f32,
     cluster_x: u32,
     cluster_y: u32,
     point_lights: u32,

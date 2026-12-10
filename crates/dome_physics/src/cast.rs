@@ -4,6 +4,7 @@ use crate::Shape;
 use crate::contact::{self, Manifold};
 use crate::gjk::{self, Core};
 use crate::mesh_contact;
+use crate::scratch::Scratch;
 use crate::solid::Solid;
 use dome_ecs::{Entity, LocalTransform, World};
 use dome_math::{Aabb, Quat, Transform, Vec3};
@@ -24,12 +25,16 @@ pub struct Probe<'a> {
     shape: &'a Shape,
     filter: CollisionFilter,
     skip: &'a [Entity],
-    manifolds: Vec<Manifold>,
-    candidates: Vec<Entity>,
+    scratch: &'a mut Scratch,
 }
 
 impl<'a> Probe<'a> {
-    pub fn new(shape: &'a Shape, filter: CollisionFilter, skip: &'a [Entity]) -> Self {
+    pub fn new(
+        shape: &'a Shape,
+        filter: CollisionFilter,
+        skip: &'a [Entity],
+        scratch: &'a mut Scratch,
+    ) -> Self {
         assert!(
             !matches!(shape, Shape::Mesh { .. }),
             "a probe moves where convex shapes sweep alone",
@@ -38,8 +43,7 @@ impl<'a> Probe<'a> {
             shape,
             filter,
             skip,
-            manifolds: Vec::new(),
-            candidates: Vec::new(),
+            scratch,
         }
     }
 
@@ -65,7 +69,7 @@ impl<'a> Probe<'a> {
             reach,
             swept: Aabb::new(held.min - margin, held.max + margin),
         };
-        let mut candidates = std::mem::take(&mut self.candidates);
+        let mut candidates = std::mem::take(&mut self.scratch.candidate);
         crate::broad::with_broad(world, |broad, _| {
             broad.overlap(query.swept, &mut candidates)
         });
@@ -104,7 +108,7 @@ impl<'a> Probe<'a> {
                 best = Some(held);
             }
         }
-        self.candidates = candidates;
+        self.scratch.candidate = candidates;
         best
     }
 
@@ -130,7 +134,7 @@ impl<'a> Probe<'a> {
                 }
                 let moving = Solid::new(query.position, query.rotation, self.shape.clone());
                 let obstacle = Solid::new(center, turn, shape);
-                if contact::intersects(&moving, &obstacle) {
+                if contact::intersects(&moving, &obstacle, self.scratch) {
                     return self.penetration(&moving, &obstacle, query);
                 }
                 let held = sweep(
@@ -164,7 +168,9 @@ impl<'a> Probe<'a> {
         let reach = query.reach / mesh_scale;
         let bounds = swept_volume(&moving, direction, reach);
         let mut best: Option<(f32, Vec3, Vec3)> = None;
-        for index in mesh.candidates(bounds) {
+        let mut candidates = std::mem::take(&mut self.scratch.triangle);
+        mesh.candidates(bounds, &mut candidates);
+        for index in candidates.iter().copied() {
             let triangle = mesh.triangle(index);
             let held = match sweep(&moving, &Core::new(&triangle, 0.0), direction, reach) {
                 Swept::Hit(hit) => Some((hit.distance, hit.point, hit.normal)),
@@ -184,6 +190,7 @@ impl<'a> Probe<'a> {
                 best = Some((distance, turn.rotate_vec3(point), turn.rotate_vec3(normal)));
             }
         }
+        self.scratch.triangle = candidates;
         best.map(|(distance, point, normal)| {
             (distance * mesh_scale, center + point * mesh_scale, normal)
         })
@@ -195,9 +202,9 @@ impl<'a> Probe<'a> {
         obstacle: &Solid,
         query: &Query,
     ) -> Option<(f32, Vec3, Vec3)> {
-        self.manifolds.clear();
-        contact::collide(moving, obstacle, 0.0, &mut self.manifolds);
-        self.manifolds
+        contact::collide(moving, obstacle, 0.0, self.scratch);
+        self.scratch
+            .manifold
             .iter()
             .find_map(|manifold| facing(-manifold.normal, manifold, query.direction))
             .map(|(point, normal)| (0.0, point, normal))

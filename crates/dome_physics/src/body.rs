@@ -812,6 +812,10 @@ impl Body {
         self.rigid.clear_accumulators();
     }
 
+    pub(crate) fn settle_carried(&mut self) {
+        self.carried = Velocity::STILL;
+    }
+
     pub(crate) fn integrate_position(&mut self, delta: f32) {
         if self.rigid.kind == BodyKind::Dynamic && self.rigid.sleeping {
             return;

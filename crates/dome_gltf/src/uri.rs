@@ -53,7 +53,7 @@ fn relative(path: &Path) -> Result<PathBuf, String> {
     Ok(held)
 }
 
-fn data(uri: &str, what: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn data(uri: &str, what: &str) -> Result<Vec<u8>, String> {
     let (header, body) = uri
         .split_once(',')
         .ok_or_else(|| format!("{what} holds a data URI without a body"))?;

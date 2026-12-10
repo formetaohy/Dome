@@ -1,29 +1,36 @@
 use crate::accessor::Store;
 use crate::container::Container;
 use crate::document::Document;
-use crate::image::Image;
+use crate::image::ImageSource;
 use crate::material::{self, Material};
 use crate::node::{self, Node};
 use crate::texture::Texture;
-use crate::uri;
 use crate::vertex::{SkinVertex, Vertex};
 use dome_animation::{Interpolation, Property};
 use dome_math::Mat4;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 const SUPPORTED_EXTENSIONS: [&str; 1] = ["KHR_texture_transform"];
 
 #[derive(Clone, Default)]
 pub struct ModelSources {
     pub buffers: Vec<PathBuf>,
-    pub images: Vec<PathBuf>,
+    pub images: Vec<ImageSource>,
+}
+
+impl ModelSources {
+    pub fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.buffers
+            .iter()
+            .map(PathBuf::as_path)
+            .chain(self.images.iter().filter_map(|image| image.file()))
+    }
 }
 
 pub struct Model {
-    pub images: Vec<Image>,
+    pub images: Vec<ImageSource>,
     pub textures: Vec<Texture>,
     pub materials: Vec<Material>,
     pub meshes: Vec<Mesh>,
@@ -66,9 +73,9 @@ pub struct Primitive {
 impl Model {
     pub fn load(path: impl AsRef<Path>) -> Result<Self, String> {
         let path = path.as_ref();
-        let what = format!("the model {}", path.display());
-        let bytes = fs::read(path).map_err(|error| format!("{what} reads no bytes: {error}"))?;
-        Self::parse(&bytes, path, &crate::blobs::Files)
+        let bytes = fs::read(path)
+            .map_err(|error| format!("the model {} reads no bytes: {error}", path.display()))?;
+        Self::open(&bytes, path, &crate::blobs::Files)
     }
 
     pub fn sources(bytes: &[u8], path: &Path) -> Result<ModelSources, String> {
@@ -81,48 +88,21 @@ impl Model {
         for buffer in &document.buffers {
             if let Some(uri) = &buffer.uri
                 && let Some(source) =
-                    uri::path(uri, base).map_err(|error| format!("{what} {error}"))?
+                    crate::uri::path(uri, base).map_err(|error| format!("{what} {error}"))?
             {
                 buffers.push(source);
             }
         }
-        let mut images = Vec::new();
-        for image in &document.images {
-            if let Some(uri) = &image.uri
-                && let Some(source) =
-                    uri::path(uri, base).map_err(|error| format!("{what} {error}"))?
-            {
-                images.push(source);
-            }
-        }
         buffers.sort();
         buffers.dedup();
-        images.sort();
-        images.dedup();
+        let images = crate::image::sources(&container, bytes, &document, base, &what)?;
         Ok(ModelSources { buffers, images })
     }
 
-    pub fn parse(
+    pub fn open(
         bytes: &[u8],
         path: &Path,
         blobs: &impl crate::blobs::Blobs,
-    ) -> Result<Self, String> {
-        Self::build(bytes, path, blobs, true)
-    }
-
-    pub fn geometry(
-        bytes: &[u8],
-        path: &Path,
-        blobs: &impl crate::blobs::Blobs,
-    ) -> Result<Self, String> {
-        Self::build(bytes, path, blobs, false)
-    }
-
-    fn build(
-        bytes: &[u8],
-        path: &Path,
-        blobs: &impl crate::blobs::Blobs,
-        keep_images: bool,
     ) -> Result<Self, String> {
         let what = format!("the model {}", path.display());
         let container = Container::open(bytes).map_err(|error| format!("{what} {error}"))?;
@@ -131,10 +111,7 @@ impl Model {
         check_version(&document, &what)?;
         let base = base_of(path);
         let store = Store::new(&document, base, container.binary, blobs, &what)?;
-        let images = match keep_images {
-            true => images(&document, &store, base, blobs, &what)?,
-            false => Vec::new(),
-        };
+        let images = crate::image::sources(&container, bytes, &document, base, &what)?;
         let textures = crate::texture::build(&document, &what)?;
         let materials = material::build(&document, &textures, &what)?;
         let meshes = meshes(&document, &store, &materials, &what)?;
@@ -180,72 +157,6 @@ fn check_version(document: &Document, what: &str) -> Result<(), String> {
         return Err(format!("{what} requires the extension {held}"));
     }
     Ok(())
-}
-
-fn images(
-    document: &Document,
-    store: &Store<'_>,
-    base: &Path,
-    blobs: &impl crate::blobs::Blobs,
-    what: &str,
-) -> Result<Vec<Image>, String> {
-    let mut held: HashMap<Source, (u64, Arc<[u8]>)> = HashMap::new();
-    let mut images = Vec::with_capacity(document.images.len());
-    for (index, image) in document.images.iter().enumerate() {
-        let held_what = format!("image {index} of {what}");
-        let source = source_of(image, base, &held_what)?;
-        let (identity, bytes) = match held.get(&source) {
-            Some((identity, bytes)) => (*identity, Arc::clone(bytes)),
-            None => {
-                let bytes = image_bytes(image, &source, store, base, blobs, &held_what)?;
-                let identity = held.len() as u64;
-                held.insert(source, (identity, Arc::clone(&bytes)));
-                (identity, bytes)
-            }
-        };
-        images.push(Image::new(identity, bytes));
-    }
-    Ok(images)
-}
-
-#[derive(Clone, PartialEq, Eq, Hash)]
-enum Source {
-    File(PathBuf),
-    Data(String),
-    View(usize),
-}
-
-fn source_of(image: &crate::document::Image, base: &Path, what: &str) -> Result<Source, String> {
-    match (&image.uri, image.buffer_view) {
-        (Some(uri), None) => {
-            match uri::path(uri, base).map_err(|error| format!("{what} {error}"))? {
-                Some(path) => Ok(Source::File(path)),
-                None => Ok(Source::Data(uri.clone())),
-            }
-        }
-        (None, Some(view)) => Ok(Source::View(view)),
-        _ => Err(format!("{what} holds no single source")),
-    }
-}
-
-fn image_bytes(
-    image: &crate::document::Image,
-    source: &Source,
-    store: &Store<'_>,
-    base: &Path,
-    blobs: &impl crate::blobs::Blobs,
-    what: &str,
-) -> Result<Arc<[u8]>, String> {
-    Ok(match source {
-        Source::View(view) => Arc::from(store.view_bytes(*view)?),
-        Source::File(_) | Source::Data(_) => {
-            let uri = image
-                .uri
-                .as_deref()
-                .expect("a sourced image holds the uri it reads");
-            Arc::from(&uri::read(uri, base, blobs, what)?[..])
-        }
-    })
 }
 
 fn meshes(

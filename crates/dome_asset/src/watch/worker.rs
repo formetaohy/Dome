@@ -218,12 +218,12 @@ impl Worker {
                     continue;
                 }
             };
-            for dependency in sources.buffers.iter().chain(&sources.images) {
+            for dependency in sources.paths() {
                 let inside = dependency
                     .strip_prefix(&self.project)
                     .is_ok_and(|relative| Folder::Asset.holds(relative));
                 if inside {
-                    derived.insert(dependency.clone());
+                    derived.insert(dependency.to_path_buf());
                 } else {
                     errors.push(format!(
                         "the model {id} reads {} outside the assets folder",

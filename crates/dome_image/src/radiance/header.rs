@@ -23,9 +23,9 @@ impl Layout {
 
     pub(crate) fn offset(&self, scanline: u32, texel: u32) -> usize {
         let major = if self.major.negative {
-            self.major.len - 1 - scanline
-        } else {
             scanline
+        } else {
+            self.major.len - 1 - scanline
         };
         let minor = if self.minor.negative {
             self.minor.len - 1 - texel

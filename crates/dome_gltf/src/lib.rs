@@ -13,7 +13,7 @@ mod uri;
 mod vertex;
 
 pub use blobs::{Blobs, Files};
-pub use image::Image;
+pub use image::{BufferSource, ImageSource};
 pub use material::AlphaMode;
 pub use material::Material;
 pub use material::{TextureCoordinate, TextureSlot, TextureTransform};

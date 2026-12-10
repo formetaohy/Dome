@@ -142,7 +142,7 @@ pub(crate) fn record_of_view(
         aspect: 0.0,
         vertical: 0.0,
         palette_base,
-        pad0: 0,
+        occluder: 0.0,
         cluster_x: 0,
         cluster_y: 0,
         point_lights: 0,
@@ -178,34 +178,25 @@ pub(crate) fn record_of_main_view(
     }
 }
 
-pub(crate) fn record_of_depth_view(
-    main: ViewRecord,
-    history: Option<ViewRecord>,
-) -> (ViewRecord, bool) {
+pub(crate) fn record_of_depth_view(main: ViewRecord, history: Option<ViewRecord>) -> ViewRecord {
     let Some(previous) =
         history.filter(|held| held.hzb_levels > 0 && held.shares_projection(&main))
     else {
-        return (
-            ViewRecord {
-                hzb_levels: 0,
-                ..main
-            },
-            false,
-        );
-    };
-    (
-        ViewRecord {
-            clip0: previous.clip0,
-            clip1: previous.clip1,
-            clip2: previous.clip2,
-            clip3: previous.clip3,
-            hzb_levels: previous.hzb_levels,
-            eye: previous.eye,
-            forward: previous.forward,
+        return ViewRecord {
+            hzb_levels: 0,
             ..main
-        },
-        true,
-    )
+        };
+    };
+    ViewRecord {
+        clip0: previous.clip0,
+        clip1: previous.clip1,
+        clip2: previous.clip2,
+        clip3: previous.clip3,
+        hzb_levels: previous.hzb_levels,
+        eye: previous.eye,
+        forward: previous.forward,
+        ..main
+    }
 }
 
 impl ViewRecord {

@@ -119,14 +119,13 @@ impl TriangleMesh {
         (sum.length_squared() > 0.0).then(|| sum.normalize())
     }
 
-    pub(crate) fn candidates(&self, bounds: Aabb) -> Vec<u32> {
-        let mut found = Vec::new();
+    pub(crate) fn candidates(&self, bounds: Aabb, out: &mut Vec<u32>) {
+        out.clear();
         if self.bounds.intersects(bounds) {
-            self.collect(0, bounds, &mut found);
+            self.collect(0, bounds, out);
         }
-        found.sort_unstable();
-        found.dedup();
-        found
+        out.sort_unstable();
+        out.dedup();
     }
 
     pub(crate) fn raycast(

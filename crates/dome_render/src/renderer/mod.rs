@@ -318,7 +318,6 @@ impl Renderer {
         let FrameShared {
             travel,
             sky,
-            depth_history,
             cluster_bytes,
             cluster_x,
             cluster_y,
@@ -441,7 +440,6 @@ impl Renderer {
                 cluster_x,
                 cluster_y,
                 sky,
-                depth_history,
                 probe_count,
                 depth: depth.clone(),
                 cluster_view,

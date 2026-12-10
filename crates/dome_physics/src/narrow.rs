@@ -1,9 +1,11 @@
-use crate::adjacency::{Adjacency, Pairs};
+use crate::adjacency::Adjacency;
 use crate::body::Body;
-use crate::contact::{self, Manifold};
+use crate::broad_phase::BroadPhase;
+use crate::contact;
 use crate::contacts;
 use crate::contacts::{Contacts, PairKey};
 use crate::detection::{Detected, Pair, Poses};
+use crate::scratch::Scratch;
 use crate::solver::{self, Contact};
 use crate::touch::{Touch, Window};
 use dome_ecs::Entity;
@@ -14,7 +16,6 @@ pub(crate) struct Narrow {
     held: Contacts,
     contacts: Vec<Contact>,
     revived: Vec<Contact>,
-    manifolds: Vec<Manifold>,
     touched: Vec<Touch>,
     merged: Vec<Touch>,
     wakes: Vec<usize>,
@@ -32,15 +33,16 @@ impl Narrow {
 
     pub(crate) fn gather(
         &mut self,
-        bodies: &[Body],
-        pairs: Pairs<'_>,
-        jointed: &Adjacency,
+        broad: &BroadPhase,
         previous: &[Touch],
         gravity: Vec3,
         delta: f32,
+        scratch: &mut Scratch,
     ) {
+        let bodies = broad.bodies();
+        let pairs = broad.pairs();
+        let jointed = broad.jointed();
         let Narrow {
-            manifolds,
             contacts,
             revived,
             held: cache,
@@ -82,7 +84,7 @@ impl Narrow {
                             .is_err();
                         if (movable || unreported)
                             && let Some(touch) =
-                                Touch::sensor(bodies, first, second, held, other, window, manifolds)
+                                Touch::sensor(bodies, first, second, held, other, window, scratch)
                         {
                             touched.push(touch);
                         }
@@ -137,8 +139,8 @@ impl Narrow {
                         near = true;
                         continue;
                     }
-                    let touch = Touch::solid(held, other, key, window, manifolds);
-                    if manifolds.is_empty() {
+                    let touch = Touch::solid(held, other, key, window, scratch);
+                    if scratch.manifold.is_empty() {
                         continue;
                     }
                     near = true;
@@ -148,35 +150,34 @@ impl Narrow {
                         && let Some(struck) = crate::impact::impact(
                             &bodies[first],
                             &bodies[second],
-                            first_part,
-                            second_part,
+                            Pair::new(first, second, first_part, second_part),
                             first_motion,
                             second_motion,
                             delta,
+                            scratch,
                         )
                     {
                         let first_solid =
                             bodies[first].parts[first_part].solid(struck.first.0, struck.first.1);
                         let second_solid = bodies[second].parts[second_part]
                             .solid(struck.second.0, struck.second.1);
-                        manifolds.clear();
                         contact::collide(
                             &first_solid,
                             &second_solid,
                             contact::CONTACT_GAP,
-                            manifolds,
+                            scratch,
                         );
-                        if manifolds.is_empty() {
-                            contact::collide(&held.solid, &other.solid, window.gap, manifolds);
+                        if scratch.manifold.is_empty() {
+                            contact::collide(&held.solid, &other.solid, window.gap, scratch);
                         } else {
                             poses = Poses::new(struck.first, struck.second);
                         }
                     }
-                    if manifolds.is_empty() {
+                    if scratch.manifold.is_empty() {
                         continue;
                     }
                     let pair = Pair::new(first, second, first_part, second_part);
-                    for manifold in manifolds.drain(..) {
+                    for manifold in scratch.manifold.drain(..) {
                         contacts.push(solver::contact(
                             Detected {
                                 pair,
@@ -212,12 +213,10 @@ impl Narrow {
         previous: &[Touch],
         index: impl Fn(Entity) -> Option<usize>,
         delta: f32,
+        scratch: &mut Scratch,
     ) {
         let Narrow {
-            touched,
-            merged,
-            manifolds,
-            ..
+            touched, merged, ..
         } = self;
         touched.sort_unstable();
         touched.dedup();
@@ -237,7 +236,7 @@ impl Narrow {
                 continue;
             };
             let window = Window::of(bodies, first, second, delta);
-            if renew(bodies, jointed, manifolds, (first, second), *held, window) {
+            if renew(bodies, jointed, scratch, (first, second), *held, window) {
                 merged.push(*held);
             }
         }
@@ -304,10 +303,15 @@ impl Narrow {
         )
     }
 
-    pub(crate) fn refine(&mut self, bodies: &[Body], levels: &[u32], remaining: usize) {
+    pub(crate) fn refine(
+        &mut self,
+        bodies: &[Body],
+        levels: &[u32],
+        remaining: usize,
+        scratch: &mut Scratch,
+    ) {
         let Narrow {
             contacts,
-            manifolds,
             retired,
             stale,
             marks,
@@ -359,13 +363,12 @@ impl Narrow {
                 + contact::CONTACT_GAP;
             let held_solid = held.parts[pair.first_part].solid(held.position, held.rotation);
             let other_solid = other.parts[pair.second_part].solid(other.position, other.rotation);
-            manifolds.clear();
-            contact::collide(&held_solid, &other_solid, inflation, manifolds);
+            contact::collide(&held_solid, &other_solid, inflation, scratch);
             let poses = Poses::new(
                 (held.position, held.rotation),
                 (other.position, other.rotation),
             );
-            for manifold in manifolds.drain(..) {
+            for manifold in scratch.manifold.drain(..) {
                 let mut fresh = solver::fresh(
                     Detected {
                         pair,
@@ -391,7 +394,7 @@ impl Narrow {
 fn renew(
     bodies: &[Body],
     jointed: &Adjacency,
-    manifolds: &mut Vec<Manifold>,
+    scratch: &mut Scratch,
     parts: (usize, usize),
     touch: Touch,
     window: Window,
@@ -416,9 +419,9 @@ fn renew(
                 continue;
             }
             let holding = if touch.senses() {
-                Touch::sensor(bodies, first, second, held, other, window, manifolds)
+                Touch::sensor(bodies, first, second, held, other, window, scratch)
             } else {
-                Touch::solid(held, other, couple, window, manifolds)
+                Touch::solid(held, other, couple, window, scratch)
             };
             if holding.is_some() {
                 return true;

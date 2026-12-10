@@ -34,7 +34,7 @@ fn framed(held: View, bounds: vec4<f32>) -> bool {
 }
 
 fn occluder_radius(held: View) -> f32 {
-    return (1.0 / held.clip0.x) * SHADOW_OCCLUDER_FRACTION;
+    return held.occluder;
 }
 
 fn emit(batch: u32, index: u32) {

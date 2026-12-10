@@ -2,7 +2,6 @@ use crate::digest::Digest;
 use crate::source::Sources;
 use dome_animation::Clip;
 use dome_audio::Source;
-use dome_gltf::Image;
 use dome_gltf::Model;
 use dome_image::ColorSpace;
 use dome_image::DecodeLimit;
@@ -213,8 +212,7 @@ pub(super) enum Work {
 
 pub(super) struct Loaded {
     pub(super) model: Model,
-    pub(super) images: HashMap<u32, Image>,
-    pub(super) with_images: bool,
+    pub(super) bytes: Arc<[u8]>,
 }
 
 pub(super) struct Decode<'scene> {

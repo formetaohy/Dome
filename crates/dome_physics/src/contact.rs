@@ -1,6 +1,7 @@
 use crate::Shape;
 use crate::box_contact;
 use crate::mesh_contact;
+use crate::scratch::Scratch;
 use crate::segment::{closest_point_segment, closest_segment_segment};
 use crate::shape::capsule_segment;
 use crate::solid::Solid;
@@ -187,10 +188,10 @@ fn lexicographic2(left: Vec2, right: Vec2) -> std::cmp::Ordering {
     left.x.total_cmp(&right.x).then(left.y.total_cmp(&right.y))
 }
 
-pub(crate) fn intersects(first: &Solid, second: &Solid) -> bool {
+pub(crate) fn intersects(first: &Solid, second: &Solid, scratch: &mut Scratch) -> bool {
     match (&first.shape, &second.shape) {
-        (Shape::Mesh { .. }, _) => mesh_contact::intersects(first, second),
-        (_, Shape::Mesh { .. }) => mesh_contact::intersects(second, first),
+        (Shape::Mesh { .. }, _) => mesh_contact::intersects(first, second, scratch),
+        (_, Shape::Mesh { .. }) => mesh_contact::intersects(second, first, scratch),
         (Shape::Cuboid { .. }, Shape::Cuboid { .. }) => box_contact::overlap(first, second),
         (Shape::Sphere { radius: a }, Shape::Sphere { radius: b }) => {
             (first.position - second.position).length_squared() <= (a + b) * (a + b)
@@ -233,13 +234,14 @@ pub(crate) fn intersects(first: &Solid, second: &Solid) -> bool {
     }
 }
 
-pub(crate) fn collide(first: &Solid, second: &Solid, gap: f32, contacts: &mut Vec<Manifold>) {
+pub(crate) fn collide(first: &Solid, second: &Solid, gap: f32, scratch: &mut Scratch) {
     if matches!(&first.shape, Shape::Mesh { .. }) || matches!(&second.shape, Shape::Mesh { .. }) {
-        mesh_contact::collide(first, second, gap, contacts);
+        mesh_contact::collide(first, second, gap, scratch);
         return;
     }
+    scratch.manifold.clear();
     if let Some(manifold) = single(first, second, gap) {
-        contacts.push(manifold);
+        scratch.manifold.push(manifold);
     }
 }
 

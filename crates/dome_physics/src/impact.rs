@@ -1,8 +1,10 @@
 use crate::body::Body;
 use crate::cast::core;
+use crate::detection::Pair;
 use crate::gjk::{self, Core};
 use crate::motion::Motion;
 use crate::part::Part;
+use crate::scratch::Scratch;
 use crate::shape::Shape;
 use crate::solid::Solid;
 use dome_math::{Aabb, Quat, Vec3};
@@ -20,21 +22,29 @@ pub(crate) struct Impact {
 pub(crate) fn impact(
     first_body: &Body,
     second_body: &Body,
-    first_part: usize,
-    second_part: usize,
+    pair: Pair,
     first_motion: Motion,
     second_motion: Motion,
     delta: f32,
+    scratch: &mut Scratch,
 ) -> Option<Impact> {
-    let held = &first_body.parts[first_part];
-    let other = &second_body.parts[second_part];
+    let held = &first_body.parts[pair.first_part];
+    let other = &second_body.parts[pair.second_part];
     let first_mesh = matches!(held.shape, Shape::Mesh { .. });
     let second_mesh = matches!(other.shape, Shape::Mesh { .. });
     if first_mesh && second_mesh {
         return None;
     }
     if first_mesh || second_mesh {
-        return mesh_impact(held, other, first_motion, second_motion, first_mesh, delta);
+        return mesh_impact(
+            held,
+            other,
+            first_motion,
+            second_motion,
+            first_mesh,
+            delta,
+            scratch,
+        );
     }
     let reach = angular_reach(held.offset.length(), held.shape.radius())
         + angular_reach(other.offset.length(), other.shape.radius());
@@ -86,6 +96,7 @@ fn mesh_impact(
     second_motion: Motion,
     first_mesh: bool,
     delta: f32,
+    scratch: &mut Scratch,
 ) -> Option<Impact> {
     let (mesh_part, convex_part, mesh_motion, convex_motion) = if first_mesh {
         (held, other, first_motion, second_motion)
@@ -131,7 +142,12 @@ fn mesh_impact(
     let swept = Aabb::new(bounds.min - margin, bounds.max + margin);
     let skin = SKIN * inverse_scale;
     let mut best: Option<f32> = None;
-    for index in mesh.candidates(swept) {
+    let Scratch {
+        triangle: candidates,
+        ..
+    } = scratch;
+    mesh.candidates(swept, candidates);
+    for index in candidates.iter().copied() {
         let triangle = mesh.triangle(index);
         let obstacle = Core::new(&triangle, 0.0);
         let mut at = 0.0;

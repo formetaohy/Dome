@@ -1,7 +1,8 @@
 use crate::body::Body;
-use crate::contact::{self, Manifold};
+use crate::contact;
 use crate::contacts;
 use crate::part::Reach;
+use crate::scratch::Scratch;
 use crate::solid::Solid;
 use crate::solver::{self, Contact};
 use dome_ecs::Entity;
@@ -37,11 +38,11 @@ impl Touch {
         other: &Reach,
         couple: (Entity, Entity),
         window: Window,
-        manifolds: &mut Vec<Manifold>,
+        scratch: &mut Scratch,
     ) -> Option<Self> {
-        manifolds.clear();
-        contact::collide(&held.solid, &other.solid, window.gap, manifolds);
-        manifolds
+        contact::collide(&held.solid, &other.solid, window.gap, scratch);
+        scratch
+            .manifold
             .iter()
             .any(|manifold| {
                 manifold
@@ -63,7 +64,7 @@ impl Touch {
         held: &Reach,
         other: &Reach,
         window: Window,
-        manifolds: &mut Vec<Manifold>,
+        scratch: &mut Scratch,
     ) -> Option<Self> {
         let couple = contacts::key(bodies[first].entity, bodies[second].entity);
         triggered(
@@ -73,7 +74,7 @@ impl Touch {
             &held.solid,
             &other.solid,
             window,
-            manifolds,
+            scratch,
         )
         .then_some(Self {
             first: couple.0,
@@ -133,14 +134,13 @@ fn triggered(
     held_solid: &Solid,
     other_solid: &Solid,
     window: Window,
-    manifolds: &mut Vec<Manifold>,
+    scratch: &mut Scratch,
 ) -> bool {
-    if contact::intersects(held_solid, other_solid) {
+    if contact::intersects(held_solid, other_solid, scratch) {
         return true;
     }
-    manifolds.clear();
-    contact::collide(held_solid, other_solid, window.gap, manifolds);
-    manifolds.iter().any(|manifold| {
+    contact::collide(held_solid, other_solid, window.gap, scratch);
+    scratch.manifold.iter().any(|manifold| {
         manifold.points.iter().any(|point| {
             if point.separation <= 0.0 {
                 return true;

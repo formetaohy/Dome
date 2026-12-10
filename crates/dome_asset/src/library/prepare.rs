@@ -38,31 +38,29 @@ pub(super) struct Models<'a> {
     scene: &'a Scene,
     loaded: HashMap<String, Result<Loaded, String>>,
     digests: HashMap<(String, Scope), Result<Digest, String>>,
-    pub(super) uses: HashMap<(String, u32), usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Scope {
     Geometry,
-    Image,
+    Image(u32),
 }
 
 impl Scope {
-    fn name(self) -> &'static str {
+    fn name(self) -> String {
         match self {
-            Self::Geometry => "geometry",
-            Self::Image => "image",
+            Self::Geometry => String::from("geometry"),
+            Self::Image(index) => format!("image {index}"),
         }
     }
 }
 
 impl<'a> Models<'a> {
-    pub(super) fn new(scene: &'a Scene, uses: HashMap<(String, u32), usize>) -> Self {
+    pub(super) fn new(scene: &'a Scene) -> Self {
         Models {
             scene,
             loaded: HashMap::new(),
             digests: HashMap::new(),
-            uses,
         }
     }
 
@@ -99,7 +97,7 @@ impl<'a> Models<'a> {
         let mut digest = Digest::builder();
         digest
             .text("model")
-            .text(scope.name())
+            .text(&scope.name())
             .text(id)
             .text(&path.to_string_lossy())
             .digest(file);
@@ -108,10 +106,14 @@ impl<'a> Models<'a> {
             files.insert(source.clone());
             digest.digest(sources.digest(source)?);
         }
-        if scope == Scope::Image {
-            for source in &dependencies.images {
+        if let Scope::Image(index) = scope {
+            let image = dependencies
+                .images
+                .get(index as usize)
+                .ok_or_else(|| format!("the model {id} holds no image {index}"))?;
+            if let Some(source) = image.file() {
                 asset_dependency(self.scene, id, "image", source)?;
-                files.insert(source.clone());
+                files.insert(source.to_path_buf());
                 digest.digest(sources.digest(source)?);
             }
         }
@@ -119,23 +121,12 @@ impl<'a> Models<'a> {
     }
 
     pub(super) fn load(&mut self, id: &str, sources: &mut Sources) -> Result<&Model, String> {
-        self.load_entry(id, sources, false)
-            .map(|loaded| &loaded.model)
+        self.load_entry(id, sources).map(|loaded| &loaded.model)
     }
 
-    fn load_entry(
-        &mut self,
-        id: &str,
-        sources: &mut Sources,
-        with_images: bool,
-    ) -> Result<&Loaded, String> {
-        let reload = match self.loaded.get(id) {
-            Some(Ok(loaded)) => with_images && !loaded.with_images,
-            Some(Err(_)) => false,
-            None => true,
-        };
-        if reload {
-            let held = self.load_uncached(id, sources, with_images);
+    fn load_entry(&mut self, id: &str, sources: &mut Sources) -> Result<&Loaded, String> {
+        if !self.loaded.contains_key(id) {
+            let held = self.load_uncached(id, sources);
             self.loaded.insert(String::from(id), held);
         }
         match self
@@ -148,12 +139,7 @@ impl<'a> Models<'a> {
         }
     }
 
-    fn load_uncached(
-        &self,
-        id: &str,
-        sources: &mut Sources,
-        with_images: bool,
-    ) -> Result<Loaded, String> {
+    fn load_uncached(&self, id: &str, sources: &mut Sources) -> Result<Loaded, String> {
         let entry = self
             .scene
             .model(id)
@@ -166,29 +152,9 @@ impl<'a> Models<'a> {
             asset_dependency(self.scene, id, "buffer", source)?;
             bundle.insert(source.clone(), sources.read(source)?.1);
         }
-        if with_images {
-            for source in &dependencies.images {
-                asset_dependency(self.scene, id, "image", source)?;
-                bundle.insert(source.clone(), sources.read(source)?.1);
-            }
-        }
         bundle.insert(path.clone(), Arc::clone(&bytes));
-        let mut model = match with_images {
-            true => Model::parse(&bytes, &path, &bundle)?,
-            false => Model::geometry(&bytes, &path, &bundle)?,
-        };
-        let mut images = HashMap::new();
-        for (index, image) in std::mem::take(&mut model.images).into_iter().enumerate() {
-            let index = index as u32;
-            if self.uses.contains_key(&(String::from(id), index)) {
-                images.insert(index, image);
-            }
-        }
-        Ok(Loaded {
-            model,
-            images,
-            with_images,
-        })
+        let model = Model::open(&bytes, &path, &bundle)?;
+        Ok(Loaded { model, bytes })
     }
 
     pub(super) fn image(
@@ -199,25 +165,18 @@ impl<'a> Models<'a> {
         sources: &mut Sources,
         limit: DecodeLimit,
     ) -> Result<Image, String> {
-        let key = (String::from(id), index);
-        let uses = self
-            .uses
-            .get_mut(&key)
-            .expect("a scanned image decode holds the count of its uses");
-        *uses -= 1;
-        let last = *uses == 0;
-        let decoded = {
-            let loaded = self.load_entry(id, sources, true)?;
-            let image = loaded
-                .images
-                .get(&index)
-                .ok_or_else(|| format!("{what} reads the image {index} of the model {id}"))?;
-            image.decode(what, limit)
+        let loaded = self.load_entry(id, sources)?;
+        let source = loaded
+            .model
+            .images
+            .get(index as usize)
+            .ok_or_else(|| format!("{what} reads the image {index} of the model {id}"))?;
+        let file = match source.file() {
+            Some(path) => sources.read(path)?.1,
+            None => Arc::from(&[][..]),
         };
-        if last && let Some(Ok(loaded)) = self.loaded.get_mut(id) {
-            loaded.images.remove(&index);
-        }
-        decoded
+        let bytes = source.resolve(&loaded.bytes, file, what)?;
+        Image::decode(&bytes, what, limit)
     }
 }
 
@@ -253,8 +212,8 @@ pub(super) fn image_source(
             files.insert(file.clone());
             sources.digest(&file)
         }
-        ImageSource::Model { model, .. } => {
-            models.digest(model.as_str(), Scope::Image, sources, files)
+        ImageSource::Model { model, image } => {
+            models.digest(model.as_str(), Scope::Image(*image), sources, files)
         }
     }
 }

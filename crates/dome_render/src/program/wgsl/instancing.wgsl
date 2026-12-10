@@ -36,7 +36,7 @@ fn split_sum(f0: f32, split: vec4<f32>) -> f32 {
     let first = f0 * split.x + split.y;
     let energy = 1.0 - (split.x + split.y);
     let average = f0 + (1.0 - f0) * 0.047619;
-    return first + first * energy * average / (1.0 - energy * average);
+    return first + first * energy * average / max(1.0 - energy * average, 0.0001);
 }
 
 fn pbr(
@@ -171,7 +171,7 @@ fn box_projected(position: vec4<f32>, direction: vec4<f32>, extent: vec4<f32>) -
 }
 
 fn compared(shadows: texture_depth_2d, shadower: sampler_comparison, at: vec2<f32>, depth: f32) -> f32 {
-    return textureSampleCompare(shadows, shadower, at, depth);
+    return textureSampleCompareLevel(shadows, shadower, at, depth);
 }
 
 fn shadowed(
@@ -207,7 +207,7 @@ fn point_compared(
     at: vec2<f32>,
     depth: f32,
 ) -> f32 {
-    return textureSampleCompare(atlas, atlas_sampler, at, depth);
+    return textureSampleCompareLevel(atlas, atlas_sampler, at, depth);
 }
 
 fn point_visible(
@@ -554,21 +554,24 @@ fn shaded(input: FragmentIn) -> Shaded {
         prefiltered.z * split_sum(f0.z, split),
         0.0,
     );
-    let environment_diffuse = (irradiance_low(
-        lamp.irradiance0,
-        lamp.irradiance1,
-        lamp.irradiance2,
-        lamp.irradiance3,
-        environment_normal,
-    ) + irradiance_high(
-        lamp.irradiance4,
-        lamp.irradiance5,
-        lamp.irradiance6,
-        lamp.irradiance7,
-        lamp.irradiance8,
-        environment_normal,
-    )) * albedo
-        * (1.0 / PI);
+    let environment_diffuse = max(
+        (irradiance_low(
+            lamp.irradiance0,
+            lamp.irradiance1,
+            lamp.irradiance2,
+            lamp.irradiance3,
+            environment_normal,
+        ) + irradiance_high(
+            lamp.irradiance4,
+            lamp.irradiance5,
+            lamp.irradiance6,
+            lamp.irradiance7,
+            lamp.irradiance8,
+            environment_normal,
+        )) * albedo
+            * (1.0 / PI),
+        vec4<f32>(0.0),
+    );
     let global_ambient =
         (environment_diffuse + environment_specular) * (lamp.intensity * openness);
     var local_red = 0.0;
@@ -606,21 +609,24 @@ fn shaded(input: FragmentIn) -> Shaded {
                 equirect(corrected),
                 roughness * held.levels,
             );
-            let held_diffuse = (irradiance_low(
-                held.irradiance0,
-                held.irradiance1,
-                held.irradiance2,
-                held.irradiance3,
-                local_normal,
-            ) + irradiance_high(
-                held.irradiance4,
-                held.irradiance5,
-                held.irradiance6,
-                held.irradiance7,
-                held.irradiance8,
-                local_normal,
-            )) * albedo
-                * (1.0 / PI);
+            let held_diffuse = max(
+                (irradiance_low(
+                    held.irradiance0,
+                    held.irradiance1,
+                    held.irradiance2,
+                    held.irradiance3,
+                    local_normal,
+                ) + irradiance_high(
+                    held.irradiance4,
+                    held.irradiance5,
+                    held.irradiance6,
+                    held.irradiance7,
+                    held.irradiance8,
+                    local_normal,
+                )) * albedo
+                    * (1.0 / PI),
+                vec4<f32>(0.0),
+            );
             let held_specular = vec4<f32>(
                 held_radiance.x * split_sum(f0.x, split),
                 held_radiance.y * split_sum(f0.y, split),
@@ -770,7 +776,7 @@ fn shaded(input: FragmentIn) -> Shaded {
         radiance_sampler,
         equirect(fog_toward),
         min(1.0, lamp.levels),
-    );
+    ) * lamp.intensity;
     let fogged = vec4<f32>(
         lit.x * fog_through.x + fog_sky.x * (1.0 - fog_through.x),
         lit.y * fog_through.y + fog_sky.y * (1.0 - fog_through.y),

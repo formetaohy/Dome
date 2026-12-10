@@ -111,23 +111,30 @@ impl Broad {
         self.stack = stack;
     }
 
-    pub(crate) fn ray(&mut self, origin: Vec3, direction: Vec3, reach: f32) -> Vec<(Entity, f32)> {
+    pub(crate) fn ray(
+        &mut self,
+        origin: Vec3,
+        direction: Vec3,
+        reach: f32,
+        out: &mut Vec<(Entity, f32)>,
+    ) {
+        out.clear();
         let mut found = std::mem::take(&mut self.hits);
         let mut stack = std::mem::take(&mut self.stack);
         self.tree
             .ray(origin, direction, reach, &mut found, &mut stack);
-        let mut hits: Vec<(Entity, f32)> = found
-            .drain(..)
-            .map(|(handle, distance)| (self.entity(handle), distance))
-            .collect();
-        hits.sort_unstable_by(|left, right| {
+        out.extend(
+            found
+                .drain(..)
+                .map(|(handle, distance)| (self.entity(handle), distance)),
+        );
+        out.sort_unstable_by(|left, right| {
             left.1
                 .total_cmp(&right.1)
                 .then_with(|| left.0.cmp(&right.0))
         });
         self.hits = found;
         self.stack = stack;
-        hits
     }
 
     fn entity(&self, handle: u32) -> Entity {

@@ -1,6 +1,6 @@
 use crate::abi::{
     SHADOW_ATLAS_COLUMNS, SHADOW_CASCADES, SHADOW_DENSITY, SHADOW_DIRECTION_STEP,
-    SHADOW_REFERENCE_UP_LIMIT, SHADOW_SPLIT_LAMBDA,
+    SHADOW_OCCLUDER_FRACTION, SHADOW_REFERENCE_UP_LIMIT, SHADOW_SPLIT_LAMBDA,
 };
 use crate::camera::Sight;
 use crate::light::DirectionalLight;
@@ -16,6 +16,7 @@ pub(crate) struct Cascade {
     pub(crate) atlas_origin: Vec2,
     pub(crate) atlas_scale: f32,
     pub(crate) atlas_texel: f32,
+    pub(crate) occluder: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -289,5 +290,6 @@ fn volume(
         atlas_origin: atlas.origin,
         atlas_scale: atlas.scale,
         atlas_texel: atlas.scale / side as f32,
+        occluder: 2.0 * extent * SHADOW_OCCLUDER_FRACTION,
     }
 }

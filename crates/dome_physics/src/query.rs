@@ -1,3 +1,4 @@
+use crate::scratch::Scratch;
 use crate::solid::Solid;
 use crate::{Collider, CollisionFilter, Shape};
 use dome_ecs::{Entity, World};
@@ -17,6 +18,7 @@ pub fn raycast(
     direction: Vec3,
     max_distance: f32,
     filter: CollisionFilter,
+    scratch: &mut Scratch,
 ) -> Option<RayHit> {
     assert!(
         origin.x.is_finite() && origin.y.is_finite() && origin.z.is_finite(),
@@ -31,10 +33,12 @@ pub fn raycast(
         "a ray of reach {max_distance} reaches nowhere",
     );
     let direction = direction.normalize();
-    let candidates =
-        crate::broad::with_broad(world, |broad, _| broad.ray(origin, direction, max_distance));
+    crate::broad::with_broad(world, |broad, _| {
+        broad.ray(origin, direction, max_distance, &mut scratch.hit)
+    });
     let mut best: Option<RayHit> = None;
-    for (entity, bound) in candidates {
+    for at in 0..scratch.hit.len() {
+        let (entity, bound) = scratch.hit[at];
         if best.is_some_and(|held| bound > held.distance) {
             break;
         }

@@ -9,7 +9,6 @@ pub(super) struct ChannelFrame<'a> {
     pub(super) cluster_y: u32,
     pub(super) cluster_view: ViewRecord,
     pub(super) sky: bool,
-    pub(super) depth_history: bool,
     pub(super) probe_count: u32,
     pub(super) depth: Texture,
     pub(super) cascades: [Cascade; CASCADE_COUNT as usize],
@@ -32,7 +31,6 @@ impl Renderer {
             cluster_y,
             cluster_view,
             sky,
-            depth_history,
             probe_count,
             depth,
             cascades,
@@ -164,23 +162,13 @@ impl Renderer {
                 arguments: self.depth_arguments.buffer().binding(0, argument_bytes),
                 statistics: self.statistics.region(STATISTICS_DEPTH),
             };
-            let depth_cull = if depth_history {
-                hzb.history_cull(
-                    &self.cull,
-                    &self.hzb_sampler,
-                    instances,
-                    groups::bases_binding(&self.batch_bases, base_bytes),
-                    depth_target,
-                )
-            } else {
-                hzb.current_cull(
-                    &self.cull,
-                    &self.hzb_sampler,
-                    instances,
-                    groups::bases_binding(&self.batch_bases, base_bytes),
-                    depth_target,
-                )
-            };
+            let depth_cull = hzb.current_cull(
+                &self.cull,
+                &self.hzb_sampler,
+                instances,
+                groups::bases_binding(&self.batch_bases, base_bytes),
+                depth_target,
+            );
             compute.dispatch(&self.cull, &depth_cull, workgroups);
             for cascade in 0..CASCADE_COUNT {
                 if !plan.cascade(cascade as usize) {

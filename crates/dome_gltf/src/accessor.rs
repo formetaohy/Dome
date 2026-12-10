@@ -82,16 +82,6 @@ impl<'a> Store<'a> {
         Ok((offset, view.byte_length))
     }
 
-    pub(crate) fn view_bytes(&self, index: usize) -> Result<&[u8], String> {
-        let (offset, length) = self.view(index)?;
-        let buffer = self
-            .views
-            .get(index)
-            .ok_or_else(|| format!("{} holds no buffer view {index}", self.what))?
-            .buffer;
-        Ok(&self.buffers[buffer][offset..offset + length])
-    }
-
     pub(crate) fn accessor(&self, index: usize) -> Result<Accessor<'_>, String> {
         let held = self
             .accessors

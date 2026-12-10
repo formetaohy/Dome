@@ -11,7 +11,6 @@ use super::work::{
 };
 use dome_image::{ColorSpace, mip_chain};
 use dome_scene::EnvironmentSource;
-use dome_scene::ImageSource;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc::Sender};
@@ -284,8 +283,7 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
     let scene = job.scene.as_ref();
     let mut files = BTreeSet::new();
     let mut sources = job.sources.clone();
-    let mut uses: HashMap<(String, u32), usize> = HashMap::new();
-    let mut models = super::prepare::Models::new(scene, HashMap::new());
+    let mut models = super::prepare::Models::new(scene);
     let mut faults = Vec::new();
 
     let mut images = HashMap::new();
@@ -359,11 +357,6 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
         let Some(colors) = requests.get(&entry.id) else {
             continue;
         };
-        if let ImageSource::Model { model, image } = &entry.source {
-            *uses
-                .entry((String::from(model.as_str()), *image))
-                .or_insert(0) += 1;
-        }
         work.push(Work::Image {
             id: entry.id.clone(),
             colors: colors.iter().copied().collect(),
@@ -465,7 +458,6 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
         });
     }
 
-    models.uses = uses;
     let manifest = Manifest {
         materials,
         images,

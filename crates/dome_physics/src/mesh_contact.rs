@@ -1,34 +1,41 @@
-use crate::contact::{CONTACT_GAP, Manifold};
+use crate::contact::CONTACT_GAP;
+use crate::scratch::Scratch;
 use crate::shape::Shape;
 use crate::shape::capsule_segment;
 use crate::solid::Solid;
 use crate::triangle_contact::{self, Contact};
 use dome_math::{Aabb, Vec3};
 
-pub(crate) fn collide(first: &Solid, second: &Solid, gap: f32, contacts: &mut Vec<Manifold>) {
+pub(crate) fn collide(first: &Solid, second: &Solid, gap: f32, scratch: &mut Scratch) {
     match (&first.shape, &second.shape) {
         (Shape::Mesh { .. }, Shape::Mesh { .. }) => {
             panic!("two mesh colliders meet where a mesh collides with convex shapes alone")
         }
-        (Shape::Mesh { .. }, _) => mesh_convex(first, second, false, gap, contacts),
-        (_, Shape::Mesh { .. }) => mesh_convex(second, first, true, gap, contacts),
+        (Shape::Mesh { .. }, _) => mesh_convex(first, second, false, gap, scratch),
+        (_, Shape::Mesh { .. }) => mesh_convex(second, first, true, gap, scratch),
         _ => panic!("a convex pair dispatches no mesh contact"),
     }
 }
 
-pub(crate) fn intersects(mesh: &Solid, other: &Solid) -> bool {
+pub(crate) fn intersects(mesh: &Solid, other: &Solid, scratch: &mut Scratch) -> bool {
     assert!(
         !matches!(&other.shape, Shape::Mesh { .. }),
         "two mesh colliders meet where a mesh collides with convex shapes alone",
     );
-    let mut contacts = Vec::new();
-    mesh_convex(mesh, other, false, CONTACT_GAP, &mut contacts);
-    contacts
+    mesh_convex(mesh, other, false, CONTACT_GAP, scratch);
+    scratch
+        .manifold
         .iter()
         .any(|manifold| manifold.points.iter().any(|point| point.separation <= 0.0))
 }
 
-fn mesh_convex(mesh: &Solid, convex: &Solid, flip: bool, gap: f32, contacts: &mut Vec<Manifold>) {
+fn mesh_convex(mesh: &Solid, convex: &Solid, flip: bool, gap: f32, scratch: &mut Scratch) {
+    let Scratch {
+        manifold: contacts,
+        triangle: candidates,
+        ..
+    } = scratch;
+    contacts.clear();
     let Shape::Mesh { mesh: held, scale } = &mesh.shape else {
         panic!("a mesh contact holds a mesh collider")
     };
@@ -46,7 +53,8 @@ fn mesh_convex(mesh: &Solid, convex: &Solid, flip: bool, gap: f32, contacts: &mu
     let margin = Vec3::splat(local_gap);
     let bounds = local.shape.aabb(local.position, local.rotation);
     let bounds = Aabb::new(bounds.min - margin, bounds.max + margin);
-    for index in held.candidates(bounds) {
+    held.candidates(bounds, candidates);
+    for index in candidates.iter().copied() {
         let triangle = held.triangle(index);
         let Some(contact) = convex_triangle(&local, triangle, local_gap) else {
             continue;

@@ -27,7 +27,6 @@ pub(super) struct FrameRecord<'a> {
 pub(super) struct FrameShared {
     pub(super) travel: Travel,
     pub(super) sky: bool,
-    pub(super) depth_history: bool,
     pub(super) cluster_bytes: u64,
     pub(super) cluster_x: u32,
     pub(super) cluster_y: u32,
@@ -136,15 +135,12 @@ impl Renderer {
         );
         let depth_hzb = self
             .history
-            .filter(|_| self.hzb.as_ref().is_some_and(|hzb| hzb.history().is_some()));
-        let (depth_view, depth_history) = if total == 0 {
-            (
-                ViewRecord {
-                    hzb_levels: 0,
-                    ..main_view
-                },
-                false,
-            )
+            .filter(|_| self.hzb.as_ref().is_some_and(crate::hzb::Hzb::ready));
+        let depth_view = if total == 0 {
+            ViewRecord {
+                hzb_levels: 0,
+                ..main_view
+            }
         } else {
             record_of_depth_view(main_view, depth_hzb)
         };
@@ -190,12 +186,16 @@ impl Renderer {
                     palette_base,
                 );
                 match Phase::of(at) {
-                    Phase::Occluder => held,
+                    Phase::Occluder => ViewRecord {
+                        occluder: cascades[cascade as usize].occluder,
+                        ..held
+                    },
                     Phase::Remainder => ViewRecord {
                         hzb_levels: cascade_hzb_levels,
                         view_width: cascade_side as f32,
                         view_height: cascade_side as f32,
                         vertical,
+                        occluder: cascades[cascade as usize].occluder,
                         ..held
                     },
                 }
@@ -300,7 +300,6 @@ impl Renderer {
         FrameShared {
             travel,
             sky: sky.is_some(),
-            depth_history,
             cluster_bytes,
             cluster_x,
             cluster_y,
