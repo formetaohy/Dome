@@ -312,6 +312,8 @@ pub(crate) struct Body {
     pub carried: Velocity,
     pub travel: Travel,
     pub swept: Option<Aabb>,
+    pub origin: Vec3,
+    pub displacement: f32,
     pub inverse_mass: f32,
     pub inverse_inertia: Mat3,
     local_inverse_inertia: Mat3,
@@ -355,6 +357,8 @@ impl Body {
             carried: Velocity::STILL,
             travel: Travel::STILL,
             swept: None,
+            origin: transform.translation,
+            displacement: 0.0,
             inverse_mass: 0.0,
             inverse_inertia: Mat3::from_diagonal(Vec3::ZERO),
             local_inverse_inertia: Mat3::from_diagonal(Vec3::ZERO),
@@ -801,6 +805,14 @@ impl Body {
         self.carried = Velocity::STILL;
     }
 
+    pub(crate) fn begin_step(&mut self) {
+        self.origin = self.position;
+    }
+
+    pub(crate) fn settle_displacement(&mut self) {
+        self.displacement = (self.position - self.origin).length();
+    }
+
     pub(crate) fn integrate_position(&mut self, delta: f32) {
         if self.rigid.kind == BodyKind::Dynamic && self.rigid.sleeping {
             return;
@@ -810,10 +822,11 @@ impl Body {
         self.turn(turned);
     }
 
-    pub(crate) fn slow(&self) -> bool {
+    pub(crate) fn slow(&self, delta: f32) -> bool {
         let velocity = self.velocity();
         velocity.linear.length_squared() <= SLEEP_LINEAR * SLEEP_LINEAR
             && velocity.angular.length_squared() <= SLEEP_ANGULAR * SLEEP_ANGULAR
+            && self.displacement <= SLEEP_LINEAR * delta
     }
 
     pub(crate) fn sleep(&mut self) {

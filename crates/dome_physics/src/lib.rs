@@ -38,6 +38,7 @@ mod solver;
 mod sparse;
 mod step;
 mod table;
+mod tangent;
 mod touch;
 mod tree;
 mod triangle_contact;

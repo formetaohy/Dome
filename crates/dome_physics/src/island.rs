@@ -3,7 +3,6 @@ use crate::body::{Body, BodyKind};
 pub(crate) const SLEEP_LINEAR: f32 = 0.03;
 pub(crate) const SLEEP_ANGULAR: f32 = 0.03;
 pub(crate) const SLEEP_TIME: f32 = 0.5;
-pub(crate) const SLEEP_PENETRATION: f32 = 0.01;
 
 #[derive(Default)]
 pub(crate) struct Islands {
@@ -88,13 +87,7 @@ impl Islands {
         &self.levels
     }
 
-    pub(crate) fn settle(
-        &mut self,
-        bodies: &mut [Body],
-        driven: &[bool],
-        error: &[f32],
-        delta: f32,
-    ) {
+    pub(crate) fn settle(&mut self, bodies: &mut [Body], driven: &[bool], delta: f32) {
         let count = bodies.len();
         assert!(
             self.parents.len() == count,
@@ -112,7 +105,7 @@ impl Islands {
                 continue;
             }
             let root = self.root(at);
-            let held = body.slow() && error[at] >= -SLEEP_PENETRATION;
+            let held = body.slow(delta);
             if !held || driven[at] || !body.rigid.can_sleep() {
                 self.slow[root] = false;
             }

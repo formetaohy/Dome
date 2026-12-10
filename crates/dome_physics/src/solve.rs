@@ -9,7 +9,6 @@ use dome_ecs::World;
 pub(crate) struct Solve {
     constraints: Vec<JointConstraint>,
     joints: Vec<(dome_ecs::Entity, Joint)>,
-    error: Vec<f32>,
 }
 
 impl Solve {
@@ -58,16 +57,6 @@ impl Solve {
 
     pub(crate) fn bounce(&mut self, bodies: &mut [Body], contacts: &[Contact]) {
         solver::bounce(bodies, contacts);
-    }
-
-    pub(crate) fn errors(&mut self, bodies: &[Body], contacts: &[Contact]) {
-        self.error.clear();
-        self.error.resize(bodies.len(), 0.0);
-        solver::errors(bodies, contacts, &mut self.error);
-    }
-
-    pub(crate) fn error(&self) -> &[f32] {
-        &self.error
     }
 
     pub(crate) fn store(&mut self, world: &mut World) {

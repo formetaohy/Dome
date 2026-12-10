@@ -3,9 +3,10 @@ use crate::body::Body;
 use crate::contact::MANIFOLD_POINTS;
 use crate::detection::{Pair, Poses};
 use crate::solver::{self, Contact, ContactPoint};
+use crate::tangent::Tangent;
 use arrayvec::ArrayVec;
 use dome_ecs::Entity;
-use dome_math::{Quat, Vec3};
+use dome_math::{Quat, Vec2, Vec3};
 
 const DISPLACEMENT_TOLERANCE: f32 = solver::LINEAR_SLOP * 2.0;
 
@@ -55,7 +56,7 @@ struct Point {
     tangent: [Vec3; 2],
     separation: f32,
     normal_impulse: f32,
-    tangent_impulse: [f32; 2],
+    tangent_impulse: Vec2,
     used: bool,
 }
 
@@ -158,15 +159,15 @@ impl Contacts {
         feature: u64,
         rotation: Quat,
         flipped: bool,
-    ) -> Option<(Vec3, [Vec3; 2], f32, [f32; 2])> {
+    ) -> Option<(Vec3, [Vec3; 2], f32, Vec2)> {
         let held = self.get_mut(&pair)?;
         for manifold in &mut held.manifolds {
             for point in &mut manifold.points {
                 if point.feature == feature && !point.used {
                     point.used = true;
                     if point.normal_impulse <= 0.0
-                        && point.tangent_impulse[0] == 0.0
-                        && point.tangent_impulse[1] == 0.0
+                        && point.tangent_impulse.x == 0.0
+                        && point.tangent_impulse.y == 0.0
                     {
                         return None;
                     }
@@ -236,12 +237,12 @@ fn manifold_of(contact: &Contact, ordered: bool) -> Manifold {
                 local_first,
                 local_second,
                 tangent: [
-                    inverse.rotate_vec3(point.tangent[0]),
-                    inverse.rotate_vec3(point.tangent[1]),
+                    inverse.rotate_vec3(point.tangent.axes()[0]),
+                    inverse.rotate_vec3(point.tangent.axes()[1]),
                 ],
                 separation: point.separation,
                 normal_impulse: point.normal_impulse,
-                tangent_impulse: point.tangent_impulse,
+                tangent_impulse: point.tangent.impulse,
                 used: false,
             }
         })
@@ -318,17 +319,18 @@ pub(crate) fn revive(
                 local_first,
                 local_second,
                 separation: point.separation,
-                tangent: solver::aligned(
-                    [
-                        anchor.rotate_vec3(point.tangent[0]),
-                        anchor.rotate_vec3(point.tangent[1]),
-                    ],
-                    normal,
+                tangent: Tangent::revived(
+                    solver::aligned(
+                        [
+                            anchor.rotate_vec3(point.tangent[0]),
+                            anchor.rotate_vec3(point.tangent[1]),
+                        ],
+                        normal,
+                    ),
+                    point.tangent_impulse,
                 ),
                 normal_mass: 0.0,
-                tangent_mass: [0.0; 2],
                 normal_impulse: point.normal_impulse,
-                tangent_impulse: point.tangent_impulse,
             });
         }
         if points.is_empty() {

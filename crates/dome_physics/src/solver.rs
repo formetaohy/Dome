@@ -2,8 +2,9 @@ use crate::body::Body;
 use crate::contact::MANIFOLD_POINTS;
 use crate::contacts::Contacts;
 use crate::detection::{Detected, Pair, Poses};
+use crate::tangent::{self, Tangent};
 use arrayvec::ArrayVec;
-use dome_math::{Mat3, Vec3};
+use dome_math::{Mat3, Vec2, Vec3};
 
 pub(crate) const SUBSTEPS: usize = 8;
 pub(crate) const SOLVE_ITERATIONS: usize = 4;
@@ -39,11 +40,9 @@ pub(crate) struct ContactPoint {
     pub(crate) local_first: Vec3,
     pub(crate) local_second: Vec3,
     pub(crate) separation: f32,
-    pub(crate) tangent: [Vec3; 2],
+    pub(crate) tangent: Tangent,
     pub(crate) normal_mass: f32,
-    pub(crate) tangent_mass: [f32; 2],
     pub(crate) normal_impulse: f32,
-    pub(crate) tangent_impulse: [f32; 2],
 }
 
 impl ContactPoint {
@@ -97,9 +96,9 @@ impl Contact {
         for point in &mut self.points {
             for old in &stale.points {
                 if old.feature == point.feature {
-                    point.tangent = aligned(old.tangent, normal);
+                    point.tangent.set_axes(aligned(old.tangent.axes(), normal));
                     point.normal_impulse = old.normal_impulse;
-                    point.tangent_impulse = old.tangent_impulse;
+                    point.tangent.set_impulse(old.tangent.impulse);
                     break;
                 }
             }
@@ -159,7 +158,7 @@ pub(crate) fn contact(detected: Detected, bodies: &[Body], held: &mut Contacts) 
         other.parts[pair.second_part].entity,
     );
     for point in &mut contact.points {
-        let Some((normal, tangent, normal_impulse, tangent_impulse)) =
+        let Some((normal, axes, normal_impulse, tangent_impulse)) =
             held.take_impulse(pair, point.feature, lead_rotation, !ordered)
         else {
             continue;
@@ -167,9 +166,9 @@ pub(crate) fn contact(detected: Detected, bodies: &[Body], held: &mut Contacts) 
         if normal.dot(contact.normal) < CACHE_ALIGNMENT {
             continue;
         }
-        point.tangent = tangent;
+        point.tangent.set_axes(axes);
         point.normal_impulse = normal_impulse;
-        point.tangent_impulse = tangent_impulse;
+        point.tangent.set_impulse(tangent_impulse);
     }
     contact
 }
@@ -207,11 +206,9 @@ pub(crate) fn fresh(detected: Detected, bodies: &[Body]) -> Contact {
                 local_first,
                 local_second,
                 separation: point.separation,
-                tangent,
+                tangent: Tangent::new(tangent),
                 normal_mass: 0.0,
-                tangent_mass: [0.0; 2],
                 normal_impulse: 0.0,
-                tangent_impulse: [0.0; 2],
             }
         })
         .collect();
@@ -246,15 +243,9 @@ impl Contact {
             let offset_first = first.rotation.rotate_vec3(point.local_first);
             let offset_second = second.rotation.rotate_vec3(point.local_second);
             point.normal_mass = effective_mass(first, second, offset_first, offset_second, normal);
-            for axis in 0..2 {
-                point.tangent_mass[axis] = effective_mass(
-                    first,
-                    second,
-                    offset_first,
-                    offset_second,
-                    point.tangent[axis],
-                );
-            }
+            point
+                .tangent
+                .prepare(first, second, offset_first, offset_second);
         }
     }
 }
@@ -301,12 +292,10 @@ pub(crate) fn warm_start(bodies: &mut [Body], contacts: &mut [Contact]) {
             let point = &mut contact.points[index];
             if separation > LINEAR_SLOP {
                 point.normal_impulse = 0.0;
-                point.tangent_impulse = [0.0; 2];
+                point.tangent.set_impulse(Vec2::ZERO);
                 continue;
             }
-            let impulse = normal * point.normal_impulse
-                + point.tangent[0] * point.tangent_impulse[0]
-                + point.tangent[1] * point.tangent_impulse[1];
+            let impulse = normal * point.normal_impulse + point.tangent.world_impulse();
             if impulse.length_squared() <= 0.0 {
                 continue;
             }
@@ -411,19 +400,12 @@ pub(crate) fn solve(bodies: &mut [Body], contacts: &mut [Contact], delta: f32, f
             let offset_first = bodies[first].rotation.rotate_vec3(point.local_first);
             let offset_second = bodies[second].rotation.rotate_vec3(point.local_second);
             let (held, other) = pair_mut(bodies, first, second);
-            for axis in 0..2 {
-                let tangent = point.tangent[axis];
-                let velocity = (other.point_velocity(offset_second)
-                    - held.point_velocity(offset_first))
-                .dot(tangent);
-                let limit = friction * point.normal_impulse;
-                let total = (point.tangent_impulse[axis] - velocity * point.tangent_mass[axis])
-                    .clamp(-limit, limit);
-                let applied = total - point.tangent_impulse[axis];
-                point.tangent_impulse[axis] = total;
-                held.apply_impulse(offset_first, tangent * -applied);
-                other.apply_impulse(offset_second, tangent * applied);
-            }
+            let relative = other.point_velocity(offset_second) - held.point_velocity(offset_first);
+            let impulse = point
+                .tangent
+                .solve(relative, friction * point.normal_impulse);
+            held.apply_impulse(offset_first, -impulse);
+            other.apply_impulse(offset_second, impulse);
         }
         roll(bodies, contact);
     }
@@ -551,23 +533,6 @@ pub(crate) fn separate(bodies: &mut [Body], contacts: &[Contact], budget: f32) {
     }
 }
 
-pub(crate) fn errors(bodies: &[Body], contacts: &[Contact], error: &mut [f32]) {
-    for held in error.iter_mut() {
-        *held = 0.0;
-    }
-    for contact in contacts {
-        for point in &contact.points {
-            let separation = contact.separation(bodies, point);
-            if separation < error[contact.pair.first] {
-                error[contact.pair.first] = separation;
-            }
-            if separation < error[contact.pair.second] {
-                error[contact.pair.second] = separation;
-            }
-        }
-    }
-}
-
 pub(crate) fn aligned(tangent: [Vec3; 2], normal: Vec3) -> [Vec3; 2] {
     let first = (tangent[0] - normal * tangent[0].dot(normal)).normalize();
     [first, normal.cross(first)]
@@ -580,23 +545,7 @@ pub(crate) fn effective_mass(
     offset_second: Vec3,
     axis: Vec3,
 ) -> f32 {
-    let mut mass = first.inverse_mass + second.inverse_mass;
-    if first.movable() {
-        mass += axis.dot(
-            first
-                .inverse_inertia
-                .mul_vec3(offset_first.cross(axis))
-                .cross(offset_first),
-        );
-    }
-    if second.movable() {
-        mass += axis.dot(
-            second
-                .inverse_inertia
-                .mul_vec3(offset_second.cross(axis))
-                .cross(offset_second),
-        );
-    }
+    let mass = tangent::coupling(first, second, offset_first, offset_second, axis, axis);
     if mass > 0.0 { 1.0 / mass } else { 0.0 }
 }
 

@@ -94,14 +94,16 @@ impl Simulation {
             self.narrow.contacts_mut(),
             self.broad.joints(),
         );
+        for body in self.broad.bodies_mut() {
+            body.begin_step();
+        }
         self.substeps(gravity, delta);
         self.solve
             .bounce(self.broad.bodies_mut(), self.narrow.contacts());
         for body in self.broad.bodies_mut() {
             body.settle_accumulators();
+            body.settle_displacement();
         }
-        self.solve
-            .errors(self.broad.bodies(), self.narrow.contacts());
         self.link.gather(
             self.broad.joints(),
             self.narrow.touching(self.broad.bodies()),
@@ -109,12 +111,8 @@ impl Simulation {
         self.link.connect(self.broad.bodies().len());
         self.island
             .build(self.broad.bodies(), self.link.adjacency());
-        self.island.settle(
-            self.broad.bodies_mut(),
-            self.link.driven(),
-            self.solve.error(),
-            delta,
-        );
+        self.island
+            .settle(self.broad.bodies_mut(), self.link.driven(), delta);
         self.narrow.remember(self.broad.bodies());
         for body in self.broad.bodies_mut() {
             body.settle_carried();
