@@ -14,6 +14,7 @@ fn stats_of(
     counted: &[Region],
     capture_statistics: u32,
     cluster_statistics: u32,
+    capture_cluster_statistics: u32,
     transparency_statistics: u32,
 ) -> FrameStats {
     let at = |index: u32| crate::statistics::workload(&counted[index as usize]);
@@ -23,7 +24,15 @@ fn stats_of(
             .map(crate::statistics::workload)
             .fold(Workload::default(), Workload::joined)
     };
-    let cluster = counted[cluster_statistics as usize];
+    let lights = |index: u32| {
+        let cluster = counted[index as usize];
+        LightWorkload {
+            clusters: cluster[CLUSTER_TILES as usize],
+            lights: cluster[CLUSTER_PRIMARY_LIGHTS as usize],
+            overflow: cluster[CLUSTER_OVERFLOW_LIGHTS as usize],
+            dropped: cluster[CLUSTER_DROPPED_LIGHTS as usize],
+        }
+    };
     FrameStats {
         frame: queued.frame,
         width: queued.width,
@@ -34,12 +43,7 @@ fn stats_of(
         depth: at(STATISTICS_DEPTH),
         shadow: sum(STATISTICS_CASCADE, capture_statistics),
         capture: sum(capture_statistics, cluster_statistics),
-        lights: LightWorkload {
-            clusters: cluster[CLUSTER_TILES as usize],
-            lights: cluster[CLUSTER_PRIMARY_LIGHTS as usize],
-            overflow: cluster[CLUSTER_OVERFLOW_LIGHTS as usize],
-            dropped: cluster[CLUSTER_DROPPED_LIGHTS as usize],
-        },
+        lights: lights(cluster_statistics).joined(lights(capture_cluster_statistics)),
         transparency: counted[transparency_statistics as usize][0],
     }
 }
@@ -106,6 +110,7 @@ impl Renderer {
             &counts,
             self.capture_statistics,
             self.cluster_statistics,
+            self.capture_cluster_statistics,
             self.transparency_statistics,
         ))
     }

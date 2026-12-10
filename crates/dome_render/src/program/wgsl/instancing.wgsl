@@ -677,7 +677,6 @@ fn shaded(input: FragmentIn) -> Shaded {
     var local_green = 0.0;
     var local_blue = 0.0;
     var local_weight = 0.0;
-    var local_coverage = 0.0;
     for (var index = 0u; index < lamp.probes; index = index + 1u) {
         let held = probes[index];
         let relative = vec4<f32>(
@@ -687,12 +686,12 @@ fn shaded(input: FragmentIn) -> Shaded {
             0.0,
         );
         let local = turned(held.inverse0, held.inverse1, held.inverse2, relative);
-        let outside_x = max(abs(local.x) - held.extent.x, 0.0);
-        let outside_y = max(abs(local.y) - held.extent.y, 0.0);
-        let outside_z = max(abs(local.z) - held.extent.z, 0.0);
-        let outside = max(outside_x, max(outside_y, outside_z));
-        let fade = clamped(1.0 - outside / max(held.center.w, 0.00001), 0.0, 1.0);
-        if fade > 0.0 {
+        let inward = min(
+            held.extent.x - abs(local.x),
+            min(held.extent.y - abs(local.y), held.extent.z - abs(local.z)),
+        );
+        let weight = smoothstep(0.0, 1.0, inward / held.center.w);
+        if weight > 0.0 {
             let local_normal =
                 normalized(turned(held.inverse0, held.inverse1, held.inverse2, normal));
             let local_reflected = normalized(turned(
@@ -732,17 +731,16 @@ fn shaded(input: FragmentIn) -> Shaded {
                 held_radiance.z * split_sum(f0.z, split),
                 0.0,
             );
-            let rank = 1.0 / max(held.extent.x, max(held.extent.y, held.extent.z));
-            let scale = held.extent.w * fade * rank;
+            let scale = weight * held.extent.w;
             local_red += (held_diffuse.x * openness + held_specular.x * glint) * scale;
             local_green += (held_diffuse.y * openness + held_specular.y * glint) * scale;
             local_blue += (held_diffuse.z * openness + held_specular.z * glint) * scale;
-            local_weight += fade * rank;
-            local_coverage = max(local_coverage, fade);
+            local_weight += weight;
         }
     }
+    let local_coverage = clamped(local_weight, 0.0, 1.0);
     let local_scale = local_coverage / max(local_weight, 0.00001);
-    let global_scale = max(1.0 - local_coverage, 0.0);
+    let global_scale = 1.0 - local_coverage;
     let ambient = vec4<f32>(
         global_ambient.x * global_scale + local_red * local_scale,
         global_ambient.y * global_scale + local_green * local_scale,

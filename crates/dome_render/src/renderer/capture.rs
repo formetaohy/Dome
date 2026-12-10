@@ -1,5 +1,11 @@
 use super::*;
 
+pub(super) struct CaptureBake {
+    entity: Entity,
+    slot: usize,
+    panorama: Texture,
+}
+
 impl Renderer {
     pub(super) fn absorb_damage(&mut self, world: &mut World, collection: &Collection) {
         self.damage.absorb(
@@ -62,31 +68,39 @@ impl Renderer {
         self.captures.free().is_some() && self.captures.next_face().is_none()
     }
 
-    pub(super) fn advance_captures(
+    pub(super) fn record_capture(
         &mut self,
+        submission: &mut Submission,
         probe: Option<Probe>,
         inputs: &CaptureInputs<'_>,
         travel: &Travel,
         rotation: Mat4,
         intensity: f32,
-    ) {
+    ) -> Option<CaptureBake> {
         if let Some(probe) = probe {
             self.captures.begin(probe);
         }
-        let Some(slot) = self.captures.next_face() else {
-            return;
-        };
-        self.capture_face(slot, inputs, travel, rotation, intensity);
+        let slot = self.captures.next_face()?;
+        self.capture_face(submission, slot, inputs, travel, rotation, intensity)
+    }
+
+    pub(super) fn bake_capture(&mut self, bake: CaptureBake) {
+        let sampler = self.shading.sampler().clone();
+        let request = self.bake(&bake.panorama, &sampler);
+        self.captures.baked(bake.slot, request);
+        self.damage.covered(bake.entity);
+        self.captures.stamp(bake.entity);
     }
 
     fn capture_face(
         &mut self,
+        submission: &mut Submission,
         slot: usize,
         inputs: &CaptureInputs<'_>,
         travel: &Travel,
         rotation: Mat4,
         intensity: f32,
-    ) {
+    ) -> Option<CaptureBake> {
         let face = self.captures.face(slot);
         let shadowed = self.captures.shadowed(slot);
         let (entity, transform) = {
@@ -109,7 +123,6 @@ impl Renderer {
             slots: inputs.slots,
             points: inputs.points,
         });
-        let mut submission = Submission::new(&self.device, "dome capture");
         let argument_bytes = (inputs.records.len().max(1) as u64) * ARGUMENT_BYTES;
         if inputs.instances > 0 {
             let instances = super::groups::instances_binding(&self.instance_buffer);
@@ -154,7 +167,7 @@ impl Renderer {
                     Binding::buffer(program::CLUSTER_GRID, self.captures.clusters(face)),
                     Binding::buffer(
                         program::CLUSTER_STATS,
-                        self.statistics.region(self.cluster_statistics),
+                        self.statistics.region(self.capture_cluster_statistics),
                     ),
                 ],
             );
@@ -210,7 +223,7 @@ impl Renderer {
             );
         }
         submission.clear(&self.captures.heads, 0, self.captures.heads.size());
-        self.captures.pool.reset(&mut submission);
+        self.captures.pool.reset(submission);
         let viewport = crate::capture::face_viewport(face);
         submission.render(
             Pass::keep("capture atlas", &self.captures.atlas)
@@ -275,33 +288,23 @@ impl Renderer {
             },
         );
         self.captures.drawn_face(slot);
-        if self.captures.face(slot) == crate::capture::CUBE_FACES {
-            let panorama = self.captures.panorama(slot);
-            let resolved = self.captures.resolved.clone();
-            let convert = [self.conversion_group(), self.atlas_group(&resolved)];
-            submission.render(
-                Pass::new("capture panorama", &panorama, [0.0, 0.0, 0.0, 1.0]),
-                |render| {
-                    render.draw(Draw::new(&self.captures.convert, &convert, 3));
-                },
-            );
-            self.issue(
-                submission
-                    .submit(&self.queue)
-                    .unwrap_or_else(|failure| panic!("{failure}")),
-            );
-            let sampler = self.shading.sampler().clone();
-            let request = self.bake(&panorama, &sampler);
-            self.captures.baked(slot, request);
-            self.damage.covered(entity);
-            self.captures.stamp(entity);
-            return;
+        if self.captures.face(slot) < crate::capture::CUBE_FACES {
+            return None;
         }
-        self.issue(
-            submission
-                .submit(&self.queue)
-                .unwrap_or_else(|failure| panic!("{failure}")),
+        let panorama = self.captures.panorama(slot);
+        let resolved = self.captures.resolved.clone();
+        let convert = [self.conversion_group(), self.atlas_group(&resolved)];
+        submission.render(
+            Pass::new("capture panorama", &panorama, [0.0, 0.0, 0.0, 1.0]),
+            |render| {
+                render.draw(Draw::new(&self.captures.convert, &convert, 3));
+            },
         );
+        Some(CaptureBake {
+            entity,
+            slot,
+            panorama,
+        })
     }
 
     pub(super) fn settle_captures(&mut self) {

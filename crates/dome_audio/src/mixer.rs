@@ -212,6 +212,7 @@ impl Mixer {
             self.drain_retiring();
         }
         if silent || frames == 0 {
+            self.master.process(&mut out[..frames * 2]);
             self.republish();
             self.active.store(self.count(), Ordering::Relaxed);
             return;

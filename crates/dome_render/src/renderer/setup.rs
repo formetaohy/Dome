@@ -175,7 +175,8 @@ impl Renderer {
         let capture_statistics = STATISTICS_CELL + point_rows;
         let cluster_statistics = capture_statistics + crate::capture::view_count();
         let transparency_statistics = cluster_statistics + 1;
-        let statistics = Statistics::new(&device, transparency_statistics + 1);
+        let capture_cluster_statistics = transparency_statistics + 1;
+        let statistics = Statistics::new(&device, capture_cluster_statistics + 1);
         let sky_record = GpuBuffer::new(
             &device,
             "dome sky",
@@ -340,6 +341,7 @@ impl Renderer {
             queued: VecDeque::new(),
             statistics,
             cluster_statistics,
+            capture_cluster_statistics,
             capture_statistics,
             transparency_statistics,
             frame: 0,

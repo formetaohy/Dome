@@ -444,6 +444,7 @@ impl Body {
         let rotation = self.transform.rotation.normalize();
         self.rotation = rotation;
         self.position = self.transform.translation + rotation.rotate_vec3(self.center_offset);
+        self.carried = Velocity::STILL;
         self.turn(rotation);
     }
 

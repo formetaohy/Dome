@@ -219,6 +219,7 @@ pub struct Renderer {
     queued: VecDeque<Queued>,
     statistics: Statistics,
     cluster_statistics: u32,
+    capture_cluster_statistics: u32,
     capture_statistics: u32,
     transparency_statistics: u32,
     frame: u64,
@@ -406,12 +407,8 @@ impl Renderer {
                 height,
                 batches: 0,
             };
-            self.sample_transparency(&mut submission);
-            self.commit(submission, timings, surface, queued, drawn);
-            self.timestamps = clock;
-            self.palettes.finish();
-            self.temporality.finish(pose);
-            self.advance_captures(
+            let bake = self.record_capture(
+                &mut submission,
                 probe,
                 &CaptureInputs {
                     batches: &[],
@@ -426,6 +423,14 @@ impl Renderer {
                 capture_rotation,
                 capture_intensity,
             );
+            self.sample_transparency(&mut submission);
+            self.commit(submission, timings, surface, queued, drawn);
+            if let Some(bake) = bake {
+                self.bake_capture(bake);
+            }
+            self.timestamps = clock;
+            self.palettes.finish();
+            self.temporality.finish(pose);
             self.scratch = scratch;
             return;
         }
@@ -497,11 +502,8 @@ impl Renderer {
             batches: collection.batches.len() as u32,
         };
         self.sample_transparency(&mut submission);
-        self.commit(submission, timings, surface, queued, drawn);
-        self.timestamps = clock;
-        self.palettes.finish();
-        self.temporality.finish(pose);
-        self.advance_captures(
+        let bake = self.record_capture(
+            &mut submission,
             probe,
             &CaptureInputs {
                 batches: collection.batches,
@@ -516,6 +518,13 @@ impl Renderer {
             capture_rotation,
             capture_intensity,
         );
+        self.commit(submission, timings, surface, queued, drawn);
+        if let Some(bake) = bake {
+            self.bake_capture(bake);
+        }
+        self.timestamps = clock;
+        self.palettes.finish();
+        self.temporality.finish(pose);
         self.scratch = scratch;
     }
 }
