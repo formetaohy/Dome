@@ -28,6 +28,7 @@ pub(super) struct FrameShared {
     pub(super) travel: Travel,
     pub(super) sky: bool,
     pub(super) cluster_bytes: u64,
+    pub(super) cluster_counts_bytes: u64,
     pub(super) cluster_x: u32,
     pub(super) cluster_y: u32,
     pub(super) cluster_view: ViewRecord,
@@ -91,6 +92,7 @@ impl Renderer {
         let cluster_y = texture.height().div_ceil(LIGHT_TILE);
         let cluster_count = cluster_x * cluster_y * LIGHT_SLICES;
         let cluster_bytes = u64::from(cluster_count) * CLUSTER_BYTES;
+        let cluster_counts_bytes = u64::from(cluster_count) * WORD_BYTES;
         assert!(
             cluster_bytes <= self.device.limits().max_storage_buffer_binding_size,
             "a {} by {} frame of {cluster_bytes} cluster bytes outruns the device storage binding",
@@ -110,7 +112,16 @@ impl Renderer {
         self.point_light
             .buffer()
             .write(&self.queue, bytemuck::cast_slice(point_lights));
-        if self.lighting.fit(&self.device, &self.queue, cluster_bytes) {
+        if self
+            .cluster_counts
+            .fit(&self.device, &self.queue, cluster_counts_bytes)
+        {
+            self.cluster = None;
+        }
+        if self
+            .cluster_ranges
+            .fit(&self.device, &self.queue, cluster_bytes)
+        {
             self.cluster = None;
         }
         let palette_base = self.palettes.base();
@@ -301,6 +312,7 @@ impl Renderer {
             travel,
             sky: sky.is_some(),
             cluster_bytes,
+            cluster_counts_bytes,
             cluster_x,
             cluster_y,
             cluster_view,

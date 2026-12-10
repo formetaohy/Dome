@@ -1,9 +1,9 @@
 pub(crate) use crate::abi::CUBE_FACES;
 pub use crate::abi::PROBE_RESOLUTION;
 use crate::abi::{
-    ARGUMENT_WORDS, AtlasRecord, BatchRecord, CAPTURE_SHADOW_SIDE, CascadeRecord, LIGHT_SLICES,
-    LIGHT_STRIDE, LIGHT_TILE, MotionRecord, NO_HIGHLIGHT, PointLightRecord, SHADOW_CASCADES,
-    SkyRecord, TransparentSetupRecord, ViewRecord,
+    ARGUMENT_WORDS, AtlasRecord, BatchRecord, CAPTURE_SHADOW_SIDE, CLUSTER_ARENA_WORDS,
+    CLUSTER_RANGE_WORDS, CascadeRecord, LIGHT_SLICES, LIGHT_TILE, MotionRecord, NO_HIGHLIGHT,
+    PointLightRecord, SHADOW_CASCADES, SkyRecord, TransparentSetupRecord, ViewRecord,
 };
 use crate::camera::Camera;
 use crate::environment::{BakeRequest, Baked, Environment};
@@ -41,7 +41,9 @@ const BATCH_BYTES: u64 = size_of::<BatchRecord>() as u64;
 const SETTINGS_BYTES: u64 = size_of::<TransparentSetupRecord>() as u64;
 const MOTION_BYTES: u64 = size_of::<MotionRecord>() as u64;
 const WORD_BYTES: u64 = 4;
-const CLUSTER_BYTES: u64 = LIGHT_STRIDE as u64 * WORD_BYTES;
+const CLUSTER_BYTES: u64 = CLUSTER_RANGE_WORDS as u64 * WORD_BYTES;
+const CLUSTER_ARENA_BYTES: u64 = CLUSTER_ARENA_WORDS as u64 * WORD_BYTES;
+const RESERVED_BYTES: u64 = WORD_BYTES;
 const CLUSTER_COLUMNS: u32 = PROBE_RESOLUTION.div_ceil(LIGHT_TILE);
 const CLUSTER_ROWS: u32 = CLUSTER_COLUMNS;
 const FACE_CLUSTERS: u32 = CLUSTER_COLUMNS * CLUSTER_ROWS * LIGHT_SLICES;
@@ -172,7 +174,10 @@ pub(crate) struct Captures {
     pub(crate) age: HashMap<Entity, u64>,
     pub(crate) clock: u64,
     pub(crate) point_light: Growing,
-    pub(crate) lighting: Growing,
+    pub(crate) cluster_ranges: Growing,
+    pub(crate) cluster_counts: Growing,
+    pub(crate) cluster_ids: GpuBuffer,
+    pub(crate) cluster_reserved: GpuBuffer,
     pub(crate) convert: GraphicsPipeline,
     pub(crate) resolve: GraphicsPipeline,
     pub(crate) sampler: Sampler,
@@ -182,6 +187,7 @@ pub(crate) struct Captures {
     point_bytes: u64,
     sky_span: u64,
     cluster_span: u64,
+    count_span: u64,
     visible_span: u64,
     argument_span: u64,
     results: Vec<Capture>,
@@ -196,6 +202,10 @@ impl Captures {
         let depth_attachment = TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT;
         let storage = BufferUsages::STORAGE | BufferUsages::COPY_DST;
         let sky_span = crate::span::padded(device.binding_alignment().max(WORD_BYTES), SKY_BYTES);
+        assert!(
+            CLUSTER_ARENA_BYTES <= device.limits().max_storage_buffer_binding_size,
+            "the {CLUSTER_ARENA_BYTES} byte capture cluster arena outruns the device storage binding",
+        );
         let setup = GpuBuffer::new(device, "dome capture atlas", SETUP_BYTES, storage);
         setup.write(
             &queue,
@@ -315,7 +325,20 @@ impl Captures {
             age: HashMap::new(),
             clock: 0,
             point_light: Growing::new(device, "dome capture point lights", storage),
-            lighting: Growing::new(device, "dome capture lighting", storage),
+            cluster_ranges: Growing::new(device, "dome capture cluster ranges", storage),
+            cluster_counts: Growing::new(device, "dome capture cluster counts", storage),
+            cluster_ids: GpuBuffer::new(
+                device,
+                "dome capture cluster ids",
+                CLUSTER_ARENA_BYTES,
+                storage,
+            ),
+            cluster_reserved: GpuBuffer::new(
+                device,
+                "dome capture cluster reservation",
+                RESERVED_BYTES,
+                storage,
+            ),
             convert: GraphicsPipeline::new(
                 device,
                 program::capture_conversion(),
@@ -337,6 +360,7 @@ impl Captures {
             point_bytes: 0,
             sky_span,
             cluster_span: FACE_CLUSTER_BYTES,
+            count_span: u64::from(FACE_CLUSTERS) * WORD_BYTES,
             visible_span: INDEX_BYTES,
             argument_span: ARGUMENT_BYTES,
             sampler: Sampler::new(
@@ -588,20 +612,38 @@ impl Captures {
             .binding(0, self.point_bytes.max(POINT_LIGHT_BYTES))
     }
 
-    pub(crate) fn clusters(&self, face: u32) -> BufferBinding<'_> {
-        self.lighting
+    pub(crate) fn counts(&self, face: u32) -> BufferBinding<'_> {
+        self.cluster_counts.buffer().binding(
+            u64::from(face) * self.count_span,
+            u64::from(FACE_CLUSTERS) * WORD_BYTES,
+        )
+    }
+
+    pub(crate) fn face_ranges(&self, face: u32) -> BufferBinding<'_> {
+        self.cluster_ranges
             .buffer()
             .binding(u64::from(face) * self.cluster_span, FACE_CLUSTER_BYTES)
     }
 
-    pub(crate) fn cluster_face(&self, face: u32) -> (u64, u64) {
-        (u64::from(face) * self.cluster_span, self.cluster_span)
+    pub(crate) fn count_face(&self, face: u32) -> (u64, u64) {
+        (
+            u64::from(face) * self.count_span,
+            u64::from(FACE_CLUSTERS) * WORD_BYTES,
+        )
     }
 
-    pub(crate) fn lighting(&self) -> BufferBinding<'_> {
-        self.lighting
+    pub(crate) fn ranges(&self) -> BufferBinding<'_> {
+        self.cluster_ranges
             .buffer()
             .binding(0, u64::from(CUBE_FACES) * self.cluster_span)
+    }
+
+    pub(crate) fn light_ids(&self) -> BufferBinding<'_> {
+        self.cluster_ids.binding(0, CLUSTER_ARENA_BYTES)
+    }
+
+    pub(crate) fn reservation(&self) -> BufferBinding<'_> {
+        self.cluster_reserved.binding(0, RESERVED_BYTES)
     }
 
     pub(crate) fn cluster_columns(&self) -> u32 {
@@ -617,6 +659,7 @@ impl Captures {
         self.pool.ensure(&frame.device, &frame.queue, PIXELS);
         self.sky_span = crate::span::padded(alignment, SKY_BYTES);
         self.cluster_span = crate::span::padded(alignment, FACE_CLUSTER_BYTES);
+        self.count_span = crate::span::padded(alignment, u64::from(FACE_CLUSTERS) * WORD_BYTES);
         self.point_bytes = (frame.points.len() as u64 * POINT_LIGHT_BYTES).max(POINT_LIGHT_BYTES);
         self.slots_span = frame.slots.max(1);
         self.ids = frame.records.len() as u32;
@@ -636,10 +679,15 @@ impl Captures {
                 .buffer()
                 .write(&frame.queue, bytemuck::cast_slice(frame.records));
         }
-        self.lighting.fit(
+        self.cluster_ranges.fit(
             &frame.device,
             &frame.queue,
             u64::from(CUBE_FACES) * self.cluster_span,
+        );
+        self.cluster_counts.fit(
+            &frame.device,
+            &frame.queue,
+            u64::from(CUBE_FACES) * self.count_span,
         );
         if !frame.points.is_empty() {
             self.point_light

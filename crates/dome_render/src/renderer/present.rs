@@ -34,8 +34,7 @@ fn stats_of(
         let cluster = counted[index as usize];
         LightWorkload {
             clusters: cluster[CLUSTER_TILES as usize],
-            lights: cluster[CLUSTER_PRIMARY_LIGHTS as usize],
-            overflow: cluster[CLUSTER_OVERFLOW_LIGHTS as usize],
+            lights: cluster[CLUSTER_ADDS_LIGHTS as usize],
             dropped: cluster[CLUSTER_DROPPED_LIGHTS as usize],
         }
     };
@@ -58,7 +57,7 @@ fn stats_of(
 impl Renderer {
     pub(super) fn sample_clusters(&self, submission: &mut Submission) {
         self.statistics
-            .copy_region(submission, self.cluster_statistics, &self.cluster_counts);
+            .copy_region(submission, self.cluster_statistics, &self.cluster_tally);
     }
 
     pub(super) fn sample_transparency(&self, submission: &mut Submission) {

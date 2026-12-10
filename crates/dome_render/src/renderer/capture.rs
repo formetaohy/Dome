@@ -156,30 +156,48 @@ impl Renderer {
             }
         }
         if inputs.instances > 0 && !inputs.points.is_empty() {
-            let (offset, bytes) = self.captures.cluster_face(face);
-            submission.clear(self.captures.lighting.buffer(), offset, bytes);
+            let (offset, bytes) = self.captures.count_face(face);
+            submission.clear(self.captures.cluster_counts.buffer(), offset, bytes);
+            submission.clear(&self.captures.cluster_reserved, 0, RESERVED_BYTES);
             let points = self.captures.point_lights();
-            let group = self.light_clusters.bind_group(
+            let tally = self.statistics.region(self.capture_cluster_statistics);
+            let group = self.cluster_count.bind_group(
                 0,
                 &[
                     Binding::buffer(program::CLUSTER_VIEW, self.captures.view(face)),
                     Binding::buffer(program::CLUSTER_POINTS, points),
-                    Binding::buffer(program::CLUSTER_GRID, self.captures.clusters(face)),
-                    Binding::buffer(
-                        program::CLUSTER_STATS,
-                        self.statistics.region(self.capture_cluster_statistics),
-                    ),
+                    Binding::buffer(program::CLUSTER_COUNTS, self.captures.counts(face)),
+                    Binding::buffer(program::CLUSTER_STATS, tally),
                 ],
             );
-            submission.dispatch(
-                &self.light_clusters,
-                &group,
-                [
-                    self.captures.cluster_columns() * self.captures.cluster_rows(),
-                    LIGHT_SLICES,
-                    1,
+            let workgroups = [
+                self.captures.cluster_columns() * self.captures.cluster_rows(),
+                LIGHT_SLICES,
+                1,
+            ];
+            submission.dispatch(&self.cluster_count, &group, workgroups);
+            let group = self.cluster_scan.bind_group(
+                0,
+                &[
+                    Binding::buffer(program::SCAN_VIEW, self.captures.view(face)),
+                    Binding::buffer(program::SCAN_COUNTS, self.captures.counts(face)),
+                    Binding::buffer(program::SCAN_RANGES, self.captures.face_ranges(face)),
+                    Binding::buffer(program::SCAN_RESERVED, self.captures.reservation()),
                 ],
             );
+            submission.dispatch(&self.cluster_scan, &group, [1, 1, 1]);
+            let group = self.cluster_scatter.bind_group(
+                0,
+                &[
+                    Binding::buffer(program::SCATTER_VIEW, self.captures.view(face)),
+                    Binding::buffer(program::SCATTER_POINTS, points),
+                    Binding::buffer(program::SCATTER_COUNTS, self.captures.counts(face)),
+                    Binding::buffer(program::SCATTER_RANGES, self.captures.face_ranges(face)),
+                    Binding::buffer(program::SCATTER_IDS, self.captures.light_ids()),
+                    Binding::buffer(program::SCATTER_STATS, tally),
+                ],
+            );
+            submission.dispatch(&self.cluster_scatter, &group, workgroups);
         }
         let geometry_scene = self.geometry_group();
         let capture_scene = self.captured_group(inputs.probe_count);

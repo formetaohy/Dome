@@ -21,9 +21,9 @@ use scratch::Scratch;
 
 use crate::abi::Fvec4;
 use crate::abi::{
-    ARGUMENT_WORDS, BatchRecord, CLUSTER_DROPPED_LIGHTS, CLUSTER_OVERFLOW_LIGHTS,
-    CLUSTER_PRIMARY_LIGHTS, CLUSTER_TILES, CascadeRecord, DebugLineRecord, InstanceRecord,
-    JointRecord, LIGHT_SLICES, LIGHT_STRIDE, LIGHT_TILE, LightRecord, MaterialRecord, NO_HIGHLIGHT,
+    ARGUMENT_WORDS, BatchRecord, CLUSTER_ADDS_LIGHTS, CLUSTER_ARENA_WORDS, CLUSTER_DROPPED_LIGHTS,
+    CLUSTER_RANGE_WORDS, CLUSTER_TILES, CascadeRecord, DebugLineRecord, InstanceRecord,
+    JointRecord, LIGHT_SLICES, LIGHT_TILE, LightRecord, MaterialRecord, NO_HIGHLIGHT,
     POINT_LIGHT_WORDS, PointLightRecord, SHADOW_CASCADES, SkinVertexRecord, SkyRecord, ViewRecord,
     WORKGROUP,
 };
@@ -82,7 +82,9 @@ const INSTANCE_BYTES: u64 = size_of::<InstanceRecord>() as u64;
 const INDEX_BYTES: u64 = size_of::<u32>() as u64;
 const MATERIAL_BYTES: u64 = size_of::<MaterialRecord>() as u64;
 const POINT_LIGHT_BYTES: u64 = size_of::<PointLightRecord>() as u64;
-const CLUSTER_BYTES: u64 = LIGHT_STRIDE as u64 * WORD_BYTES;
+const CLUSTER_BYTES: u64 = CLUSTER_RANGE_WORDS as u64 * WORD_BYTES;
+const CLUSTER_ARENA_BYTES: u64 = CLUSTER_ARENA_WORDS as u64 * WORD_BYTES;
+const RESERVED_BYTES: u64 = WORD_BYTES;
 const ARGUMENT_BYTES: u64 = (ARGUMENT_WORDS * 4) as u64;
 const BATCH_BYTES: u64 = size_of::<BatchRecord>() as u64;
 const WORD_BYTES: u64 = 4;
@@ -128,7 +130,9 @@ pub struct Renderer {
     cube_cull: ComputePipeline,
     shadow_occluder: ComputePipeline,
     shadow_remainder: ComputePipeline,
-    light_clusters: ComputePipeline,
+    cluster_count: ComputePipeline,
+    cluster_scan: ComputePipeline,
+    cluster_scatter: ComputePipeline,
     draw: GraphicsPipeline,
     draw_two_sided: GraphicsPipeline,
     capture_draw: GraphicsPipeline,
@@ -189,9 +193,12 @@ pub struct Renderer {
     shadow_rest_arguments: Growing,
     shadow_span: u64,
     point_light: Growing,
-    lighting: Growing,
-    cluster_counts: GpuBuffer,
-    lighting_capacity: u64,
+    cluster_ranges: Growing,
+    cluster_counts: Growing,
+    cluster_ids: GpuBuffer,
+    cluster_reserved: GpuBuffer,
+    cluster_tally: GpuBuffer,
+    cluster_range_capacity: u64,
     cluster: Option<(ViewRecord, Vec<PointLightRecord>)>,
     palettes: Palettes,
     line_records: Growing,
@@ -329,13 +336,14 @@ impl Renderer {
             travel,
             sky,
             cluster_bytes,
+            cluster_counts_bytes,
             cluster_x,
             cluster_y,
             cluster_view,
             cascades,
             shadow_atlas,
         } = recorded;
-        self.lighting_capacity = cluster_bytes;
+        self.cluster_range_capacity = cluster_bytes;
         if shadow_atlas != self.shadow_atlas {
             let side = shadow_atlas.side();
             self.shadow_map = Texture::new(
@@ -355,7 +363,7 @@ impl Renderer {
         self.statistics.reset(&mut submission);
         if collection.total == 0 {
             self.cluster = None;
-            submission.clear(&self.cluster_counts, 0, crate::statistics::REGION_BYTES);
+            submission.clear(&self.cluster_reserved, 0, RESERVED_BYTES);
             self.main_ids.clear();
             self.picker.stage(&[], &[]);
             self.pick_frame = Some(PickFrame {
@@ -456,6 +464,7 @@ impl Renderer {
                 frame: drawn,
                 collection: &collection,
                 cluster_bytes,
+                cluster_counts_bytes,
                 cluster_x,
                 cluster_y,
                 sky,
@@ -577,8 +586,8 @@ const _: () = assert!(
     "a point light record spans the twelve words its shader indexes",
 );
 const _: () = assert!(
-    CLUSTER_BYTES == LIGHT_STRIDE as u64 * WORD_BYTES,
-    "a light cluster keeps its two counts and every light beside them",
+    CLUSTER_BYTES == CLUSTER_RANGE_WORDS as u64 * WORD_BYTES,
+    "a light cluster keeps the first index of its lights and how many it holds",
 );
 const _: () = assert!(
     VIEW_BYTES == 256,

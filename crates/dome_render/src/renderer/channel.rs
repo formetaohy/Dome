@@ -5,6 +5,7 @@ pub(super) struct ChannelFrame<'a> {
     pub(super) frame: u64,
     pub(super) collection: &'a Collection<'a>,
     pub(super) cluster_bytes: u64,
+    pub(super) cluster_counts_bytes: u64,
     pub(super) cluster_x: u32,
     pub(super) cluster_y: u32,
     pub(super) cluster_view: ViewRecord,
@@ -27,6 +28,7 @@ impl Renderer {
             frame,
             collection,
             cluster_bytes,
+            cluster_counts_bytes,
             cluster_x,
             cluster_y,
             cluster_view,
@@ -50,8 +52,9 @@ impl Renderer {
                 .as_ref()
                 .is_some_and(|(view, lights)| *view == cluster_view && lights == points);
         if lighting {
-            submission.clear(self.lighting.buffer(), 0, cluster_bytes);
-            submission.clear(&self.cluster_counts, 0, crate::statistics::REGION_BYTES);
+            submission.clear(self.cluster_counts.buffer(), 0, cluster_counts_bytes);
+            submission.clear(&self.cluster_reserved, 0, RESERVED_BYTES);
+            submission.clear(&self.cluster_tally, 0, crate::statistics::REGION_BYTES);
         }
         let argument_bytes = (records.len().max(1) as u64) * ARGUMENT_BYTES;
         assert!(
@@ -125,35 +128,71 @@ impl Renderer {
                 submission.timed_compute("cull", timings.map(|held| held.pass("cull")));
             let instances = groups::instances_binding(&self.instance_buffer);
             if lighting {
-                let group = self.light_clusters.bind_group(
+                let view = self.views.binding(2 * VIEW_BYTES, VIEW_BYTES);
+                let points = self
+                    .point_light
+                    .buffer()
+                    .binding(0, u64::from(point_light_count) * POINT_LIGHT_BYTES);
+                let counts = self
+                    .cluster_counts
+                    .buffer()
+                    .binding(0, cluster_counts_bytes);
+                let tally = self
+                    .cluster_tally
+                    .binding(0, crate::statistics::REGION_BYTES);
+                let group = self.cluster_count.bind_group(
                     0,
                     &[
+                        Binding::buffer(program::CLUSTER_VIEW, view),
+                        Binding::buffer(program::CLUSTER_POINTS, points),
+                        Binding::buffer(program::CLUSTER_COUNTS, counts),
+                        Binding::buffer(program::CLUSTER_STATS, tally),
+                    ],
+                );
+                let workgroups = [cluster_x * cluster_y, LIGHT_SLICES, 1];
+                compute.dispatch(&self.cluster_count, &group, workgroups);
+                let counts = self
+                    .cluster_counts
+                    .buffer()
+                    .binding(0, cluster_counts_bytes);
+                let group = self.cluster_scan.bind_group(
+                    0,
+                    &[
+                        Binding::buffer(program::SCAN_VIEW, view),
+                        Binding::buffer(program::SCAN_COUNTS, counts),
                         Binding::buffer(
-                            program::CLUSTER_VIEW,
-                            self.views.binding(2 * VIEW_BYTES, VIEW_BYTES),
+                            program::SCAN_RANGES,
+                            self.cluster_ranges.buffer().binding(0, cluster_bytes),
                         ),
                         Binding::buffer(
-                            program::CLUSTER_POINTS,
-                            self.point_light
-                                .buffer()
-                                .binding(0, u64::from(point_light_count) * POINT_LIGHT_BYTES),
-                        ),
-                        Binding::buffer(
-                            program::CLUSTER_GRID,
-                            self.lighting.buffer().binding(0, cluster_bytes),
-                        ),
-                        Binding::buffer(
-                            program::CLUSTER_STATS,
-                            self.cluster_counts
-                                .binding(0, crate::statistics::REGION_BYTES),
+                            program::SCAN_RESERVED,
+                            self.cluster_reserved.binding(0, RESERVED_BYTES),
                         ),
                     ],
                 );
-                compute.dispatch(
-                    &self.light_clusters,
-                    &group,
-                    [cluster_x * cluster_y, LIGHT_SLICES, 1],
+                compute.dispatch(&self.cluster_scan, &group, [1, 1, 1]);
+                let counts = self
+                    .cluster_counts
+                    .buffer()
+                    .binding(0, cluster_counts_bytes);
+                let group = self.cluster_scatter.bind_group(
+                    0,
+                    &[
+                        Binding::buffer(program::SCATTER_VIEW, view),
+                        Binding::buffer(program::SCATTER_POINTS, points),
+                        Binding::buffer(program::SCATTER_COUNTS, counts),
+                        Binding::buffer(
+                            program::SCATTER_RANGES,
+                            self.cluster_ranges.buffer().binding(0, cluster_bytes),
+                        ),
+                        Binding::buffer(
+                            program::SCATTER_IDS,
+                            self.cluster_ids.binding(0, CLUSTER_ARENA_BYTES),
+                        ),
+                        Binding::buffer(program::SCATTER_STATS, tally),
+                    ],
                 );
+                compute.dispatch(&self.cluster_scatter, &group, workgroups);
             }
             let hzb = self
                 .hzb

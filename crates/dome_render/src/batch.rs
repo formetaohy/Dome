@@ -31,7 +31,8 @@ pub(crate) struct DrawScene<'a> {
     pub(crate) nodes: BufferBinding<'a>,
     pub(crate) settings: BufferBinding<'a>,
     pub(crate) probes: BufferBinding<'a>,
-    pub(crate) lighting: BufferBinding<'a>,
+    pub(crate) ranges: BufferBinding<'a>,
+    pub(crate) light_ids: BufferBinding<'a>,
     pub(crate) point_light: BufferBinding<'a>,
     pub(crate) instances: BufferBinding<'a>,
     pub(crate) motion: BufferBinding<'a>,
@@ -45,7 +46,7 @@ impl<'a> DrawScene<'a> {
         shadow: (&'a Texture, &'a Sampler),
         point_shadow: (&'a Texture, &'a Sampler),
         probes: (&'a TextureTable, &'a SamplerTable),
-    ) -> [Binding<'a>; 23] {
+    ) -> [Binding<'a>; 24] {
         [
             Binding::buffer(program::DRAW_LIGHT, self.light),
             Binding::buffer(program::DRAW_CASCADES, self.cascades),
@@ -55,7 +56,7 @@ impl<'a> DrawScene<'a> {
             Binding::buffer(program::DRAW_NODES, self.nodes),
             Binding::buffer(program::DRAW_SETTINGS, self.settings),
             Binding::buffer(program::DRAW_PROBES, self.probes),
-            Binding::buffer(program::DRAW_LIGHTS, self.lighting),
+            Binding::buffer(program::DRAW_LIGHTS, self.ranges),
             Binding::buffer(program::DRAW_POINT_LIGHTS, self.point_light),
             Binding::buffer(program::DRAW_INSTANCES, self.instances),
             Binding::buffer(program::DRAW_MOTION, self.motion),
@@ -70,6 +71,7 @@ impl<'a> DrawScene<'a> {
             Binding::sampler(program::POINT_SHADOW_SAMPLER, point_shadow.1),
             Binding::texture_table(program::PROBE_TEXTURES, probes.0),
             Binding::sampler_table(program::PROBE_SAMPLERS, probes.1),
+            Binding::buffer(program::DRAW_LIGHT_IDS, self.light_ids),
         ]
     }
 }

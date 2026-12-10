@@ -108,7 +108,11 @@ impl Renderer {
             nodes: self.transparency.nodes(),
             settings: self.transparency.settings(),
             probes: self.probes.record(probe_count),
-            lighting: self.lighting.buffer().binding(0, self.lighting_capacity),
+            ranges: self
+                .cluster_ranges
+                .buffer()
+                .binding(0, self.cluster_range_capacity),
+            light_ids: self.cluster_ids.binding(0, CLUSTER_ARENA_BYTES),
             point_light: self
                 .point_light
                 .buffer()
@@ -140,7 +144,8 @@ impl Renderer {
             nodes: self.captures.nodes(),
             settings: self.captures.settings_view(),
             probes: self.probes.record(probe_count),
-            lighting: self.captures.lighting(),
+            ranges: self.captures.ranges(),
+            light_ids: self.captures.light_ids(),
             point_light: self.captures.point_lights(),
             instances: instances_binding(&self.instance_buffer),
             motion: self.captures.motion_view(),

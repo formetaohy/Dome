@@ -128,36 +128,62 @@ impl Simulation {
 
     fn substeps(&mut self, gravity: Vec3, delta: f32) {
         let substep = delta / solver::SUBSTEPS as f32;
-        let budget = solver::MAX_CORRECTION / solver::SUBSTEPS as f32;
-        for step_index in 0..solver::SUBSTEPS {
-            for body in self.broad.bodies_mut() {
-                body.integrate_velocities(gravity, substep);
-            }
-            if step_index == 0 {
-                self.solve
-                    .warm(self.broad.bodies_mut(), self.narrow.contacts_mut());
-            }
-            self.solve
-                .impact(self.broad.bodies_mut(), self.narrow.contacts_mut(), substep);
-            for iteration in 0..solver::SOLVE_ITERATIONS {
-                self.solve.iterate(
-                    self.broad.bodies_mut(),
-                    self.narrow.contacts_mut(),
-                    substep,
-                    iteration % 2 == 0,
-                );
-            }
-            for body in self.broad.bodies_mut() {
-                body.integrate_position(substep);
-            }
-            self.narrow.refine(
-                self.broad.bodies(),
-                self.island.levels(),
-                solver::SUBSTEPS - step_index,
-                &mut self.scratch,
-            );
-            self.solve
-                .separate(self.broad.bodies_mut(), self.narrow.contacts(), budget);
+        let correction = solver::MAX_CORRECTION / solver::SUBSTEPS as f32;
+        for remaining in (1..=solver::SUBSTEPS).rev() {
+            self.integrate_velocities(gravity, substep);
+            self.warm_contacts();
+            self.limit_approach(substep);
+            self.solve_velocity(substep);
+            self.integrate_positions(substep);
+            self.refine_contacts(remaining);
+            self.correct_overlap(correction);
         }
+    }
+
+    fn integrate_velocities(&mut self, gravity: Vec3, substep: f32) {
+        for body in self.broad.bodies_mut() {
+            body.integrate_velocities(gravity, substep);
+        }
+    }
+
+    fn warm_contacts(&mut self) {
+        self.solve
+            .warm(self.broad.bodies_mut(), self.narrow.contacts_mut());
+    }
+
+    fn limit_approach(&mut self, substep: f32) {
+        self.solve
+            .impact(self.broad.bodies_mut(), self.narrow.contacts_mut(), substep);
+    }
+
+    fn solve_velocity(&mut self, substep: f32) {
+        for iteration in 0..solver::SOLVE_ITERATIONS {
+            self.solve.iterate(
+                self.broad.bodies_mut(),
+                self.narrow.contacts_mut(),
+                substep,
+                iteration % 2 == 0,
+            );
+        }
+    }
+
+    fn integrate_positions(&mut self, substep: f32) {
+        for body in self.broad.bodies_mut() {
+            body.integrate_position(substep);
+        }
+    }
+
+    fn refine_contacts(&mut self, remaining: usize) {
+        self.narrow.refine(
+            self.broad.bodies(),
+            self.island.levels(),
+            remaining,
+            &mut self.scratch,
+        );
+    }
+
+    fn correct_overlap(&mut self, correction: f32) {
+        self.solve
+            .separate(self.broad.bodies_mut(), self.narrow.contacts(), correction);
     }
 }

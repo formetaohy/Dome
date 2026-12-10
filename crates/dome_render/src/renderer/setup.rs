@@ -195,7 +195,9 @@ impl Renderer {
         let shadow_occluder = ComputePipeline::new(&device, program::shadow_occluding());
         let shadow_remainder = ComputePipeline::new(&device, program::shadow_remaining());
         let cube_cull = ComputePipeline::new(&device, program::cube_culling());
-        let light_clusters = ComputePipeline::new(&device, program::clustering());
+        let cluster_count = ComputePipeline::new(&device, program::cluster_counting());
+        let cluster_scan = ComputePipeline::new(&device, program::cluster_scanning());
+        let cluster_scatter = ComputePipeline::new(&device, program::cluster_scattering());
         let post = Post::new(&device, format);
         let meshes = MeshLibrary::new(&device);
         let materials = MaterialLibrary::new(&device, &queue, tables);
@@ -240,10 +242,23 @@ impl Renderer {
             storage | BufferUsages::INDIRECT,
         );
         let point_light = Growing::new(&device, "dome point lights", storage);
-        let lighting = Growing::new(&device, "dome lighting", storage);
-        let cluster_counts = GpuBuffer::new(
+        let cluster_ranges = Growing::new(&device, "dome cluster ranges", storage);
+        let cluster_counts = Growing::new(&device, "dome cluster counts", storage);
+        assert!(
+            CLUSTER_ARENA_BYTES <= device.limits().max_storage_buffer_binding_size,
+            "the {CLUSTER_ARENA_BYTES} byte cluster arena outruns the device storage binding",
+        );
+        let cluster_ids = GpuBuffer::new(
             &device,
-            "dome light cluster counts",
+            "dome cluster light ids",
+            CLUSTER_ARENA_BYTES,
+            storage,
+        );
+        let cluster_reserved =
+            GpuBuffer::new(&device, "dome cluster reservation", RESERVED_BYTES, storage);
+        let cluster_tally = GpuBuffer::new(
+            &device,
+            "dome cluster tally",
             crate::statistics::REGION_BYTES,
             storage | BufferUsages::COPY_SRC,
         );
@@ -255,7 +270,9 @@ impl Renderer {
             shadow_occluder,
             shadow_remainder,
             cube_cull,
-            light_clusters,
+            cluster_count,
+            cluster_scan,
+            cluster_scatter,
             draw,
             draw_two_sided,
             capture_draw,
@@ -320,9 +337,12 @@ impl Renderer {
             shadow_rest_arguments,
             shadow_span: 0,
             point_light,
-            lighting,
+            cluster_ranges,
             cluster_counts,
-            lighting_capacity: 0,
+            cluster_ids,
+            cluster_reserved,
+            cluster_tally,
+            cluster_range_capacity: 0,
             cluster: None,
             palettes: Palettes::new(),
             line_records: Growing::new(&device, "dome debug lines", storage),

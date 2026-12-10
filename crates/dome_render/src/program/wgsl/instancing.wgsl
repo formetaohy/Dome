@@ -803,11 +803,9 @@ fn shaded(input: FragmentIn) -> Shaded {
             slice = LIGHT_SLICES - 1u;
         }
         let clustered = (slice * camera.cluster_y + tile_y) * camera.cluster_x + tile_x;
-        let cluster_base = camera.cluster_offset + clustered * LIGHT_STRIDE;
-        var count = lights[cluster_base + LIGHT_PRIMARY_WORD];
-        if count > LIGHT_CAPACITY {
-            count = LIGHT_CAPACITY;
-        }
+        let cluster_base = camera.cluster_offset + clustered * CLUSTER_RANGE_WORDS;
+        let first = ranges[cluster_base];
+        let count = ranges[cluster_base + 1u];
         for (var slot = 0u; slot < count; slot = slot + 1u) {
             emitted += point_term(
                 position,
@@ -816,22 +814,7 @@ fn shaded(input: FragmentIn) -> Shaded {
                 base,
                 metallic,
                 roughness,
-                lights[cluster_base + LIGHT_PRIMARY_LIST + slot],
-            );
-        }
-        var over = lights[cluster_base + LIGHT_OVERFLOW_WORD];
-        if over > LIGHT_OVERFLOW_CAPACITY {
-            over = LIGHT_OVERFLOW_CAPACITY;
-        }
-        for (var slot = 0u; slot < over; slot = slot + 1u) {
-            emitted += point_term(
-                position,
-                normal,
-                eye_direction,
-                base,
-                metallic,
-                roughness,
-                lights[cluster_base + LIGHT_OVERFLOW_LIST + slot],
+                light_ids[first + slot],
             );
         }
     }

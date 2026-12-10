@@ -2,6 +2,8 @@
 capture = ["abi", "vector", "sphere_map", "capture"]
 cull = ["abi", "vector", "cull"]
 cluster = ["abi", "vector", "cluster"]
+cluster_scan = ["abi", "cluster_scan"]
+cluster_scatter = ["abi", "vector", "cluster_scatter"]
 prefilter = ["abi", "vector", "sphere_map", "prefilter"]
 irradiance_integrate = ["abi", "irradiance_integrate"]
 irradiance_reduce = ["abi", "irradiance_reduce"]

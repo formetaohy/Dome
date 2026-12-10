@@ -6,7 +6,8 @@
 @group(0) @binding(DRAW_NODES) var<storage, read_write> nodes: array<OitNode>;
 @group(0) @binding(DRAW_SETTINGS) var<storage, read> settings: array<TransparentSetup>;
 @group(0) @binding(DRAW_PROBES) var<storage, read> probes: array<Probe>;
-@group(0) @binding(DRAW_LIGHTS) var<storage, read> lights: array<u32>;
+@group(0) @binding(DRAW_LIGHTS) var<storage, read> ranges: array<u32>;
+@group(0) @binding(DRAW_LIGHT_IDS) var<storage, read> light_ids: array<u32>;
 @group(0) @binding(DRAW_POINT_LIGHTS) var<storage, read> point_light: array<u32>;
 @group(0) @binding(DRAW_INSTANCES) var<storage, read> instances: array<Instance>;
 @group(0) @binding(DRAW_MOTION) var<storage, read> motion: array<Motion>;
