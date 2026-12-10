@@ -45,7 +45,9 @@ pub(crate) struct Batches {
     order: Vec<u32>,
     table: Vec<Batch>,
     records: Vec<BatchRecord>,
-    indices: Vec<(Mesh, u32)>,
+    claimed: Vec<(Mesh, u32)>,
+    mesh_stamps: Vec<u32>,
+    mesh_slots: HashMap<Mesh, Vec<u32>>,
     depth: u32,
 }
 
@@ -63,7 +65,9 @@ impl Batches {
             order: Vec::new(),
             table: Vec::new(),
             records: Vec::new(),
-            indices: Vec::new(),
+            claimed: Vec::new(),
+            mesh_stamps: Vec::new(),
+            mesh_slots: HashMap::new(),
             depth: 0,
         }
     }
@@ -71,6 +75,7 @@ impl Batches {
     pub(crate) fn begin(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.touched.clear();
+        self.claimed.clear();
     }
 
     pub(crate) fn claim(
@@ -103,7 +108,13 @@ impl Batches {
             });
         }
         held.counts[at] += 1;
-        self.indices.push((mesh, index_count));
+        let held = mesh.index() as usize;
+        self.mesh_stamps
+            .resize(self.mesh_stamps.len().max(held + 1), absent);
+        if self.mesh_stamps[held] != epoch {
+            self.mesh_stamps[held] = epoch;
+            self.claimed.push((mesh, index_count));
+        }
     }
 
     pub(crate) fn settle(&mut self, blocks: u32) {
@@ -113,16 +124,13 @@ impl Batches {
         );
         self.touched.sort_unstable_by_key(Identity::order);
         self.touched.dedup();
-        self.indices.sort_unstable_by_key(|(mesh, _)| mesh.index());
-        self.indices.dedup_by_key(|(mesh, _)| mesh.index());
-        for (mesh, index_count) in self.indices.iter().copied() {
-            for slot in self.slots.iter_mut().flatten() {
-                if slot.identity.mesh == mesh {
+        for (mesh, index_count) in self.claimed.drain(..) {
+            for id in self.mesh_slots.get(&mesh).into_iter().flatten() {
+                if let Some(slot) = self.slots[*id as usize].as_mut() {
                     slot.index_count = index_count;
                 }
             }
         }
-        self.indices.clear();
         self.order.clear();
         let epoch = self.epoch;
         for identity in &self.touched {
@@ -222,6 +230,7 @@ impl Batches {
             }
         };
         self.ids.insert(identity, id);
+        self.mesh_slots.entry(identity.mesh).or_default().push(id);
         self.slots[id as usize] = Some(Slot {
             identity,
             epoch,
@@ -268,6 +277,7 @@ impl Batches {
             ids,
             free,
             spans,
+            mesh_slots,
             ..
         } = self;
         for (id, slot) in slots.iter_mut().enumerate() {
@@ -279,6 +289,11 @@ impl Batches {
             }
             ids.remove(&held.identity);
             release_span(spans, held.base, held.capacity);
+            if let Some(named) = mesh_slots.get_mut(&held.identity.mesh)
+                && let Some(at) = named.iter().position(|slot| *slot == id as u32)
+            {
+                named.swap_remove(at);
+            }
             *slot = None;
             free.push(id as u32);
         }

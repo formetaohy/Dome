@@ -36,6 +36,18 @@ impl Sparse {
         true
     }
 
+    pub(crate) fn contains(&self, value: u32) -> bool {
+        self.slots
+            .get(value as usize)
+            .is_some_and(|held| *held != ABSENT)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        for value in self.dense.drain(..) {
+            self.slots[value as usize] = ABSENT;
+        }
+    }
+
     pub(crate) fn at(&self, index: usize) -> u32 {
         self.dense[index]
     }

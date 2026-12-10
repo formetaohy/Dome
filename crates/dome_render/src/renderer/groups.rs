@@ -184,17 +184,27 @@ impl Renderer {
             .resolve(layout, &entries, || self.draw.bind_group(2, &entries))
     }
 
-    pub(super) fn cascade_view_group(&mut self, cascade: u32, slots: u32) -> BindGroup {
+    pub(super) fn cascade_view_group(
+        &mut self,
+        phase: Phase,
+        cascade: u32,
+        slots: u32,
+    ) -> BindGroup {
         let bytes = u64::from(slots.max(1)) * INDEX_BYTES;
-        let entries = crate::batch::view_entries(
-            self.shadow_views
-                .binding(u64::from(cascade) * VIEW_BYTES, VIEW_BYTES),
-            self.shadow_visible
+        let cascade_base = u64::from(cascade) * u64::from(slots) * INDEX_BYTES;
+        let visible = match phase {
+            Phase::Occluder => self.shadow_visible.buffer().binding(cascade_base, bytes),
+            Phase::Remainder => self
+                .shadow_rest_visible
                 .buffer()
-                .binding(u64::from(cascade) * u64::from(slots) * INDEX_BYTES, bytes),
-        );
+                .binding(cascade_base, bytes),
+        };
+        let record = u64::from(phase.record(cascade)) * VIEW_BYTES;
+        let entries =
+            crate::batch::view_entries(self.shadow_views.binding(record, VIEW_BYTES), visible);
         let layout = self.depth.group_layout(2);
-        let resident = self.groups.cascade_views.at(cascade);
+        let at = phase.record(cascade);
+        let resident = self.groups.cascade_views.at(at);
         resident.resolve(layout, &entries, || self.depth.bind_group(2, &entries))
     }
 

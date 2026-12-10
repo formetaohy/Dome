@@ -1,3 +1,4 @@
+mod adjacency;
 mod assembly;
 mod body;
 mod box_contact;
@@ -20,6 +21,7 @@ mod island;
 mod joint;
 mod joint_solver;
 mod link;
+mod marks;
 mod mesh;
 mod mesh_contact;
 mod motion;

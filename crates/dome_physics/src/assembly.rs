@@ -11,7 +11,6 @@ pub(crate) fn joints(world: &mut World, joints: &mut Vec<(Entity, Joint)>) {
             .map(|(entity, joint)| (entity, *joint)),
     );
     joints.sort_by_key(|(entity, _)| (entity.index(), entity.generation()));
-    let mut stale = Vec::new();
     for (entity, joint) in joints.iter() {
         assert!(
             joint.other() != *entity,
@@ -19,11 +18,8 @@ pub(crate) fn joints(world: &mut World, joints: &mut Vec<(Entity, Joint)>) {
             entity.index(),
         );
         if !world.is_alive(joint.other()) {
-            stale.push(*entity);
+            world.remove::<Joint>(*entity);
         }
-    }
-    for entity in &stale {
-        world.remove::<Joint>(*entity);
     }
     joints.retain(|(entity, _)| world.contains::<Joint>(*entity));
 }

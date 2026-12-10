@@ -1,15 +1,39 @@
+use crate::abi::{Fvec4, HzbSourceRecord};
 use crate::program;
 use dome_gpu::{
     BindGroup, Binding, BufferBinding, BufferUsages, ComputePipeline, Device, Draw, GpuBuffer,
     GraphicsPipeline, Pass, Queue, Sampler, Submission, Texture, TextureFormat, TextureUsages,
-    Timestamps,
+    Timestamps, Timing,
 };
 use std::mem::size_of;
 
 const FULLSCREEN_VERTICES: u32 = 3;
 const CLEAR: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
-const ORIENTATION_BYTES: u64 = size_of::<f32>() as u64;
+const SOURCE_BYTES: u64 = size_of::<HzbSourceRecord>() as u64;
 const PYRAMIDS: usize = 2;
+
+#[derive(Clone, Copy)]
+pub(crate) struct HzbPipelines<'a> {
+    pub(crate) base: &'a GraphicsPipeline,
+    pub(crate) reduce: &'a GraphicsPipeline,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DepthArea {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) rect: Fvec4,
+    pub(crate) vertical: f32,
+}
+
+impl DepthArea {
+    pub(crate) const WHOLE: Fvec4 = Fvec4 {
+        x: 0.0,
+        y: 0.0,
+        z: 1.0,
+        w: 1.0,
+    };
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct CullTarget<'a> {
@@ -23,19 +47,26 @@ pub(crate) struct Pyramid {
     texture: Texture,
     levels: Vec<Texture>,
     reductions: Vec<BindGroup>,
+    source: GpuBuffer,
 }
 
 impl Pyramid {
-    fn new(
+    pub(crate) fn new(
         device: &Device,
-        reduce_pipeline: &GraphicsPipeline,
+        queue: &Queue,
+        pipelines: HzbPipelines<'_>,
         sampler: &Sampler,
-        width: u32,
-        height: u32,
+        area: DepthArea,
     ) -> Self {
+        assert!(
+            area.width > 0 && area.height > 0,
+            "a depth pyramid of {} by {} covers no view",
+            area.width,
+            area.height,
+        );
         let base = (
-            width.div_ceil(crate::abi::HZB_SCALE),
-            height.div_ceil(crate::abi::HZB_SCALE),
+            area.width.div_ceil(crate::abi::HZB_SCALE),
+            area.height.div_ceil(crate::abi::HZB_SCALE),
         );
         let count = Texture::full_mip_levels(base.0, base.1);
         let texture = Texture::new(
@@ -52,7 +83,7 @@ impl Pyramid {
             .collect::<Vec<_>>();
         let reductions = (1..levels.len())
             .map(|level| {
-                reduce_pipeline.bind_group(
+                pipelines.reduce.bind_group(
                     1,
                     &[
                         Binding::texture(program::HZB_SOURCE_BINDING, &levels[level - 1]),
@@ -61,15 +92,39 @@ impl Pyramid {
                 )
             })
             .collect::<Vec<_>>();
+        let source = GpuBuffer::new(
+            device,
+            "dome depth pyramid source",
+            SOURCE_BYTES,
+            BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        );
+        source.write(
+            queue,
+            bytemuck::bytes_of(&HzbSourceRecord {
+                rect: area.rect,
+                vertical: area.vertical,
+                pad0: 0,
+                pad1: 0,
+                pad2: 0,
+            }),
+        );
         Self {
             texture,
             levels,
             reductions,
+            source,
         }
     }
 
-    fn levels(&self) -> u32 {
+    pub(crate) fn levels(&self) -> u32 {
         self.levels.len() as u32
+    }
+
+    fn source_binding(&self) -> Binding<'_> {
+        Binding::buffer(
+            program::HZB_ORIENTATION_BINDING,
+            self.source.binding(0, SOURCE_BYTES),
+        )
     }
 
     pub(crate) fn cull(
@@ -94,12 +149,63 @@ impl Pyramid {
             ],
         )
     }
+
+    pub(crate) fn build(
+        &self,
+        submission: &mut Submission,
+        pipelines: HzbPipelines<'_>,
+        depth: &Texture,
+        sampler: &Sampler,
+        timing: Option<Timing<'_>>,
+    ) {
+        let group = [
+            pipelines.base.bind_group(0, &[self.source_binding()]),
+            pipelines.base.bind_group(
+                1,
+                &[
+                    Binding::texture(program::HZB_SOURCE_BINDING, depth),
+                    Binding::sampler(program::HZB_SAMPLER_BINDING, sampler),
+                ],
+            ),
+        ];
+        let held = timing.as_ref().map(|span| {
+            if self.reductions.is_empty() {
+                span.whole()
+            } else {
+                span.begin()
+            }
+        });
+        submission.render(
+            Pass::new("hzb base", &self.texture, CLEAR).timed(held),
+            |render| {
+                render.draw(Draw::new(pipelines.base, &group, FULLSCREEN_VERTICES));
+            },
+        );
+        let shared = pipelines.reduce.bind_group(0, &[self.source_binding()]);
+        for (level, group) in self.reductions.iter().enumerate() {
+            let end = match (&timing, level + 1 == self.reductions.len()) {
+                (Some(span), true) => Some(span.end()),
+                _ => None,
+            };
+            submission.render(
+                Pass::new("hzb reduce", &self.texture, CLEAR)
+                    .level(level as u32 + 1)
+                    .timed(end),
+                |render| {
+                    render.draw(Draw::new(
+                        pipelines.reduce,
+                        &[shared.clone(), group.clone()],
+                        FULLSCREEN_VERTICES,
+                    ));
+                },
+            );
+        }
+    }
 }
 
 pub(crate) struct Hzb {
     width: u32,
     height: u32,
-    orientation: GpuBuffer,
     pyramids: [Pyramid; PYRAMIDS],
     built: u64,
 }
@@ -108,26 +214,24 @@ impl Hzb {
     pub(crate) fn new(
         device: &Device,
         queue: &Queue,
-        reduce_pipeline: &GraphicsPipeline,
+        pipelines: HzbPipelines<'_>,
         sampler: &Sampler,
         width: u32,
         height: u32,
         vertical: f32,
     ) -> Self {
-        let pyramids =
-            std::array::from_fn(|_| Pyramid::new(device, reduce_pipeline, sampler, width, height));
-        let orientation = GpuBuffer::new(
-            device,
-            "dome depth orientation",
-            ORIENTATION_BYTES,
-            BufferUsages::STORAGE | BufferUsages::COPY_DST,
-        );
-        orientation.write(queue, bytemuck::bytes_of(&vertical));
+        let area = DepthArea {
+            width,
+            height,
+            rect: DepthArea::WHOLE,
+            vertical,
+        };
         Self {
             width,
             height,
-            orientation,
-            pyramids,
+            pyramids: std::array::from_fn(|_| {
+                Pyramid::new(device, queue, pipelines, sampler, area)
+            }),
             built: 0,
         }
     }
@@ -181,71 +285,19 @@ impl Hzb {
     pub(crate) fn build(
         &mut self,
         submission: &mut Submission,
-        base_pipeline: &GraphicsPipeline,
-        reduce_pipeline: &GraphicsPipeline,
+        pipelines: HzbPipelines<'_>,
         depth: &Texture,
         sampler: &Sampler,
         timings: Option<&Timestamps>,
     ) {
         let at = (self.built % PYRAMIDS as u64) as usize;
         self.built += 1;
-        let pyramid = &self.pyramids[at];
-        let orientation = self.orientation.binding(0, ORIENTATION_BYTES);
-        let base = [
-            base_pipeline.bind_group(
-                0,
-                &[Binding::buffer(
-                    program::HZB_ORIENTATION_BINDING,
-                    orientation,
-                )],
-            ),
-            base_pipeline.bind_group(
-                1,
-                &[
-                    Binding::texture(program::HZB_SOURCE_BINDING, depth),
-                    Binding::sampler(program::HZB_SAMPLER_BINDING, sampler),
-                ],
-            ),
-        ];
-        let span = timings.map(|held| held.open("hzb"));
-        let timing = span.as_ref().map(|held| {
-            if pyramid.reductions.is_empty() {
-                held.whole()
-            } else {
-                held.begin()
-            }
-        });
-        submission.render(
-            Pass::new("hzb base", &pyramid.texture, CLEAR).timed(timing),
-            |render| {
-                render.draw(Draw::new(base_pipeline, &base, FULLSCREEN_VERTICES));
-            },
+        self.pyramids[at].build(
+            submission,
+            pipelines,
+            depth,
+            sampler,
+            timings.map(|held| held.open("hzb")),
         );
-        let shared = reduce_pipeline.bind_group(
-            0,
-            &[Binding::buffer(
-                program::HZB_ORIENTATION_BINDING,
-                orientation,
-            )],
-        );
-        for (level, group) in pyramid.reductions.iter().enumerate() {
-            let last = level + 1 == pyramid.reductions.len();
-            let end = match (&span, last) {
-                (Some(held), true) => Some(held.end()),
-                _ => None,
-            };
-            submission.render(
-                Pass::new("hzb reduce", &pyramid.texture, CLEAR)
-                    .level(level as u32 + 1)
-                    .timed(end),
-                |render| {
-                    render.draw(Draw::new(
-                        reduce_pipeline,
-                        &[shared.clone(), group.clone()],
-                        FULLSCREEN_VERTICES,
-                    ));
-                },
-            );
-        }
     }
 }

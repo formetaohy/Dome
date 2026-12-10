@@ -1,3 +1,4 @@
+use crate::adjacency::{Adjacency, Pairs};
 use crate::body::Body;
 use crate::contact::{self, Manifold};
 use crate::contacts;
@@ -12,9 +13,10 @@ use dome_math::Vec3;
 pub(crate) struct Narrow {
     held: Contacts,
     contacts: Vec<Contact>,
+    revived: Vec<Contact>,
     manifolds: Vec<Manifold>,
     touched: Vec<Touch>,
-    kept: Vec<Touch>,
+    merged: Vec<Touch>,
     wakes: Vec<usize>,
     retired: Vec<Contact>,
     stale: Vec<Pair>,
@@ -31,8 +33,8 @@ impl Narrow {
     pub(crate) fn gather(
         &mut self,
         bodies: &[Body],
-        pairs: &[(u32, u32)],
-        jointed: &[(Entity, Entity)],
+        pairs: Pairs<'_>,
+        jointed: &Adjacency,
         previous: &[Touch],
         gravity: Vec3,
         delta: f32,
@@ -40,6 +42,7 @@ impl Narrow {
         let Narrow {
             manifolds,
             contacts,
+            revived,
             held: cache,
             touched,
             wakes,
@@ -48,10 +51,9 @@ impl Narrow {
         contacts.clear();
         touched.clear();
         wakes.clear();
-        for pair in pairs {
-            let (first, second) = (pair.0 as usize, pair.1 as usize);
+        for (first, second) in pairs {
             let key = contacts::key(bodies[first].entity, bodies[second].entity);
-            if jointed.binary_search(&key).is_ok() {
+            if jointed.linked(first, second) {
                 continue;
             }
             if !Self::colliding(bodies, first, second) {
@@ -94,7 +96,7 @@ impl Narrow {
                         bodies[first].parts[first_part].entity,
                         bodies[second].parts[second_part].entity,
                     );
-                    let mut revived = Vec::new();
+                    revived.clear();
                     if let Some(record) = cache.get(&canonical) {
                         let ordered = entity_first <= entity_second;
                         let first_shape = &bodies[first].parts[first_part].shape;
@@ -119,18 +121,19 @@ impl Narrow {
                             poses.second,
                         );
                         if shapes_match && !moved {
-                            revived = contacts::revive(
+                            contacts::revive(
                                 Pair::new(first, second, first_part, second_part),
                                 bodies,
                                 record,
                                 !ordered,
                                 window.gap,
+                                revived,
                             );
                         }
                     }
                     if !revived.is_empty() {
-                        touched.extend(Touch::revived(key, &revived, bodies));
-                        contacts.append(&mut revived);
+                        touched.extend(Touch::revived(key, revived, bodies));
+                        contacts.append(revived);
                         near = true;
                         continue;
                     }
@@ -205,28 +208,41 @@ impl Narrow {
     pub(crate) fn renewed(
         &mut self,
         bodies: &[Body],
-        jointed: &[(Entity, Entity)],
+        jointed: &Adjacency,
         previous: &[Touch],
         index: impl Fn(Entity) -> Option<usize>,
         delta: f32,
     ) {
-        self.touched.sort_unstable();
-        self.touched.dedup();
-        self.kept.clear();
+        let Narrow {
+            touched,
+            merged,
+            manifolds,
+            ..
+        } = self;
+        touched.sort_unstable();
+        touched.dedup();
+        merged.clear();
+        let mut at = 0;
         for held in previous {
-            if self.touched.binary_search(held).is_ok() {
+            while at < touched.len() && touched[at] < *held {
+                merged.push(touched[at]);
+                at += 1;
+            }
+            if touched.get(at) == Some(held) {
+                merged.push(*held);
+                at += 1;
                 continue;
             }
             let (Some(first), Some(second)) = (index(held.first()), index(held.second())) else {
                 continue;
             };
             let window = Window::of(bodies, first, second, delta);
-            if self.renew(bodies, jointed, (first, second), *held, window) {
-                self.kept.push(*held);
+            if renew(bodies, jointed, manifolds, (first, second), *held, window) {
+                merged.push(*held);
             }
         }
-        self.touched.extend_from_slice(&self.kept);
-        self.touched.sort_unstable();
+        merged.extend_from_slice(&touched[at..]);
+        std::mem::swap(touched, merged);
     }
 
     pub(crate) fn order(&mut self, bodies: &[Body], levels: &[u32]) {
@@ -254,7 +270,7 @@ impl Narrow {
         for at in 0..self.contacts.len() {
             self.held.record(&self.contacts[at], bodies);
         }
-        self.held.settle();
+        self.held.prune();
     }
 
     pub(crate) fn settled(&self) -> &[Touch] {
@@ -266,50 +282,6 @@ impl Narrow {
             || bodies[second].pushable()
             || bodies[first].senses()
             || bodies[second].senses()
-    }
-
-    fn renew(
-        &mut self,
-        bodies: &[Body],
-        jointed: &[(Entity, Entity)],
-        parts: (usize, usize),
-        touch: Touch,
-        window: Window,
-    ) -> bool {
-        let manifolds = &mut self.manifolds;
-        let (first, second) = parts;
-        if jointed
-            .binary_search(&contacts::key(bodies[first].entity, bodies[second].entity))
-            .is_ok()
-        {
-            return false;
-        }
-        if !Self::colliding(bodies, first, second) {
-            return false;
-        }
-        let margin = Vec3::splat(window.gap);
-        let couple = touch.couple();
-        let held_reaches = bodies[first].reaches();
-        let other_reaches = bodies[second].reaches();
-        for held in held_reaches {
-            for other in other_reaches {
-                if !held.filter.accepts(other.filter) || !held.reaches(other, margin) {
-                    continue;
-                }
-                if (held.sensor || other.sensor) != touch.senses() {
-                    continue;
-                }
-                let holding = if touch.senses() {
-                    Touch::sensor(bodies, first, second, held, other, window, manifolds)
-                } else {
-                    Touch::solid(held, other, couple, window, manifolds)
-                };
-                if holding.is_some() {
-                    return true;
-                }
-            }
-        }
-        false
     }
 
     fn contact_order(bodies: &[Body], levels: &[u32], contact: &Contact) -> (u32, PairKey, u64) {
@@ -414,4 +386,44 @@ impl Narrow {
         retired.clear();
         contacts.sort_by_cached_key(|held| Self::contact_order(bodies, levels, held));
     }
+}
+
+fn renew(
+    bodies: &[Body],
+    jointed: &Adjacency,
+    manifolds: &mut Vec<Manifold>,
+    parts: (usize, usize),
+    touch: Touch,
+    window: Window,
+) -> bool {
+    let (first, second) = parts;
+    if jointed.linked(first, second) {
+        return false;
+    }
+    if !Narrow::colliding(bodies, first, second) {
+        return false;
+    }
+    let margin = Vec3::splat(window.gap);
+    let couple = touch.couple();
+    let held_reaches = bodies[first].reaches();
+    let other_reaches = bodies[second].reaches();
+    for held in held_reaches {
+        for other in other_reaches {
+            if !held.filter.accepts(other.filter) || !held.reaches(other, margin) {
+                continue;
+            }
+            if (held.sensor || other.sensor) != touch.senses() {
+                continue;
+            }
+            let holding = if touch.senses() {
+                Touch::sensor(bodies, first, second, held, other, window, manifolds)
+            } else {
+                Touch::solid(held, other, couple, window, manifolds)
+            };
+            if holding.is_some() {
+                return true;
+            }
+        }
+    }
+    false
 }

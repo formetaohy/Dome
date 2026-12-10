@@ -1,4 +1,4 @@
-@group(0) @binding(HZB_ORIENTATION_BINDING) var<storage, read> orientation: array<f32>;
+@group(0) @binding(HZB_ORIENTATION_BINDING) var<storage, read> source: HzbSource;
 @group(1) @binding(HZB_SOURCE_BINDING) var depth: texture_depth_2d;
 @group(1) @binding(HZB_SAMPLER_BINDING) var depth_sampler: sampler;
 
@@ -23,7 +23,12 @@ fn vertex(@builtin(vertex_index) vertex: u32) -> VertexOut {
     }
     var output: VertexOut;
     output.position = vec4<f32>(x, y, 0.0, 1.0);
-    output.surface = vec4<f32>(x * 0.5 + 0.5, y * orientation[0u] + 0.5, 0.0, 0.0);
+    output.surface = vec4<f32>(
+        source.rect.x + (x * 0.5 + 0.5) * source.rect.z,
+        source.rect.y + (y * source.vertical + 0.5) * source.rect.w,
+        0.0,
+        0.0,
+    );
     return output;
 }
 

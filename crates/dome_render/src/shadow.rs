@@ -146,23 +146,27 @@ pub(crate) fn cascades(
     let quantized = travel.quantized();
     let cascades = std::array::from_fn(|index| {
         let fit = fits[index];
-        let column = index as u32 % SHADOW_ATLAS_COLUMNS;
-        let row = index as u32 / SHADOW_ATLAS_COLUMNS;
-        let scale = 1.0 / SHADOW_ATLAS_COLUMNS as f32;
         volume(
             eye + forward * fit.center_depth,
             fit,
             &quantized,
             side,
             previous[index],
-            Atlas {
-                origin: Vec2::new(column as f32 * scale, row as f32 * scale),
-                scale,
-            },
+            cascade_atlas(index as u32),
             splits[index + 1],
         )
     });
     (cascades, side)
+}
+
+pub(crate) fn cascade_atlas(cascade: u32) -> Atlas {
+    let column = cascade % SHADOW_ATLAS_COLUMNS;
+    let row = cascade / SHADOW_ATLAS_COLUMNS;
+    let scale = 1.0 / SHADOW_ATLAS_COLUMNS as f32;
+    Atlas {
+        origin: Vec2::new(column as f32 * scale, row as f32 * scale),
+        scale,
+    }
 }
 
 pub(crate) fn probe(center: Vec3, radius: f32, travel: &Travel, split: f32) -> Cascade {

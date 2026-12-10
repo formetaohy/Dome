@@ -98,18 +98,16 @@ impl Playback {
         self.slots.get(slot)?.report()
     }
 
-    pub(crate) fn begin(&self, slot: usize, token: u32, start: u64) -> Option<Report> {
+    pub(crate) fn begin(&self, slot: usize, token: u32, state: State, start: u64) {
         assert!(
             token != FREE,
             "a voice token of {token} names the free slot",
         );
-        let held = self.report(slot);
         self.slots[slot].position.store(start, Ordering::Relaxed);
         self.slots[slot].starved.store(0, Ordering::Relaxed);
         self.slots[slot]
             .packed
-            .store(pack(token, State::Pending), Ordering::Release);
-        held
+            .store(pack(token, state), Ordering::Release);
     }
 
     pub(crate) fn starve(&self, slot: usize, token: u32, frames: u64) {
@@ -137,31 +135,20 @@ impl Playback {
         }
     }
 
-    pub(crate) fn publish(
-        &self,
-        slot: usize,
-        token: u32,
-        state: &mut State,
-        next: State,
-        position: u64,
-    ) {
+    pub(crate) fn publish(&self, slot: usize, token: u32, next: State, position: u64) {
         let Some(slot) = self.slots.get(slot) else {
             return;
         };
-        if slot.packed.load(Ordering::Acquire) >> 32 == u64::from(token) {
-            slot.position.store(position, Ordering::Relaxed);
+        let held = slot.packed.load(Ordering::Acquire);
+        if held >> 32 != u64::from(token) {
+            return;
         }
-        if slot
-            .packed
-            .compare_exchange(
-                pack(token, *state),
-                pack(token, next),
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            )
-            .is_ok()
-        {
-            *state = next;
-        }
+        slot.position.store(position, Ordering::Relaxed);
+        let _ = slot.packed.compare_exchange(
+            held,
+            pack(token, next),
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
     }
 }

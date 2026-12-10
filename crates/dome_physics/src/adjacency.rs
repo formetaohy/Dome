@@ -1,0 +1,127 @@
+use crate::sparse::Sparse;
+
+#[derive(Default)]
+pub(crate) struct Adjacency {
+    links: Vec<Sparse>,
+}
+
+pub(crate) struct Pairs<'a> {
+    links: &'a [Sparse],
+    first: usize,
+    second: usize,
+}
+
+impl Adjacency {
+    pub(crate) fn push(&mut self) {
+        self.links.push(Sparse::default());
+    }
+
+    pub(crate) fn reset(&mut self, count: usize) {
+        self.links.truncate(count);
+        self.links.resize_with(count, Sparse::default);
+        for held in &mut self.links {
+            held.clear();
+        }
+    }
+
+    pub(crate) fn link(&mut self, first: usize, second: usize) -> bool {
+        let forward = self.links[first].insert(second as u32);
+        let backward = if first == second {
+            forward
+        } else {
+            self.links[second].insert(first as u32)
+        };
+        assert_eq!(
+            forward, backward,
+            "the adjacency of body {first} and body {second} holds their link on one side alone",
+        );
+        forward
+    }
+
+    pub(crate) fn unlink(&mut self, first: usize, second: usize) -> bool {
+        let forward = self.links[first].remove(second as u32);
+        let backward = if first == second {
+            forward
+        } else {
+            self.links[second].remove(first as u32)
+        };
+        assert_eq!(
+            forward, backward,
+            "the adjacency of body {first} and body {second} drops their link on one side alone",
+        );
+        forward
+    }
+
+    pub(crate) fn linked(&self, first: usize, second: usize) -> bool {
+        let forward = self.links[first].contains(second as u32);
+        let backward = self.links[second].contains(first as u32);
+        assert_eq!(
+            forward, backward,
+            "the adjacency of body {first} and body {second} holds their link on one side alone",
+        );
+        forward
+    }
+
+    pub(crate) fn partners(&self, at: usize) -> impl Iterator<Item = u32> + '_ {
+        self.links[at].iter()
+    }
+
+    pub(crate) fn pairs(&self) -> Pairs<'_> {
+        Pairs {
+            links: &self.links,
+            first: 0,
+            second: 0,
+        }
+    }
+
+    pub(crate) fn drop_body(&mut self, at: usize) {
+        let dropped = std::mem::take(&mut self.links[at]);
+        for other in dropped.iter() {
+            if other as usize == at {
+                continue;
+            }
+            assert!(
+                self.links[other as usize].remove(at as u32),
+                "the adjacency of body {other} loses the link to body {at} before body {at} does",
+            );
+        }
+        let last = self.links.len() - 1;
+        if at != last {
+            let moved = std::mem::take(&mut self.links[last]);
+            for other in moved.iter() {
+                let other = other as usize;
+                assert!(
+                    other != at && other != last,
+                    "the adjacency of body {last} links the body {other} it leaves behind",
+                );
+                let held = &mut self.links[other];
+                assert!(
+                    held.remove(last as u32) && held.insert(at as u32),
+                    "the adjacency of body {other} loses the link to body {last} it holds",
+                );
+            }
+            self.links[at] = moved;
+        }
+        self.links.truncate(last);
+    }
+}
+
+impl Iterator for Pairs<'_> {
+    type Item = (usize, usize);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.first < self.links.len() {
+            let held = &self.links[self.first];
+            while self.second < held.len() {
+                let other = held.at(self.second) as usize;
+                self.second += 1;
+                if self.first < other {
+                    return Some((self.first, other));
+                }
+            }
+            self.first += 1;
+            self.second = 0;
+        }
+        None
+    }
+}

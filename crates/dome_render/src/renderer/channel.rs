@@ -107,13 +107,12 @@ impl Renderer {
             records.len().max(1) as u64 * ARGUMENT_BYTES,
         );
         for cascade in 0..CASCADE_COUNT {
-            if plan.cascade(cascade as usize) {
-                submission.clear(
-                    self.shadow_arguments.buffer(),
-                    u64::from(cascade) * self.shadow_span,
-                    argument_bytes,
-                );
+            if !plan.cascade(cascade as usize) {
+                continue;
             }
+            let at = u64::from(cascade) * self.shadow_span;
+            submission.clear(self.shadow_arguments.buffer(), at, argument_bytes);
+            submission.clear(self.shadow_rest_arguments.buffer(), at, argument_bytes);
         }
         for row in self.point_shadows.claimed_rows() {
             submission.clear(
@@ -187,27 +186,19 @@ impl Renderer {
                 if !plan.cascade(cascade as usize) {
                     continue;
                 }
-                let group = hzb.current_cull(
-                    &self.cull,
-                    &self.hzb_sampler,
-                    instances,
-                    groups::bases_binding(&self.batch_bases, base_bytes),
-                    CullTarget {
-                        view: self
-                            .shadow_views
-                            .binding(u64::from(cascade) * VIEW_BYTES, VIEW_BYTES),
-                        visible: self.shadow_visible.buffer().binding(
-                            u64::from(cascade) * u64::from(slots) * INDEX_BYTES,
-                            u64::from(slots).max(1) * INDEX_BYTES,
-                        ),
-                        arguments: self
-                            .shadow_arguments
-                            .buffer()
-                            .binding(u64::from(cascade) * self.shadow_span, argument_bytes),
-                        statistics: self.statistics.region(STATISTICS_CASCADE + cascade),
-                    },
-                );
-                compute.dispatch(&self.cull, &group, workgroups);
+                let group = self
+                    .cascade_hzb
+                    .as_ref()
+                    .expect("a shadowed frame owns its cascade pyramids")
+                    .cull(
+                        cascade,
+                        &self.shadow_occluder,
+                        &self.hzb_sampler,
+                        instances,
+                        groups::bases_binding(&self.batch_bases, base_bytes),
+                        self.shadow_target(Phase::Occluder, cascade, slots, argument_bytes),
+                    );
+                compute.dispatch(&self.shadow_occluder, &group, workgroups);
             }
             for row in self.point_shadows.claimed_rows() {
                 let row = *row;
@@ -251,8 +242,11 @@ impl Renderer {
             .map(|page| self.page_group(page))
             .collect::<Vec<_>>();
         let depth_view_group = self.depth_view_group(slots);
-        let cascade_view_groups = (0..CASCADE_COUNT)
-            .map(|cascade| self.cascade_view_group(cascade, slots))
+        let occluder_views = (0..CASCADE_COUNT)
+            .map(|cascade| self.cascade_view_group(Phase::Occluder, cascade, slots))
+            .collect::<Vec<_>>();
+        let remainder_views = (0..CASCADE_COUNT)
+            .map(|cascade| self.cascade_view_group(Phase::Remainder, cascade, slots))
             .collect::<Vec<_>>();
         let cells = self.point_shadows.cells().to_vec();
         let cell_view_groups = cells
@@ -296,14 +290,17 @@ impl Renderer {
                 }
             },
         );
+        let pipelines = HzbPipelines {
+            base: &self.hzb_base,
+            reduce: &self.hzb_reduce,
+        };
         let hzb = self
             .hzb
             .as_mut()
             .expect("a rendered frame owns its depth pyramid");
         hzb.build(
             submission,
-            &self.hzb_base,
-            &self.hzb_reduce,
+            pipelines,
             scene_depth,
             &self.hzb_sampler,
             timings,
@@ -363,11 +360,93 @@ impl Renderer {
                                     &[
                                         geometry_scene.clone(),
                                         table,
-                                        cascade_view_groups[cascade as usize].clone(),
+                                        occluder_views[cascade as usize].clone(),
                                         batch_group,
                                     ],
                                     self.meshes.index_binding(self.meshes.geometry(batch.mesh)),
                                     self.shadow_arguments.buffer().binding(
+                                        u64::from(cascade) * self.shadow_span
+                                            + u64::from(batch.id) * ARGUMENT_BYTES,
+                                        ARGUMENT_BYTES,
+                                    ),
+                                )
+                                .viewport(viewport),
+                            );
+                        }
+                    }
+                },
+            );
+            for cascade in 0..CASCADE_COUNT {
+                if !plan.cascade(cascade as usize) {
+                    continue;
+                }
+                self.cascade_hzb
+                    .as_ref()
+                    .expect("a shadowed frame owns its cascade pyramids")
+                    .build(
+                        submission,
+                        cascade,
+                        HzbPipelines {
+                            base: &self.hzb_base,
+                            reduce: &self.hzb_reduce,
+                        },
+                        &self.shadow_map,
+                        &self.hzb_sampler,
+                        timings,
+                    );
+            }
+            {
+                let mut compute = submission.timed_compute(
+                    "shadow visibility",
+                    timings.map(|held| held.pass("shadow visibility")),
+                );
+                let instances = groups::instances_binding(&self.instance_buffer);
+                for cascade in 0..CASCADE_COUNT {
+                    if !plan.cascade(cascade as usize) {
+                        continue;
+                    }
+                    let group = self
+                        .cascade_hzb
+                        .as_ref()
+                        .expect("a shadowed frame owns its cascade pyramids")
+                        .cull(
+                            cascade,
+                            &self.shadow_remainder,
+                            &self.hzb_sampler,
+                            instances,
+                            groups::bases_binding(&self.batch_bases, base_bytes),
+                            self.shadow_target(Phase::Remainder, cascade, slots, argument_bytes),
+                        );
+                    compute.dispatch(&self.shadow_remainder, &group, workgroups);
+                }
+            }
+            submission.render(
+                Pass::depth_keep("shadow remainder", &self.shadow_map)
+                    .timed(timings.map(|held| held.pass("shadow remainder"))),
+                |render| {
+                    for cascade in 0..CASCADE_COUNT {
+                        if !plan.cascade(cascade as usize) {
+                            continue;
+                        }
+                        let viewport = cascade_viewport(cascade, cascade_side);
+                        for (at, batch) in batches.iter().enumerate().take(depth_batches as usize) {
+                            let pipeline = if batch.two_sided {
+                                &self.shadow_two_sided
+                            } else {
+                                &self.shadow
+                            };
+                            let [batch_group, table] = batched(at, batch);
+                            render.draw(
+                                Draw::indirect(
+                                    pipeline,
+                                    &[
+                                        geometry_scene.clone(),
+                                        table,
+                                        remainder_views[cascade as usize].clone(),
+                                        batch_group,
+                                    ],
+                                    self.meshes.index_binding(self.meshes.geometry(batch.mesh)),
+                                    self.shadow_rest_arguments.buffer().binding(
                                         u64::from(cascade) * self.shadow_span
                                             + u64::from(batch.id) * ARGUMENT_BYTES,
                                         ARGUMENT_BYTES,
@@ -477,13 +556,51 @@ impl Renderer {
         }
         self.shadow_plan = plan;
     }
+
+    fn shadow_target(
+        &self,
+        phase: Phase,
+        cascade: u32,
+        slots: u32,
+        argument_bytes: u64,
+    ) -> CullTarget<'_> {
+        let cascade_base = u64::from(cascade) * u64::from(slots) * INDEX_BYTES;
+        let span = u64::from(slots).max(1) * INDEX_BYTES;
+        let target = CullTarget {
+            view: self
+                .shadow_views
+                .binding(u64::from(phase.record(cascade)) * VIEW_BYTES, VIEW_BYTES),
+            visible: self.shadow_visible.buffer().binding(cascade_base, span),
+            arguments: self
+                .shadow_arguments
+                .buffer()
+                .binding(u64::from(cascade) * self.shadow_span, argument_bytes),
+            statistics: self.statistics.region(STATISTICS_CASCADE + cascade),
+        };
+        match phase {
+            Phase::Occluder => target,
+            Phase::Remainder => CullTarget {
+                visible: self
+                    .shadow_rest_visible
+                    .buffer()
+                    .binding(cascade_base, span),
+                arguments: self
+                    .shadow_rest_arguments
+                    .buffer()
+                    .binding(u64::from(cascade) * self.shadow_span, argument_bytes),
+                ..target
+            },
+        }
+    }
 }
 
 fn cascade_viewport(cascade: u32, side: u32) -> Viewport {
+    let atlas = shadow::cascade_atlas(cascade);
+    let extent = (side * SHADOW_ATLAS_COLUMNS) as f32;
     Viewport::new(
-        (cascade % SHADOW_ATLAS_COLUMNS) as f32 * side as f32,
-        (cascade / SHADOW_ATLAS_COLUMNS) as f32 * side as f32,
-        side as f32,
-        side as f32,
+        atlas.origin.x * extent,
+        atlas.origin.y * extent,
+        atlas.scale * extent,
+        atlas.scale * extent,
     )
 }

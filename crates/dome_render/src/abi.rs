@@ -89,6 +89,14 @@ record!(BatchRecord {
     base: u32,
 });
 
+record!(HzbSourceRecord {
+    rect: Fvec4,
+    vertical: f32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+});
+
 record!(InstanceRecord {
     model0: Fvec4,
     model1: Fvec4,
@@ -180,6 +188,10 @@ record!(MaterialRecord {
 const _: () = assert!(
     size_of::<MaterialTextureRecord>() == 48,
     "a material texture keeps the layout its shader reads",
+);
+const _: () = assert!(
+    size_of::<HzbSourceRecord>() == 32,
+    "a depth pyramid reads its source rect and orientation from one record",
 );
 const _: () = assert!(
     size_of::<MaterialRecord>() == 304,

@@ -17,7 +17,7 @@ mod hzb;
 mod post;
 
 pub(crate) use capture::capture_conversion;
-pub(crate) use compute::{clustering, cube_culling, culling};
+pub(crate) use compute::{clustering, cube_culling, culling, shadow_occluding, shadow_remaining};
 pub(crate) use environment::{
     atmosphere_scattering_program, atmosphere_sky_program, atmosphere_transmittance_program,
     integrating, irradiance_reduction_program, prefiltering,

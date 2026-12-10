@@ -183,6 +183,8 @@ impl Renderer {
         );
         let sky_shade = shading.sky(&sky);
         let cull = ComputePipeline::new(&device, program::culling());
+        let shadow_occluder = ComputePipeline::new(&device, program::shadow_occluding());
+        let shadow_remainder = ComputePipeline::new(&device, program::shadow_remaining());
         let cube_cull = ComputePipeline::new(&device, program::cube_culling());
         let light_clusters = ComputePipeline::new(&device, program::clustering());
         let post = Post::new(&device, format);
@@ -192,7 +194,7 @@ impl Renderer {
         let shadow_views = GpuBuffer::new(
             &device,
             "dome shadow views",
-            u64::from(CASCADE_COUNT) * VIEW_BYTES,
+            u64::from(PHASES * CASCADE_COUNT) * VIEW_BYTES,
             storage,
         );
         let light = GpuBuffer::new(&device, "dome light", LIGHT_BYTES, storage);
@@ -222,12 +224,20 @@ impl Renderer {
             "dome shadow arguments",
             storage | BufferUsages::INDIRECT,
         );
+        let shadow_rest_visible = Growing::new(&device, "dome shadow rest visible", storage);
+        let shadow_rest_arguments = Growing::new(
+            &device,
+            "dome shadow rest arguments",
+            storage | BufferUsages::INDIRECT,
+        );
         let point_light = Growing::new(&device, "dome point lights", storage);
         let lighting = Growing::new(&device, "dome lighting", storage);
         let picker = Picker::new(&device, tables);
         let timestamps = device.timestamps().then(|| Timestamps::new(&device));
         Self {
             cull,
+            shadow_occluder,
+            shadow_remainder,
             cube_cull,
             light_clusters,
             draw,
@@ -249,6 +259,7 @@ impl Renderer {
             shadow_two_sided,
             shadow_clear,
             cascade_shadows: ShadowViews::new(),
+            cascade_hzb: None,
             shadow_plan: ShadowPlan::new(),
             shadow_stale: true,
             depth,
@@ -288,6 +299,8 @@ impl Renderer {
             batches: crate::batches::Batches::new(),
             shadow_visible,
             shadow_arguments,
+            shadow_rest_visible,
+            shadow_rest_arguments,
             shadow_span: 0,
             point_light,
             lighting,

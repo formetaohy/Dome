@@ -38,6 +38,7 @@ pub(crate) struct Held {
     first_shape: Shape,
     second_shape: Shape,
     poses: Poses,
+    epoch: u64,
     manifolds: Vec<Manifold>,
 }
 
@@ -61,7 +62,7 @@ struct Point {
 #[derive(Default)]
 pub(crate) struct Contacts {
     held: Vec<Held>,
-    next: Vec<Held>,
+    epoch: u64,
 }
 
 impl Contacts {
@@ -85,7 +86,7 @@ impl Contacts {
     }
 
     pub(crate) fn begin(&mut self) {
-        self.next.clear();
+        self.epoch = self.epoch.wrapping_add(1);
     }
 
     pub(crate) fn record(&mut self, contact: &Contact, bodies: &[Body]) {
@@ -108,28 +109,37 @@ impl Contacts {
         } else {
             contact.poses.turned()
         };
-        match self.next.binary_search_by(|held| held.pair.cmp(&key)) {
+        let (lead, follow, lead_part, follow_part) = if ordered {
+            (first, second, pair.first_part, pair.second_part)
+        } else {
+            (second, first, pair.second_part, pair.first_part)
+        };
+        match self.held.binary_search_by(|held| held.pair.cmp(&key)) {
             Ok(at) => {
-                let held = &mut self.next[at];
-                assert!(
-                    poses == held.poses,
-                    "the contacts of a part pair split their detection poses",
-                );
+                let held = &mut self.held[at];
+                if held.epoch == self.epoch {
+                    assert!(
+                        poses == held.poses,
+                        "the contacts of a part pair split their detection poses",
+                    );
+                } else {
+                    held.epoch = self.epoch;
+                    held.poses = poses;
+                    held.first_shape = lead.parts[lead_part].shape.clone();
+                    held.second_shape = follow.parts[follow_part].shape.clone();
+                    held.manifolds.clear();
+                }
                 held.manifolds.push(manifold);
             }
             Err(at) => {
-                let (lead, follow, lead_part, follow_part) = if ordered {
-                    (first, second, pair.first_part, pair.second_part)
-                } else {
-                    (second, first, pair.second_part, pair.first_part)
-                };
-                self.next.insert(
+                self.held.insert(
                     at,
                     Held {
                         pair: key,
                         first_shape: lead.parts[lead_part].shape.clone(),
                         second_shape: follow.parts[follow_part].shape.clone(),
                         poses,
+                        epoch: self.epoch,
                         manifolds: vec![manifold],
                     },
                 );
@@ -137,8 +147,9 @@ impl Contacts {
         }
     }
 
-    pub(crate) fn settle(&mut self) {
-        std::mem::swap(&mut self.held, &mut self.next);
+    pub(crate) fn prune(&mut self) {
+        let epoch = self.epoch;
+        self.held.retain(|held| held.epoch == epoch);
     }
 
     pub(crate) fn take_impulse(
@@ -267,7 +278,8 @@ pub(crate) fn revive(
     held: &Held,
     flipped: bool,
     gap: f32,
-) -> Vec<Contact> {
+    contacts: &mut Vec<Contact>,
+) {
     let held_body = &bodies[pair.first];
     let other = &bodies[pair.second];
     let poses = if flipped {
@@ -280,7 +292,6 @@ pub(crate) fn revive(
     } else {
         held_body.rotation
     };
-    let mut contacts = Vec::with_capacity(held.manifolds.len());
     for manifold in &held.manifolds {
         let signed = if flipped {
             -manifold.normal
@@ -331,5 +342,4 @@ pub(crate) fn revive(
             bodies,
         ));
     }
-    contacts
 }

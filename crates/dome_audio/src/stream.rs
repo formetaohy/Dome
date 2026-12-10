@@ -10,6 +10,8 @@ use std::thread;
 
 const LOOKAHEAD: usize = 1 << 15;
 const UNKNOWN: u64 = u64::MAX;
+const SECONDS: u64 = u32::MAX as u64;
+const PRIMING_TAG: u64 = 1 << 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TrackState {
@@ -28,11 +30,49 @@ impl TrackState {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Halt {
+    Priming(u64),
+    Starved(u64),
+}
+
+impl Halt {
+    fn code(self) -> u64 {
+        let (tag, seconds) = match self {
+            Self::Priming(seconds) => (PRIMING_TAG, seconds),
+            Self::Starved(seconds) => (0, seconds),
+        };
+        tag | (seconds & SECONDS)
+    }
+
+    fn of(code: u64) -> Option<Self> {
+        let seconds = code & SECONDS;
+        match (code & PRIMING_TAG != 0, seconds) {
+            (_, 0) => None,
+            (true, seconds) => Some(Self::Priming(seconds)),
+            (false, seconds) => Some(Self::Starved(seconds)),
+        }
+    }
+
+    fn reason(self, path: &Path) -> String {
+        match self {
+            Self::Priming(seconds) => format!(
+                "the stream {} primes no frame within {seconds} seconds",
+                path.display(),
+            ),
+            Self::Starved(seconds) => format!(
+                "the stream {} serves no frame for {seconds} seconds",
+                path.display(),
+            ),
+        }
+    }
+}
+
 struct Signals {
     path: PathBuf,
     total: AtomicU64,
     state: AtomicU8,
-    stalled: AtomicU64,
+    halted: AtomicU64,
     failure: Mutex<Option<Box<str>>>,
 }
 
@@ -42,7 +82,7 @@ impl Signals {
             path,
             total: AtomicU64::new(UNKNOWN),
             state: AtomicU8::new(TrackState::Open as u8),
-            stalled: AtomicU64::new(0),
+            halted: AtomicU64::new(0),
             failure: Mutex::new(None),
         }
     }
@@ -70,8 +110,8 @@ impl Signals {
         }
     }
 
-    fn stall_out(&self, seconds: u64) {
-        self.stalled.store(seconds, Ordering::Release);
+    fn halt(&self, halt: Halt) {
+        self.halted.store(halt.code(), Ordering::Release);
         self.settle(TrackState::Failed);
     }
 
@@ -95,16 +135,8 @@ impl Signals {
         {
             return Some(held);
         }
-        match self.stalled.load(Ordering::Acquire) {
-            0 => None,
-            seconds => Some(
-                format!(
-                    "the stream {} serves no frame for {seconds} seconds",
-                    self.path.display(),
-                )
-                .into_boxed_str(),
-            ),
-        }
+        let halt = Halt::of(self.halted.load(Ordering::Acquire))?;
+        Some(halt.reason(&self.path).into_boxed_str())
     }
 }
 
@@ -270,8 +302,8 @@ impl Track {
         self.signals.failure()
     }
 
-    pub(crate) fn stall_out(&self, seconds: u64) {
-        self.signals.stall_out(seconds);
+    pub(crate) fn halt(&self, halt: Halt) {
+        self.signals.halt(halt);
     }
 
     pub(crate) fn end(&self) -> Option<u64> {

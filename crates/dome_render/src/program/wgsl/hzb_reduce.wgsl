@@ -1,5 +1,5 @@
-@group(0) @binding(HZB_ORIENTATION_BINDING) var<storage, read> orientation: array<f32>;
-@group(1) @binding(HZB_SOURCE_BINDING) var source: texture_2d<f32>;
+@group(0) @binding(HZB_ORIENTATION_BINDING) var<storage, read> source: HzbSource;
+@group(1) @binding(HZB_SOURCE_BINDING) var source_level: texture_2d<f32>;
 @group(1) @binding(HZB_SAMPLER_BINDING) var source_sampler: sampler;
 
 struct VertexOut {
@@ -23,7 +23,7 @@ fn vertex(@builtin(vertex_index) vertex: u32) -> VertexOut {
     }
     var output: VertexOut;
     output.position = vec4<f32>(x, y, 0.0, 1.0);
-    output.surface = vec4<f32>(x * 0.5 + 0.5, y * orientation[0u] + 0.5, 0.0, 0.0);
+    output.surface = vec4<f32>(x * 0.5 + 0.5, y * source.vertical + 0.5, 0.0, 0.0);
     return output;
 }
 
@@ -40,7 +40,7 @@ fn fragment(input: FragmentIn) -> @location(0) vec4<f32> {
             );
             deepest = max(
                 deepest,
-                textureSample(source, source_sampler, vec2<f32>(at.x + offset.x, at.y + offset.y)).x,
+                textureSample(source_level, source_sampler, vec2<f32>(at.x + offset.x, at.y + offset.y)).x,
             );
         }
     }

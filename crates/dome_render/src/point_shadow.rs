@@ -63,6 +63,7 @@ pub(crate) struct PointShadows {
     deferred: Vec<(u64, u32)>,
     rows_due: Vec<(u64, usize)>,
     claimed_rows: Vec<u32>,
+    reach: Vec<(Vec3, f32)>,
 }
 
 impl PointShadows {
@@ -121,6 +122,7 @@ impl PointShadows {
             deferred: Vec::new(),
             rows_due: Vec::new(),
             claimed_rows: Vec::new(),
+            reach: Vec::new(),
         }
     }
 
@@ -188,6 +190,13 @@ impl PointShadows {
             let near = light.shadow.z;
             let far = light.shadow.w;
             let eye = Vec3::new(light.position.x, light.position.y, light.position.z);
+            self.reach.clear();
+            self.reach.extend(
+                swept
+                    .iter()
+                    .copied()
+                    .filter(|(center, radius)| center.distance(eye) <= far + radius),
+            );
             let projection = Mat4::perspective(WIDE, 1.0, near, far);
             for (face, (forward, up)) in FACES.iter().enumerate() {
                 let clip = projection * Mat4::look_at(eye, eye + *forward, *up);
@@ -200,7 +209,7 @@ impl PointShadows {
                     palette_base,
                 );
                 self.view_records[cell as usize] = record;
-                self.due[cell as usize] = self.cache.plan(cell as usize, clip, clip, swept);
+                self.due[cell as usize] = self.cache.plan(cell as usize, clip, clip, &self.reach);
                 self.places[cell as usize] = self.cells.len() as u32;
                 self.cells.push(cell);
             }

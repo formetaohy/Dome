@@ -26,6 +26,7 @@ mod program;
 mod renderer;
 mod shading;
 mod shadow;
+mod shadow_hzb;
 mod shadow_view;
 mod skin;
 mod span;

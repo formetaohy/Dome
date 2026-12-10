@@ -1,4 +1,5 @@
 use crate::Joint;
+use crate::adjacency::{Adjacency, Pairs};
 use crate::assembly;
 use crate::body::Body;
 use crate::broad::Broad;
@@ -12,7 +13,7 @@ pub(crate) struct BroadPhase {
     table: Table,
     sources: Vec<(Entity, Joint)>,
     joints: Vec<JointBodies>,
-    jointed: Vec<(Entity, Entity)>,
+    jointed: Adjacency,
 }
 
 impl BroadPhase {
@@ -56,23 +57,20 @@ impl BroadPhase {
     pub(crate) fn resolve(&mut self) {
         let joints = std::mem::take(&mut self.sources);
         self.joints.clear();
-        self.jointed.clear();
+        self.jointed.reset(self.table.bodies().len());
         for (entity, joint) in &joints {
             let first = self.locate(*entity);
             let second = self.locate(joint.other());
             self.joints.push((*entity, *joint, first, second));
             if !joint.collide() {
-                self.jointed
-                    .push(crate::contacts::key(*entity, joint.other()));
+                self.jointed.link(first, second);
             }
         }
-        self.jointed.sort_unstable();
         self.sources = joints;
     }
 
     pub(crate) fn advance(&mut self, gravity: Vec3, delta: f32, tree: &mut Broad) {
         self.table.advance(gravity, delta, tree);
-        self.table.pairs(tree);
     }
 
     pub(crate) fn bodies(&self) -> &[Body] {
@@ -87,8 +85,8 @@ impl BroadPhase {
         self.table.bodies_mut()
     }
 
-    pub(crate) fn overlaps(&self) -> &[(u32, u32)] {
-        self.table.overlaps()
+    pub(crate) fn pairs(&self) -> Pairs<'_> {
+        self.table.pairs()
     }
 
     pub(crate) fn index(&self, entity: Entity) -> Option<usize> {
@@ -99,7 +97,7 @@ impl BroadPhase {
         &self.joints
     }
 
-    pub(crate) fn jointed(&self) -> &[(Entity, Entity)] {
+    pub(crate) fn jointed(&self) -> &Adjacency {
         &self.jointed
     }
 

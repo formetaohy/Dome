@@ -1,6 +1,6 @@
 use crate::seam::Seam;
 use crate::sound::{Channels, Sound};
-use crate::stream::{Stream, Track, TrackState};
+use crate::stream::{Halt, Stream, Track, TrackState};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -177,9 +177,9 @@ impl Input {
         }
     }
 
-    pub(crate) fn stall_out(&mut self, seconds: u64) {
+    pub(crate) fn halt(&self, halt: Halt) {
         if let Self::Stream(stream) = self {
-            stream.track.stall_out(seconds);
+            stream.track.halt(halt);
         }
     }
 

@@ -75,6 +75,7 @@ impl Renderer {
             self.device.limits().max_texture_dimension_2d,
             &keys,
         );
+        let cascade_hzb_levels = self.cascade_hzb_levels(cascade_side, vertical);
         let direction = travel.direction();
         let radiance = light.color * light.intensity;
         let hzb_levels = if total == 0 {
@@ -177,15 +178,28 @@ impl Renderer {
             &self.queue,
             bytemuck::cast_slice(&[main_view, depth_view, cluster_view]),
         );
-        let shadow_views: [ViewRecord; CASCADE_COUNT as usize] = std::array::from_fn(|at| {
-            record_of_view(
-                &View::of(cascades[at].clip),
-                total,
-                Vec3::ZERO,
-                Vec3::Z,
-                palette_base,
-            )
-        });
+        let shadow_views: [ViewRecord; (PHASES * CASCADE_COUNT) as usize] =
+            std::array::from_fn(|at| {
+                let at = at as u32;
+                let cascade = at % CASCADE_COUNT;
+                let held = record_of_view(
+                    &View::of(cascades[cascade as usize].clip),
+                    total,
+                    Vec3::ZERO,
+                    Vec3::Z,
+                    palette_base,
+                );
+                match Phase::of(at) {
+                    Phase::Occluder => held,
+                    Phase::Remainder => ViewRecord {
+                        hzb_levels: cascade_hzb_levels,
+                        view_width: cascade_side as f32,
+                        view_height: cascade_side as f32,
+                        vertical,
+                        ..held
+                    },
+                }
+            });
         self.shadow_views
             .write(&self.queue, bytemuck::cast_slice(&shadow_views));
         let cascade_records: [CascadeRecord; CASCADE_COUNT as usize] =

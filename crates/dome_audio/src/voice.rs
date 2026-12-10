@@ -1,7 +1,9 @@
 use crate::denormal;
+use crate::playback::State;
 use crate::slew::{GAIN_RAMP_FRAMES, Slew};
 use crate::sound::Channels;
 use crate::source::Input;
+use crate::stream::Halt;
 use std::f32::consts::{FRAC_PI_4, TAU};
 
 const MIN_PITCH: f32 = 0.01;
@@ -10,7 +12,36 @@ const MIN_GAIN: f32 = 0.0;
 const MAX_GAIN: f32 = 8.0;
 const FADE_STEP: f32 = 1.0 / 256.0;
 const FADE_FRAMES: f64 = 256.0;
-const STALL_SECONDS: u64 = 2;
+const TIMEOUT_SECONDS: u64 = 2;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Stage {
+    Priming { waited: u64 },
+    Playing { stalled: u64 },
+    Ended,
+}
+
+impl Stage {
+    fn of(input: &Input) -> Self {
+        if input.ready() {
+            Self::Playing { stalled: 0 }
+        } else {
+            Self::Priming { waited: 0 }
+        }
+    }
+
+    pub(crate) fn reported(self) -> State {
+        match self {
+            Self::Priming { .. } => State::Pending,
+            Self::Playing { .. } => State::Playing,
+            Self::Ended => State::Finished,
+        }
+    }
+
+    pub(crate) fn ended(self) -> bool {
+        matches!(self, Self::Ended)
+    }
+}
 
 pub(crate) struct Settings {
     pub(crate) gain: f32,
@@ -38,7 +69,7 @@ pub(crate) struct Voice {
     fade: f32,
     fading: bool,
     starved: u64,
-    stalled: u64,
+    stage: Stage,
 }
 
 impl Voice {
@@ -47,6 +78,7 @@ impl Voice {
         let step = f64::from(input.sample_rate()) / f64::from(rate) * f64::from(pitch);
         let fade = fade_frames(input.end(), step) as f32;
         let cursor = input.origin(settings.start);
+        let stage = Stage::of(&input);
         let mut voice = Self {
             input,
             rate,
@@ -64,7 +96,7 @@ impl Voice {
             fade: 1.0,
             fading: false,
             starved: 0,
-            stalled: 0,
+            stage,
         };
         voice.aim();
         voice
@@ -76,6 +108,7 @@ impl Voice {
         self.cursor = input.origin(seek);
         self.looping = looping;
         let held = std::mem::replace(&mut self.input, input);
+        self.stage = Stage::of(&self.input);
         self.aim();
         held
     }
@@ -86,6 +119,10 @@ impl Voice {
 
     pub(crate) fn stop(&mut self) {
         self.fading = true;
+        self.stage = match self.stage {
+            Stage::Priming { .. } => Stage::Ended,
+            stage => stage,
+        };
     }
 
     pub(crate) fn position(&self) -> u64 {
@@ -96,8 +133,8 @@ impl Voice {
         self.starved
     }
 
-    pub(crate) fn ready(&self) -> bool {
-        self.input.ready()
+    pub(crate) fn reported(&self) -> State {
+        self.stage.reported()
     }
 
     pub(crate) fn update(&mut self, gain: f32, pan: f32, cutoff: f32, pitch: f32) {
@@ -115,21 +152,37 @@ impl Voice {
         denormal::flush(&mut self.states[1]);
     }
 
-    fn step_of(&self, sample_rate: f64) -> f64 {
-        sample_rate / f64::from(self.rate) * f64::from(self.pitch)
-    }
-
-    fn aim(&mut self) {
-        let (left, right) = self.targets();
-        self.left.set(left);
-        self.right.set(right);
-    }
-
-    pub(crate) fn mix(&mut self, out: &mut [f32]) -> bool {
+    pub(crate) fn advance(&mut self, out: &mut [f32]) -> Stage {
         let frames = out.len() / 2;
         if frames == 0 {
-            return false;
+            return self.stage;
         }
+        match self.stage {
+            Stage::Priming { waited } => {
+                if self.input.ready() {
+                    self.play(out, 0)
+                } else {
+                    self.await_frames(waited, frames as u64)
+                }
+            }
+            Stage::Playing { stalled } => self.play(out, stalled),
+            Stage::Ended => Stage::Ended,
+        }
+    }
+
+    fn await_frames(&mut self, waited: u64, frames: u64) -> Stage {
+        let waited = waited.saturating_add(frames);
+        self.stage = if waited > TIMEOUT_SECONDS * u64::from(self.rate) {
+            self.input.halt(Halt::Priming(TIMEOUT_SECONDS));
+            Stage::Ended
+        } else {
+            Stage::Priming { waited }
+        };
+        self.stage
+    }
+
+    fn play(&mut self, out: &mut [f32], mut stalled: u64) -> Stage {
+        let frames = out.len() / 2;
         self.alpha = if self.cutoff.is_finite() && self.cutoff > 0.0 {
             let alpha = 1.0 - (-TAU * self.cutoff / self.rate as f32).exp();
             alpha.clamp(0.0, 1.0)
@@ -155,14 +208,14 @@ impl Voice {
             };
             let Some(held) = self.input.sample(self.cursor, self.looping) else {
                 self.starved = self.starved.saturating_add(1);
-                self.stalled = self.stalled.saturating_add((frames - frame) as u64);
-                if self.stalled > STALL_SECONDS * u64::from(self.rate) {
-                    self.input.stall_out(STALL_SECONDS);
+                stalled = stalled.saturating_add((frames - frame) as u64);
+                if stalled > TIMEOUT_SECONDS * u64::from(self.rate) {
+                    self.input.halt(Halt::Starved(TIMEOUT_SECONDS));
                     finished = true;
                 }
                 break;
             };
-            self.stalled = 0;
+            stalled = 0;
             let left = self.left.advance();
             let right = self.right.advance();
             self.states[0] += self.alpha * (held[0] - self.states[0]);
@@ -186,7 +239,22 @@ impl Voice {
             }
         }
         self.fade = fade;
-        finished
+        self.stage = if finished {
+            Stage::Ended
+        } else {
+            Stage::Playing { stalled }
+        };
+        self.stage
+    }
+
+    fn step_of(&self, sample_rate: f64) -> f64 {
+        sample_rate / f64::from(self.rate) * f64::from(self.pitch)
+    }
+
+    fn aim(&mut self) {
+        let (left, right) = self.targets();
+        self.left.set(left);
+        self.right.set(right);
     }
 
     fn targets(&self) -> (f32, f32) {

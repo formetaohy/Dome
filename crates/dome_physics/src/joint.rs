@@ -1,3 +1,4 @@
+use arrayvec::ArrayVec;
 use dome_ecs::Entity;
 use dome_math::{Quat, Vec3};
 use std::f32::consts::PI;
@@ -59,6 +60,14 @@ pub enum Coordinate {
 }
 
 pub(crate) const COORDINATES: usize = Coordinate::ALL.len();
+pub(crate) const AXES: usize = 3;
+
+pub(crate) type Axes = ArrayVec<Vec3, AXES>;
+
+pub(crate) fn axes<const COUNT: usize>(held: [Vec3; COUNT]) -> Axes {
+    const { assert!(COUNT <= AXES) };
+    ArrayVec::from_iter(held)
+}
 
 impl Coordinate {
     pub const ALL: [Self; 4] = [Self::Twist, Self::Swing, Self::Slide, Self::Span];
@@ -161,8 +170,8 @@ pub(crate) struct DriveCache {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct JointCache {
-    pub(crate) linear: [f32; 3],
-    pub(crate) angular: [f32; 3],
+    pub(crate) linear: [f32; AXES],
+    pub(crate) angular: [f32; AXES],
     pub(crate) drives: [DriveCache; COORDINATES],
 }
 

@@ -85,6 +85,11 @@ struct Batch {
     base: u32,
 };
 
+struct HzbSource {
+    rect: vec4<f32>,
+    vertical: f32,
+};
+
 struct Material {
     base_color: vec4<f32>,
     emissive: vec4<f32>,

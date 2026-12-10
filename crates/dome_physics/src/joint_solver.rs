@@ -1,5 +1,7 @@
 use crate::body::Body;
-use crate::joint::{COORDINATES, Coordinate, Joint, JointCache, JointKind, Limit, Motor};
+use crate::joint::{
+    AXES, Axes, COORDINATES, Coordinate, Joint, JointCache, JointKind, Limit, Motor, axes,
+};
 use crate::solver::{MAX_CORRECTION, effective_mass, pair_mut};
 use dome_math::{Mat3, Quat, Vec3};
 use std::f32::consts::{PI, TAU};
@@ -8,7 +10,6 @@ const LINEAR_SLOP: f32 = 1e-4;
 const ANGULAR_SLOP: f32 = 1e-4;
 const REGULARIZATION: f32 = 1e-6;
 const PIVOT_RATIO: f32 = 1e-6;
-const ROWS: usize = 3;
 
 pub(crate) struct JointConstraint {
     first: usize,
@@ -33,11 +34,11 @@ struct Drive {
 }
 
 struct Block {
-    axes: Vec<Vec3>,
+    axes: Axes,
     angular: bool,
     offset_first: Vec3,
     offset_second: Vec3,
-    mass: [[f32; ROWS]; ROWS],
+    mass: [[f32; AXES]; AXES],
 }
 
 #[derive(Clone, Copy)]
@@ -91,7 +92,7 @@ impl Push {
 
 impl Block {
     fn new(
-        axes: Vec<Vec3>,
+        axes: Axes,
         angular: bool,
         offset_first: Vec3,
         offset_second: Vec3,
@@ -109,7 +110,7 @@ impl Block {
             }
             base
         };
-        let mut mass = [[0.0; ROWS]; ROWS];
+        let mut mass = [[0.0; AXES]; AXES];
         let mut scale = 0.0f32;
         for (row, axis) in axes.iter().enumerate() {
             let held = base.mul_vec3(*axis);
@@ -223,13 +224,13 @@ pub(crate) fn prepare(
     let basis = perpendicular_basis(joint.axis()).map(|axis| held.rotation.rotate_vec3(axis));
     let (linear_axes, angular_axes) = match joint.kind() {
         JointKind::Fixed => (
-            vec![Vec3::X, Vec3::Y, Vec3::Z],
-            vec![Vec3::X, Vec3::Y, Vec3::Z],
+            axes([Vec3::X, Vec3::Y, Vec3::Z]),
+            axes([Vec3::X, Vec3::Y, Vec3::Z]),
         ),
-        JointKind::Spherical => (vec![Vec3::X, Vec3::Y, Vec3::Z], Vec::new()),
-        JointKind::Hinge => (vec![Vec3::X, Vec3::Y, Vec3::Z], basis.to_vec()),
-        JointKind::Prismatic => (basis.to_vec(), vec![basis[0], basis[1], axis_first]),
-        JointKind::Distance => (Vec::new(), Vec::new()),
+        JointKind::Spherical => (axes([Vec3::X, Vec3::Y, Vec3::Z]), axes([])),
+        JointKind::Hinge => (axes([Vec3::X, Vec3::Y, Vec3::Z]), axes(basis)),
+        JointKind::Prismatic => (axes(basis), axes([basis[0], basis[1], axis_first])),
+        JointKind::Distance => (axes([]), axes([])),
     };
     let mut drives = [None; COORDINATES];
     for coordinate in joint.kind().coordinates() {
@@ -428,7 +429,7 @@ fn solve_row(
     apply(first, second, push, applied);
 }
 
-fn solve_block(first: &mut Body, second: &mut Body, block: &Block, impulses: &mut [f32; ROWS]) {
+fn solve_block(first: &mut Body, second: &mut Body, block: &Block, impulses: &mut [f32; AXES]) {
     let count = block.axes.len();
     if count == 0 {
         return;
@@ -438,7 +439,7 @@ fn solve_block(first: &mut Body, second: &mut Body, block: &Block, impulses: &mu
     } else {
         second.point_velocity(block.offset_second) - first.point_velocity(block.offset_first)
     };
-    let mut rhs = [0.0; ROWS];
+    let mut rhs = [0.0; AXES];
     for (index, axis) in block.axes.iter().enumerate() {
         rhs[index] = -axis.dot(relative);
     }
@@ -453,7 +454,7 @@ fn solve_block(first: &mut Body, second: &mut Body, block: &Block, impulses: &mu
     }
 }
 
-fn solve_mass(mass: &[[f32; ROWS]; ROWS], count: usize, rhs: [f32; ROWS]) -> Option<[f32; ROWS]> {
+fn solve_mass(mass: &[[f32; AXES]; AXES], count: usize, rhs: [f32; AXES]) -> Option<[f32; AXES]> {
     let mut scale = 0.0f32;
     for held in mass.iter().take(count) {
         for value in held.iter().take(count) {
@@ -489,7 +490,7 @@ fn solve_mass(mass: &[[f32; ROWS]; ROWS], count: usize, rhs: [f32; ROWS]) -> Opt
             solution[other] -= factor * value;
         }
     }
-    let mut result = [0.0; ROWS];
+    let mut result = [0.0; AXES];
     for column in (0..count).rev() {
         let row = matrix[column];
         for (entry, held) in row[column + 1..count].iter().enumerate() {

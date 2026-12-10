@@ -57,7 +57,7 @@ impl Simulation {
         self.broad.advance(gravity, delta, &mut tree);
         self.narrow.gather(
             self.broad.bodies(),
-            self.broad.overlaps(),
+            self.broad.pairs(),
             self.broad.jointed(),
             collisions.touching(),
             gravity,

@@ -38,7 +38,7 @@ use crate::frame::{
 };
 use crate::growing::Growing;
 use crate::hidden::Hidden;
-use crate::hzb::{CullTarget, Hzb};
+use crate::hzb::{CullTarget, Hzb, HzbPipelines};
 use crate::instance::MeshInstance;
 use crate::instances::Instances;
 use crate::light::PointLight;
@@ -54,7 +54,8 @@ use crate::probe::Probes;
 use crate::program;
 use crate::shading::Shading;
 use crate::shadow::{self, Cascade, CascadeKey, Travel};
-use crate::shadow_view::{Due, ShadowPlan, ShadowViews};
+use crate::shadow_hzb::CascadeHzb;
+use crate::shadow_view::{Due, PHASES, Phase, ShadowPlan, ShadowViews};
 use crate::skin::Skin;
 use crate::span;
 use crate::statistics::Statistics;
@@ -122,6 +123,8 @@ pub struct Renderer {
     queue: Queue,
     cull: ComputePipeline,
     cube_cull: ComputePipeline,
+    shadow_occluder: ComputePipeline,
+    shadow_remainder: ComputePipeline,
     light_clusters: ComputePipeline,
     draw: GraphicsPipeline,
     draw_two_sided: GraphicsPipeline,
@@ -142,6 +145,7 @@ pub struct Renderer {
     shadow_two_sided: GraphicsPipeline,
     shadow_clear: GraphicsPipeline,
     cascade_shadows: ShadowViews<CascadeKey>,
+    cascade_hzb: Option<CascadeHzb>,
     shadow_plan: ShadowPlan,
     shadow_stale: bool,
     depth: GraphicsPipeline,
@@ -177,6 +181,8 @@ pub struct Renderer {
     batches: crate::batches::Batches,
     shadow_visible: Growing,
     shadow_arguments: Growing,
+    shadow_rest_visible: Growing,
+    shadow_rest_arguments: Growing,
     shadow_span: u64,
     point_light: Growing,
     lighting: Growing,
