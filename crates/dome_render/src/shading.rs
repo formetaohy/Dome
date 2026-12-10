@@ -2,9 +2,11 @@ use crate::environment::{BRDF_SIZE, Environment};
 use crate::program;
 use dome_gpu::{
     AddressMode, BindGroup, Binding, Device, FilterMode, GraphicsPipeline, MipFilter, Queue,
-    ResourceId, Sampler, SamplerDesc, Texture, TextureFormat, TextureUsages,
+    ResourceId, Sampler, SamplerDesc, Texture, TextureFormat, TextureRange, TextureUsages,
 };
 use half::f16;
+
+pub(crate) type ShadingIdentity = (TextureRange, TextureRange, ResourceId);
 
 pub(crate) struct Shading {
     fallback: Texture,
@@ -13,7 +15,7 @@ pub(crate) struct Shading {
     sampler: Sampler,
     brdf: Texture,
     brdf_sampler: Sampler,
-    identity: Option<(ResourceId, ResourceId, ResourceId)>,
+    identity: Option<ShadingIdentity>,
 }
 
 impl Shading {
@@ -90,7 +92,7 @@ impl Shading {
                 self.sampler.clone(),
             ),
         };
-        let identity = (radiance.identity(), panorama.identity(), sampler.identity());
+        let identity = (radiance.range(), panorama.range(), sampler.identity());
         if self.identity == Some(identity) {
             return;
         }
@@ -100,7 +102,7 @@ impl Shading {
         self.identity = Some(identity);
     }
 
-    pub(crate) fn identity(&self) -> Option<(ResourceId, ResourceId, ResourceId)> {
+    pub(crate) fn identity(&self) -> Option<ShadingIdentity> {
         self.identity
     }
 

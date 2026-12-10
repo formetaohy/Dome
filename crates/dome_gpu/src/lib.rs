@@ -41,7 +41,9 @@ pub use surface::{Surface, SurfaceFrame};
 pub use table::{
     SAMPLER_TABLE_CAPACITY, SamplerTable, TEXTURE_TABLE_CAPACITY, TableCapacity, TextureTable,
 };
-pub use texture::{Texture, TextureFormat, TextureFormatExt, TextureRegion, TextureUsages};
+pub use texture::{
+    Texture, TextureFormat, TextureFormatExt, TextureRange, TextureRegion, TextureUsages,
+};
 pub use wgpu::{ColorWrites, DeviceLostReason, PowerPreference, SubmissionIndex};
 
 pub const READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);

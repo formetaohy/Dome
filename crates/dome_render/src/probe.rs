@@ -1,9 +1,9 @@
 use crate::abi::ProbeRecord;
-use crate::environment::Environment;
+use crate::environment::{Environment, ProbeIdentity};
 use crate::growing::Growing;
 use dome_gpu::{
-    BufferBinding, BufferUsages, Device, Queue, ResourceId, Sampler, SamplerTable, TableCapacity,
-    Texture, TextureFormat, TextureTable, TextureUsages,
+    BufferBinding, BufferUsages, Device, Queue, Sampler, SamplerTable, TableCapacity, Texture,
+    TextureFormat, TextureTable, TextureUsages,
 };
 use dome_math::{Mat4, Transform, Vec3};
 use std::mem::size_of;
@@ -39,7 +39,7 @@ pub(crate) struct Probes {
     textures: TextureTable,
     samplers: SamplerTable,
     records: Growing,
-    identities: Vec<Identity>,
+    identities: Vec<ProbeIdentity>,
     images: Vec<Images>,
     staging: Vec<ProbeRecord>,
     fallback_texture: Texture,
@@ -204,8 +204,6 @@ fn column(matrix: Mat4, index: usize) -> crate::abi::Fvec4 {
         w: held.w,
     }
 }
-
-type Identity = (ResourceId, ResourceId, ResourceId, Option<ResourceId>);
 
 #[derive(Clone, Copy)]
 struct Images {

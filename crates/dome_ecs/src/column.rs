@@ -5,12 +5,76 @@ use std::{ops, slice};
 const VACANT: u32 = u32::MAX;
 const WORD: usize = u64::BITS as usize;
 
+#[derive(Default)]
+struct Marks {
+    words: Vec<AtomicU64>,
+    written: AtomicBool,
+}
+
+impl Marks {
+    fn fit(&mut self, len: usize) {
+        self.words
+            .resize_with(len.div_ceil(WORD), || AtomicU64::new(0));
+    }
+
+    fn mark(&self, dense: usize) {
+        let word = self
+            .words
+            .get(dense / WORD)
+            .expect("a marked slot lies inside the word its column holds");
+        word.fetch_or(bit(dense), Ordering::Relaxed);
+        self.written.store(true, Ordering::Relaxed);
+    }
+
+    fn take(&self, dense: usize) -> bool {
+        self.words
+            .get(dense / WORD)
+            .is_some_and(|word| word.fetch_and(!bit(dense), Ordering::Relaxed) & bit(dense) != 0)
+    }
+
+    fn swap_remove(&mut self, dense: usize, last: usize) {
+        let held = self.take(last);
+        self.words.truncate(last.div_ceil(WORD));
+        if dense == last {
+            return;
+        }
+        let word = self
+            .words
+            .get(dense / WORD)
+            .expect("a swapped slot lies inside the word its column holds");
+        if held {
+            word.fetch_or(bit(dense), Ordering::Relaxed);
+        } else {
+            word.fetch_and(!bit(dense), Ordering::Relaxed);
+        }
+    }
+
+    fn drain(&mut self, entities: &[Entity], out: &mut Vec<Entity>) {
+        if !self.written.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        for (word, held) in self.words.iter_mut().enumerate() {
+            let mut rest = *held.get_mut();
+            if rest == 0 {
+                continue;
+            }
+            *held.get_mut() = 0;
+            while rest != 0 {
+                let dense = word * WORD + rest.trailing_zeros() as usize;
+                rest &= rest - 1;
+                if let Some(entity) = entities.get(dense) {
+                    out.push(*entity);
+                }
+            }
+        }
+    }
+}
+
 pub struct Column<T> {
     sparse: Vec<u32>,
     entities: Vec<Entity>,
     values: Vec<T>,
-    marks: Vec<AtomicU64>,
-    written: AtomicBool,
+    marks: Marks,
     generation: u64,
 }
 
@@ -20,8 +84,7 @@ impl<T> Column<T> {
             sparse: Vec::new(),
             entities: Vec::new(),
             values: Vec::new(),
-            marks: Vec::new(),
-            written: AtomicBool::new(false),
+            marks: Marks::default(),
             generation: 0,
         }
     }
@@ -48,17 +111,11 @@ impl<T> Column<T> {
 
     pub fn get_mut(&mut self, entity: Entity) -> Option<Mut<'_, T>> {
         let dense = self.dense(entity)?;
-        let Self {
-            values,
-            marks,
-            written,
-            ..
-        } = self;
+        let Self { values, marks, .. } = self;
         Some(Mut {
             value: values.get_mut(dense)?,
-            mark: marks.get(dense / WORD)?,
-            written,
-            bit: bit(dense),
+            marks,
+            dense,
         })
     }
 
@@ -75,8 +132,7 @@ impl<T> Column<T> {
         self.sparse[slot] = dense as u32;
         self.entities.push(entity);
         self.values.push(value);
-        self.marks
-            .resize_with(self.values.len().div_ceil(WORD), || AtomicU64::new(0));
+        self.marks.fit(self.values.len());
         None
     }
 
@@ -90,10 +146,7 @@ impl<T> Column<T> {
         if let Some(last) = self.entities.get(dense) {
             self.sparse[last.index() as usize] = dense as u32;
         }
-        if dense < moved && self.marked(moved) {
-            self.marks[dense / WORD].fetch_or(bit(dense), Ordering::Relaxed);
-        }
-        self.marks.truncate(moved.div_ceil(WORD));
+        self.marks.swap_remove(dense, moved);
         Some(removed)
     }
 
@@ -113,42 +166,18 @@ impl<T> Column<T> {
             entities,
             values,
             marks,
-            written,
             ..
         } = self;
         IterMut {
             entities,
             values: values.iter_mut(),
             marks,
-            written,
             at: 0,
         }
     }
 
     pub(crate) fn drain_marks(&mut self, out: &mut Vec<Entity>) {
-        if !self.written.swap(false, Ordering::Relaxed) {
-            return;
-        }
-        for (word, held) in self.marks.iter_mut().enumerate() {
-            let mut rest = *held.get_mut();
-            if rest == 0 {
-                continue;
-            }
-            *held.get_mut() = 0;
-            while rest != 0 {
-                let dense = word * WORD + rest.trailing_zeros() as usize;
-                rest &= rest - 1;
-                if let Some(entity) = self.entities.get(dense) {
-                    out.push(*entity);
-                }
-            }
-        }
-    }
-
-    fn marked(&self, dense: usize) -> bool {
-        self.marks
-            .get(dense / WORD)
-            .is_some_and(|held| held.load(Ordering::Relaxed) & bit(dense) != 0)
+        self.marks.drain(&self.entities, out);
     }
 
     fn dense(&self, entity: Entity) -> Option<usize> {
@@ -173,9 +202,8 @@ impl<T> Default for Column<T> {
 
 pub struct Mut<'a, T> {
     value: &'a mut T,
-    mark: &'a AtomicU64,
-    written: &'a AtomicBool,
-    bit: u64,
+    marks: &'a Marks,
+    dense: usize,
 }
 
 impl<'a, T> Mut<'a, T> {
@@ -185,8 +213,7 @@ impl<'a, T> Mut<'a, T> {
     }
 
     fn marked(&self) {
-        self.mark.fetch_or(self.bit, Ordering::Relaxed);
-        self.written.store(true, Ordering::Relaxed);
+        self.marks.mark(self.dense);
     }
 }
 
@@ -235,8 +262,7 @@ impl<T> ExactSizeIterator for Iter<'_, T> {}
 pub struct IterMut<'a, T> {
     entities: &'a [Entity],
     values: slice::IterMut<'a, T>,
-    marks: &'a [AtomicU64],
-    written: &'a AtomicBool,
+    marks: &'a Marks,
     at: usize,
 }
 
@@ -246,16 +272,14 @@ impl<'a, T> Iterator for IterMut<'a, T> {
     fn next(&mut self) -> Option<Self::Item> {
         let entity = *self.entities.get(self.at)?;
         let value = self.values.next()?;
-        let mark = self.marks.get(self.at / WORD)?;
-        let bit = bit(self.at);
+        let dense = self.at;
         self.at += 1;
         Some((
             entity,
             Mut {
                 value,
-                mark,
-                written: self.written,
-                bit,
+                marks: self.marks,
+                dense,
             },
         ))
     }

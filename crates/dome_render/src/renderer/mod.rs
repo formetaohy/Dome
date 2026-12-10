@@ -68,8 +68,8 @@ use dome_ecs::{Entity, World};
 use dome_gpu::{
     AddressMode, BindGroup, Binding, BufferUsages, ColorTarget, CompareFunction, ComputePipeline,
     Culling, DepthOps, Device, Draw, FilterMode, Gpu, GpuBuffer, GraphicsPipeline, MipFilter, Pass,
-    PipelineState, Queue, ResourceId, Sampler, SamplerDesc, Submission, SubmissionIndex,
-    SurfaceFrame, Texture, TextureFormat, TextureUsages, Timestamps, Viewport,
+    PipelineState, Queue, Sampler, SamplerDesc, Submission, SubmissionIndex, SurfaceFrame, Texture,
+    TextureFormat, TextureUsages, Timestamps, Viewport,
 };
 use dome_math::{Mat4, Transform, Vec2, Vec3};
 use std::collections::VecDeque;
@@ -172,7 +172,7 @@ pub struct Renderer {
     baker: Baker,
     atmospheres: AtmosphereBaker,
     captures: Captures,
-    ambient: Option<(ResourceId, ResourceId, ResourceId)>,
+    ambient: Option<crate::shading::ShadingIdentity>,
     cascades: GpuBuffer,
     instance_buffer: Growing,
     instances: Instances,

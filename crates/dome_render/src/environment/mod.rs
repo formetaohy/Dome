@@ -4,7 +4,7 @@ mod brdf;
 mod panorama;
 mod sample;
 
-use dome_gpu::{ResourceId, Sampler, Texture, TextureFormat};
+use dome_gpu::{ResourceId, Sampler, Texture, TextureFormat, TextureRange};
 use dome_math::Vec3;
 
 pub use atmosphere::{Atmosphere, MODEL_VERSION, PANORAMA_HEIGHT, PANORAMA_WIDTH};
@@ -38,6 +38,8 @@ impl BakeRequest {
 }
 
 pub use crate::abi::{BRDF_SAMPLES, BRDF_SIZE, SPECULAR_LEVELS, SPECULAR_SAMPLES, SPECULAR_WIDTH};
+
+pub type ProbeIdentity = (TextureRange, TextureRange, ResourceId, Option<TextureRange>);
 
 #[derive(Clone)]
 pub struct Environment {
@@ -122,12 +124,12 @@ impl Environment {
         self
     }
 
-    pub fn identity(&self) -> (ResourceId, ResourceId, ResourceId, Option<ResourceId>) {
+    pub fn identity(&self) -> ProbeIdentity {
         (
-            self.radiance.identity(),
-            self.panorama.identity(),
+            self.radiance.range(),
+            self.panorama.range(),
             self.sampler.identity(),
-            self.reach.as_ref().map(Texture::identity),
+            self.reach.as_ref().map(Texture::range),
         )
     }
 }

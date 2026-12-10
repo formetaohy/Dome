@@ -68,6 +68,13 @@ impl TextureRegion {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TextureRange {
+    pub identity: ResourceId,
+    pub base: u32,
+    pub levels: u32,
+}
+
 #[derive(Clone)]
 pub struct Texture {
     device: Device,
@@ -175,8 +182,12 @@ impl Texture {
         MAX_MIP_LEVELS - extent.leading_zeros()
     }
 
-    pub fn identity(&self) -> ResourceId {
-        self.liveness.id()
+    pub fn range(&self) -> TextureRange {
+        TextureRange {
+            identity: self.liveness.id(),
+            base: self.base_mip,
+            levels: self.mip_levels,
+        }
     }
 
     pub fn revision(&self) -> u64 {
@@ -418,7 +429,7 @@ impl Texture {
             mip_levels: 1,
             format: self.format,
             usages: self.usages,
-            liveness: Liveness::new(self.device.retirements()),
+            liveness: Arc::clone(&self.liveness),
             revision: Arc::clone(&self.revision),
             base_mip: self.base_mip + level,
             view,

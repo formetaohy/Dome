@@ -137,7 +137,7 @@ impl TextureTable {
 
     pub fn position(&self, texture: &Texture) -> Option<u32> {
         self.indices()
-            .find(|index| self.entries[*index as usize].identity() == texture.identity())
+            .find(|index| self.entries[*index as usize].range() == texture.range())
     }
 
     pub fn capacity(&self) -> u32 {

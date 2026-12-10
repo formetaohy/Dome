@@ -2,12 +2,15 @@ use dome_gpu::{BufferUsages, Device, GpuBuffer, Queue, Submission};
 
 const INITIAL_BYTES: u64 = 256;
 const BLOCK_BYTES: u64 = 4096;
+const IDLE_FRAMES: u32 = 240;
+const SPARE: u64 = 4;
 
 pub(crate) struct Growing {
     buffer: GpuBuffer,
     bytes: u64,
     label: &'static str,
     usage: BufferUsages,
+    idle: u32,
 }
 
 impl Growing {
@@ -28,6 +31,7 @@ impl Growing {
             bytes,
             label,
             usage,
+            idle: 0,
         }
     }
 
@@ -36,20 +40,41 @@ impl Growing {
     }
 
     pub(crate) fn fit(&mut self, device: &Device, queue: &Queue, bytes: u64) -> bool {
-        if bytes <= self.bytes {
+        if bytes > self.bytes {
+            self.idle = 0;
+            let grown = bytes
+                .next_multiple_of(BLOCK_BYTES)
+                .max(self.bytes.saturating_mul(2));
+            return self.resize(device, queue, grown);
+        }
+        if self.bytes <= bytes.saturating_mul(SPARE) {
+            self.idle = 0;
             return false;
         }
-        let grown = bytes
-            .next_multiple_of(BLOCK_BYTES)
-            .max(self.bytes.saturating_mul(2));
-        let buffer = GpuBuffer::new(device, self.label, grown, self.usage);
-        let mut migration = Submission::new(device, "dome growing migration");
-        migration.copy(&self.buffer, 0, &buffer, 0, self.bytes);
-        migration
-            .submit(queue)
-            .unwrap_or_else(|failure| panic!("{failure}"));
+        self.idle += 1;
+        if self.idle < IDLE_FRAMES {
+            return false;
+        }
+        self.idle = 0;
+        let held = bytes.next_multiple_of(BLOCK_BYTES).max(INITIAL_BYTES);
+        if held >= self.bytes {
+            return false;
+        }
+        self.resize(device, queue, held)
+    }
+
+    fn resize(&mut self, device: &Device, queue: &Queue, bytes: u64) -> bool {
+        let carried = self.bytes.min(bytes);
+        let buffer = GpuBuffer::new(device, self.label, bytes, self.usage);
+        if carried > 0 {
+            let mut migration = Submission::new(device, "dome growing migration");
+            migration.copy(&self.buffer, 0, &buffer, 0, carried);
+            migration
+                .submit(queue)
+                .unwrap_or_else(|failure| panic!("{failure}"));
+        }
         self.buffer = buffer;
-        self.bytes = grown;
+        self.bytes = bytes;
         true
     }
 }

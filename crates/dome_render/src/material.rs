@@ -1,8 +1,8 @@
 use crate::abi::Fvec4;
 use crate::abi::{ALPHA_BLEND, ALPHA_MASK, ALPHA_OPAQUE, MaterialRecord, MaterialTextureRecord};
 use dome_gpu::{
-    AddressMode, Device, FilterMode, MipFilter, Queue, ResourceId, Sampler, SamplerDesc,
-    SamplerTable, TableCapacity, Texture, TextureFormat, TextureTable, TextureUsages,
+    AddressMode, Device, FilterMode, MipFilter, Queue, Sampler, SamplerDesc, SamplerTable,
+    TableCapacity, Texture, TextureFormat, TextureRange, TextureTable, TextureUsages,
 };
 use dome_math::{Vec2, Vec3};
 
@@ -359,7 +359,7 @@ impl Page {
         let mut textures = Vec::new();
         let mut samplers: Vec<SamplerDesc> = Vec::new();
         for image in desc.images().into_iter().flatten() {
-            let identity = image.texture.identity();
+            let identity = image.texture.range();
             if !textures.contains(&identity) && self.textures.position(&image.texture).is_none() {
                 textures.push(identity);
             }
@@ -522,7 +522,7 @@ impl Page {
 
 #[derive(Clone, Copy, PartialEq)]
 struct ShadowTexture {
-    image: Option<ResourceId>,
+    image: Option<TextureRange>,
     coordinate: u32,
     placement: [u32; 4],
     rotation: [u32; 4],
@@ -541,7 +541,7 @@ impl ShadowTexture {
             image: desc
                 .base_color_image
                 .as_ref()
-                .map(|image| image.texture.identity()),
+                .map(|image| image.texture.range()),
             coordinate,
             placement: [
                 placement.x.to_bits(),

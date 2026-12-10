@@ -6,7 +6,7 @@ use crate::pipeline::PipelineLayout;
 use crate::sampler::Sampler;
 use crate::shader::{BindingKind, BindingSpec};
 use crate::table::{SamplerTable, TableCapacity, TextureTable};
-use crate::texture::{Texture, TextureFormatExt, TextureUsages};
+use crate::texture::{Texture, TextureFormatExt, TextureRange, TextureUsages};
 use std::num::NonZeroU32;
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -65,7 +65,7 @@ impl<'a> Binding<'a> {
     pub fn key(&self) -> ResourceKey {
         match self.resource {
             Resource::Buffer(binding) => ResourceKey::Buffer(binding.range()),
-            Resource::Texture(texture) => ResourceKey::Texture(texture.identity()),
+            Resource::Texture(texture) => ResourceKey::Texture(texture.range()),
             Resource::Sampler(sampler) => ResourceKey::Sampler(sampler.identity()),
             Resource::TextureTable(table) => {
                 ResourceKey::TextureTable(table.identity(), table.generation())
@@ -80,7 +80,7 @@ impl<'a> Binding<'a> {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ResourceKey {
     Buffer(BufferRange),
-    Texture(ResourceId),
+    Texture(TextureRange),
     Sampler(ResourceId),
     TextureTable(ResourceId, u64),
     SamplerTable(ResourceId, u64),
@@ -90,7 +90,8 @@ impl ResourceKey {
     fn retired(&self, retired: &[Retired]) -> bool {
         retired.iter().any(|held| match (self, held) {
             (Self::Buffer(range), Retired::Resource(id)) => range.identity == *id,
-            (Self::Texture(id) | Self::Sampler(id), Retired::Resource(dead)) => id == dead,
+            (Self::Texture(range), Retired::Resource(dead)) => range.identity == *dead,
+            (Self::Sampler(id), Retired::Resource(dead)) => id == dead,
             (Self::TextureTable(id, _) | Self::SamplerTable(id, _), Retired::Resource(dead)) => {
                 id == dead
             }
