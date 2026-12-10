@@ -172,10 +172,9 @@ impl Renderer {
         let captures = Captures::new(context);
         let point_shadows = PointShadows::new(&device);
         let point_rows = point_shadows.rows();
-        let cluster_statistics = STATISTICS_CELL + point_rows;
-        let capture_statistics = cluster_statistics + 1;
-        let statistics =
-            Statistics::new(&device, capture_statistics + crate::capture::view_count());
+        let capture_statistics = STATISTICS_CELL + point_rows;
+        let cluster_statistics = capture_statistics + crate::capture::view_count();
+        let statistics = Statistics::new(&device, cluster_statistics + 1);
         let sky_record = GpuBuffer::new(
             &device,
             "dome sky",

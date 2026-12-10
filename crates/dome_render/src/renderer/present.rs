@@ -12,8 +12,8 @@ fn stats_of(
     passes: Vec<dome_gpu::PassTime>,
     queued: Queued,
     counted: &[Region],
+    capture_statistics: u32,
     cluster_statistics: u32,
-    capture_start: u32,
     transparency: u32,
 ) -> FrameStats {
     let at = |index: u32| crate::statistics::workload(&counted[index as usize]);
@@ -32,8 +32,8 @@ fn stats_of(
         batches: queued.batches,
         main: at(STATISTICS_DRAW),
         depth: at(STATISTICS_DEPTH),
-        shadow: sum(STATISTICS_CASCADE, capture_start),
-        capture: sum(capture_start, counted.len() as u32),
+        shadow: sum(STATISTICS_CASCADE, capture_statistics),
+        capture: sum(capture_statistics, cluster_statistics),
         lights: LightWorkload {
             clusters: cluster[CLUSTER_TILES as usize],
             lights: cluster[CLUSTER_PRIMARY_LIGHTS as usize],
@@ -59,6 +59,15 @@ impl Renderer {
         }
     }
 
+    pub fn wait(&self) {
+        let Some((_, index)) = self.frames.back() else {
+            return;
+        };
+        self.queue
+            .wait(index.clone(), std::time::Duration::from_secs(5))
+            .unwrap_or_else(|failure| panic!("{failure}"));
+    }
+
     pub fn take_stats(&mut self) -> Option<FrameStats> {
         let frame = self.statistics.ready_frame()?;
         let passes = self.passes_of(frame)?;
@@ -82,8 +91,8 @@ impl Renderer {
             passes,
             queued,
             &counts,
-            self.cluster_statistics,
             self.capture_statistics,
+            self.cluster_statistics,
             self.transparency.dropped(),
         ))
     }

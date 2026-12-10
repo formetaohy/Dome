@@ -9,7 +9,7 @@ use super::work::{
     PreparedMesh, PreparedSkin, PreparedSound, PreparedTexture, Removed, Window, Work, image_modes,
     measure, texture_key,
 };
-use dome_image::{ColorSpace, mip_chain};
+use dome_image::{ColorSpace, mip_chain, resample_level};
 use dome_scene::EnvironmentSource;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -237,15 +237,16 @@ fn stream_image(
         }
     };
     let mipmapped = entry.sampler.mipmapped();
+    let resident = limit.resident(bytes.width, bytes.height);
     for color in COLOR_SPACES {
         if !colors.contains(&color) {
             continue;
         }
         let texture = PreparedTexture {
             key: texture_key(id, color),
-            width: bytes.width,
-            height: bytes.height,
-            levels: levels(&bytes, color, mipmapped),
+            width: (bytes.width >> resident).max(1),
+            height: (bytes.height >> resident).max(1),
+            levels: levels(&bytes, color, mipmapped, resident),
         };
         if !ready(generation, Item::Texture(texture), latest, window, events) {
             return false;
@@ -501,12 +502,25 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
     (manifest, work, decode)
 }
 
-fn levels(bytes: &super::prepare::ImageBytes, color: ColorSpace, mipmapped: bool) -> Vec<Vec<u8>> {
-    if mipmapped {
-        mip_chain(bytes.width, bytes.height, color, &bytes.rgba)
-    } else {
-        vec![bytes.rgba.to_vec()]
+fn levels(
+    bytes: &super::prepare::ImageBytes,
+    color: ColorSpace,
+    mipmapped: bool,
+    resident: u32,
+) -> Vec<Vec<u8>> {
+    if !mipmapped {
+        return vec![resample_level(
+            bytes.width,
+            bytes.height,
+            color,
+            &bytes.rgba,
+            resident,
+        )];
     }
+    mip_chain(bytes.width, bytes.height, color, &bytes.rgba)
+        .into_iter()
+        .skip(resident as usize)
+        .collect()
 }
 
 fn fail(kind: &'static str, id: &str, message: String) -> AssetError {

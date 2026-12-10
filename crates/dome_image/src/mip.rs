@@ -42,6 +42,39 @@ pub fn mip_chain(width: u32, height: u32, color: ColorSpace, pixels: &[u8]) -> V
     levels
 }
 
+pub fn resample_level(
+    width: u32,
+    height: u32,
+    color: ColorSpace,
+    pixels: &[u8],
+    level: u32,
+) -> Vec<u8> {
+    assert_eq!(
+        pixels.len() as u64,
+        u64::from(width) * u64::from(height) * 4,
+        "an image of {width} by {height} texels spans {} bytes",
+        u64::from(width) * u64::from(height) * 4,
+    );
+    let mut held_width = width;
+    let mut held_height = height;
+    let mut held = pixels.to_vec();
+    for _ in 0..level {
+        let next_width = (held_width / 2).max(1);
+        let next_height = (held_height / 2).max(1);
+        held = downsample(
+            color,
+            held_width,
+            held_height,
+            &held,
+            next_width,
+            next_height,
+        );
+        held_width = next_width;
+        held_height = next_height;
+    }
+    held
+}
+
 fn downsample(
     color: ColorSpace,
     width: u32,

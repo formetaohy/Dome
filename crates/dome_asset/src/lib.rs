@@ -4,5 +4,5 @@ mod source;
 mod watch;
 
 pub use digest::Digest;
-pub use library::{AssetError, Library, Refresh, WaitOutcome};
+pub use library::{AssetError, Library, Refresh, Residency, WaitOutcome};
 pub use watch::{Change, Watch};

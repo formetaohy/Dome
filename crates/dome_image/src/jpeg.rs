@@ -7,7 +7,7 @@ pub(crate) fn decode(bytes: &[u8], what: &str, limit: DecodeLimit) -> Result<Ima
     let (mut decoder, info) = header(bytes, what)?;
     let width = u32::from(info.width);
     let height = u32::from(info.height);
-    let count = limit.guard(width, height, what)?;
+    let count = limit.decode(width, height, what)?;
     let pixels = decoder
         .decode()
         .map_err(|error| format!("{what} decodes no JPEG image: {error}"))?;

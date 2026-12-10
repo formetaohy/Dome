@@ -13,7 +13,7 @@ use dome_math::{Mat4, Vec3};
 use dome_physics::TriangleMesh;
 use dome_render::{
     Environment, Material, Mesh, MipFilter, Renderer, Sampler, SamplerDesc, Texture, TextureFormat,
-    TextureUsages,
+    TextureFormatExt, TextureUsages,
 };
 use dome_scene::Changed;
 use dome_scene::NodeId;
@@ -69,6 +69,13 @@ impl fmt::Display for AssetError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}.{}: {}", self.kind, self.id, self.message)
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Residency {
+    pub texels: u64,
+    pub bytes: u64,
+    pub cap: u64,
 }
 
 pub struct Refresh {
@@ -182,6 +189,23 @@ impl Library {
         self.generation = self.worker.generation();
         self.batch = Some(Staging::new(self));
         true
+    }
+
+    pub fn residency(&self) -> Residency {
+        let mut residency = Residency {
+            cap: self.limit.resident_texels() as u64,
+            ..Residency::default()
+        };
+        for texture in self.textures.values() {
+            let texel = u64::from(texture.format().bytes_per_texel());
+            for level in 0..texture.mip_count() {
+                let width = u64::from((texture.width() >> level).max(1));
+                let height = u64::from((texture.height() >> level).max(1));
+                residency.texels += width * height;
+                residency.bytes += width * height * texel;
+            }
+        }
+        residency
     }
 
     pub fn poll(&mut self, renderer: &mut Renderer, budget: u64) -> Option<Refresh> {

@@ -115,7 +115,7 @@ impl Image {
             }
         }
         let header = header.ok_or_else(|| format!("{what} holds no header"))?;
-        let texels = limit.guard(header.width, header.height, what)?;
+        let texels = limit.decode(header.width, header.height, what)?;
         let layout = pass::layout(&header);
         let raw_bytes = layout.raw_bytes();
         inflate::reachable(&data, raw_bytes, what)?;

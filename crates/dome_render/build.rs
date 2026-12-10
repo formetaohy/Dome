@@ -514,6 +514,7 @@ fn main() {
         .unwrap_or_else(|error| panic!("constants.rs writes: {error}"));
     std::fs::write(format!("{out}/constants.wgsl"), wgsl)
         .unwrap_or_else(|error| panic!("constants.wgsl writes: {error}"));
+    generate(&out);
     assemble(&out);
 }
 
@@ -573,4 +574,139 @@ fn validate(name: &str, assembled: &str) {
     if let Err(error) = validator.validate(&module) {
         panic!("the shader {name} validates: {error:?}");
     }
+}
+
+const ABI: &str = "src/program/wgsl/abi.wgsl";
+
+struct Record {
+    name: String,
+    fields: Vec<(String, String)>,
+    size: usize,
+    align: usize,
+}
+
+fn records() -> Vec<Record> {
+    println!("cargo:rerun-if-changed={ABI}");
+    let source =
+        std::fs::read_to_string(ABI).unwrap_or_else(|error| panic!("{ABI} reads: {error}"));
+    let mut records: Vec<Record> = Vec::new();
+    let mut current: Option<(String, Vec<(String, String)>)> = None;
+    for line in source.lines() {
+        let line = line.trim();
+        if let Some(name) = line
+            .strip_prefix("struct ")
+            .and_then(|held| held.strip_suffix(" {"))
+        {
+            assert!(
+                current.is_none(),
+                "the struct {name} opens inside another struct"
+            );
+            current = Some((name.to_owned(), Vec::new()));
+            continue;
+        }
+        if line == "};" {
+            let (name, fields) = current
+                .take()
+                .unwrap_or_else(|| panic!("a struct closes where no struct opens"));
+            let (size, align) = layout(&name, &fields, &records);
+            records.push(Record {
+                name,
+                fields,
+                size,
+                align,
+            });
+            continue;
+        }
+        if let Some((_, fields)) = current.as_mut() {
+            let (name, kind) = line
+                .strip_suffix(',')
+                .and_then(|held| held.split_once(':'))
+                .unwrap_or_else(|| panic!("the field {line} writes no type"));
+            fields.push((name.trim().to_owned(), kind.trim().to_owned()));
+        }
+    }
+    assert!(
+        !records.is_empty(),
+        "{ABI} declares the records its shaders read"
+    );
+    records
+}
+
+fn kind(kind: &str, records: &[Record]) -> (usize, usize, String) {
+    match kind {
+        "f32" => (4, 4, "f32".to_owned()),
+        "u32" => (4, 4, "u32".to_owned()),
+        "vec4<f32>" => (16, 16, "Fvec4".to_owned()),
+        "vec4<u32>" => (16, 16, "Uvec4".to_owned()),
+        held => {
+            let record = records
+                .iter()
+                .find(|record| record.name == held)
+                .unwrap_or_else(|| panic!("the record {held} declares its layout before its use"));
+            (record.size, record.align, format!("{held}Record"))
+        }
+    }
+}
+
+fn layout(name: &str, fields: &[(String, String)], records: &[Record]) -> (usize, usize) {
+    let mut offset = 0usize;
+    let mut align = 1;
+    for (_, held) in fields {
+        let (size, field_align, _) = kind(held, records);
+        offset = offset.next_multiple_of(field_align);
+        offset += size;
+        align = align.max(field_align);
+    }
+    assert!(
+        align.is_power_of_two(),
+        "the record {name} holds no alignment"
+    );
+    (offset.next_multiple_of(align), align)
+}
+
+fn generate(out: &str) {
+    let records = records();
+    let mut generated = String::new();
+    for record in &records {
+        generated.push_str(
+            "#[repr(C)]\n#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]\n",
+        );
+        writeln!(generated, "pub struct {}Record {{", record.name).unwrap();
+        let mut offset = 0usize;
+        let mut pads = record
+            .fields
+            .iter()
+            .filter(|(name, _)| name.starts_with("pad"))
+            .count();
+        for (name, held) in &record.fields {
+            let (size, align, rust_kind) = kind(held, &records);
+            let at = offset.next_multiple_of(align);
+            while offset < at {
+                writeln!(generated, "    pub pad{pads}: u32,").unwrap();
+                pads += 1;
+                offset += 4;
+            }
+            writeln!(generated, "    pub {name}: {rust_kind},").unwrap();
+            offset += size;
+        }
+        while offset < record.size {
+            writeln!(generated, "    pub pad{pads}: u32,").unwrap();
+            pads += 1;
+            offset += 4;
+        }
+        assert_eq!(
+            offset, record.size,
+            "the record {} spans its shader layout",
+            record.name
+        );
+        generated.push_str("}\n\n");
+        writeln!(
+            generated,
+            "const _: () = assert!(\n    size_of::<{}Record>() == {},\n    \"the {} record keeps the layout its shader reads\",\n);\n",
+            record.name, record.size, record.name
+        )
+        .unwrap();
+    }
+    std::fs::write(format!("{out}/records.rs"), generated)
+        .unwrap_or_else(|error| panic!("records.rs writes: {error}"));
 }

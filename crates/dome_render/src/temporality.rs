@@ -223,6 +223,9 @@ impl Temporality {
                 search: TEMPORAL_SEARCH_TEXELS,
                 pad0: 0,
                 pad1: 0,
+                pad2: 0,
+                pad3: 0,
+                pad4: 0,
             }),
         );
         let record = self.temporal_pipeline.bind_group(

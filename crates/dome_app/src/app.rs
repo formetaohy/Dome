@@ -849,6 +849,8 @@ impl App {
             dome_render::install_captures(&mut self.world, session.renderer.take_captures());
             self.print_stats(&mut session);
             if last && !(config.screenshot && session.pending_shot()) {
+                session.renderer.wait();
+                while self.print_stats(&mut session) {}
                 match session.events.condition() {
                     GpuCondition::Healthy => break,
                     GpuCondition::Lost => {
@@ -1026,19 +1028,19 @@ impl App {
         self.world.insert_resource(lines);
     }
 
-    fn print_stats(&mut self, session: &mut Session) {
+    fn print_stats(&mut self, session: &mut Session) -> bool {
         if !self.config.stats {
-            return;
+            return false;
         }
         let Some(stats) = session.renderer.take_stats() else {
-            return;
+            return false;
         };
         let starved = self
             .world
             .resource::<Audio>()
             .map_or(0, dome_audio::Audio::underruns);
         let mut line = format!(
-            "frame {} {}x{} gpu {:.2}ms batches {} starved {} | main {} | depth {} | shadow {} | capture {} | lights {} | oit {} dropped",
+            "frame {} {}x{} gpu {:.2}ms batches {} starved {} | main {} | depth {} | shadow {} | capture {} | lights {} | oit {} dropped | assets {:.1}MB resident",
             stats.frame,
             stats.width,
             stats.height,
@@ -1051,11 +1053,15 @@ impl App {
             stats.capture,
             stats.lights,
             stats.transparency,
+            self.live
+                .as_ref()
+                .map_or(0.0, |held| held.assets.residency().bytes as f64 / 1e6),
         );
         for pass in &stats.passes {
             line.push_str(&format!(" {} {:.2}ms", pass.label, pass.seconds * 1e3));
         }
         println!("{line}");
+        true
     }
 
     fn step(&mut self, span: Elapsed) {
