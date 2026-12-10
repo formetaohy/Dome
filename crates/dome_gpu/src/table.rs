@@ -45,22 +45,6 @@ pub struct TextureTable {
     state: Arc<TextureTableState>,
 }
 
-impl Clone for TextureTable {
-    fn clone(&self) -> Self {
-        Self {
-            device: self.device.clone(),
-            capacity: self.capacity,
-            entries: self.entries.clone(),
-            fallback: self.fallback.clone(),
-            occupied: self.occupied.clone(),
-            free: self.free.clone(),
-            grown: self.grown,
-            filled: self.filled,
-            state: Arc::clone(&self.state),
-        }
-    }
-}
-
 impl TextureTable {
     pub fn new(device: &Device, capacity: u32, fallback: &Texture) -> Self {
         assert!(capacity > 0, "a texture table holds no image");
@@ -235,22 +219,6 @@ pub struct SamplerTable {
     grown: u32,
     filled: u32,
     state: Arc<SamplerTableState>,
-}
-
-impl Clone for SamplerTable {
-    fn clone(&self) -> Self {
-        Self {
-            device: self.device.clone(),
-            capacity: self.capacity,
-            entries: self.entries.clone(),
-            fallback: self.fallback.clone(),
-            occupied: self.occupied.clone(),
-            free: self.free.clone(),
-            grown: self.grown,
-            filled: self.filled,
-            state: Arc::clone(&self.state),
-        }
-    }
 }
 
 impl SamplerTable {

@@ -244,11 +244,10 @@ impl Renderer {
             remainder_views[cascade as usize] =
                 Some(self.cascade_view_group(Phase::Remainder, cascade, slots));
         }
-        let cells = self.point_shadows.cells().to_vec();
-        let mut cell_view_groups: Vec<Option<BindGroup>> = vec![None; cells.len()];
-        for at in plan.cells() {
-            let at = *at as usize;
-            cell_view_groups[at] = Some(self.cell_view_group(cells[at]));
+        let mut cell_view_groups: Vec<Option<BindGroup>> =
+            vec![None; (self.point_shadows.rows() * crate::abi::POINT_SHADOW_FACES) as usize];
+        for cell in plan.cells() {
+            cell_view_groups[*cell as usize] = Some(self.cell_view_group(*cell));
         }
         let main_view_group = self.lit_view_group(slots);
         let batch_groups = batches
@@ -463,14 +462,12 @@ impl Renderer {
         if plan.any_cell() {
             let clear_draw = Draw::new(&self.shadow_clear, &[], CLEAR_VERTICES);
             let opaque = depth_batches as usize;
-            let cells = self.point_shadows.cells();
             submission.render(
                 Pass::depth_keep("point-shadow", self.point_shadows.atlas())
                     .timed(timings.map(|held| held.pass("point-shadow"))),
                 |render| {
-                    for index in 0..plan.cells().len() {
-                        let at = plan.cells()[index] as usize;
-                        let cell = cells[at];
+                    for cell in plan.cells() {
+                        let cell = *cell;
                         let viewport = self.point_shadows.viewport(cell);
                         render.draw(clear_draw.viewport(viewport));
                         for (slot, batch) in batches.iter().enumerate().take(opaque) {
@@ -486,7 +483,7 @@ impl Renderer {
                                     &[
                                         geometry_scene.clone(),
                                         table,
-                                        cell_view_groups[at]
+                                        cell_view_groups[cell as usize]
                                             .clone()
                                             .expect("a planned cell holds its view group"),
                                         batch_group,
@@ -553,9 +550,8 @@ impl Renderer {
                 self.cascade_shadows.redraw(cascade);
             }
         }
-        for index in 0..plan.cells().len() {
-            let cell = self.point_shadows.cells()[plan.cells()[index] as usize];
-            self.point_shadows.redrawn(cell, frame);
+        for cell in plan.cells() {
+            self.point_shadows.redrawn(*cell, frame);
         }
         self.shadow_plan = plan;
     }

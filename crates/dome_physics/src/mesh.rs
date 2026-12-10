@@ -215,7 +215,9 @@ fn feature_normals(triangles: &[Triangle]) -> Vec<[Option<Vec3>; 3]> {
             std::array::from_fn(|edge| {
                 let key = edge_key(triangle.vertices[edge], triangle.vertices[(edge + 1) % 3]);
                 let (count, held) = shared[&key];
-                (count > 1 && normal.dot(held.normalize()) > SMOOTH_EDGE).then(|| held.normalize())
+                let length = held.length();
+                let smooth = length > 0.0 && normal.dot(held / length) > SMOOTH_EDGE;
+                (count > 1 && smooth).then(|| held / length)
             })
         })
         .collect()

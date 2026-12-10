@@ -41,11 +41,11 @@ fn reduce(width: u32, height: u32, rgb: Vec<f32>, level: u32) -> (u32, u32, Vec<
         let next_height = (held_height / 2).max(1);
         let mut next = vec![0.0f32; next_width as usize * next_height as usize * 3];
         for y in 0..next_height as usize {
-            let first_y = (y as u32 * held_height / next_height) as usize;
-            let last_y = (((y as u32 + 1) * held_height / next_height) as usize).max(first_y + 1);
+            let first_y = crate::resample::first(y, held_height, next_height);
+            let last_y = crate::resample::first(y + 1, held_height, next_height).max(first_y + 1);
             for x in 0..next_width as usize {
-                let first_x = (x as u32 * held_width / next_width) as usize;
-                let last_x = (((x as u32 + 1) * held_width / next_width) as usize).max(first_x + 1);
+                let first_x = crate::resample::first(x, held_width, next_width);
+                let last_x = crate::resample::first(x + 1, held_width, next_width).max(first_x + 1);
                 let mut total = [0.0f32; 3];
                 for row in first_y..last_y.min(held_height as usize) {
                     for column in first_x..last_x.min(held_width as usize) {

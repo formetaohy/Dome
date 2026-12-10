@@ -1,3 +1,4 @@
+use crate::resample;
 use std::sync::LazyLock;
 
 const ENCODE_STEPS: usize = 1 << 16;
@@ -86,11 +87,11 @@ fn downsample(
     let mut next = vec![0u8; next_width as usize * next_height as usize * 4];
     let mut taps = [[0u8; 4]; 9];
     for y in 0..next_height as usize {
-        let first_y = (y as u32 * height / next_height) as usize;
-        let last_y = ((y as u32 + 1) * height / next_height) as usize;
+        let first_y = resample::first(y, height, next_height);
+        let last_y = resample::first(y + 1, height, next_height);
         for x in 0..next_width as usize {
-            let first_x = (x as u32 * width / next_width) as usize;
-            let last_x = ((x as u32 + 1) * width / next_width) as usize;
+            let first_x = resample::first(x, width, next_width);
+            let last_x = resample::first(x + 1, width, next_width);
             let mut count = 0;
             for held_y in first_y..last_y.max(first_y + 1) {
                 for held_x in first_x..last_x.max(first_x + 1) {

@@ -112,11 +112,20 @@ pub(crate) fn sources(
                             })?,
                         ),
                     };
-                    let first = view.byte_offset.unwrap_or(0) + shift;
+                    let first = view
+                        .byte_offset
+                        .unwrap_or(0)
+                        .checked_add(shift)
+                        .ok_or_else(|| {
+                            format!("{held} offsets its picture past the address space")
+                        })?;
+                    let last = first
+                        .checked_add(view.byte_length)
+                        .ok_or_else(|| format!("{held} spans a picture past the address space"))?;
                     Ok(ImageSource::Slice {
                         buffer,
                         first,
-                        last: first + view.byte_length,
+                        last,
                     })
                 }
                 _ => Err(format!("{held} holds no single source")),

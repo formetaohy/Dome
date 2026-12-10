@@ -121,8 +121,8 @@ impl Transparency {
         self.pool.feedback(submission);
     }
 
-    pub(crate) fn dropped(&self) -> u32 {
-        self.pool.dropped()
+    pub(crate) fn overflow(&self) -> Option<(&dome_gpu::GpuBuffer, u64)> {
+        self.screen.as_ref().map(|_| self.pool.overflow())
     }
 
     pub(crate) fn submitted(&mut self, submission: &dome_gpu::SubmissionIndex) {

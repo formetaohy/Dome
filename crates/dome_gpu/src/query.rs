@@ -137,7 +137,13 @@ impl Timestamps {
     pub fn begin(&self) {
         self.used.set(0);
         self.spans.borrow_mut().clear();
-        self.readbacks.borrow_mut().drain();
+        let drained = self.readbacks.borrow_mut().drain();
+        for _ in 0..drained {
+            self.frames
+                .borrow_mut()
+                .pop_front()
+                .expect("a drained timestamp readback answers the frame it profiled");
+        }
     }
 
     pub fn pass(&self, label: &'static str) -> PassTimestamps<'_> {

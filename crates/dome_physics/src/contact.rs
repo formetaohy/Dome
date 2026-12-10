@@ -665,10 +665,14 @@ fn sign(value: f32) -> f32 {
 }
 
 fn perpendicular(direction: Vec3) -> Vec3 {
-    let reference = if direction.x.abs() < 0.9 {
+    let axis = direction.normalize();
+    let (x, y, z) = (axis.x.abs(), axis.y.abs(), axis.z.abs());
+    let reference = if x <= y && x <= z {
         Vec3::X
-    } else {
+    } else if y <= z {
         Vec3::Y
+    } else {
+        Vec3::Z
     };
-    direction.cross(reference).normalize()
+    axis.cross(reference).normalize()
 }

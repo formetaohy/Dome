@@ -14,7 +14,7 @@ fn stats_of(
     counted: &[Region],
     capture_statistics: u32,
     cluster_statistics: u32,
-    transparency: u32,
+    transparency_statistics: u32,
 ) -> FrameStats {
     let at = |index: u32| crate::statistics::workload(&counted[index as usize]);
     let sum = |start: u32, end: u32| {
@@ -40,11 +40,24 @@ fn stats_of(
             overflow: cluster[CLUSTER_OVERFLOW_LIGHTS as usize],
             dropped: cluster[CLUSTER_DROPPED_LIGHTS as usize],
         },
-        transparency,
+        transparency: counted[transparency_statistics as usize][0],
     }
 }
 
 impl Renderer {
+    pub(super) fn sample_transparency(&self, submission: &mut Submission) {
+        let Some((source, offset)) = self.transparency.overflow() else {
+            return;
+        };
+        self.statistics.copy_word(
+            submission,
+            self.transparency_statistics,
+            STATISTICS_TRANSPARENCY_WORD,
+            source,
+            offset,
+        );
+    }
+
     pub fn profiling(&self) -> bool {
         self.profiling
     }
@@ -93,7 +106,7 @@ impl Renderer {
             &counts,
             self.capture_statistics,
             self.cluster_statistics,
-            self.transparency.dropped(),
+            self.transparency_statistics,
         ))
     }
 

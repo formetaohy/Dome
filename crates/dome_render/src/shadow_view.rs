@@ -32,8 +32,8 @@ impl ShadowPlan {
         self.cascades[cascade] = true;
     }
 
-    pub(crate) fn mark_cell(&mut self, cell: usize) {
-        self.cells.push(cell as u32);
+    pub(crate) fn mark_cell(&mut self, cell: u32) {
+        self.cells.push(cell);
     }
 
     pub(crate) fn cascade(&self, cascade: usize) -> bool {

@@ -66,7 +66,13 @@ pub(crate) fn header<'a>(bytes: &'a [u8], what: &str) -> Result<(f64, Layout, &'
             if !held.is_finite() || held <= 0.0 {
                 return Err(format!("{what} holds the exposure {value}"));
             }
-            exposure *= held;
+            let scaled = exposure * held;
+            if !scaled.is_finite() {
+                return Err(format!(
+                    "{what} scales an exposure of {exposure} by {held}, outrunning every finite one"
+                ));
+            }
+            exposure = scaled;
         }
     }
     if !format {

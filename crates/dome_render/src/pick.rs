@@ -179,6 +179,7 @@ impl Picker {
         let batches = self
             .batches
             .iter()
+            .filter(|batch| resources.meshes.published(batch.mesh))
             .map(|batch| {
                 let geometry = resources.meshes.geometry(batch.mesh);
                 PickBatch {

@@ -52,8 +52,6 @@ pub(crate) struct PointShadows {
     ids: u32,
     visible_span: u64,
     argument_span: u64,
-    cells: Vec<u32>,
-    places: Vec<u32>,
     cache: ShadowViews<Mat4>,
     due: Vec<Due>,
     adopted: Vec<bool>,
@@ -104,8 +102,6 @@ impl PointShadows {
             ids: 0,
             visible_span: 0,
             argument_span: 0,
-            cells: Vec::new(),
-            places: Vec::new(),
             cache: ShadowViews::new(),
             due: Vec::new(),
             adopted: vec![false; rows as usize],
@@ -169,9 +165,6 @@ impl PointShadows {
             cells,
             record_of_view(&View::of(Mat4::IDENTITY), 0, Vec3::ZERO, Vec3::Z, 0),
         );
-        self.cells.clear();
-        self.places.clear();
-        self.places.resize(cells, 0);
         for (slot, light) in casting {
             assert!(
                 *slot < self.rows,
@@ -201,8 +194,6 @@ impl PointShadows {
                 );
                 self.view_records[cell as usize] = record;
                 self.due[cell as usize] = self.cache.plan(cell as usize, clip, clip, &self.reach);
-                self.places[cell as usize] = self.cells.len() as u32;
-                self.cells.push(cell);
             }
         }
         self.views
@@ -214,16 +205,15 @@ impl PointShadows {
         self.deferred.clear();
         self.rows_due.clear();
         let mut left = budget;
-        for index in 0..self.cells.len() {
-            let cell = self.cells[index];
-            let row = (cell / POINT_SHADOW_FACES) as usize;
-            let due = self.due[cell as usize];
+        for cell in 0..self.due.len() {
+            let row = cell / POINT_SHADOW_FACES as usize;
+            let due = self.due[cell];
             if due == Due::Clean {
                 continue;
             }
-            if self.redrawn_at[cell as usize] == 0 || self.adopted[row] {
-                self.claimed[cell as usize] = true;
-                plan.mark_cell(index);
+            if self.redrawn_at[cell] == 0 || self.adopted[row] {
+                self.claimed[cell] = true;
+                plan.mark_cell(cell as u32);
                 continue;
             }
             match due {
@@ -235,8 +225,7 @@ impl PointShadows {
                     self.rows_due.push((oldest, row));
                 }
                 Due::Casters | Due::Clean => {
-                    self.deferred
-                        .push((self.redrawn_at[cell as usize], index as u32));
+                    self.deferred.push((self.redrawn_at[cell], cell as u32));
                 }
             }
         }
@@ -253,7 +242,7 @@ impl PointShadows {
                     continue;
                 }
                 self.claimed[cell] = true;
-                plan.mark_cell(self.places[cell] as usize);
+                plan.mark_cell(cell as u32);
                 claimed += 1;
             }
             left -= claimed;
@@ -261,16 +250,15 @@ impl PointShadows {
         self.rows_due = rows;
         let mut deferred = std::mem::take(&mut self.deferred);
         deferred.sort_unstable();
-        for (_, index) in deferred.drain(..) {
+        for (_, cell) in deferred.drain(..) {
             if left == 0 {
                 break;
             }
-            let cell = self.cells[index as usize] as usize;
-            if self.claimed[cell] {
+            if self.claimed[cell as usize] {
                 continue;
             }
-            self.claimed[cell] = true;
-            plan.mark_cell(index as usize);
+            self.claimed[cell as usize] = true;
+            plan.mark_cell(cell);
             left -= 1;
         }
         self.deferred = deferred;
@@ -296,10 +284,6 @@ impl PointShadows {
 
     pub(crate) fn rows(&self) -> u32 {
         self.rows
-    }
-
-    pub(crate) fn cells(&self) -> &[u32] {
-        &self.cells
     }
 
     pub(crate) fn arguments_view(&self, cell: u32) -> BufferBinding<'_> {

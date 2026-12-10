@@ -50,6 +50,23 @@ impl Statistics {
             .binding(u64::from(index) * self.span, REGION_BYTES)
     }
 
+    pub(crate) fn copy_word(
+        &self,
+        submission: &mut Submission,
+        region: u32,
+        word: usize,
+        source: &dome_gpu::GpuBuffer,
+        source_offset: u64,
+    ) {
+        assert!(
+            word < WORDS && region < self.count,
+            "a counted word names word {word} of region {region} where a frame holds {WORDS} of {}",
+            self.count,
+        );
+        let at = u64::from(region) * self.span + word as u64 * WORD_BYTES;
+        submission.copy(source, source_offset, &self.regions, at, WORD_BYTES);
+    }
+
     pub(crate) fn reset(&self, submission: &mut Submission) {
         submission.clear(&self.regions, 0, self.regions.size());
     }

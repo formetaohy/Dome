@@ -97,6 +97,7 @@ const STATISTICS_DRAW: u32 = 0;
 const STATISTICS_DEPTH: u32 = 1;
 const STATISTICS_CASCADE: u32 = 2;
 const STATISTICS_CELL: u32 = STATISTICS_CASCADE + CASCADE_COUNT;
+const STATISTICS_TRANSPARENCY_WORD: usize = 0;
 
 #[derive(Clone, Copy)]
 
@@ -219,6 +220,7 @@ pub struct Renderer {
     statistics: Statistics,
     cluster_statistics: u32,
     capture_statistics: u32,
+    transparency_statistics: u32,
     frame: u64,
 }
 
@@ -404,6 +406,7 @@ impl Renderer {
                 height,
                 batches: 0,
             };
+            self.sample_transparency(&mut submission);
             self.commit(submission, timings, surface, queued, drawn);
             self.timestamps = clock;
             self.palettes.finish();
@@ -493,6 +496,7 @@ impl Renderer {
             height,
             batches: collection.batches.len() as u32,
         };
+        self.sample_transparency(&mut submission);
         self.commit(submission, timings, surface, queued, drawn);
         self.timestamps = clock;
         self.palettes.finish();

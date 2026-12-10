@@ -14,6 +14,7 @@ enum Stage {
 pub struct Readback {
     device: Device,
     buffer: GpuBuffer,
+    copied: u64,
     stage: Stage,
     mapped: Arc<Mutex<Option<Result<(), wgpu::BufferAsyncError>>>>,
 }
@@ -29,6 +30,7 @@ impl Readback {
         Self {
             device: device.clone(),
             buffer,
+            copied: 0,
             stage: Stage::Free,
             mapped: Arc::new(Mutex::new(None)),
         }
@@ -61,6 +63,7 @@ impl Readback {
             self.buffer.size(),
         );
         submission.copy(source, 0, &self.buffer, 0, bytes);
+        self.copied = bytes;
         self.stage = Stage::Staged;
     }
 
@@ -76,6 +79,7 @@ impl Readback {
             source.readback_bytes(),
         );
         submission.copy_texture(source, &self.buffer, 0);
+        self.copied = source.readback_bytes();
         self.stage = Stage::Staged;
     }
 
@@ -139,10 +143,14 @@ impl Readback {
             .take()
             .expect("a mapped readback answers its mapping");
         result.map_err(|error| self.device.raise(format!("a readback maps: {error}")))?;
+        assert!(
+            self.copied > 0,
+            "a collected readback answers the copy it staged",
+        );
         let bytes = self
             .buffer
             .native()
-            .slice(..)
+            .slice(..self.copied)
             .get_mapped_range()
             .map_err(|error| {
                 self.device
@@ -208,16 +216,30 @@ impl Readbacks {
         self.queue.extend(pending);
     }
 
-    pub fn drain(&mut self) {
-        let mut pending = Vec::new();
-        for mut readback in self.queue.drain(..) {
+    pub fn drain(&mut self) -> usize {
+        let mut drained = 0;
+        while self
+            .queue
+            .front_mut()
+            .is_some_and(|held| held.ready().unwrap_or_else(|failure| panic!("{failure}")))
+        {
+            let mut readback = self
+                .queue
+                .pop_front()
+                .expect("a drained readback stands at the front of its queue");
             match readback.take() {
-                Ok(Some(_)) => self.free.push(readback),
-                Ok(None) => pending.push(readback),
+                Ok(Some(_)) => {
+                    drained += 1;
+                    self.free.push(readback);
+                }
+                Ok(None) => {
+                    self.queue.push_front(readback);
+                    break;
+                }
                 Err(failure) => panic!("{failure}"),
             }
         }
-        self.queue.extend(pending);
+        drained
     }
 
     pub fn take(&mut self) -> Option<Vec<u8>> {

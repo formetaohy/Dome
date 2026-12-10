@@ -344,7 +344,7 @@ impl Texture {
         pixels: &[u8],
     ) {
         let mut submission = crate::Submission::new(&self.device, "dome texture region write");
-        submission.write_texture_region(self, 0, region, row_pitch, pixels);
+        submission.write_texture_region(self, self.base_mip, region, row_pitch, pixels);
         submission
             .submit(queue)
             .unwrap_or_else(|failure| panic!("{failure}"));

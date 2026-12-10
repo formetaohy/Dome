@@ -21,7 +21,6 @@ pub(crate) struct Pool {
     floor: u32,
     quiet: u32,
     inflight: bool,
-    dropped: u32,
 }
 
 impl Pool {
@@ -35,12 +34,14 @@ impl Pool {
             floor: floor_of(device, 0),
             quiet: 0,
             inflight: false,
-            dropped: 0,
         }
     }
 
-    pub(crate) fn dropped(&self) -> u32 {
-        self.dropped
+    pub(crate) fn overflow(&self) -> (&GpuBuffer, u64) {
+        (
+            &self.control,
+            crate::abi::OIT_OVERFLOW_WORD as u64 * WORD_BYTES,
+        )
     }
 
     pub(crate) fn ensure(&mut self, device: &Device, queue: &Queue, pixels: u32) {
@@ -96,14 +97,12 @@ impl Pool {
                 .saturating_mul(OIT_GROWTH)
                 .min(ceiling_of(device))
                 .max(self.floor);
-            self.dropped = if grown > self.capacity { 0 } else { overflow };
             if grown > self.capacity {
                 self.rebuild(device, queue, grown);
             }
             self.quiet = 0;
             return;
         }
-        self.dropped = 0;
         if usage.saturating_mul(OIT_SHRINK_DIVISOR) < self.capacity {
             self.quiet = self.quiet.saturating_add(1);
         } else {
