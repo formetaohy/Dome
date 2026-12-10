@@ -1,3 +1,4 @@
+use crate::limit::DecodeLimit;
 use crate::png::chain::Chained;
 use crate::png::expand::{self, Key};
 use crate::png::header::Header;
@@ -6,6 +7,7 @@ use crate::png::pass::{Layout, unfilter_row};
 use crate::reduce::Rgba;
 use flate2::read::ZlibDecoder;
 use std::io::Read;
+use std::mem::size_of;
 
 pub(crate) fn rows(
     header: &Header,
@@ -13,6 +15,7 @@ pub(crate) fn rows(
     layout: &Layout,
     data: &[&[u8]],
     reduce: &mut Rgba,
+    limit: DecodeLimit,
     what: &str,
 ) -> Result<(), String> {
     let pass = layout
@@ -20,6 +23,11 @@ pub(crate) fn rows(
         .first()
         .filter(|_| layout.passes.len() == 1)
         .expect("a streamed graphic holds one pass of scanlines");
+    limit.line(
+        pass.width as u32,
+        (2 * layout.bpp + size_of::<[u8; 4]>()) as u64,
+        what,
+    )?;
     inflate::reachable(Chained::len(data), layout.raw_bytes(), what)?;
     let mut decoder = ZlibDecoder::new(Chained::of(data));
     let mut line = vec![0u8; pass.row_bytes];

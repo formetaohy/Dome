@@ -155,7 +155,7 @@ impl Image {
                 reduce.push(row, rgba[at..at + width * 4].as_chunks::<4>().0);
             }
         } else {
-            stream::rows(&header, &key, &layout, &data, &mut reduce, what)?;
+            stream::rows(&header, &key, &layout, &data, &mut reduce, limit, what)?;
         }
         let (width, height, rgba) = reduce.finish();
         Ok(Self::from_rgba(width, height, rgba))

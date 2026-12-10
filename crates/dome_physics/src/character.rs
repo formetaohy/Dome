@@ -2,15 +2,13 @@ use crate::Collider;
 use crate::CollisionFilter;
 use crate::Gravity;
 use crate::Shape;
-use crate::cast::{Probe, SKIN, pose};
-use crate::contact;
+use crate::broad::Broad;
+use crate::cast::{Probe, SKIN};
 use crate::scratch::Scratch;
-use crate::solid::Solid;
-use dome_ecs::{Entity, LocalTransform, Parent, World, children};
+use dome_ecs::{Entity, LocalTransform, Parent, World, children, propagate_from};
 use dome_math::{Quat, Transform, Vec3};
 
 const SLIDES: usize = 4;
-const DEPENETRATIONS: usize = 2;
 const STILL: f32 = 1e-4;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -156,6 +154,7 @@ impl Walk {
         world: &mut World,
         gravity: Gravity,
         delta: f32,
+        tree: &mut Broad,
         scratch: &mut Scratch,
     ) {
         self.character.clear();
@@ -168,8 +167,32 @@ impl Walk {
                 continue;
             };
             let mut character = held;
-            walk(world, entity, &mut character, gravity, delta, self, scratch);
+            walk(
+                world,
+                entity,
+                &mut character,
+                &Fall::of(gravity, delta),
+                tree,
+                self,
+                scratch,
+            );
             world.insert(entity, character);
+        }
+    }
+}
+
+struct Fall {
+    up: Vec3,
+    magnitude: f32,
+    delta: f32,
+}
+
+impl Fall {
+    fn of(gravity: Gravity, delta: f32) -> Self {
+        Self {
+            up: gravity.up(),
+            magnitude: gravity.magnitude(),
+            delta,
         }
     }
 }
@@ -178,12 +201,12 @@ fn walk(
     world: &mut World,
     entity: Entity,
     character: &mut Character,
-    gravity: Gravity,
-    delta: f32,
+    fall: &Fall,
+    tree: &mut Broad,
     buffers: &mut Walk,
     scratch: &mut Scratch,
 ) {
-    let up = gravity.up();
+    let up = fall.up;
     assert!(
         world.get::<Parent>(entity).is_none(),
         "the character of entity {} follows a parent",
@@ -203,24 +226,16 @@ fn walk(
         .map(Collider::filter)
         .unwrap_or(CollisionFilter::DEFAULT);
     subtree(world, entity, buffers);
-    let start = depart(
-        world,
-        &shape,
-        local.translation,
-        rotation,
-        filter,
-        buffers.skip.as_slice(),
-        scratch,
-    );
-    let mut probe = Probe::new(&shape, filter, buffers.skip.as_slice(), scratch);
+    let mut probe = Probe::new(&shape, filter, &buffers.skip, tree, scratch);
+    let start = probe.depart(world, local.translation, rotation);
     let rise = character.velocity.dot(up);
     let mut vertical = if character.grounded {
         if rise > 0.0 { rise } else { 0.0 }
     } else {
-        character.vertical - gravity.magnitude() * delta
+        character.vertical - fall.magnitude * fall.delta
     };
     let mut position = start;
-    let mut motion = (character.velocity - up * rise + up * vertical) * delta;
+    let mut motion = (character.velocity - up * rise + up * vertical) * fall.delta;
     let mut slides = SLIDES;
     while motion.length_squared() > STILL * STILL && slides > 0 {
         slides -= 1;
@@ -277,11 +292,13 @@ fn walk(
         scale: local.scale,
     };
     world.insert(entity, LocalTransform(placed));
+    propagate_from(world, entity);
+    tree.upsert(world, entity);
 }
 
 fn climb(
     probe: &mut Probe<'_>,
-    world: &mut World,
+    world: &World,
     position: Vec3,
     rotation: Quat,
     forward: Vec3,
@@ -312,61 +329,6 @@ fn climb(
     }
     let landed = ahead - up * down.distance;
     ((landed - position).dot(up) >= 0.0).then_some(landed)
-}
-
-fn depart(
-    world: &mut World,
-    shape: &Shape,
-    position: Vec3,
-    rotation: Quat,
-    filter: CollisionFilter,
-    skip: &[Entity],
-    scratch: &mut Scratch,
-) -> Vec3 {
-    let mut candidate = std::mem::take(&mut scratch.candidate);
-    let mut position = position;
-    for _ in 0..DEPENETRATIONS {
-        let held = Solid::new(position, rotation, shape.clone());
-        let reach = held.shape.aabb(position, rotation);
-        let mut deepest: Option<(f32, Vec3)> = None;
-        crate::broad::with_broad(world, |broad, _| broad.overlap(reach, &mut candidate));
-        for entity in candidate.iter().copied() {
-            let Some(collider) = world.get::<Collider>(entity) else {
-                continue;
-            };
-            if collider.is_sensor() || !filter.accepts(collider.filter()) || skip.contains(&entity)
-            {
-                continue;
-            }
-            let (center, turn, scale) = pose(world, entity, collider);
-            let shapes = collider.shape().scaled(scale);
-            let other = shapes.aabb(center, turn);
-            if other.min.x > reach.max.x
-                || other.max.x < reach.min.x
-                || other.min.y > reach.max.y
-                || other.max.y < reach.min.y
-                || other.min.z > reach.max.z
-                || other.max.z < reach.min.z
-            {
-                continue;
-            }
-            let other = Solid::new(center, turn, shapes);
-            contact::collide(&held, &other, 0.0, scratch);
-            for manifold in &scratch.manifold {
-                for point in &manifold.points {
-                    if deepest.is_none_or(|(held, _)| point.separation < held) {
-                        deepest = Some((point.separation, manifold.normal));
-                    }
-                }
-            }
-        }
-        let Some((separation, normal)) = deepest.filter(|(separation, _)| *separation < 0.0) else {
-            break;
-        };
-        position += normal * separation;
-    }
-    scratch.candidate = candidate;
-    position
 }
 
 fn subtree(world: &World, entity: Entity, buffers: &mut Walk) {

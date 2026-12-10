@@ -1,5 +1,7 @@
+use crate::limit::DecodeLimit;
 use crate::radiance::header::Layout;
 use crate::radiance::value;
+use std::mem::size_of;
 
 const RUN: u8 = 128;
 const CHANNELS: usize = 4;
@@ -9,11 +11,17 @@ pub(crate) fn walk(
     bytes: &[u8],
     layout: &Layout,
     scale: f32,
+    limit: DecodeLimit,
     what: &str,
     each: &mut impl FnMut(u32, &[[f32; 3]]) -> Result<(), String>,
 ) -> Result<(), String> {
     let scanlines = layout.scanlines();
     let span = layout.span();
+    limit.line(
+        span,
+        (size_of::<[u8; 4]>() + size_of::<[f32; 3]>()) as u64,
+        what,
+    )?;
     let least = u64::from(scanlines) * least_scanline(span);
     if (bytes.len() as u64) < least {
         return Err(format!(

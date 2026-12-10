@@ -7,5 +7,5 @@ pub(crate) use propagate::Propagation;
 pub(crate) use tree::Tree;
 
 pub use component::{AuthoredTransform, LocalTransform, Parent};
-pub use propagate::{PreviousTransform, capture, propagate, propagate_step};
+pub use propagate::{PreviousTransform, capture, propagate, propagate_from, propagate_step};
 pub use world::{children, clear_parent, pose, set_parent};

@@ -1,5 +1,5 @@
 use crate::Gravity;
-use crate::broad::Broad;
+use crate::broad;
 use crate::broad_phase::BroadPhase;
 use crate::character::Walk;
 use crate::event::Collisions;
@@ -42,14 +42,14 @@ impl Simulation {
         delta: f32,
         collisions: &mut Collisions,
     ) {
-        self.walk.advance(world, gravity, delta, &mut self.scratch);
+        let mut tree = broad::take(world);
+        self.walk
+            .advance(world, gravity, delta, &mut tree, &mut self.scratch);
         let gravity = gravity.acceleration();
-        let mut tree = world.remove_resource::<Broad>().unwrap_or_default();
         self.broad.sync(world, &mut tree, delta);
         if self.broad.empty() {
             collisions.settle(&[]);
-            tree.sync(world);
-            world.insert_resource(tree);
+            broad::give(world, tree);
             return;
         }
         self.narrow
@@ -114,8 +114,8 @@ impl Simulation {
         collisions.settle(self.narrow.settled());
         self.solve.store(world);
         self.broad.store(world);
-        tree.sync(world);
-        world.insert_resource(tree);
+        dome_ecs::propagate_step(world);
+        broad::give(world, tree);
     }
 
     fn substeps(&mut self, gravity: Vec3, delta: f32) {
@@ -125,8 +125,10 @@ impl Simulation {
             for body in self.broad.bodies_mut() {
                 body.integrate_velocities(gravity, substep);
             }
-            self.solve
-                .warm(self.broad.bodies_mut(), self.narrow.contacts_mut());
+            if step_index == 0 {
+                self.solve
+                    .warm(self.broad.bodies_mut(), self.narrow.contacts_mut());
+            }
             self.solve
                 .impact(self.broad.bodies_mut(), self.narrow.contacts_mut(), substep);
             for iteration in 0..solver::SOLVE_ITERATIONS {

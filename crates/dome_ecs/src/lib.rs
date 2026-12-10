@@ -13,7 +13,7 @@ pub use component::Component;
 pub use entity::{Entity, EntityAllocator};
 pub use hierarchy::{
     AuthoredTransform, LocalTransform, Parent, PreviousTransform, capture, children, clear_parent,
-    pose, propagate, propagate_step, set_parent,
+    pose, propagate, propagate_from, propagate_step, set_parent,
 };
 pub use resource::Resource;
 pub use schedule::Schedule;

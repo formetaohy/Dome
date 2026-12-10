@@ -157,7 +157,7 @@ impl Broad {
         self.shared.push(entity);
     }
 
-    fn upsert(&mut self, world: &World, entity: Entity) {
+    pub(crate) fn upsert(&mut self, world: &World, entity: Entity) {
         let held = self.handle(entity);
         let Some(collider) = world
             .get::<Collider>(entity)
@@ -244,4 +244,15 @@ pub(crate) fn with_broad<T>(world: &mut World, run: impl FnOnce(&mut Broad, &Wor
     let out = run(&mut broad, world);
     world.insert_resource(broad);
     out
+}
+
+pub(crate) fn take(world: &mut World) -> Broad {
+    let mut broad = world.remove_resource::<Broad>().unwrap_or_default();
+    broad.sync(world);
+    broad
+}
+
+pub(crate) fn give(world: &mut World, mut broad: Broad) {
+    broad.sync(world);
+    world.insert_resource(broad);
 }

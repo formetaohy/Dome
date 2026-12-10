@@ -87,6 +87,16 @@ enum Storage {
     Integer32,
 }
 
+impl Storage {
+    fn bytes(self) -> usize {
+        match self {
+            Self::Float32 | Self::Integer32 => 4,
+            Self::Integer16 => 2,
+            Self::Integer24 => 3,
+        }
+    }
+}
+
 struct Event(HANDLE);
 
 impl Event {
@@ -149,6 +159,13 @@ impl Session {
         if device_channels == 0 || block_align == 0 {
             return Err(Unavailable::new(format!(
                 "an audio endpoint of {device_channels} channels and {block_align} bytes belts no frame",
+            )));
+        }
+        let frame_bytes = device_channels * storage.bytes();
+        if usize::from(block_align) != frame_bytes {
+            return Err(Unavailable::new(format!(
+                "an audio endpoint belts {block_align} byte frames where {device_channels} channels of {} bit samples belt {frame_bytes}",
+                storage.bytes() * 8,
             )));
         }
         let event = Event::new()?;
@@ -234,6 +251,9 @@ impl Session {
                 }
             };
             if !render.mix(&mut self.scratch[..frames * 2]) {
+                self.scratch[..frames * 2].fill(0.0);
+                self.write(destination, frames);
+                let _ = unsafe { self.render.ReleaseBuffer(available, 0) };
                 ending = Ending::Callback(render.reason());
                 break;
             }

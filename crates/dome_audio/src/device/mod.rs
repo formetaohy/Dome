@@ -33,6 +33,8 @@ compile_error!("no audio device backend targets this platform");
 
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -40,9 +42,31 @@ use std::thread::{self, JoinHandle};
 
 type Body = Box<dyn FnMut(&mut [f32]) + Send>;
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[derive(Default)]
+pub(crate) struct Violation {
+    frames: AtomicU32,
+    buffers: AtomicU32,
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+impl Violation {
+    fn message(&self) -> String {
+        format!(
+            "the audio output unit renders {} frames into {} buffers, which holds no interleaved stereo frame",
+            self.frames.load(Ordering::Acquire),
+            self.buffers.load(Ordering::Acquire),
+        )
+    }
+}
+
 pub struct Render {
     body: Body,
     failed: Arc<AtomicBool>,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    violated: Arc<AtomicBool>,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    violation: Arc<Violation>,
     reason: Arc<Mutex<Option<String>>>,
 }
 
@@ -51,6 +75,10 @@ impl Render {
         Self {
             body,
             failed: Arc::new(AtomicBool::new(false)),
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            violated: Arc::new(AtomicBool::new(false)),
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            violation: Arc::new(Violation::default()),
             reason: Arc::new(Mutex::new(None)),
         }
     }
@@ -58,6 +86,24 @@ impl Render {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub(crate) fn failure(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.failed)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub(crate) fn violation(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.violated)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub(crate) fn reject(&mut self, frames: u32, buffers: u32) {
+        self.violation.frames.store(frames, Ordering::Release);
+        self.violation.buffers.store(buffers, Ordering::Release);
+        self.violated.store(true, Ordering::Release);
+        self.failed.store(true, Ordering::Release);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub(crate) fn violated(&self) -> String {
+        self.violation.message()
     }
 
     pub(crate) fn reason(&self) -> String {

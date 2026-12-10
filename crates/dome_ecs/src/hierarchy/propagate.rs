@@ -36,6 +36,20 @@ pub fn propagate_step(world: &mut World) {
     world.propagation = held;
 }
 
+pub fn propagate_from(world: &mut World, entity: Entity) {
+    assert!(
+        world.is_alive(entity),
+        "a propagated entity is alive before its subtree moves",
+    );
+    world.flush_marks();
+    let mut held = std::mem::take(&mut world.propagation);
+    held.snap = false;
+    held.mark(entity);
+    held.run(world);
+    merge(&mut held, world);
+    world.propagation = held;
+}
+
 pub fn capture(world: &mut World) {
     world.publish_previous();
 }

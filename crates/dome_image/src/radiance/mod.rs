@@ -22,7 +22,7 @@ impl Radiance {
             limit.plane(layout.width, layout.height, FLOAT_BYTES, what)?;
             let texels = (u64::from(layout.width) * u64::from(layout.height)) as usize;
             let mut raster = vec![0.0f32; texels * 3];
-            scanline::walk(body, &layout, scale, what, &mut |scanline, row| {
+            scanline::walk(body, &layout, scale, limit, what, &mut |scanline, row| {
                 for (texel, held) in row.iter().enumerate() {
                     let at = layout.offset(scanline, texel as u32);
                     raster[at..at + 3].copy_from_slice(held);
@@ -35,7 +35,7 @@ impl Radiance {
                 reduce.push(row, raster[at..at + width * 3].as_chunks::<3>().0);
             }
         } else {
-            scanline::walk(body, &layout, scale, what, &mut |scanline, row| {
+            scanline::walk(body, &layout, scale, limit, what, &mut |scanline, row| {
                 reduce.push(layout.row(scanline), row);
                 Ok(())
             })?;

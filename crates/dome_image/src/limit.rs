@@ -48,10 +48,21 @@ impl DecodeLimit {
     ) -> Result<(), String> {
         let texels = Self::count(width, height, what)?;
         let held = (texels as u64).saturating_mul(bytes);
-        let budget = (RESIDENT_TEXELS * DECODE_MULTIPLE) as u64;
+        let budget = budget();
         if held > budget {
             return Err(format!(
                 "{what} spans {held} bytes where a decode holds at most {budget}",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn line(self, texels: u32, bytes: u64, what: &str) -> Result<(), String> {
+        let held = u64::from(texels).saturating_mul(bytes);
+        let budget = budget();
+        if held > budget {
+            return Err(format!(
+                "{what} holds {held} scanline bytes of {texels} texels where a decode holds at most {budget}",
             ));
         }
         Ok(())
@@ -65,4 +76,8 @@ impl DecodeLimit {
         }
         Ok((u64::from(width) * u64::from(height)) as usize)
     }
+}
+
+fn budget() -> u64 {
+    (RESIDENT_TEXELS * DECODE_MULTIPLE) as u64
 }

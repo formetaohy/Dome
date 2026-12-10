@@ -11,28 +11,31 @@ use dome_math::{Aabb, Quat, Transform, Vec3};
 
 pub(crate) const SKIN: f32 = 1e-3;
 const BLOCKING: f32 = 1e-5;
+const DEPENETRATIONS: usize = 2;
 const ITERATIONS: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ShapeHit {
+pub(crate) struct ShapeHit {
     pub entity: Entity,
     pub distance: f32,
     pub point: Vec3,
     pub normal: Vec3,
 }
 
-pub struct Probe<'a> {
+pub(crate) struct Probe<'a> {
     shape: &'a Shape,
     filter: CollisionFilter,
     skip: &'a [Entity],
+    broad: &'a mut crate::broad::Broad,
     scratch: &'a mut Scratch,
 }
 
 impl<'a> Probe<'a> {
-    pub fn new(
+    pub(crate) fn new(
         shape: &'a Shape,
         filter: CollisionFilter,
         skip: &'a [Entity],
+        broad: &'a mut crate::broad::Broad,
         scratch: &'a mut Scratch,
     ) -> Self {
         assert!(
@@ -43,13 +46,14 @@ impl<'a> Probe<'a> {
             shape,
             filter,
             skip,
+            broad,
             scratch,
         }
     }
 
-    pub fn cast(
+    pub(crate) fn cast(
         &mut self,
-        world: &mut World,
+        world: &World,
         position: Vec3,
         rotation: Quat,
         direction: Vec3,
@@ -70,9 +74,7 @@ impl<'a> Probe<'a> {
             swept: Aabb::new(held.min - margin, held.max + margin),
         };
         let mut candidates = std::mem::take(&mut self.scratch.candidate);
-        crate::broad::with_broad(world, |broad, _| {
-            broad.overlap(query.swept, &mut candidates)
-        });
+        self.broad.overlap(query.swept, &mut candidates);
         let mut best: Option<ShapeHit> = None;
         for entity in candidates.iter().copied() {
             let Some(collider) = world.get::<Collider>(entity) else {
@@ -110,6 +112,56 @@ impl<'a> Probe<'a> {
         }
         self.scratch.candidate = candidates;
         best
+    }
+
+    pub(crate) fn depart(&mut self, world: &World, position: Vec3, rotation: Quat) -> Vec3 {
+        let mut candidate = std::mem::take(&mut self.scratch.candidate);
+        let mut position = position;
+        for _ in 0..DEPENETRATIONS {
+            let held = Solid::new(position, rotation, self.shape.clone());
+            let reach = held.shape.aabb(position, rotation);
+            let mut deepest: Option<(f32, Vec3)> = None;
+            self.broad.overlap(reach, &mut candidate);
+            for entity in candidate.iter().copied() {
+                let Some(collider) = world.get::<Collider>(entity) else {
+                    continue;
+                };
+                if collider.is_sensor()
+                    || !self.filter.accepts(collider.filter())
+                    || self.skip.contains(&entity)
+                {
+                    continue;
+                }
+                let (center, turn, scale) = pose(world, entity, collider);
+                let shapes = collider.shape().scaled(scale);
+                let other = shapes.aabb(center, turn);
+                if other.min.x > reach.max.x
+                    || other.max.x < reach.min.x
+                    || other.min.y > reach.max.y
+                    || other.max.y < reach.min.y
+                    || other.min.z > reach.max.z
+                    || other.max.z < reach.min.z
+                {
+                    continue;
+                }
+                let other = Solid::new(center, turn, shapes);
+                contact::collide(&held, &other, 0.0, self.scratch);
+                for manifold in &self.scratch.manifold {
+                    for point in &manifold.points {
+                        if deepest.is_none_or(|(held, _)| point.separation < held) {
+                            deepest = Some((point.separation, manifold.normal));
+                        }
+                    }
+                }
+            }
+            let Some((separation, normal)) = deepest.filter(|(separation, _)| *separation < 0.0)
+            else {
+                break;
+            };
+            position += normal * separation;
+        }
+        self.scratch.candidate = candidate;
+        position
     }
 
     fn obstacle(

@@ -1,6 +1,6 @@
 use crate::device::{Ending, OutputFormat, Render, Unavailable};
 use std::ffi::c_void;
-use std::mem::size_of;
+use std::mem::{offset_of, size_of};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -20,6 +20,8 @@ const FLAG_FLOAT: u32 = 1;
 const FLAG_PACKED: u32 = 1 << 3;
 const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: u32 = 2;
+const MAX_BUFFERS: u32 = 8;
+const BITS_PER_CHANNEL: u32 = 32;
 const STOP_POLL: Duration = Duration::from_millis(10);
 
 #[repr(C)]
@@ -42,6 +44,50 @@ struct StreamDescription {
     channels_per_frame: u32,
     bits_per_channel: u32,
     reserved: u32,
+}
+
+impl StreamDescription {
+    fn stereo_float(sample_rate: u32) -> Self {
+        let frame_bytes = CHANNELS * (BITS_PER_CHANNEL / 8);
+        Self {
+            sample_rate: f64::from(sample_rate),
+            format_id: FORMAT_LINEAR_PCM,
+            format_flags: FLAG_FLOAT | FLAG_PACKED,
+            bytes_per_packet: frame_bytes,
+            frames_per_packet: 1,
+            bytes_per_frame: frame_bytes,
+            channels_per_frame: CHANNELS,
+            bits_per_channel: BITS_PER_CHANNEL,
+            reserved: 0,
+        }
+    }
+
+    fn matches(&self, wanted: &Self) -> Result<(), Unavailable> {
+        let packed = self.format_flags & FLAG_PACKED != 0;
+        let floats = self.format_flags & FLAG_FLOAT != 0;
+        if self.sample_rate != wanted.sample_rate
+            || self.format_id != wanted.format_id
+            || !packed
+            || !floats
+            || self.bytes_per_packet != wanted.bytes_per_packet
+            || self.frames_per_packet != wanted.frames_per_packet
+            || self.bytes_per_frame != wanted.bytes_per_frame
+            || self.channels_per_frame != wanted.channels_per_frame
+            || self.bits_per_channel != wanted.bits_per_channel
+        {
+            return Err(Unavailable::new(format!(
+                "the audio output unit negotiates {} hertz, {} channels, {} bits, {} bytes per packet, {} frames per packet, {} bytes per frame and {:#x} flags",
+                self.sample_rate,
+                self.channels_per_frame,
+                self.bits_per_channel,
+                self.bytes_per_packet,
+                self.frames_per_packet,
+                self.bytes_per_frame,
+                self.format_flags,
+            )));
+        }
+        Ok(())
+    }
 }
 
 #[repr(C)]
@@ -87,6 +133,14 @@ unsafe extern "C" {
         element: u32,
         data: *const c_void,
         size: u32,
+    ) -> i32;
+    fn AudioUnitGetProperty(
+        unit: *mut c_void,
+        property: u32,
+        scope: u32,
+        element: u32,
+        data: *mut c_void,
+        size: *mut u32,
     ) -> i32;
     fn AudioUnitInitialize(unit: *mut c_void) -> i32;
     fn AudioUnitUninitialize(unit: *mut c_void) -> i32;
@@ -134,17 +188,7 @@ impl Session {
     }
 
     fn describe(&self) -> Result<(), Unavailable> {
-        let description = StreamDescription {
-            sample_rate: f64::from(SAMPLE_RATE),
-            format_id: FORMAT_LINEAR_PCM,
-            format_flags: FLAG_FLOAT | FLAG_PACKED,
-            bytes_per_packet: CHANNELS * size_of::<f32>() as u32,
-            frames_per_packet: 1,
-            bytes_per_frame: CHANNELS * size_of::<f32>() as u32,
-            channels_per_frame: CHANNELS,
-            bits_per_channel: 32,
-            reserved: 0,
-        };
+        let description = StreamDescription::stereo_float(SAMPLE_RATE);
         let status = unsafe {
             AudioUnitSetProperty(
                 self.unit,
@@ -163,8 +207,30 @@ impl Session {
         Ok(())
     }
 
+    fn negotiated(&self) -> Result<StreamDescription, Unavailable> {
+        let mut held = StreamDescription::stereo_float(SAMPLE_RATE);
+        let mut size = size_of::<StreamDescription>() as u32;
+        let status = unsafe {
+            AudioUnitGetProperty(
+                self.unit,
+                PROPERTY_STREAM_FORMAT,
+                SCOPE_INPUT,
+                0,
+                (&mut held as *mut StreamDescription).cast(),
+                &mut size,
+            )
+        };
+        if status != 0 || size as usize != size_of::<StreamDescription>() {
+            return Err(Unavailable::new(format!(
+                "the audio output unit reports a stream format of {size} bytes: {status}",
+            )));
+        }
+        Ok(held)
+    }
+
     pub fn play(self, render: Render, stop: &AtomicBool, ready: &dyn Fn()) -> Ending {
         let failed = render.failure();
+        let violated = render.violation();
         let mut render = Box::new(render);
         let callback = RenderCallback {
             input_proc: output,
@@ -191,6 +257,11 @@ impl Session {
                 "the audio output unit initializes: {status}",
             )));
         }
+        let wanted = StreamDescription::stereo_float(SAMPLE_RATE);
+        if let Err(error) = self.negotiated().and_then(|held| held.matches(&wanted)) {
+            let _ = unsafe { AudioUnitUninitialize(self.unit) };
+            return Ending::Device(error);
+        }
         let status = unsafe { AudioOutputUnitStart(self.unit) };
         if status != 0 {
             return Ending::Device(Unavailable::new(format!(
@@ -206,7 +277,9 @@ impl Session {
         }
         let _ = unsafe { AudioOutputUnitStop(self.unit) };
         let _ = unsafe { AudioUnitUninitialize(self.unit) };
-        let ending = if failed.load(Ordering::Acquire) {
+        let ending = if violated.load(Ordering::Acquire) {
+            Ending::Device(Unavailable::new(render.violated()))
+        } else if failed.load(Ordering::Acquire) {
             Ending::Callback(render.reason())
         } else {
             Ending::Stopped
@@ -230,24 +303,52 @@ unsafe extern "C" fn output(
     frames: u32,
     data: *mut AudioBufferList,
 ) -> i32 {
-    if ref_con.is_null() || data.is_null() {
+    if ref_con.is_null() || data.is_null() || frames == 0 {
         return 0;
     }
     let render = unsafe { &mut *ref_con.cast::<Render>() };
-    let list = unsafe { &mut *data };
-    if list.number_buffers == 0 {
+    let Some(block) = (unsafe { interleaved(data, frames) }) else {
+        unsafe { silence(data) };
+        render.reject(frames, unsafe { (*data).number_buffers });
         return 0;
+    };
+    let mixed = render.mix(block);
+    let bytes = (block.len() * size_of::<f32>()) as u32;
+    unsafe { (*buffer_at(data, 0)).data_byte_size = bytes };
+    if mixed { 0 } else { 1 }
+}
+
+fn buffer_at(list: *mut AudioBufferList, index: usize) -> *mut AudioBuffer {
+    let base = list.cast::<u8>();
+    unsafe {
+        base.add(offset_of!(AudioBufferList, buffers) + index * size_of::<AudioBuffer>())
+            .cast()
     }
-    let buffer = unsafe { &mut *list.buffers.as_mut_ptr() };
-    if buffer.data.is_null() {
-        return 0;
+}
+
+unsafe fn interleaved<'a>(list: *mut AudioBufferList, frames: u32) -> Option<&'a mut [f32]> {
+    if unsafe { (*list).number_buffers } != 1 {
+        return None;
     }
+    let buffer = unsafe { &mut *buffer_at(list, 0) };
     let samples = frames as usize * CHANNELS as usize;
-    let samples = unsafe { std::slice::from_raw_parts_mut(buffer.data.cast::<f32>(), samples) };
-    if !render.mix(samples) {
-        buffer.data_byte_size = (samples.len() * size_of::<f32>()) as u32;
-        return 1;
+    let bytes = samples * size_of::<f32>();
+    if buffer.number_channels != CHANNELS
+        || buffer.data.is_null()
+        || (buffer.data_byte_size as usize) < bytes
+    {
+        return None;
     }
-    buffer.data_byte_size = (samples.len() * size_of::<f32>()) as u32;
-    0
+    Some(unsafe { std::slice::from_raw_parts_mut(buffer.data.cast::<f32>(), samples) })
+}
+
+unsafe fn silence(list: *mut AudioBufferList) {
+    let buffers = unsafe { (*list).number_buffers }.min(MAX_BUFFERS);
+    for at in 0..buffers as usize {
+        let buffer = unsafe { &mut *buffer_at(list, at) };
+        if buffer.data.is_null() {
+            continue;
+        }
+        unsafe { ptr::write_bytes(buffer.data.cast::<u8>(), 0, buffer.data_byte_size as usize) };
+    }
 }
