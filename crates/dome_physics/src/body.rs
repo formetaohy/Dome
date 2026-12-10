@@ -250,11 +250,15 @@ impl Velocity {
         angular: Vec3::ZERO,
     };
 
-    pub(crate) fn of(previous: Transform, current: Transform, delta: f32) -> Self {
-        let relative = current.rotation * previous.rotation.inverse();
+    pub(crate) fn between(previous: (Vec3, Quat), current: (Vec3, Quat), delta: f32) -> Self {
+        assert!(
+            delta > 0.0 && delta.is_finite(),
+            "a velocity spans the {delta} seconds a step holds",
+        );
+        let relative = current.1 * previous.1.inverse();
         let (axis, angle) = relative.to_axis_angle();
         Self {
-            linear: (current.translation - previous.translation) / delta,
+            linear: (current.0 - previous.0) / delta,
             angular: axis * (angle / delta),
         }
     }
@@ -442,9 +446,7 @@ impl Body {
 
     fn place(&mut self) {
         let rotation = self.transform.rotation.normalize();
-        self.rotation = rotation;
         self.position = self.transform.translation + rotation.rotate_vec3(self.center_offset);
-        self.carried = Velocity::STILL;
         self.turn(rotation);
     }
 
@@ -478,42 +480,35 @@ impl Body {
         };
         let mut status = Refresh::Stable;
         if transform != self.transform || local != self.local {
-            rebuilt |= transform.scale != self.transform.scale;
+            let relocated = self.relocated(transform, delta);
             let moved = local.translation != self.local.translation
                 || local.rotation != self.local.rotation
                 || reparented;
-            if self.relocated(transform, delta) {
-                if self.rigid.kind == BodyKind::Dynamic {
+            let dynamic = self.rigid.kind == BodyKind::Dynamic;
+            let held = (self.position, self.rotation);
+            rebuilt |= transform.scale != self.transform.scale;
+            self.transform = transform;
+            self.local = local;
+            self.place();
+            self.carried = if relocated || dynamic {
+                Velocity::STILL
+            } else {
+                Velocity::between(held, (self.position, self.rotation), delta)
+            };
+            if relocated {
+                if dynamic {
                     self.rigid.linear_velocity = Vec3::ZERO;
                     self.rigid.angular_velocity = Vec3::ZERO;
                 }
                 self.rigid.wake();
-                self.carried = Velocity::STILL;
                 rebuilt = true;
-                status = if moved && self.rigid.kind == BodyKind::Dynamic {
+                status = if moved && dynamic {
                     Refresh::Teleported
                 } else {
                     Refresh::Relocated
                 };
-                self.transform = transform;
-                self.local = local;
-                let rotation = transform.rotation.normalize();
-                self.position = transform.translation + rotation.rotate_vec3(self.center_offset);
-                self.rotation = rotation;
-                self.turn(rotation);
-            } else if self.rigid.kind == BodyKind::Dynamic {
-                self.carried = Velocity::STILL;
+            } else if dynamic {
                 self.rigid.wake();
-                self.transform = transform;
-                self.local = local;
-                let rotation = transform.rotation.normalize();
-                self.position = transform.translation + rotation.rotate_vec3(self.center_offset);
-                self.rotation = rotation;
-                self.turn(rotation);
-            } else {
-                self.carried = Velocity::of(self.transform, transform, delta);
-                self.transform = transform;
-                self.local = local;
             }
         } else {
             self.carried = Velocity::STILL;
@@ -821,9 +816,8 @@ impl Body {
         if self.rigid.kind == BodyKind::Dynamic && self.rigid.sleeping {
             return;
         }
-        let velocity = self.velocity();
-        self.position += velocity.linear * delta;
-        let turned = integrate_rotation(self.rotation, velocity.angular * delta);
+        self.position += self.rigid.linear_velocity * delta;
+        let turned = integrate_rotation(self.rotation, self.rigid.angular_velocity * delta);
         self.turn(turned);
     }
 

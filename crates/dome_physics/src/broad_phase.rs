@@ -33,9 +33,7 @@ impl BroadPhase {
             return;
         }
         for (entity, held) in &mut self.sources {
-            if !self.table.teleported().contains(entity)
-                && !self.table.teleported().contains(&held.other())
-            {
+            if !self.table.teleported_body(*entity) && !self.table.teleported_body(held.other()) {
                 continue;
             }
             let mut joint = *held;

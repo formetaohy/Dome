@@ -241,6 +241,12 @@ impl Renderer {
         );
         let point_light = Growing::new(&device, "dome point lights", storage);
         let lighting = Growing::new(&device, "dome lighting", storage);
+        let cluster_counts = GpuBuffer::new(
+            &device,
+            "dome light cluster counts",
+            crate::statistics::REGION_BYTES,
+            storage | BufferUsages::COPY_SRC,
+        );
         let picker = Picker::new(&device, tables);
         let timestamps = device.timestamps().then(|| Timestamps::new(&device));
         Self {
@@ -315,6 +321,7 @@ impl Renderer {
             shadow_span: 0,
             point_light,
             lighting,
+            cluster_counts,
             lighting_capacity: 0,
             cluster: None,
             palettes: Palettes::new(),

@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 
 pub(crate) const WORDS: usize = 4;
 const WORD_BYTES: u64 = 4;
-const REGION_BYTES: u64 = WORDS as u64 * WORD_BYTES;
+pub(crate) const REGION_BYTES: u64 = WORDS as u64 * WORD_BYTES;
 const IN_FLIGHT: usize = 3;
 
 pub(crate) type Region = [u32; WORDS];
@@ -65,6 +65,26 @@ impl Statistics {
         );
         let at = u64::from(region) * self.span + word as u64 * WORD_BYTES;
         submission.copy(source, source_offset, &self.regions, at, WORD_BYTES);
+    }
+
+    pub(crate) fn copy_region(
+        &self,
+        submission: &mut Submission,
+        region: u32,
+        source: &dome_gpu::GpuBuffer,
+    ) {
+        assert!(
+            region < self.count,
+            "a counted view names region {region} of the {} a frame holds",
+            self.count,
+        );
+        submission.copy(
+            source,
+            0,
+            &self.regions,
+            u64::from(region) * self.span,
+            REGION_BYTES,
+        );
     }
 
     pub(crate) fn reset(&self, submission: &mut Submission) {

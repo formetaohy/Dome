@@ -78,6 +78,11 @@ impl Table {
         &self.teleported
     }
 
+    pub(crate) fn teleported_body(&self, entity: Entity) -> bool {
+        self.index(entity)
+            .is_some_and(|at| self.teleported.contains(&self.bodies[at].entity))
+    }
+
     pub(crate) fn rebuilt(&self) -> &[Entity] {
         &self.rebuilt
     }

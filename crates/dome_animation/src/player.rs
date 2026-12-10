@@ -78,7 +78,6 @@ impl AnimationPlayer {
             "an animation fade of {duration} is no finite non-negative span",
         );
         self.pose.invalidate();
-        let primary = self.primary;
         let start = start_of(&source, speed);
         if duration == 0.0 {
             self.layers.clear();
@@ -88,7 +87,9 @@ impl AnimationPlayer {
             self.primary = 0;
             return;
         }
-        self.layers[primary].fade_to(0.0, duration);
+        for layer in &mut self.layers {
+            layer.fade_to(0.0, duration);
+        }
         self.layers.push({
             let mut layer = AnimationLayer::new(state, source, start, speed, looped, playing, 0.0);
             layer.fade_to(1.0, duration);

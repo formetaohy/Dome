@@ -1,6 +1,8 @@
 use crate::{Mat3, Vec3};
 use std::ops::Mul;
 
+const GIMBAL: f32 = 1e-5;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Quat {
     pub x: f32,
@@ -118,7 +120,7 @@ impl Quat {
         let [m10, m11, m12] = matrix.row(1).to_array();
         let [m20, _, m22] = matrix.row(2).to_array();
         let pitch = (-m12).clamp(-1.0, 1.0).asin();
-        if m11.abs() > 1e-6 {
+        if pitch.cos() > GIMBAL {
             let yaw = m02.atan2(m22);
             let roll = m10.atan2(m11);
             Vec3::new(yaw, pitch, roll)

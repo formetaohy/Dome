@@ -51,6 +51,7 @@ impl Renderer {
                 .is_some_and(|(view, lights)| *view == cluster_view && lights == points);
         if lighting {
             submission.clear(self.lighting.buffer(), 0, cluster_bytes);
+            submission.clear(&self.cluster_counts, 0, crate::statistics::REGION_BYTES);
         }
         let argument_bytes = (records.len().max(1) as u64) * ARGUMENT_BYTES;
         assert!(
@@ -143,7 +144,8 @@ impl Renderer {
                         ),
                         Binding::buffer(
                             program::CLUSTER_STATS,
-                            self.statistics.region(self.cluster_statistics),
+                            self.cluster_counts
+                                .binding(0, crate::statistics::REGION_BYTES),
                         ),
                     ],
                 );

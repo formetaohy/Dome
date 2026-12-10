@@ -10,8 +10,7 @@ use dome_toml::{Fields, Toml};
 
 static RUNTIME_FIELDS: &[&str] = &["vertical_fov", "near", "far"];
 
-fn check(vertical_fov: f32, near: f32, far: f32, what: &str) -> Result<(), String> {
-    let fov = vertical_fov.to_degrees();
+fn check(fov: f32, near: f32, far: f32, what: &str) -> Result<(), String> {
     if !(1.0..=179.0).contains(&fov) {
         return Err(format!("{what} holds the fov {fov}"));
     }
@@ -57,12 +56,7 @@ impl SceneComponent for Camera {
             "far" => far = positive(number, "the camera far")?,
             _ => return Err(format!("the camera holds no property {field}")),
         }
-        if !(1.0..=179.0).contains(&fov) {
-            return Err(format!("the camera holds fov {fov}"));
-        }
-        if near >= far {
-            return Err(format!("the camera holds near {near} and far {far}"));
-        }
+        check(fov, near, far, "the camera")?;
         *self = Camera::new(fov.to_radians(), near, far);
         Ok(Effect::Value)
     }
@@ -96,7 +90,7 @@ impl SceneComponent for Camera {
 
     fn validate(&self, _scene: &Scene, node: &str) -> Result<(), String> {
         check(
-            self.vertical_fov,
+            self.vertical_fov.to_degrees(),
             self.near,
             self.far,
             &format!("the camera of node {node}"),

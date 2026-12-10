@@ -190,6 +190,7 @@ pub struct Renderer {
     shadow_span: u64,
     point_light: Growing,
     lighting: Growing,
+    cluster_counts: GpuBuffer,
     lighting_capacity: u64,
     cluster: Option<(ViewRecord, Vec<PointLightRecord>)>,
     palettes: Palettes,
@@ -351,6 +352,8 @@ impl Renderer {
         let mut submission = Submission::new(&self.device, "dome frame");
         self.statistics.reset(&mut submission);
         if collection.total == 0 {
+            self.cluster = None;
+            submission.clear(&self.cluster_counts, 0, crate::statistics::REGION_BYTES);
             self.main_ids.clear();
             self.picker.stage(&[], &[]);
             self.pick_frame = Some(PickFrame {
@@ -424,6 +427,7 @@ impl Renderer {
                 capture_rotation,
                 capture_intensity,
             );
+            self.sample_clusters(&mut submission);
             self.sample_transparency(&mut submission);
             self.commit(submission, timings, surface, queued, drawn);
             if let Some(bake) = bake {
@@ -502,6 +506,7 @@ impl Renderer {
             height,
             batches: collection.batches.len() as u32,
         };
+        self.sample_clusters(&mut submission);
         self.sample_transparency(&mut submission);
         let bake = self.record_capture(
             &mut submission,

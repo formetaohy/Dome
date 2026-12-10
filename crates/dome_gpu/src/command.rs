@@ -806,7 +806,7 @@ impl Submission {
         self.device.native_queue().write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: texture.native(),
-                mip_level: level,
+                mip_level: texture.native_level(level),
                 origin: wgpu::Origin3d {
                     x: region.x,
                     y: region.y,

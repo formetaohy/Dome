@@ -21,6 +21,7 @@ impl Channels {
 
 #[derive(Clone)]
 pub struct Sound {
+    id: u64,
     sample_rate: u32,
     channels: Channels,
     frames: Arc<[f32]>,
@@ -41,6 +42,7 @@ impl Sound {
             channels.name(),
         );
         Self {
+            id: crate::identity::issue(),
             sample_rate,
             channels,
             frames: Arc::from(frames),
@@ -72,6 +74,10 @@ impl Sound {
 
     pub fn frame_count(&self) -> usize {
         self.frames.len() / self.channels.count()
+    }
+
+    pub(crate) fn identity(&self) -> u64 {
+        self.id
     }
 
     pub(crate) fn samples(&self) -> &[f32] {

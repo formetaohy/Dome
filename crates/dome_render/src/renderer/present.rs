@@ -49,6 +49,11 @@ fn stats_of(
 }
 
 impl Renderer {
+    pub(super) fn sample_clusters(&self, submission: &mut Submission) {
+        self.statistics
+            .copy_region(submission, self.cluster_statistics, &self.cluster_counts);
+    }
+
     pub(super) fn sample_transparency(&self, submission: &mut Submission) {
         let Some((source, offset)) = self.transparency.overflow() else {
             return;

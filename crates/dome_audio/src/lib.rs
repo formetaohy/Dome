@@ -10,6 +10,7 @@ mod effect;
 mod frames;
 mod garbage;
 mod graph;
+mod identity;
 mod limiter;
 mod mixer;
 mod ogg;

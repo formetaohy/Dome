@@ -19,7 +19,7 @@ pub(crate) struct Playing {
     pub(crate) looping: bool,
     pub(crate) start: u64,
     pub(crate) priority: u8,
-    pub(crate) source: usize,
+    pub(crate) source: u64,
     pub(crate) pitch: f32,
 }
 

@@ -29,7 +29,7 @@ emissive = [0.0, 0.0, 0.0]
 [[nodes]]
 id = "camera"
 transform = { translation = [0.0, 1.0, 4.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [1.0, 1.0, 1.0] }
-camera = { vertical_fov = 1.0, near = 0.1, far = 1000.0 }
+camera = { vertical_fov = 60.0, near = 0.1, far = 1000.0 }
 audio_listener = {}
 
 [[nodes]]

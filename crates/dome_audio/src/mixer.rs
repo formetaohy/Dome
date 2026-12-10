@@ -175,9 +175,8 @@ impl Mixer {
             rate,
             Arc::clone(&layout.buses()[layout.root()].id),
         ));
-        let spares = (1..MAX_BUSES)
-            .map(|_| Bus::new(rate, vacant()))
-            .collect::<Vec<_>>();
+        let mut spares = Vec::with_capacity(MAX_BUSES);
+        spares.extend((1..MAX_BUSES).map(|_| Bus::new(rate, vacant())));
         assert_eq!(
             playback.len(),
             MAX_VOICES,

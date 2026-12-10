@@ -61,10 +61,10 @@ impl Source {
         Ok(Self::Stream(Arc::new(Stream::open(path)?)))
     }
 
-    pub fn identity(&self) -> usize {
+    pub fn identity(&self) -> u64 {
         match self {
-            Self::Decoded(sound) => Arc::as_ptr(sound) as usize,
-            Self::Stream(stream) => Arc::as_ptr(stream) as usize,
+            Self::Decoded(sound) => sound.identity(),
+            Self::Stream(stream) => stream.identity(),
         }
     }
 
@@ -219,25 +219,29 @@ impl Streamed {
             }
             self.window.push_back(frame);
         }
-        let read = |index: u64| -> Option<[f32; 2]> {
-            self.window
-                .get(index.checked_sub(self.base)? as usize)
-                .copied()
-        };
-        let held = read(at)?;
-        let next = read(at + 1)?;
+        let held = self.frame(at)?;
+        let next = self.frame(at + 1);
         let fraction = (position - floor) as f32;
-        let frame = match (read(at.wrapping_sub(1)), read(at + 2)) {
-            (Some(previous), Some(after)) => [
-                interpolate(previous[0], held[0], next[0], after[0], fraction),
-                interpolate(previous[1], held[1], next[1], after[1], fraction),
-            ],
-            _ => [
-                blend(held[0], next[0], fraction),
-                blend(held[1], next[1], fraction),
-            ],
-        };
-        Some(frame)
+        if let Some(next) = next {
+            let frame = match (self.frame(at.wrapping_sub(1)), self.frame(at + 2)) {
+                (Some(previous), Some(after)) => [
+                    interpolate(previous[0], held[0], next[0], after[0], fraction),
+                    interpolate(previous[1], held[1], next[1], after[1], fraction),
+                ],
+                _ => [
+                    blend(held[0], next[0], fraction),
+                    blend(held[1], next[1], fraction),
+                ],
+            };
+            return Some(frame);
+        }
+        self.track.exhausted().then_some(held)
+    }
+
+    fn frame(&self, index: u64) -> Option<[f32; 2]> {
+        self.window
+            .get(index.checked_sub(self.base)? as usize)
+            .copied()
     }
 }
 

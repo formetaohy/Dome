@@ -141,6 +141,7 @@ impl Signals {
 }
 
 pub struct Stream {
+    id: u64,
     path: PathBuf,
     sample_rate: u32,
     channels: Channels,
@@ -165,12 +166,17 @@ impl Stream {
         let path = path.into();
         let opening = decode::describe(&path)?;
         Ok(Self {
+            id: crate::identity::issue(),
             path,
             sample_rate: opening.sample_rate,
             channels: opening.channels,
             frames: opening.frames,
             container: opening.container,
         })
+    }
+
+    pub(crate) fn identity(&self) -> u64 {
+        self.id
     }
 
     pub fn path(&self) -> &Path {
@@ -285,6 +291,10 @@ impl Track {
 
     pub(crate) fn buffered(&self) -> u64 {
         self.frames.available()
+    }
+
+    pub(crate) fn exhausted(&self) -> bool {
+        self.state() != TrackState::Open && self.frames.available() == 0
     }
 
     pub(crate) fn total(&self) -> Option<u64> {
