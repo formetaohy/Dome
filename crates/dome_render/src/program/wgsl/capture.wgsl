@@ -1,6 +1,7 @@
 @group(0) @binding(CAPTURE_SETUP) var<storage, read> setup: array<Atlas>;
 @group(1) @binding(CAPTURE_ATLAS) var atlas: texture_2d<f32>;
 @group(1) @binding(CAPTURE_SAMPLER) var atlas_sampler: sampler;
+@group(1) @binding(CAPTURE_DEPTH) var atlas_depth: texture_depth_2d;
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
@@ -9,6 +10,11 @@ struct VertexOut {
 
 struct FragmentIn {
     @location(0) at: vec2<f32>,
+};
+
+struct FragmentOut {
+    @location(0) lit: vec4<f32>,
+    @location(1) reach: f32,
 };
 
 fn face_of(direction: vec4<f32>, face: f32, texel: f32) -> vec2<f32> {
@@ -53,6 +59,25 @@ fn face_of(direction: vec4<f32>, face: f32, texel: f32) -> vec2<f32> {
     );
 }
 
+fn reach_at(at: vec2<f32>, held: Atlas) -> f32 {
+    let extent = vec2<i32>(textureDimensions(atlas_depth));
+    let texel = clamp(
+        vec2<i32>(floor(at * vec2<f32>(extent))),
+        vec2<i32>(0),
+        extent - vec2<i32>(1),
+    );
+    let depth = textureLoad(atlas_depth, texel, 0);
+    if depth >= 1.0 {
+        return held.far;
+    }
+    let side = f32(extent.x) * held.face;
+    let across = (f32(texel.x) - floor(f32(texel.x) / side) * side + 0.5) * 2.0 / side - 1.0;
+    let down = 1.0 - (f32(texel.y) + 0.5) * 2.0 / side;
+    let ray = vec2<f32>(across, down) * (1.0 / held.focal);
+    let span = (held.far - held.near) * depth - held.far;
+    return abs(held.far * held.near / span) * sqrt(1.0 + dot(ray, ray));
+}
+
 @vertex
 fn vertex(@builtin(vertex_index) vertex: u32) -> VertexOut {
     var x = -1.0;
@@ -70,14 +95,14 @@ fn vertex(@builtin(vertex_index) vertex: u32) -> VertexOut {
 }
 
 @fragment
-fn fragment(input: FragmentIn) -> @location(0) vec4<f32> {
+fn fragment(input: FragmentIn) -> FragmentOut {
     let held = setup[0u];
-    let direction = ray(vec2<f32>(input.at.x * 0.5 + 0.5, input.at.y * held.vertical + 0.5));
-    let lit = textureSampleLevel(
-        atlas,
-        atlas_sampler,
-        face_of(direction, held.face, held.texel),
-        0.0,
-    );
-    return vec4<f32>(lit.x, lit.y, lit.z, 1.0);
+    let at = vec2<f32>(input.at.x * 0.5 + 0.5, input.at.y * held.vertical + 0.5);
+    let direction = ray(at);
+    let held_at = face_of(direction, held.face, held.texel);
+    let lit = textureSampleLevel(atlas, atlas_sampler, held_at, 0.0);
+    var output: FragmentOut;
+    output.lit = vec4<f32>(lit.x, lit.y, lit.z, 1.0);
+    output.reach = reach_at(held_at, held);
+    return output;
 }

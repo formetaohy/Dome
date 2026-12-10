@@ -51,6 +51,7 @@ pub struct Environment {
     pub local: bool,
     pub blend: f32,
     pub atmosphere: Option<Atmosphere>,
+    pub(crate) reach: Option<Texture>,
 }
 
 impl Environment {
@@ -92,6 +93,7 @@ impl Environment {
             local: false,
             blend: 1.0,
             atmosphere: None,
+            reach: None,
         }
     }
 
@@ -120,11 +122,12 @@ impl Environment {
         self
     }
 
-    pub fn identity(&self) -> (ResourceId, ResourceId, ResourceId) {
+    pub fn identity(&self) -> (ResourceId, ResourceId, ResourceId, Option<ResourceId>) {
         (
             self.radiance.identity(),
             self.panorama.identity(),
             self.sampler.identity(),
+            self.reach.as_ref().map(Texture::identity),
         )
     }
 }

@@ -45,15 +45,13 @@ impl Image {
         let mut palette = None;
         let mut transparency = None;
         let mut data = Vec::new();
-        let mut sealed = false;
+        let mut begun = false;
         let mut ended = false;
         for chunk in chunk::read(&bytes[PNG.len()..], what)? {
             if ended {
                 return Err(format!("{what} holds a chunk after its end"));
             }
-            if chunk.kind != *b"IDAT" && !data.is_empty() {
-                sealed = true;
-            }
+            let sealed = begun && chunk.kind != *b"IDAT";
             match &chunk.kind {
                 b"IHDR" => {
                     if header.is_some() || palette.is_some() || transparency.is_some() || sealed {
@@ -97,6 +95,7 @@ impl Image {
                             "{what} holds an image data run that another chunk breaks"
                         ));
                     }
+                    begun = true;
                     data.extend_from_slice(chunk.data);
                 }
                 b"IEND" => {

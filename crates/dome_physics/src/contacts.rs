@@ -1,5 +1,5 @@
 use crate::Shape;
-use crate::body::{Body, BodyKind};
+use crate::body::Body;
 use crate::contact::MANIFOLD_POINTS;
 use crate::detection::{Pair, Poses};
 use crate::solver::{self, Contact, ContactPoint};
@@ -7,8 +7,7 @@ use arrayvec::ArrayVec;
 use dome_ecs::Entity;
 use dome_math::{Quat, Vec3};
 
-const TRANSLATION_TOLERANCE: f32 = solver::LINEAR_SLOP * 2.0;
-const ROTATION_TOLERANCE: f32 = solver::LINEAR_SLOP * 2.0;
+const DISPLACEMENT_TOLERANCE: f32 = solver::LINEAR_SLOP * 2.0;
 
 pub(crate) type PairKey = (Entity, Entity, Entity, Entity);
 
@@ -196,8 +195,17 @@ impl Held {
         self.first_shape == *first_shape && self.second_shape == *second_shape
     }
 
-    pub(crate) fn poses(&self) -> Poses {
-        self.poses
+    pub(crate) fn moved(&self, lead: &Body, follow: &Body) -> bool {
+        displaced(
+            lead,
+            follow,
+            self.poses,
+            self.manifolds.iter().flat_map(|held| {
+                held.points
+                    .iter()
+                    .map(|point| (point.local_first, point.local_second))
+            }),
+        )
     }
 }
 
@@ -244,32 +252,19 @@ fn manifold_of(contact: &Contact, ordered: bool) -> Manifold {
     }
 }
 
-pub(crate) fn significant(
+pub(crate) fn displaced(
     first: &Body,
     second: &Body,
-    first_part: usize,
-    second_part: usize,
-    pose_first: (Vec3, Quat),
-    pose_second: (Vec3, Quat),
+    poses: Poses,
+    points: impl Iterator<Item = (Vec3, Vec3)>,
 ) -> bool {
-    let translation =
-        (first.position - pose_first.0).length() + (second.position - pose_second.0).length();
-    if translation > TRANSLATION_TOLERANCE {
-        return true;
-    }
-    let turn_first = (first.rotation * pose_first.1.inverse()).to_axis_angle().1;
-    let turn_second = (second.rotation * pose_second.1.inverse())
-        .to_axis_angle()
-        .1;
-    let extent = extent(first, first_part).max(extent(second, second_part));
-    (turn_first + turn_second) * extent > ROTATION_TOLERANCE
-}
-
-fn extent(body: &Body, part: usize) -> f32 {
-    if body.rigid.kind == BodyKind::Static {
-        return 0.0;
-    }
-    body.parts[part].shape.radius()
+    points.into_iter().any(|(local_first, local_second)| {
+        let held = first.position + first.rotation.rotate_vec3(local_first)
+            - (poses.first.0 + poses.first.1.rotate_vec3(local_first));
+        let other = second.position + second.rotation.rotate_vec3(local_second)
+            - (poses.second.0 + poses.second.1.rotate_vec3(local_second));
+        held.length() > DISPLACEMENT_TOLERANCE || other.length() > DISPLACEMENT_TOLERANCE
+    })
 }
 
 pub(crate) fn revive(

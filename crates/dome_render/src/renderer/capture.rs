@@ -225,10 +225,12 @@ impl Renderer {
         submission.clear(&self.captures.heads, 0, self.captures.heads.size());
         self.captures.pool.reset(submission);
         let viewport = crate::capture::face_viewport(face);
+        let scissor = crate::capture::face_scissor(face);
         submission.render(
             Pass::keep("capture atlas", &self.captures.atlas)
-                .depth(&self.captures.depth, DepthOps::CLEAR_STORED),
+                .depth(&self.captures.depth, DepthOps::KEEP),
             |render| {
+                render.draw(Draw::new(&self.capture_clear, &[], CLEAR_VERTICES).scissor(scissor));
                 let sky = [face_sky_group, self.sky_shade.clone()];
                 render.draw(Draw::new(&self.capture_sky, &sky, SKY_VERTICES).viewport(viewport));
                 for (at, batch) in inputs.batches.iter().enumerate().take(opaque) {
@@ -292,10 +294,11 @@ impl Renderer {
             return None;
         }
         let panorama = self.captures.panorama(slot);
+        let reach = self.captures.reach(slot);
         let resolved = self.captures.resolved.clone();
         let convert = [self.conversion_group(), self.atlas_group(&resolved)];
         submission.render(
-            Pass::new("capture panorama", &panorama, [0.0, 0.0, 0.0, 1.0]),
+            Pass::new("capture panorama", &panorama, [0.0, 0.0, 0.0, 1.0]).kept(&reach),
             |render| {
                 render.draw(Draw::new(&self.captures.convert, &convert, 3));
             },

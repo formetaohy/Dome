@@ -16,9 +16,9 @@ use crate::shadow::Cascade;
 use crate::view::View;
 use dome_ecs::{Entity, World};
 use dome_gpu::{
-    AddressMode, BufferBinding, BufferUsages, ColorTarget, CompareFunction, Device, FilterMode,
-    Gpu, GpuBuffer, GraphicsPipeline, MipFilter, PipelineState, Queue, Sampler, SamplerDesc,
-    Scissor, Texture, TextureFormat, TextureUsages, Viewport,
+    AddressMode, BufferBinding, BufferUsages, ColorTarget, ColorWrites, CompareFunction, Device,
+    FilterMode, Gpu, GpuBuffer, GraphicsPipeline, MipFilter, PipelineState, Queue, Sampler,
+    SamplerDesc, Scissor, Texture, TextureFormat, TextureUsages, Viewport,
 };
 use dome_math::{Mat4, Quat, Transform, Vec3};
 use std::collections::HashMap;
@@ -126,6 +126,7 @@ pub(crate) struct Pending {
     pub(crate) entity: Entity,
     pub(crate) probe: Probe,
     pub(crate) panorama: Texture,
+    pub(crate) reach: Texture,
     pub(crate) face: u32,
     pub(crate) request: Option<BakeRequest>,
 }
@@ -146,6 +147,7 @@ impl Pending {
 
 struct Slot {
     panorama: Texture,
+    reach: Texture,
     pending: Option<Pending>,
 }
 
@@ -201,7 +203,11 @@ impl Captures {
                 face: 1.0 / CUBE_FACES as f32,
                 vertical: crate::frame::vertical(),
                 texel: 0.5 / PROBE_RESOLUTION as f32,
+                focal: 1.0 / (WIDE * 0.5).tan(),
+                near: NEAR,
+                far: FAR,
                 pad0: 0.0,
+                pad1: 0.0,
             }),
         );
         let settings = GpuBuffer::new(device, "dome capture settings", SETTINGS_BYTES, storage);
@@ -218,6 +224,7 @@ impl Captures {
         let slots = (0..SLOTS)
             .map(|_| Slot {
                 panorama: panorama(device),
+                reach: reach(device),
                 pending: None,
             })
             .collect::<Vec<_>>();
@@ -312,7 +319,10 @@ impl Captures {
             convert: GraphicsPipeline::new(
                 device,
                 program::capture_conversion(),
-                &[ColorTarget::opaque(TextureFormat::Rgba16Float)],
+                &[
+                    ColorTarget::opaque(TextureFormat::Rgba16Float),
+                    ColorTarget::new(TextureFormat::R16Float, ColorWrites::RED),
+                ],
                 PipelineState::SCREEN,
             ),
             resolve: GraphicsPipeline::new(
@@ -377,6 +387,10 @@ impl Captures {
         self.slots[slot].panorama.clone()
     }
 
+    pub(crate) fn reach(&self, slot: usize) -> Texture {
+        self.slots[slot].reach.clone()
+    }
+
     pub(crate) fn pending(&mut self, slot: usize) -> Option<&mut Pending> {
         self.slots[slot].pending.as_mut()
     }
@@ -392,6 +406,7 @@ impl Captures {
             entity: probe.entity,
             probe,
             panorama: self.slots[slot].panorama.clone(),
+            reach: self.slots[slot].reach.clone(),
             face: 0,
             request: None,
         });
@@ -473,7 +488,9 @@ impl Captures {
         environment.background = held.background;
         environment.local = true;
         environment.blend = held.blend;
+        environment.reach = Some(pending.reach);
         self.slots[slot].panorama = panorama(&self.device);
+        self.slots[slot].reach = reach(&self.device);
         self.results.push(Capture {
             entity: pending.entity,
             probe: pending.probe.probe,
@@ -730,6 +747,18 @@ fn panorama(device: &Device) -> Texture {
         PANORAMA_HEIGHT,
         1,
         TextureFormat::Rgba16Float,
+        TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
+    )
+}
+
+fn reach(device: &Device) -> Texture {
+    Texture::new(
+        device,
+        "dome capture reach",
+        PANORAMA_WIDTH,
+        PANORAMA_HEIGHT,
+        1,
+        TextureFormat::R16Float,
         TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
     )
 }

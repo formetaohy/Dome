@@ -18,15 +18,7 @@ const SETTLED: u8 = 2;
 
 impl Scene {
     pub(crate) fn validate(&self, what: &str) -> Result<(), String> {
-        unique(self.images.iter(), what, "image")?;
-        unique(self.sounds.iter(), what, "sound")?;
-        unique(self.environments.iter(), what, "environment")?;
-        unique(self.meshes.iter(), what, "mesh")?;
-        unique(self.materials.iter(), what, "material")?;
-        unique(self.models.iter(), what, "model")?;
         unique(self.skins.iter(), what, "skin")?;
-        unique(self.animations.iter(), what, "animation")?;
-        unique(self.graphs.iter(), what, "graph")?;
         for graph in self.graphs.iter() {
             graph
                 .asset

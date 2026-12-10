@@ -129,6 +129,12 @@ fn optical(climb: f32, low: f32, span: f32, scale: f32) -> f32 {
     return select(slanted, flat, abs(climb) < 0.001);
 }
 
+fn seen_fraction(reach: f32, span: f32) -> f32 {
+    let limit = reach * (1.0 + PROBE_REACH_BIAS) + PROBE_REACH_SLACK;
+    let band = max(reach * PROBE_REACH_BAND, PROBE_REACH_SLACK);
+    return clamped((limit - span) / band, 0.0, 1.0);
+}
+
 fn box_projected(position: vec4<f32>, direction: vec4<f32>, extent: vec4<f32>) -> vec4<f32> {
     var nearest = 1.0e30;
     var hit = true;
@@ -700,6 +706,26 @@ fn shaded(input: FragmentIn) -> Shaded {
                 held.inverse2,
                 reflected,
             ));
+            let span = length3(relative);
+            let seen_normal = seen_fraction(
+                textureSampleLevel(
+                    probe_textures[held.reach],
+                    probe_samplers[held.sampler],
+                    equirect(local_normal),
+                    0.0,
+                ).x,
+                span,
+            );
+            let seen_reflected = seen_fraction(
+                textureSampleLevel(
+                    probe_textures[held.reach],
+                    probe_samplers[held.sampler],
+                    equirect(local_reflected),
+                    0.0,
+                ).x,
+                span,
+            );
+            let seen = max(seen_normal, seen_reflected);
             let corrected = box_projected(local, local_reflected, held.extent);
             let held_radiance = textureSampleLevel(
                 probe_textures[held.texture],
@@ -732,10 +758,13 @@ fn shaded(input: FragmentIn) -> Shaded {
                 0.0,
             );
             let scale = weight * held.extent.w;
-            local_red += (held_diffuse.x * openness + held_specular.x * glint) * scale;
-            local_green += (held_diffuse.y * openness + held_specular.y * glint) * scale;
-            local_blue += (held_diffuse.z * openness + held_specular.z * glint) * scale;
-            local_weight += weight;
+            local_red += (held_diffuse.x * (openness * seen_normal)
+                + held_specular.x * (glint * seen_reflected)) * scale;
+            local_green += (held_diffuse.y * (openness * seen_normal)
+                + held_specular.y * (glint * seen_reflected)) * scale;
+            local_blue += (held_diffuse.z * (openness * seen_normal)
+                + held_specular.z * (glint * seen_reflected)) * scale;
+            local_weight += weight * seen;
         }
     }
     let local_coverage = clamped(local_weight, 0.0, 1.0);

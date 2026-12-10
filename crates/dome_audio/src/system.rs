@@ -141,10 +141,17 @@ impl Audio {
     }
 
     pub fn buses(&self) -> impl Iterator<Item = BusState<'_>> + '_ {
-        self.described
+        assert_eq!(
+            self.layout.len(),
+            self.buses.len(),
+            "the audio mixer holds {} buses of {} accepted parameter sets",
+            self.layout.len(),
+            self.buses.len(),
+        );
+        self.layout
             .buses()
             .iter()
-            .zip(&self.scratch)
+            .zip(&self.buses)
             .filter(|(bus, _)| !bus.id().is_empty())
             .map(|(bus, params)| BusState {
                 id: bus.id(),

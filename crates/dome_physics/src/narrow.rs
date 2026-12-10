@@ -108,20 +108,12 @@ impl Narrow {
                         } else {
                             record.matches(second_shape, first_shape)
                         };
-                        let poses = record.poses();
-                        let (lead, follow, lead_part, follow_part) = if ordered {
-                            (&bodies[first], &bodies[second], first_part, second_part)
+                        let (lead, follow) = if ordered {
+                            (&bodies[first], &bodies[second])
                         } else {
-                            (&bodies[second], &bodies[first], second_part, first_part)
+                            (&bodies[second], &bodies[first])
                         };
-                        let moved = contacts::significant(
-                            lead,
-                            follow,
-                            lead_part,
-                            follow_part,
-                            poses.first,
-                            poses.second,
-                        );
+                        let moved = record.moved(lead, follow);
                         if shapes_match && !moved {
                             contacts::revive(
                                 Pair::new(first, second, first_part, second_part),
@@ -321,15 +313,7 @@ impl Narrow {
         marks.resize(contacts.len(), false);
         let mut moved = false;
         for (at, contact) in contacts.iter().enumerate() {
-            let pair = contact.pair;
-            if contacts::significant(
-                &bodies[pair.first],
-                &bodies[pair.second],
-                pair.first_part,
-                pair.second_part,
-                contact.poses.first,
-                contact.poses.second,
-            ) {
+            if contact.moved(bodies) {
                 marks[at] = true;
                 moved = true;
             }

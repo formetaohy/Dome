@@ -222,7 +222,7 @@ struct Probe {
     levels: f32,
     texture: u32,
     sampler: u32,
-    pad0: u32,
+    reach: u32,
     irradiance0: vec4<f32>,
     irradiance1: vec4<f32>,
     irradiance2: vec4<f32>,
@@ -279,7 +279,11 @@ struct Atlas {
     face: f32,
     vertical: f32,
     texel: f32,
+    focal: f32,
+    near: f32,
+    far: f32,
     pad0: f32,
+    pad1: f32,
 };
 
 struct Atmosphere {

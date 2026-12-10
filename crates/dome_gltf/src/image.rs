@@ -105,20 +105,32 @@ pub(crate) fn sources(
                                 None => (BufferSource::Data(uri.clone()), 0),
                             }
                         }
-                        None => (
+                        None if view.buffer == 0 => (
                             BufferSource::Container,
                             binary.ok_or_else(|| {
                                 format!("{held} reads a binary chunk the model holds none")
                             })?,
                         ),
+                        None => {
+                            return Err(format!(
+                                "{held} reads the buffer {} without a source",
+                                view.buffer,
+                            ));
+                        }
                     };
-                    let first = view
-                        .byte_offset
-                        .unwrap_or(0)
-                        .checked_add(shift)
-                        .ok_or_else(|| {
-                            format!("{held} offsets its picture past the address space")
-                        })?;
+                    let offset = view.byte_offset.unwrap_or(0);
+                    let end = offset
+                        .checked_add(view.byte_length)
+                        .ok_or_else(|| format!("{held} reads a picture past the address space"))?;
+                    if end > source.byte_length {
+                        return Err(format!(
+                            "{held} reads the bytes {offset}..{end} of a buffer of {}",
+                            source.byte_length,
+                        ));
+                    }
+                    let first = offset.checked_add(shift).ok_or_else(|| {
+                        format!("{held} offsets its picture past the address space")
+                    })?;
                     let last = first
                         .checked_add(view.byte_length)
                         .ok_or_else(|| format!("{held} spans a picture past the address space"))?;

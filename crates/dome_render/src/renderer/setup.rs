@@ -117,6 +117,12 @@ impl Renderer {
             &[ColorTarget::opaque(TextureFormat::Rgba16Float)],
             PipelineState::COVERED,
         );
+        let capture_clear = GraphicsPipeline::new(
+            &device,
+            program::shadow_clear(),
+            &[ColorTarget::silent(TextureFormat::Rgba16Float)],
+            PipelineState::CLEAR,
+        );
         let shadow = GraphicsPipeline::new(
             &device,
             program::shadowing(tables),
@@ -255,6 +261,7 @@ impl Renderer {
             scene_depth: None,
             sky,
             capture_sky,
+            capture_clear,
             sky_record,
             sky_shade,
             line_pipeline,

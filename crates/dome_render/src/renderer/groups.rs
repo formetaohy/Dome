@@ -250,6 +250,7 @@ impl Renderer {
         let entries = [
             Binding::texture(program::CAPTURE_ATLAS, source),
             Binding::sampler(program::CAPTURE_SAMPLER, &self.captures.sampler),
+            Binding::texture(program::CAPTURE_DEPTH, &self.captures.depth),
         ];
         let layout = self.captures.convert.group_layout(1);
         self.groups.atlas.resolve(layout, &entries, || {

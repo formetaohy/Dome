@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 pub(crate) const MAX_VOICES: usize = 256;
 const COMMAND_BUDGET: usize = 512;
+const RETIRING_CAPACITY: usize = MAX_VOICES + COMMAND_BUDGET;
 
 struct Bus {
     id: Arc<str>,
@@ -169,10 +170,11 @@ impl Mixer {
     ) -> Self {
         let layout = Arc::new(Layout::master());
         let vacant = || Arc::from("");
-        let buses = vec![Bus::new(
+        let mut buses = Vec::with_capacity(MAX_BUSES);
+        buses.push(Bus::new(
             rate,
             Arc::clone(&layout.buses()[layout.root()].id),
-        )];
+        ));
         let spares = (1..MAX_BUSES)
             .map(|_| Bus::new(rate, vacant()))
             .collect::<Vec<_>>();
@@ -190,7 +192,7 @@ impl Mixer {
             garbage,
             playback,
             voices: Box::new(std::array::from_fn(|_| None)),
-            retiring: Vec::new(),
+            retiring: Vec::with_capacity(RETIRING_CAPACITY),
             buses,
             spares,
             pool: Vec::with_capacity(MAX_BUSES),
@@ -590,6 +592,12 @@ impl Mixer {
         let voice = assigned.voice;
         self.playback
             .publish(voice.slot as usize, voice.token, State::Fading, position);
+        assert!(
+            self.retiring.len() < self.retiring.capacity(),
+            "the audio callback fades {} voices where it reserved {}",
+            self.retiring.len() + 1,
+            self.retiring.capacity(),
+        );
         self.retiring.push(assigned);
     }
 

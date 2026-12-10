@@ -3,24 +3,34 @@ use crate::environment::Environment;
 use crate::growing::Growing;
 use dome_gpu::{
     BufferBinding, BufferUsages, Device, Queue, ResourceId, Sampler, SamplerTable, TableCapacity,
-    Texture, TextureTable,
+    Texture, TextureFormat, TextureTable, TextureUsages,
 };
 use dome_math::{Mat4, Transform, Vec3};
 use std::mem::size_of;
 
 const PROBE_BYTES: u64 = size_of::<ProbeRecord>() as u64;
 pub(crate) const PROBE_LIMIT: usize = 64;
+const UNBOUNDED_REACH: f32 = 60_000.0;
+const IMAGES_PER_PROBE: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Capacity(u32);
 
 impl Capacity {
     pub(crate) fn of(tables: TableCapacity) -> Self {
-        Self(tables.textures.min(tables.samplers).min(PROBE_LIMIT as u32))
+        Self(
+            (tables.textures / IMAGES_PER_PROBE)
+                .min(tables.samplers)
+                .min(PROBE_LIMIT as u32),
+        )
     }
 
     pub(crate) fn probes(self) -> u32 {
         self.0
+    }
+
+    fn images(self) -> u32 {
+        self.0 * IMAGES_PER_PROBE
     }
 }
 
@@ -29,10 +39,12 @@ pub(crate) struct Probes {
     textures: TextureTable,
     samplers: SamplerTable,
     records: Growing,
-    identities: Vec<(ResourceId, ResourceId)>,
+    identities: Vec<Identity>,
+    images: Vec<Images>,
     staging: Vec<ProbeRecord>,
     fallback_texture: Texture,
     fallback_sampler: Sampler,
+    fallback_reach: Texture,
 }
 
 impl Probes {
@@ -49,9 +61,22 @@ impl Probes {
             tables.textures,
             tables.samplers,
         );
+        let fallback_reach = Texture::new(
+            device,
+            "dome probe reach",
+            1,
+            1,
+            1,
+            TextureFormat::R16Float,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        );
+        fallback_reach.write(
+            &Queue::of(device),
+            &half::f16::from_f32(UNBOUNDED_REACH).to_bits().to_le_bytes(),
+        );
         Self {
             capacity,
-            textures: TextureTable::new(device, capacity.probes(), texture),
+            textures: TextureTable::new(device, capacity.images(), texture),
             samplers: SamplerTable::new(device, capacity.probes(), sampler),
             records: Growing::new(
                 device,
@@ -59,9 +84,11 @@ impl Probes {
                 BufferUsages::STORAGE | BufferUsages::COPY_DST,
             ),
             identities: Vec::new(),
+            images: Vec::new(),
             staging: Vec::new(),
             fallback_texture: texture.clone(),
             fallback_sampler: sampler.clone(),
+            fallback_reach,
         }
     }
 
@@ -81,20 +108,21 @@ impl Probes {
             || locals
                 .iter()
                 .zip(&self.identities)
-                .any(|((held, _), identity)| {
-                    held.radiance.identity() != identity.0 || held.sampler.identity() != identity.1
-                });
+                .any(|((held, _), identity)| held.identity() != *identity);
         if changed {
             self.textures.reset(&self.fallback_texture);
             self.samplers.reset(&self.fallback_sampler);
             self.identities.clear();
+            self.images.clear();
             for (environment, _) in locals {
-                self.textures.add(&environment.radiance);
-                self.samplers.add(&environment.sampler);
-                self.identities.push((
-                    environment.radiance.identity(),
-                    environment.sampler.identity(),
-                ));
+                self.images.push(Images {
+                    radiance: self.textures.add(&environment.radiance),
+                    reach: self
+                        .textures
+                        .add(environment.reach.as_ref().unwrap_or(&self.fallback_reach)),
+                    sampler: self.samplers.add(&environment.sampler),
+                });
+                self.identities.push(environment.identity());
             }
         }
         let bytes = locals.len() as u64 * PROBE_BYTES;
@@ -103,10 +131,8 @@ impl Probes {
         self.staging.extend(
             locals
                 .iter()
-                .enumerate()
-                .map(|(index, (environment, transform))| {
-                    record(environment, *transform, index as u32, index as u32)
-                }),
+                .zip(&self.images)
+                .map(|((environment, transform), images)| record(environment, *transform, *images)),
         );
         if !self.staging.is_empty() {
             self.records
@@ -131,12 +157,7 @@ impl Probes {
     }
 }
 
-fn record(
-    environment: &Environment,
-    transform: Transform,
-    texture: u32,
-    sampler: u32,
-) -> ProbeRecord {
+fn record(environment: &Environment, transform: Transform, images: Images) -> ProbeRecord {
     let extent = transform.scale;
     assert!(
         extent.x > 0.0 && extent.y > 0.0 && extent.z > 0.0,
@@ -150,9 +171,9 @@ fn record(
         inverse2: column(inverse, 2),
         extent: vector(extent, environment.intensity),
         levels: (environment.levels - 1) as f32,
-        texture,
-        sampler,
-        pad0: 0,
+        texture: images.radiance,
+        sampler: images.sampler,
+        reach: images.reach,
         irradiance0: vector(environment.irradiance[0], 0.0),
         irradiance1: vector(environment.irradiance[1], 0.0),
         irradiance2: vector(environment.irradiance[2], 0.0),
@@ -182,6 +203,15 @@ fn column(matrix: Mat4, index: usize) -> crate::abi::Fvec4 {
         z: held.z,
         w: held.w,
     }
+}
+
+type Identity = (ResourceId, ResourceId, ResourceId, Option<ResourceId>);
+
+#[derive(Clone, Copy)]
+struct Images {
+    radiance: u32,
+    reach: u32,
+    sampler: u32,
 }
 
 const _: () = assert!(

@@ -12,6 +12,7 @@ use crate::reference::{ImageId, ModelId, NodeId};
 use crate::scene::{FORMAT, Scene};
 use crate::shape::Shape;
 use crate::sound::SoundEntry;
+use crate::table::Table;
 use crate::value::Value;
 use dome_math::{Vec2, Vec3};
 use dome_render::SamplerDesc;
@@ -85,15 +86,15 @@ pub(crate) fn document(
         prefab,
         owners: Arc::new(crate::owner::Owners::new()),
         prefabs: Arc::new(std::collections::BTreeSet::new()),
-        models: Arc::new(crate::table::Table::from(models)),
-        images: Arc::new(crate::table::Table::from(images)),
-        sounds: Arc::new(crate::table::Table::from(sounds)),
-        environments: Arc::new(crate::table::Table::from(environments)),
-        meshes: Arc::new(crate::table::Table::from(meshes)),
-        materials: Arc::new(crate::table::Table::from(materials)),
-        skins: Arc::new(crate::table::Table::new()),
-        animations: Arc::new(crate::table::Table::from(animations)),
-        graphs: Arc::new(crate::table::Table::from(graphs)),
+        models: Arc::new(Table::checked(models, what, "model")?),
+        images: Arc::new(Table::checked(images, what, "image")?),
+        sounds: Arc::new(Table::checked(sounds, what, "sound")?),
+        environments: Arc::new(Table::checked(environments, what, "environment")?),
+        meshes: Arc::new(Table::checked(meshes, what, "mesh")?),
+        materials: Arc::new(Table::checked(materials, what, "material")?),
+        skins: Arc::new(Table::new()),
+        animations: Arc::new(Table::checked(animations, what, "animation")?),
+        graphs: Arc::new(Table::checked(graphs, what, "graph")?),
         nodes: Nodes::from(nodes),
     })
 }

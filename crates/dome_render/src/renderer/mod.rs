@@ -140,6 +140,7 @@ pub struct Renderer {
     scene_depth: Option<Texture>,
     sky: GraphicsPipeline,
     capture_sky: GraphicsPipeline,
+    capture_clear: GraphicsPipeline,
     sky_record: GpuBuffer,
     sky_shade: BindGroup,
     line_pipeline: GraphicsPipeline,

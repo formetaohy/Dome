@@ -1,3 +1,4 @@
+use crate::reference::valid_id;
 use std::collections::HashMap;
 use std::ops::Index;
 
@@ -53,18 +54,25 @@ impl<T: Identified> Table<T> {
             "a scene table holds the entry {id} once",
         );
     }
-}
 
-impl<T: Identified> From<Vec<T>> for Table<T> {
-    fn from(entries: Vec<T>) -> Self {
+    pub(crate) fn checked(entries: Vec<T>, what: &str, kind: &str) -> Result<Self, String> {
         let mut table = Self {
             index: HashMap::with_capacity(entries.len()),
             entries,
         };
         for at in 0..table.entries.len() {
-            table.index.insert(String::from(table.entries[at].id()), at);
+            let id = table.entries[at].id();
+            if !valid_id(id) {
+                return Err(format!(
+                    "{what} holds the {kind} id {id}, which holds no letter, digit, _ or -",
+                ));
+            }
+            if table.index.contains_key(id) {
+                return Err(format!("{what} holds two {kind} entries named {id}"));
+            }
+            table.index.insert(String::from(id), at);
         }
-        table
+        Ok(table)
     }
 }
 

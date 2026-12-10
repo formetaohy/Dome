@@ -3,7 +3,7 @@ use crate::contact::MANIFOLD_POINTS;
 use crate::contacts::Contacts;
 use crate::detection::{Detected, Pair, Poses};
 use arrayvec::ArrayVec;
-use dome_math::Vec3;
+use dome_math::{Mat3, Vec3};
 
 pub(crate) const SUBSTEPS: usize = 8;
 pub(crate) const SOLVE_ITERATIONS: usize = 4;
@@ -23,6 +23,7 @@ pub(crate) struct Contact {
     pub restitution: f32,
     pub points: ArrayVec<ContactPoint, MANIFOLD_POINTS>,
     pub poses: Poses,
+    roll_impulse: Vec3,
     bounce: Option<Bounce>,
 }
 
@@ -83,6 +84,7 @@ impl Contact {
                 .max(other_collider.restitution()),
             points,
             poses,
+            roll_impulse: Vec3::ZERO,
             bounce: None,
         }
     }
@@ -102,6 +104,7 @@ impl Contact {
                 }
             }
         }
+        self.roll_impulse = stale.roll_impulse;
         if self.bounce.is_none() {
             self.bounce = stale.bounce;
         }
@@ -111,6 +114,17 @@ impl Contact {
         self.points
             .iter()
             .any(|point| point.separation <= LINEAR_SLOP)
+    }
+
+    pub(crate) fn moved(&self, bodies: &[Body]) -> bool {
+        crate::contacts::displaced(
+            &bodies[self.pair.first],
+            &bodies[self.pair.second],
+            self.poses,
+            self.points
+                .iter()
+                .map(|point| (point.local_first, point.local_second)),
+        )
     }
 
     fn separation(&self, bodies: &[Body], point: &ContactPoint) -> f32 {
@@ -416,45 +430,56 @@ pub(crate) fn solve(bodies: &mut [Body], contacts: &mut [Contact], delta: f32, f
     }
 }
 
-fn roll(bodies: &mut [Body], contact: &Contact) {
+fn roll(bodies: &mut [Body], contact: &mut Contact) {
     let normal: f32 = contact
         .points
         .iter()
         .map(|point| point.normal_impulse)
         .sum();
-    if normal <= 0.0 || contact.rolling <= 0.0 {
+    let Some(mass) = angular_mass(&bodies[contact.pair.first], &bodies[contact.pair.second])
+        .filter(|_| normal > 0.0 && contact.rolling > 0.0)
+    else {
+        contact.roll_impulse = Vec3::ZERO;
         return;
-    }
+    };
+    let relative = bodies[contact.pair.second].angular_velocity()
+        - bodies[contact.pair.first].angular_velocity();
     let limit = contact.rolling * normal * contact.roll_radius;
+    let total = clamp_length(contact.roll_impulse - mass.mul_vec3(relative), limit);
+    let applied = total - contact.roll_impulse;
+    contact.roll_impulse = total;
     let (first, second) = pair_mut(bodies, contact.pair.first, contact.pair.second);
-    let relative = second.angular_velocity() - first.angular_velocity();
-    for axis in tangent_basis(contact.normal)
-        .into_iter()
-        .chain([contact.normal])
-    {
-        let mass = angular_mass(first, second, axis);
-        if mass <= 0.0 {
-            continue;
-        }
-        let speed = relative.dot(axis);
-        if speed == 0.0 {
-            continue;
-        }
-        let impulse = (-speed * mass).clamp(-limit, limit);
-        first.apply_angular_impulse(axis * -impulse);
-        second.apply_angular_impulse(axis * impulse);
-    }
+    first.apply_angular_impulse(-applied);
+    second.apply_angular_impulse(applied);
 }
 
-fn angular_mass(first: &Body, second: &Body, axis: Vec3) -> f32 {
-    let mut inverse = 0.0;
+fn angular_mass(first: &Body, second: &Body) -> Option<Mat3> {
+    let mut response = Mat3::from_diagonal(Vec3::ZERO);
     if first.movable() {
-        inverse += axis.dot(first.inverse_inertia.mul_vec3(axis));
+        response = add(response, first.inverse_inertia);
     }
     if second.movable() {
-        inverse += axis.dot(second.inverse_inertia.mul_vec3(axis));
+        response = add(response, second.inverse_inertia);
     }
-    if inverse > 0.0 { 1.0 / inverse } else { 0.0 }
+    let determinant = response.determinant();
+    (determinant > f32::MIN_POSITIVE && determinant.is_finite()).then(|| response.inverse())
+}
+
+fn add(left: Mat3, right: Mat3) -> Mat3 {
+    Mat3::from_cols(
+        left.col(0) + right.col(0),
+        left.col(1) + right.col(1),
+        left.col(2) + right.col(2),
+    )
+}
+
+fn clamp_length(vector: Vec3, limit: f32) -> Vec3 {
+    let length = vector.length();
+    if length > limit {
+        vector * (limit / length)
+    } else {
+        vector
+    }
 }
 
 pub(crate) fn bounce(bodies: &mut [Body], contacts: &[Contact]) {

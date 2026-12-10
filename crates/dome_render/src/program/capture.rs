@@ -9,8 +9,9 @@ const CAPTURE: GraphicsShader = GraphicsShader {
         BindingSpec::storage(0, CAPTURE_SETUP),
         BindingSpec::sampled_texture(1, CAPTURE_ATLAS),
         BindingSpec::filtering_sampler(1, CAPTURE_SAMPLER),
+        BindingSpec::depth_texture(1, CAPTURE_DEPTH),
     ],
-    targets: 1,
+    targets: 2,
     tables: None,
 };
 

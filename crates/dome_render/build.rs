@@ -525,7 +525,6 @@ const SHADER: &str = "src/program/wgsl";
 
 fn assemble(out: &str) {
     println!("cargo:rerun-if-changed=shaders.toml");
-    println!("cargo:rerun-if-changed={SHADER}");
     let source = std::fs::read_to_string("shaders.toml")
         .unwrap_or_else(|error| panic!("shaders.toml reads: {error}"));
     let document: toml::Table = source
@@ -546,6 +545,7 @@ fn assemble(out: &str) {
         {
             let part = part.as_str().expect("every shader part names a module");
             let path = format!("{SHADER}/{part}.wgsl");
+            println!("cargo:rerun-if-changed={path}");
             let held = std::fs::read_to_string(&path)
                 .unwrap_or_else(|error| panic!("the shader {name} reads {path}: {error}"));
             assembled.push_str(&held);
