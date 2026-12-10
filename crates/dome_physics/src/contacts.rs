@@ -44,6 +44,7 @@ pub(crate) struct Held {
 struct Manifold {
     part: u32,
     normal: Vec3,
+    roll_impulse: Vec3,
     points: ArrayVec<Point, MANIFOLD_POINTS>,
 }
 
@@ -248,6 +249,11 @@ fn manifold_of(contact: &Contact, ordered: bool) -> Manifold {
     Manifold {
         part: contact.part,
         normal: inverse.rotate_vec3(normal),
+        roll_impulse: if ordered {
+            contact.roll_impulse
+        } else {
+            -contact.roll_impulse
+        },
         points,
     }
 }
@@ -334,6 +340,11 @@ pub(crate) fn revive(
             normal,
             poses,
             points,
+            if flipped {
+                -manifold.roll_impulse
+            } else {
+                manifold.roll_impulse
+            },
             bodies,
         ));
     }

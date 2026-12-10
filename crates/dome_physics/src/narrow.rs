@@ -21,7 +21,6 @@ pub(crate) struct Narrow {
     wakes: Vec<usize>,
     retired: Vec<Contact>,
     stale: Vec<Pair>,
-    marks: Vec<bool>,
 }
 
 impl Narrow {
@@ -306,35 +305,29 @@ impl Narrow {
             contacts,
             retired,
             stale,
-            marks,
             ..
         } = self;
-        marks.clear();
-        marks.resize(contacts.len(), false);
-        let mut moved = false;
-        for (at, contact) in contacts.iter().enumerate() {
-            if contact.moved(bodies) {
-                marks[at] = true;
-                moved = true;
-            }
-        }
-        if !moved {
+        stale.clear();
+        stale.extend(
+            contacts
+                .iter()
+                .filter(|contact| contact.moved(bodies))
+                .map(|contact| contact.pair),
+        );
+        if stale.is_empty() {
             return;
         }
+        stale.sort_unstable();
+        stale.dedup();
         retired.clear();
         let mut index = 0;
         while index < contacts.len() {
-            if marks[index] {
+            if stale.binary_search(&contacts[index].pair).is_ok() {
                 retired.push(contacts.swap_remove(index));
-                marks.swap_remove(index);
             } else {
                 index += 1;
             }
         }
-        stale.clear();
-        stale.extend(retired.iter().map(|held| held.pair));
-        stale.sort_unstable();
-        stale.dedup();
         for pair in stale.iter().copied() {
             let first = pair.first;
             let second = pair.second;

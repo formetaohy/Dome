@@ -76,7 +76,6 @@ impl SceneSync {
         }
         let registry = Arc::clone(&self.registry);
         registry.check(scene);
-        let installing = self.applied.is_none();
         let applied = self.applied.as_deref();
         let mut changed = changed.clone();
         changed.extend(&differed);
@@ -94,6 +93,24 @@ impl SceneSync {
             };
             entities.push(entity);
             fresh.push(alive.is_none());
+        }
+        for (index, node) in scene.nodes().iter().enumerate() {
+            let entity = entities[index];
+            if fresh[index] {
+                world.insert(
+                    entity,
+                    SceneNode {
+                        id: node.id.clone(),
+                    },
+                );
+            }
+            if fresh[index]
+                || self.stale
+                || previous(applied, index, node)
+                    .is_none_or(|held| held.transform() != node.transform())
+            {
+                crate::runtime::transform::install(world, entity, node.transform());
+            }
         }
         let retained = entities.iter().copied().collect::<HashSet<_>>();
         let mut damaged = Vec::new();
@@ -172,20 +189,6 @@ impl SceneSync {
             let reused = !fresh[index];
             let previous = previous(applied, index, node);
             let mut touched = !reused;
-            if !reused {
-                world.insert(
-                    entity,
-                    SceneNode {
-                        id: node.id.clone(),
-                    },
-                );
-            }
-            if !reused
-                || self.stale
-                || previous.is_none_or(|held| held.transform() != node.transform())
-            {
-                crate::runtime::transform::install(world, entity, node.transform());
-            }
             for registration in registry.registrations() {
                 let spec = registration.spec;
                 let authored = node.component_by_name(spec.name);
@@ -231,7 +234,7 @@ impl SceneSync {
         self.despawn_generation = world.despawn_generation();
         self.stale = false;
         publish(world, damaged, sky);
-        if installing {
+        if scene_changed {
             dome_animation::settle(world);
             propagate(world);
         } else {

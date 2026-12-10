@@ -114,6 +114,7 @@ impl GpuEventCursor {
             .lock()
             .expect("a graphics event log is never poisoned");
         self.log.device_lost()
+            || self.next < log.base
             || log
                 .events
                 .iter()
@@ -143,11 +144,20 @@ impl GpuEventCursor {
             .log
             .lock()
             .expect("a graphics event log is never poisoned");
+        let dropped = log.base.saturating_sub(self.next);
         let start = self
             .next
             .saturating_sub(log.base)
             .min(log.events.len() as u64);
         let mut unread = log.events[start as usize..].to_vec();
+        if dropped > 0 {
+            unread.insert(
+                0,
+                GpuEvent::Fault(format!(
+                    "the graphics event log drops {dropped} events before a cursor reads them",
+                )),
+            );
+        }
         self.next = log.base + log.events.len() as u64;
         if !self.lost && self.log.device_lost() {
             self.lost = true;

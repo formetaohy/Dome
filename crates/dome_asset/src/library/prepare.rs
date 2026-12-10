@@ -4,6 +4,7 @@ use crate::source::{Bundle, Sources};
 use dome_animation::{Clip, Track};
 use dome_audio::Sound;
 use dome_gltf::Model;
+use dome_image::ColorSpace;
 use dome_image::DecodeLimit;
 use dome_image::Image;
 use dome_image::Radiance;
@@ -164,6 +165,7 @@ impl<'a> Models<'a> {
         what: &str,
         sources: &mut Sources,
         limit: DecodeLimit,
+        color: ColorSpace,
     ) -> Result<Image, String> {
         let loaded = self.load_entry(id, sources)?;
         let source = loaded
@@ -176,7 +178,7 @@ impl<'a> Models<'a> {
             None => Arc::from(&[][..]),
         };
         let bytes = source.resolve(&loaded.bytes, file, what)?;
-        Image::decode(&bytes, what, limit)
+        Image::decode(&bytes, what, limit, color)
     }
 }
 
@@ -224,15 +226,16 @@ pub(super) fn decode_image(
     models: &mut Models<'_>,
     sources: &mut Sources,
     limit: DecodeLimit,
+    color: ColorSpace,
 ) -> Result<ImageBytes, String> {
     let what = format!("the image {}", entry.id);
     let decoded = match &entry.source {
         ImageSource::Path(path) => {
             let (_, bytes) = sources.read(&scene.asset(path))?;
-            Image::decode(&bytes, &what, limit)?
+            Image::decode(&bytes, &what, limit, color)?
         }
         ImageSource::Model { model, image } => {
-            models.image(model.as_str(), *image, &what, sources, limit)?
+            models.image(model.as_str(), *image, &what, sources, limit, color)?
         }
     };
     Ok(ImageBytes {

@@ -1,7 +1,5 @@
 use crate::resample;
-use std::sync::LazyLock;
-
-const ENCODE_STEPS: usize = 1 << 16;
+use crate::srgb;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ColorSpace {
@@ -41,39 +39,6 @@ pub fn mip_chain(width: u32, height: u32, color: ColorSpace, pixels: &[u8]) -> V
         held_height = next_height;
     }
     levels
-}
-
-pub fn resample_level(
-    width: u32,
-    height: u32,
-    color: ColorSpace,
-    pixels: &[u8],
-    level: u32,
-) -> Vec<u8> {
-    assert_eq!(
-        pixels.len() as u64,
-        u64::from(width) * u64::from(height) * 4,
-        "an image of {width} by {height} texels spans {} bytes",
-        u64::from(width) * u64::from(height) * 4,
-    );
-    let mut held_width = width;
-    let mut held_height = height;
-    let mut held = pixels.to_vec();
-    for _ in 0..level {
-        let next_width = (held_width / 2).max(1);
-        let next_height = (held_height / 2).max(1);
-        held = downsample(
-            color,
-            held_width,
-            held_height,
-            &held,
-            next_width,
-            next_height,
-        );
-        held_width = next_width;
-        held_height = next_height;
-    }
-    held
 }
 
 fn downsample(
@@ -134,8 +99,11 @@ fn srgb_texel(taps: &[[u8; 4]]) -> [u8; 4] {
     if coverage == 0.0 {
         let mut texel = [0u8; 4];
         for channel in 0..3 {
-            let sum = taps.iter().map(|tap| decode(tap[channel])).sum::<f32>();
-            texel[channel] = encode(sum / count);
+            let sum = taps
+                .iter()
+                .map(|tap| srgb::decode(tap[channel]))
+                .sum::<f32>();
+            texel[channel] = srgb::encode(sum / count);
         }
         return texel;
     }
@@ -143,8 +111,11 @@ fn srgb_texel(taps: &[[u8; 4]]) -> [u8; 4] {
     if taps.iter().all(|tap| tap[3] == alpha) {
         let mut texel = [0u8, 0u8, 0u8, alpha];
         for channel in 0..3 {
-            let sum = taps.iter().map(|tap| decode(tap[channel])).sum::<f32>();
-            texel[channel] = encode(sum / count);
+            let sum = taps
+                .iter()
+                .map(|tap| srgb::decode(tap[channel]))
+                .sum::<f32>();
+            texel[channel] = srgb::encode(sum / count);
         }
         return texel;
     }
@@ -152,43 +123,9 @@ fn srgb_texel(taps: &[[u8; 4]]) -> [u8; 4] {
     for channel in 0..3 {
         let weighted = taps
             .iter()
-            .map(|tap| decode(tap[channel]) * f32::from(tap[3]) / 255.0)
+            .map(|tap| srgb::decode(tap[channel]) * f32::from(tap[3]) / 255.0)
             .sum::<f32>();
-        texel[channel] = encode(weighted / coverage);
+        texel[channel] = srgb::encode(weighted / coverage);
     }
     texel
-}
-
-fn decode(value: u8) -> f32 {
-    static TABLE: LazyLock<[f32; 256]> = LazyLock::new(|| {
-        let mut table = [0.0f32; 256];
-        for (index, entry) in table.iter_mut().enumerate() {
-            let value = index as f32 / 255.0;
-            *entry = if value <= 0.04045 {
-                value / 12.92
-            } else {
-                ((value + 0.055) / 1.055).powf(2.4)
-            };
-        }
-        table
-    });
-    TABLE[value as usize]
-}
-
-fn encode(value: f32) -> u8 {
-    static TABLE: LazyLock<Vec<u8>> = LazyLock::new(|| {
-        (0..ENCODE_STEPS)
-            .map(|index| {
-                let value = index as f32 / (ENCODE_STEPS - 1) as f32;
-                let encoded = if value <= 0.003_130_8 {
-                    value * 12.92
-                } else {
-                    1.055 * value.powf(1.0 / 2.4) - 0.055
-                };
-                (encoded * 255.0).round().clamp(0.0, 255.0) as u8
-            })
-            .collect()
-    });
-    let index = (value.clamp(0.0, 1.0) * (ENCODE_STEPS - 1) as f32).round() as usize;
-    TABLE[index]
 }

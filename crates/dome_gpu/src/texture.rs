@@ -52,7 +52,13 @@ impl TextureRegion {
 
     pub(crate) fn assert_within(self, width: u32, height: u32) {
         assert!(
-            self.x + self.width <= width && self.y + self.height <= height,
+            self.x
+                .checked_add(self.width)
+                .is_some_and(|right| right <= width)
+                && self
+                    .y
+                    .checked_add(self.height)
+                    .is_some_and(|bottom| bottom <= height),
             "the region {} by {} at {} by {} lies outside a {width} by {height} texture",
             self.x,
             self.y,

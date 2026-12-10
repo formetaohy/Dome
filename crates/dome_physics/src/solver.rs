@@ -23,15 +23,14 @@ pub(crate) struct Contact {
     pub restitution: f32,
     pub points: ArrayVec<ContactPoint, MANIFOLD_POINTS>,
     pub poses: Poses,
-    roll_impulse: Vec3,
+    pub roll_impulse: Vec3,
     bounce: Option<Bounce>,
 }
 
 #[derive(Clone, Copy)]
 struct Bounce {
-    offset_first: Vec3,
-    offset_second: Vec3,
-    mass: f32,
+    local_first: Vec3,
+    local_second: Vec3,
     target: f32,
 }
 
@@ -60,6 +59,7 @@ impl Contact {
         normal: Vec3,
         poses: Poses,
         points: ArrayVec<ContactPoint, MANIFOLD_POINTS>,
+        roll_impulse: Vec3,
         bodies: &[Body],
     ) -> Self {
         let held = &bodies[pair.first];
@@ -84,7 +84,7 @@ impl Contact {
                 .max(other_collider.restitution()),
             points,
             poses,
-            roll_impulse: Vec3::ZERO,
+            roll_impulse,
             bounce: None,
         }
     }
@@ -221,7 +221,15 @@ pub(crate) fn fresh(detected: Detected, bodies: &[Body]) -> Contact {
             }
         })
         .collect();
-    Contact::revived(pair, part, manifold.normal, poses, points, bodies)
+    Contact::revived(
+        pair,
+        part,
+        manifold.normal,
+        poses,
+        points,
+        Vec3::ZERO,
+        bodies,
+    )
 }
 
 pub(crate) fn rolling_pair(
@@ -268,20 +276,17 @@ pub(crate) fn prepare(bodies: &[Body], contacts: &mut [Contact]) {
         for point in &contact.points {
             let offset_first = first.rotation.rotate_vec3(point.local_first);
             let offset_second = second.rotation.rotate_vec3(point.local_second);
-            centroid.0 += offset_first;
-            centroid.1 += offset_second;
+            centroid.0 += point.local_first;
+            centroid.1 += point.local_second;
             let velocity = (second.point_velocity(offset_second)
                 - first.point_velocity(offset_first))
             .dot(normal);
             approach = approach.min(velocity);
         }
         let count = contact.points.len() as f32;
-        centroid.0 /= count;
-        centroid.1 /= count;
         contact.bounce = (approach < -RESTITUTION_VELOCITY).then(|| Bounce {
-            offset_first: centroid.0,
-            offset_second: centroid.1,
-            mass: effective_mass(first, second, centroid.0, centroid.1, normal),
+            local_first: centroid.0 / count,
+            local_second: centroid.1 / count,
             target: -restitution * approach,
         });
     }
@@ -497,16 +502,24 @@ pub(crate) fn bounce(bodies: &mut [Body], contacts: &[Contact]) {
         if !touching {
             continue;
         }
-        let (first, second) = pair_mut(bodies, contact.pair.first, contact.pair.second);
-        let velocity = (second.point_velocity(bounce.offset_second)
-            - first.point_velocity(bounce.offset_first))
-        .dot(contact.normal);
-        let impulse = ((bounce.target - velocity) * bounce.mass).max(0.0);
+        let (offset_first, offset_second, mass, velocity) = {
+            let first = &bodies[contact.pair.first];
+            let second = &bodies[contact.pair.second];
+            let offset_first = first.rotation.rotate_vec3(bounce.local_first);
+            let offset_second = second.rotation.rotate_vec3(bounce.local_second);
+            let velocity = (second.point_velocity(offset_second)
+                - first.point_velocity(offset_first))
+            .dot(contact.normal);
+            let mass = effective_mass(first, second, offset_first, offset_second, contact.normal);
+            (offset_first, offset_second, mass, velocity)
+        };
+        let impulse = ((bounce.target - velocity) * mass).max(0.0);
         if impulse <= 0.0 {
             continue;
         }
-        first.apply_impulse(bounce.offset_first, contact.normal * -impulse);
-        second.apply_impulse(bounce.offset_second, contact.normal * impulse);
+        let (first, second) = pair_mut(bodies, contact.pair.first, contact.pair.second);
+        first.apply_impulse(offset_first, contact.normal * -impulse);
+        second.apply_impulse(offset_second, contact.normal * impulse);
     }
 }
 

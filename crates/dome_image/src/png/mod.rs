@@ -1,11 +1,16 @@
+mod chain;
 mod chunk;
 mod encode;
 mod expand;
 mod header;
 mod inflate;
 mod pass;
+mod stream;
 
 use crate::limit::DecodeLimit;
+use crate::mip::ColorSpace;
+use crate::reduce::{Rgba, Rows};
+use chain::Chained;
 
 pub use encode::encode;
 
@@ -17,14 +22,20 @@ pub struct Image {
 
 const PNG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 const JPEG: [u8; 2] = [0xFF, 0xD8];
+const RESIDENT_BYTES: u64 = 4;
 
 impl Image {
-    pub fn decode(bytes: &[u8], what: &str, limit: DecodeLimit) -> Result<Self, String> {
+    pub fn decode(
+        bytes: &[u8],
+        what: &str,
+        limit: DecodeLimit,
+        color: ColorSpace,
+    ) -> Result<Self, String> {
         if bytes.starts_with(&PNG) {
-            return Self::read(bytes, what, limit);
+            return Self::read(bytes, what, limit, color);
         }
         if bytes.starts_with(&JPEG) {
-            return crate::jpeg::decode(bytes, what, limit);
+            return crate::jpeg::decode(bytes, what, limit, color);
         }
         Err(format!("{what} holds neither a PNG nor a JPEG image"))
     }
@@ -37,14 +48,19 @@ impl Image {
         }
     }
 
-    pub(crate) fn read(bytes: &[u8], what: &str, limit: DecodeLimit) -> Result<Self, String> {
+    pub(crate) fn read(
+        bytes: &[u8],
+        what: &str,
+        limit: DecodeLimit,
+        color: ColorSpace,
+    ) -> Result<Self, String> {
         if !bytes.starts_with(&PNG) {
             return Err(format!("{what} holds no portably networked graphic"));
         }
         let mut header = None;
         let mut palette = None;
         let mut transparency = None;
-        let mut data = Vec::new();
+        let mut data: Vec<&[u8]> = Vec::new();
         let mut begun = false;
         let mut ended = false;
         for chunk in chunk::read(&bytes[PNG.len()..], what)? {
@@ -66,7 +82,10 @@ impl Image {
                     if palette.is_some() || sealed {
                         return Err(format!("{what} holds a palette after its image data"));
                     }
-                    if !matches!(header.color, header::Color::Rgb | header::Color::Palette) {
+                    if !matches!(
+                        header.color,
+                        header::Color::Rgb | header::Color::Rgba | header::Color::Palette
+                    ) {
                         return Err(format!(
                             "{what} holds a palette of colour type {:?}",
                             header.color,
@@ -96,7 +115,7 @@ impl Image {
                         ));
                     }
                     begun = true;
-                    data.extend_from_slice(chunk.data);
+                    data.push(chunk.data);
                 }
                 b"IEND" => {
                     if !chunk.data.is_empty() {
@@ -114,25 +133,32 @@ impl Image {
             }
         }
         let header = header.ok_or_else(|| format!("{what} holds no header"))?;
-        let texels = limit.decode(header.width, header.height, what)?;
+        limit.span(header.width, header.height, what)?;
         let layout = pass::layout(&header);
-        let raw_bytes = layout.raw_bytes();
-        inflate::reachable(&data, raw_bytes, what)?;
-        let mut raw = inflate::inflate(&data, raw_bytes, what)?;
-        let rgba = expand::expand(
-            &header,
-            palette,
-            transparency,
-            &mut raw,
-            &layout,
-            texels,
-            what,
-        )?;
-        Ok(Self {
-            width: header.width,
-            height: header.height,
-            rgba: std::sync::Arc::from(rgba),
-        })
+        let key = expand::key(&header, palette, transparency, what)?;
+        let rows = Rows::of(limit, header.width, header.height);
+        let mut reduce = Rgba::new(rows, color, what);
+        if header.interlaced {
+            limit.plane(
+                header.width,
+                header.height,
+                RESIDENT_BYTES + layout.bpp as u64,
+                what,
+            )?;
+            let texels = (u64::from(header.width) * u64::from(header.height)) as usize;
+            inflate::reachable(Chained::len(&data), layout.raw_bytes(), what)?;
+            let mut raw = inflate::inflate(Chained::of(&data), layout.raw_bytes(), what)?;
+            let rgba = expand::expand(&header, &key, &mut raw, &layout, texels, what)?;
+            let width = header.width as usize;
+            for row in 0..header.height {
+                let at = row as usize * width * 4;
+                reduce.push(row, rgba[at..at + width * 4].as_chunks::<4>().0);
+            }
+        } else {
+            stream::rows(&header, &key, &layout, &data, &mut reduce, what)?;
+        }
+        let (width, height, rgba) = reduce.finish();
+        Ok(Self::from_rgba(width, height, rgba))
     }
 
     pub fn width(&self) -> u32 {

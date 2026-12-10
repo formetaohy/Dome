@@ -69,7 +69,7 @@ impl SceneComponent for Camera {
 
     fn authored(&self) -> Toml {
         Toml::object([
-            ("vertical_fov", Toml::from(self.vertical_fov)),
+            ("vertical_fov", Toml::from(self.vertical_fov.to_degrees())),
             ("near", Toml::from(self.near)),
             ("far", Toml::from(self.far)),
         ])
@@ -120,7 +120,7 @@ impl SceneComponent for Camera {
             .f32_value(&format!("the far of {what}"))?;
         fields.done()?;
         check(vertical_fov, near, far, what)?;
-        Ok(Self::new(vertical_fov, near, far))
+        Ok(Self::new(vertical_fov.to_radians(), near, far))
     }
 
     fn observe(world: &World, entity: Entity) -> Option<Self> {

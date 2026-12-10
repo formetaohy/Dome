@@ -44,6 +44,11 @@ impl<'a> Container<'a> {
             let end = start
                 .checked_add(held)
                 .ok_or_else(|| String::from("holds a chunk beyond its bytes"))?;
+            if !held.is_multiple_of(4) {
+                return Err(format!(
+                    "holds a chunk of {held} bytes that pads no four byte word"
+                ));
+            }
             if end > bytes.len() {
                 return Err(String::from("ends inside a chunk"));
             }

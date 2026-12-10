@@ -1,39 +1,58 @@
 use crate::limit::DecodeLimit;
+use crate::mip::ColorSpace;
 use crate::png::Image;
+use crate::reduce::{Rgba, Rows};
 use jpeg_decoder::PixelFormat;
 use std::io::Cursor;
 
-pub(crate) fn decode(bytes: &[u8], what: &str, limit: DecodeLimit) -> Result<Image, String> {
+const GREY_BYTES: u64 = 1;
+const COLOUR_BYTES: u64 = 3;
+
+pub(crate) fn decode(
+    bytes: &[u8],
+    what: &str,
+    limit: DecodeLimit,
+    color: ColorSpace,
+) -> Result<Image, String> {
     let (mut decoder, info) = header(bytes, what)?;
     let width = u32::from(info.width);
     let height = u32::from(info.height);
-    let count = limit.decode(width, height, what)?;
+    limit.span(width, height, what)?;
+    let plane = match info.pixel_format {
+        PixelFormat::L8 => GREY_BYTES,
+        PixelFormat::RGB24 => COLOUR_BYTES,
+        other => return Err(format!("{what} holds a JPEG of the {other:?} layout")),
+    };
+    limit.plane(width, height, plane, what)?;
     let pixels = decoder
         .decode()
         .map_err(|error| format!("{what} decodes no JPEG image: {error}"))?;
-    let rgba = match info.pixel_format {
-        PixelFormat::L8 => {
-            if pixels.len() != count {
-                return Err(format!("{what} holds a JPEG of another size"));
+    let texels = u64::from(width) * u64::from(height);
+    if pixels.len() as u64 != texels * plane {
+        return Err(format!("{what} holds a JPEG of another size"));
+    }
+    let mut reduce = Rgba::new(Rows::of(limit, width, height), color, what);
+    let mut row = vec![[0u8; 4]; width as usize];
+    for y in 0..height as usize {
+        let at = y * width as usize;
+        match info.pixel_format {
+            PixelFormat::L8 => {
+                for (texel, value) in row.iter_mut().zip(&pixels[at..at + width as usize]) {
+                    *texel = [*value, *value, *value, 255];
+                }
             }
-            let mut rgba = Vec::with_capacity(count * 4);
-            for value in pixels {
-                rgba.extend([value, value, value, 255]);
+            _ => {
+                for (texel, held) in row
+                    .iter_mut()
+                    .zip(pixels[at * 3..(at + width as usize) * 3].as_chunks::<3>().0)
+                {
+                    *texel = [held[0], held[1], held[2], 255];
+                }
             }
-            rgba
         }
-        PixelFormat::RGB24 => {
-            if pixels.len() != count * 3 {
-                return Err(format!("{what} holds a JPEG of another size"));
-            }
-            let mut rgba = Vec::with_capacity(count * 4);
-            for held in pixels.as_chunks::<3>().0 {
-                rgba.extend([held[0], held[1], held[2], 255]);
-            }
-            rgba
-        }
-        other => return Err(format!("{what} holds a JPEG of the {other:?} layout")),
-    };
+        reduce.push(y as u32, &row);
+    }
+    let (width, height, rgba) = reduce.finish();
     Ok(Image::from_rgba(width, height, rgba))
 }
 

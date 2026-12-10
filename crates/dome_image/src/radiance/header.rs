@@ -21,6 +21,18 @@ impl Layout {
         self.minor.len
     }
 
+    pub(crate) fn column_major(&self) -> bool {
+        self.major.x
+    }
+
+    pub(crate) fn row(&self, scanline: u32) -> u32 {
+        if self.major.negative {
+            scanline
+        } else {
+            self.height - 1 - scanline
+        }
+    }
+
     pub(crate) fn offset(&self, scanline: u32, texel: u32) -> usize {
         let major = if self.major.negative {
             scanline

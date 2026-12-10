@@ -13,6 +13,7 @@ const MAX_GAIN: f32 = 8.0;
 const FADE_STEP: f32 = 1.0 / 256.0;
 const FADE_FRAMES: f64 = 256.0;
 const TIMEOUT_SECONDS: u64 = 2;
+const CUTOFF_STRIDE: usize = 16;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Stage {
@@ -61,7 +62,7 @@ pub(crate) struct Voice {
     looping: bool,
     gain: f32,
     pan: f32,
-    cutoff: f32,
+    cut: Slew,
     alpha: f32,
     states: [f32; 2],
     left: Slew,
@@ -88,7 +89,7 @@ impl Voice {
             looping: settings.looping,
             gain: finite(settings.gain, MIN_GAIN, MAX_GAIN, 0.0),
             pan: finite(settings.pan, -1.0, 1.0, 0.0),
-            cutoff: settings.cutoff,
+            cut: Slew::new(settings.cutoff, GAIN_RAMP_FRAMES),
             alpha: 1.0,
             states: [0.0; 2],
             left: Slew::new(0.0, fade),
@@ -140,7 +141,7 @@ impl Voice {
     pub(crate) fn update(&mut self, gain: f32, pan: f32, cutoff: f32, pitch: f32) {
         self.gain = finite(gain, MIN_GAIN, MAX_GAIN, 0.0);
         self.pan = finite(pan, -1.0, 1.0, 0.0);
-        self.cutoff = cutoff;
+        self.cut.set(cutoff);
         self.pitch = pitch_of(pitch);
         let step = self.step_of(f64::from(self.input.sample_rate()));
         self.step.set(step as f32);
@@ -183,12 +184,7 @@ impl Voice {
 
     fn play(&mut self, out: &mut [f32], mut stalled: u64) -> Stage {
         let frames = out.len() / 2;
-        self.alpha = if self.cutoff.is_finite() && self.cutoff > 0.0 {
-            let alpha = 1.0 - (-TAU * self.cutoff / self.rate as f32).exp();
-            alpha.clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
+        self.alpha = self.coefficient(self.cut.value());
         let mut finished = false;
         let mut fade = self.fade;
         let held_step = f64::from(self.step.value());
@@ -216,6 +212,10 @@ impl Voice {
                 break;
             };
             stalled = 0;
+            if frame.is_multiple_of(CUTOFF_STRIDE) {
+                self.cut.chase(CUTOFF_STRIDE);
+                self.alpha = self.coefficient(self.cut.value());
+            }
             let left = self.left.advance();
             let right = self.right.advance();
             self.states[0] += self.alpha * (held[0] - self.states[0]);
@@ -245,6 +245,14 @@ impl Voice {
             Stage::Playing { stalled }
         };
         self.stage
+    }
+
+    fn coefficient(&self, cutoff: f32) -> f32 {
+        if cutoff.is_finite() && cutoff > 0.0 {
+            (1.0 - (-TAU * cutoff / self.rate as f32).exp()).clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
     }
 
     fn step_of(&self, sample_rate: f64) -> f64 {

@@ -598,6 +598,7 @@ impl Audio {
         if let Some(playing) = self.voices.playing.get_mut(&entity) {
             playing.source = source.source().identity();
             playing.position = seek;
+            playing.looping = looping;
         }
         self.route(entity, voice, source);
         self.update(entity, voice, params, source.pitch());

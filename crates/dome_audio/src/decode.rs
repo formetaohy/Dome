@@ -336,14 +336,14 @@ impl Vorbis {
     }
 
     fn feed(&mut self, mut frames: Vec<[f32; 2]>) {
-        let count = self.left.min(frames.len() as u64) as usize;
-        self.left -= count as u64;
-        frames.truncate(count);
         if self.skip > 0 {
             let dropped = self.skip.min(frames.len() as u64) as usize;
             frames.drain(..dropped);
             self.skip -= dropped as u64;
         }
+        let count = self.left.min(frames.len() as u64) as usize;
+        self.left -= count as u64;
+        frames.truncate(count);
         self.pending.extend(frames);
     }
 }
@@ -378,6 +378,17 @@ impl Source for Vorbis {
                 continue;
             }
             let Some(packet) = self.packets.next()? else {
+                if self.left > 0 {
+                    let at = self.index.link(self.link);
+                    return Err(format!(
+                        "{} holds a stream {} at {} that ends {} frames before the {} its pages hold",
+                        self.what,
+                        at.serial(),
+                        at.bos(),
+                        self.left,
+                        at.frames(),
+                    ));
+                }
                 break;
             };
             let link = self.index.page_link(packet.page());

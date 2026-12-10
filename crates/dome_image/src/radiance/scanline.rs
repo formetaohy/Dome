@@ -5,13 +5,13 @@ const RUN: u8 = 128;
 const CHANNELS: usize = 4;
 const REPEAT: [u8; 3] = [1, 1, 1];
 
-pub(crate) fn decode(
+pub(crate) fn walk(
     bytes: &[u8],
     layout: &Layout,
     scale: f32,
-    texels: usize,
     what: &str,
-) -> Result<Vec<f32>, String> {
+    each: &mut impl FnMut(u32, &[[f32; 3]]) -> Result<(), String>,
+) -> Result<(), String> {
     let scanlines = layout.scanlines();
     let span = layout.span();
     let least = u64::from(scanlines) * least_scanline(span);
@@ -26,8 +26,8 @@ pub(crate) fn decode(
         offset: 0,
         what,
     };
-    let mut rgb = vec![0.0f32; texels * 3];
     let mut row = vec![[0u8; 4]; span as usize];
+    let mut linear = vec![[0.0f32; 3]; span as usize];
     for scanline in 0..scanlines {
         if (8..=0x7fff).contains(&span) {
             let start = cursor.offset;
@@ -47,15 +47,13 @@ pub(crate) fn decode(
         } else {
             old(&mut cursor, &mut row)?;
         }
-        for (texel, held) in row.iter().enumerate() {
-            let held = value(*held);
-            let at = layout.offset(scanline, texel as u32);
-            rgb[at] = held[0] * scale;
-            rgb[at + 1] = held[1] * scale;
-            rgb[at + 2] = held[2] * scale;
+        for (texel, held) in row.iter().zip(linear.iter_mut()) {
+            let scaled = value(*texel);
+            *held = [scaled[0] * scale, scaled[1] * scale, scaled[2] * scale];
         }
+        each(scanline, &linear)?;
     }
-    Ok(rgb)
+    Ok(())
 }
 
 fn least_scanline(width: u32) -> u64 {

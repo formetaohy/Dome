@@ -113,7 +113,7 @@ pub(crate) fn unfilter<'a>(
     Ok(blocks.into_iter().map(|block| &*block).collect())
 }
 
-fn unfilter_row(
+pub(crate) fn unfilter_row(
     row: &mut [u8],
     previous: Option<&[u8]>,
     filter: u8,

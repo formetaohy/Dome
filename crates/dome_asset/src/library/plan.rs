@@ -9,7 +9,7 @@ use super::work::{
     PreparedMesh, PreparedSkin, PreparedSound, PreparedTexture, Removed, Window, Work, image_modes,
     measure, texture_key,
 };
-use dome_image::{ColorSpace, mip_chain, resample_level};
+use dome_image::{ColorSpace, mip_chain};
 use dome_scene::EnvironmentSource;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,7 +40,7 @@ pub(super) fn stream(
         }
         match item {
             Work::Image { id, colors } => {
-                stream_image(
+                if !stream_image(
                     generation,
                     &id,
                     &colors,
@@ -48,7 +48,9 @@ pub(super) fn stream(
                     latest,
                     window,
                     events,
-                );
+                ) {
+                    return;
+                }
             }
             Work::Mesh { entry, fingerprint } => {
                 let prepared = mesh_data(&entry, &mut decode.models, &mut decode.sources);
@@ -228,25 +230,30 @@ fn stream_image(
     let entry = scene
         .image(id)
         .expect("a scanned image keeps the entry its scene holds");
-    let decoded = decode_image(entry, scene, &mut decode.models, &mut decode.sources, limit);
-    let bytes = match decoded {
-        Ok(bytes) => bytes,
-        Err(message) => {
-            emit(generation, Event::Fault(fail("image", id, message)), events);
-            return true;
-        }
-    };
     let mipmapped = entry.sampler.mipmapped();
-    let resident = limit.resident(bytes.width, bytes.height);
     for color in COLOR_SPACES {
         if !colors.contains(&color) {
             continue;
         }
+        let decoded = decode_image(
+            entry,
+            scene,
+            &mut decode.models,
+            &mut decode.sources,
+            limit,
+            color,
+        );
+        let bytes = match decoded {
+            Ok(bytes) => bytes,
+            Err(message) => {
+                return emit(generation, Event::Fault(fail("image", id, message)), events);
+            }
+        };
         let texture = PreparedTexture {
             key: texture_key(id, color),
-            width: (bytes.width >> resident).max(1),
-            height: (bytes.height >> resident).max(1),
-            levels: levels(&bytes, color, mipmapped, resident),
+            width: bytes.width,
+            height: bytes.height,
+            levels: levels(&bytes, color, mipmapped),
         };
         if !ready(generation, Item::Texture(texture), latest, window, events) {
             return false;
@@ -502,25 +509,11 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
     (manifest, work, decode)
 }
 
-fn levels(
-    bytes: &super::prepare::ImageBytes,
-    color: ColorSpace,
-    mipmapped: bool,
-    resident: u32,
-) -> Vec<Vec<u8>> {
+fn levels(bytes: &super::prepare::ImageBytes, color: ColorSpace, mipmapped: bool) -> Vec<Vec<u8>> {
     if !mipmapped {
-        return vec![resample_level(
-            bytes.width,
-            bytes.height,
-            color,
-            &bytes.rgba,
-            resident,
-        )];
+        return vec![bytes.rgba.to_vec()];
     }
     mip_chain(bytes.width, bytes.height, color, &bytes.rgba)
-        .into_iter()
-        .skip(resident as usize)
-        .collect()
 }
 
 fn fail(kind: &'static str, id: &str, message: String) -> AssetError {

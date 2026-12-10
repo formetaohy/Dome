@@ -1,7 +1,7 @@
 use crate::png::header::{Color, Header};
 use crate::png::pass::{self, Layout, Pass};
 
-struct Key {
+pub(crate) struct Key {
     gray: Option<u16>,
     rgb: Option<[u16; 3]>,
     alpha: Vec<u8>,
@@ -10,24 +10,22 @@ struct Key {
 
 pub(crate) fn expand(
     header: &Header,
-    palette: Option<Vec<[u8; 3]>>,
-    transparency: Option<Vec<u8>>,
+    key: &Key,
     raw: &mut [u8],
     layout: &Layout,
     texels: usize,
     what: &str,
 ) -> Result<Vec<u8>, String> {
-    let key = key(header, palette, transparency, what)?;
     let pixels = pass::unfilter(raw, layout, what)?;
     let channels = header.color.channels();
     let mut out = vec![0u8; texels * 4];
     for (pass, data) in layout.passes.iter().zip(&pixels) {
-        paint(header, &key, pass, data, channels, &mut out, what)?;
+        scatter(header, key, pass, data, channels, &mut out, what)?;
     }
     Ok(out)
 }
 
-fn key(
+pub(crate) fn key(
     header: &Header,
     palette: Option<Vec<[u8; 3]>>,
     transparency: Option<Vec<u8>>,
@@ -117,7 +115,21 @@ fn key(
     }
 }
 
-fn paint(
+pub(crate) fn row(
+    header: &Header,
+    key: &Key,
+    line: &[u8],
+    out: &mut [[u8; 4]],
+    what: &str,
+) -> Result<(), String> {
+    let channels = header.color.channels();
+    for (column, texel) in out.iter_mut().enumerate() {
+        *texel = sample_texel(header, key, line, channels, column, what)?;
+    }
+    Ok(())
+}
+
+fn scatter(
     header: &Header,
     key: &Key,
     pass: &Pass,
@@ -132,73 +144,84 @@ fn paint(
         let y = pass.y0 as usize + row * pass.dy as usize;
         for column in 0..pass.width {
             let x = pass.x0 as usize + column * pass.dx as usize;
-            let rgba = match header.color {
-                Color::Gray => {
-                    let value = sample(line, channels, column, 0, header.depth);
-                    let level = level(value, header.depth);
-                    let alpha = u8::from(key.gray != Some(value)) * 255;
-                    [level, level, level, alpha]
-                }
-                Color::Rgb => {
-                    let red = sample(line, channels, column, 0, header.depth);
-                    let green = sample(line, channels, column, 1, header.depth);
-                    let blue = sample(line, channels, column, 2, header.depth);
-                    let alpha = match key.rgb {
-                        Some(rgb) if rgb == [red, green, blue] => 0,
-                        _ => 255,
-                    };
-                    [
-                        level(red, header.depth),
-                        level(green, header.depth),
-                        level(blue, header.depth),
-                        alpha,
-                    ]
-                }
-                Color::Palette => {
-                    let index = usize::from(sample(line, channels, column, 0, header.depth));
-                    if index >= key.colors.len() {
-                        return Err(format!(
-                            "{what} holds palette index {index} of {} entries",
-                            key.colors.len(),
-                        ));
-                    }
-                    let color = key.colors[index];
-                    let alpha = key.alpha.get(index).copied().unwrap_or(255);
-                    [color[0], color[1], color[2], alpha]
-                }
-                Color::GrayAlpha => {
-                    let value = sample(line, channels, column, 0, header.depth);
-                    let alpha = level(
-                        sample(line, channels, column, 1, header.depth),
-                        header.depth,
-                    );
-                    let shade = level(value, header.depth);
-                    [shade, shade, shade, alpha]
-                }
-                Color::Rgba => [
-                    level(
-                        sample(line, channels, column, 0, header.depth),
-                        header.depth,
-                    ),
-                    level(
-                        sample(line, channels, column, 1, header.depth),
-                        header.depth,
-                    ),
-                    level(
-                        sample(line, channels, column, 2, header.depth),
-                        header.depth,
-                    ),
-                    level(
-                        sample(line, channels, column, 3, header.depth),
-                        header.depth,
-                    ),
-                ],
-            };
+            let rgba = sample_texel(header, key, line, channels, column, what)?;
             let at = (y * header.width as usize + x) * 4;
             out[at..at + 4].copy_from_slice(&rgba);
         }
     }
     Ok(())
+}
+
+fn sample_texel(
+    header: &Header,
+    key: &Key,
+    line: &[u8],
+    channels: usize,
+    column: usize,
+    what: &str,
+) -> Result<[u8; 4], String> {
+    Ok(match header.color {
+        Color::Gray => {
+            let value = sample(line, channels, column, 0, header.depth);
+            let level = level(value, header.depth);
+            let alpha = u8::from(key.gray != Some(value)) * 255;
+            [level, level, level, alpha]
+        }
+        Color::Rgb => {
+            let red = sample(line, channels, column, 0, header.depth);
+            let green = sample(line, channels, column, 1, header.depth);
+            let blue = sample(line, channels, column, 2, header.depth);
+            let alpha = match key.rgb {
+                Some(rgb) if rgb == [red, green, blue] => 0,
+                _ => 255,
+            };
+            [
+                level(red, header.depth),
+                level(green, header.depth),
+                level(blue, header.depth),
+                alpha,
+            ]
+        }
+        Color::Palette => {
+            let index = usize::from(sample(line, channels, column, 0, header.depth));
+            if index >= key.colors.len() {
+                return Err(format!(
+                    "{what} holds palette index {index} of {} entries",
+                    key.colors.len(),
+                ));
+            }
+            let color = key.colors[index];
+            let alpha = key.alpha.get(index).copied().unwrap_or(255);
+            [color[0], color[1], color[2], alpha]
+        }
+        Color::GrayAlpha => {
+            let value = sample(line, channels, column, 0, header.depth);
+            let alpha = level(
+                sample(line, channels, column, 1, header.depth),
+                header.depth,
+            );
+            let shade = level(value, header.depth);
+            [shade, shade, shade, alpha]
+        }
+        Color::Rgba => [
+            level(
+                sample(line, channels, column, 0, header.depth),
+                header.depth,
+            ),
+            level(
+                sample(line, channels, column, 1, header.depth),
+                header.depth,
+            ),
+            level(
+                sample(line, channels, column, 2, header.depth),
+                header.depth,
+            ),
+            level(
+                sample(line, channels, column, 3, header.depth),
+                header.depth,
+            ),
+        ],
+    })
 }
 
 fn sample(line: &[u8], channels: usize, pixel: usize, channel: usize, depth: u8) -> u16 {

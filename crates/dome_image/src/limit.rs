@@ -35,15 +35,26 @@ impl DecodeLimit {
         }
     }
 
-    pub(crate) fn decode(self, width: u32, height: u32, what: &str) -> Result<usize, String> {
+    pub(crate) fn span(self, width: u32, height: u32, what: &str) -> Result<(), String> {
+        Self::count(width, height, what).map(|_| ())
+    }
+
+    pub(crate) fn plane(
+        self,
+        width: u32,
+        height: u32,
+        bytes: u64,
+        what: &str,
+    ) -> Result<(), String> {
         let texels = Self::count(width, height, what)?;
-        if texels > RESIDENT_TEXELS * DECODE_MULTIPLE {
+        let held = (texels as u64).saturating_mul(bytes);
+        let budget = (RESIDENT_TEXELS * DECODE_MULTIPLE) as u64;
+        if held > budget {
             return Err(format!(
-                "{what} spans {texels} texels where a decode holds at most {}",
-                RESIDENT_TEXELS * DECODE_MULTIPLE,
+                "{what} spans {held} bytes where a decode holds at most {budget}",
             ));
         }
-        Ok(texels)
+        Ok(())
     }
 
     fn count(width: u32, height: u32, what: &str) -> Result<usize, String> {

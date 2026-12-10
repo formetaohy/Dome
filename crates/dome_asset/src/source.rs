@@ -67,10 +67,7 @@ impl Sources {
                 return Err(message);
             }
         };
-        let digest = match self.files.get(path).and_then(|held| held.digest) {
-            Some(digest) => digest,
-            None => Digest::of(&bytes),
-        };
+        let digest = Digest::of(&bytes);
         let bytes: Arc<[u8]> = Arc::from(bytes);
         self.files.entry(path.to_path_buf()).or_default().digest = Some(digest);
         self.content.insert(path.to_path_buf(), Ok(digest));
