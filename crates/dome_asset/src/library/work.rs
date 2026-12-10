@@ -5,6 +5,7 @@ use dome_audio::Source;
 use dome_gltf::Image;
 use dome_gltf::Model;
 use dome_image::ColorSpace;
+use dome_image::DecodeLimit;
 use dome_render::SamplerDesc;
 use dome_render::TextureFormat;
 use dome_render::environment::{Atmosphere, Panorama};
@@ -31,6 +32,7 @@ pub(super) struct Job {
     pub(super) fingerprints: Fingerprints,
     pub(super) textures: HashSet<TextureKey>,
     pub(super) sources: Sources,
+    pub(super) limit: DecodeLimit,
 }
 
 #[derive(Clone, Default)]
@@ -212,6 +214,7 @@ pub(super) enum Work {
 pub(super) struct Loaded {
     pub(super) model: Model,
     pub(super) images: HashMap<u32, Image>,
+    pub(super) with_images: bool,
 }
 
 pub(super) struct Decode<'scene> {
@@ -219,6 +222,7 @@ pub(super) struct Decode<'scene> {
     pub(super) sources: Sources,
     pub(super) files: BTreeSet<PathBuf>,
     pub(super) scene: &'scene Scene,
+    pub(super) limit: DecodeLimit,
 }
 
 pub(super) fn texture_bytes(item: &PreparedTexture) -> u64 {

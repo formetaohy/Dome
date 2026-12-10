@@ -1,6 +1,6 @@
 use super::work::{
     Charged, EnvironmentData, Event, Item, Kind, Manifest, PreparedEnvironment, PreparedMaterial,
-    PreparedMesh, PreparedTexture, Removed, TextureKey, image_modes,
+    PreparedMesh, Removed, TextureKey, image_modes,
 };
 use super::{
     AnimationRecord, AssetError, EnvironmentRecord, Library, MaterialRecord, MeshRecord, Refresh,
@@ -57,6 +57,7 @@ pub(super) struct Staging {
     uploading: Vec<Mesh>,
     pending: Vec<PendingEnvironment>,
     images: HashMap<String, Digest>,
+    faulted: BTreeMap<String, String>,
     live: HashSet<TextureKey>,
     removed: Removed,
     changed: Changed,
@@ -91,6 +92,7 @@ impl Staging {
             uploading: Vec::new(),
             pending: Vec::new(),
             images: HashMap::new(),
+            faulted: BTreeMap::new(),
             live: HashSet::new(),
             removed: Removed::default(),
             changed: Changed::none(),
@@ -106,7 +108,12 @@ impl Staging {
     pub(super) fn apply(&mut self, event: Event) {
         match event {
             Event::Manifest(manifest) => self.manifest(*manifest),
-            Event::Fault(error) => self.errors.push(error),
+            Event::Fault(error) => {
+                if error.kind == "image" {
+                    self.faulted.insert(error.id.clone(), error.message.clone());
+                }
+                self.errors.push(error);
+            }
             Event::Ready(charged) => match charged.item.kind() {
                 Kind::Texture => self.queued_textures.push_back(charged),
                 Kind::Mesh => self.queued_meshes.push_back(charged),
@@ -284,10 +291,11 @@ impl Staging {
             && self.done
             && let Some(item) = self.queued_materials.pop_front()
         {
+            let message = absent_texture(&self.faulted, &item.entry);
             self.errors.push(AssetError {
                 kind: "material",
                 id: item.entry.id,
-                message: String::from("samples an image the batch installs no texture of"),
+                message,
             });
             self.items += 1;
             return true;
@@ -380,13 +388,12 @@ impl Staging {
 
     fn progress_texture(&mut self, renderer: &mut Renderer, budget: u64) -> bool {
         if self.upload.is_none() {
-            let Some(charged) = self.queued_textures.front_mut() else {
+            let Some(charged) = self.queued_textures.front() else {
                 return false;
             };
-            let Item::Texture(item) = &mut charged.item else {
+            let Item::Texture(item) = &charged.item else {
                 unreachable!("the texture queue of a batch holds textures")
             };
-            fit_texture(&mut self.errors, item, renderer.max_texture_side());
             self.upload = Some(TextureUpload {
                 texture: renderer.texture(
                     &item.key.0,
@@ -406,10 +413,10 @@ impl Staging {
                 .upload
                 .as_mut()
                 .expect("an uploading texture holds its upload");
-            let Some(charged) = self.queued_textures.front_mut() else {
+            let Some(charged) = self.queued_textures.front() else {
                 unreachable!("an upload in flight holds its texture item")
             };
-            let Item::Texture(item) = &mut charged.item else {
+            let Item::Texture(item) = &charged.item else {
                 unreachable!("the texture queue of a batch holds textures")
             };
             loop {
@@ -466,23 +473,6 @@ impl Staging {
     }
 
     fn submit_environment(&mut self, renderer: &mut Renderer, item: PreparedEnvironment) {
-        let side = renderer.max_texture_side();
-        let oversized = match &item.data {
-            EnvironmentData::Panorama(panorama) => (panorama.width() > side
-                || panorama.height() > side)
-                .then(|| (panorama.width(), panorama.height())),
-            EnvironmentData::Empty | EnvironmentData::Atmosphere(_) => None,
-        };
-        if let Some((width, height)) = oversized {
-            self.errors.push(AssetError {
-                kind: "environment",
-                id: item.entry.id.clone(),
-                message: format!(
-                    "spans a {width} by {height} panorama where the device holds {side} texels a side",
-                ),
-            });
-            return;
-        }
         let sampler = self.sampler(renderer, super::environment_sampler_desc());
         let (panorama, background, atmosphere) = match &item.data {
             EnvironmentData::Empty => {
@@ -747,19 +737,13 @@ fn ready(
     })
 }
 
-fn fit_texture(errors: &mut Vec<AssetError>, item: &mut PreparedTexture, side: u32) {
-    if item.width <= side && item.height <= side {
-        return;
+fn absent_texture(faults: &BTreeMap<String, String>, entry: &MaterialEntry) -> String {
+    let failed = image_modes(entry)
+        .into_iter()
+        .filter_map(|(id, _)| id)
+        .find_map(|id| faults.get(id).map(|reason| (id, reason)));
+    match failed {
+        Some((id, reason)) => format!("samples the image {id}, which {reason}"),
+        None => String::from("samples an image the batch installs no texture of"),
     }
-    let (width, height) = (item.width, item.height);
-    errors.push(AssetError {
-        kind: "image",
-        id: item.key.0.clone(),
-        message: format!(
-            "spans a {width} by {height} picture where the device holds {side} texels a side",
-        ),
-    });
-    item.width = 1;
-    item.height = 1;
-    item.levels = vec![super::placeholder::texel()];
 }

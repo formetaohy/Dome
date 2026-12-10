@@ -4,6 +4,7 @@ use crate::source::{Bundle, Sources};
 use dome_animation::{Clip, Track};
 use dome_audio::Sound;
 use dome_gltf::Model;
+use dome_image::DecodeLimit;
 use dome_image::Image;
 use dome_image::Radiance;
 use dome_render::environment::Panorama;
@@ -118,12 +119,23 @@ impl<'a> Models<'a> {
     }
 
     pub(super) fn load(&mut self, id: &str, sources: &mut Sources) -> Result<&Model, String> {
-        self.load_entry(id, sources).map(|loaded| &loaded.model)
+        self.load_entry(id, sources, false)
+            .map(|loaded| &loaded.model)
     }
 
-    fn load_entry(&mut self, id: &str, sources: &mut Sources) -> Result<&Loaded, String> {
-        if !self.loaded.contains_key(id) {
-            let held = self.load_uncached(id, sources);
+    fn load_entry(
+        &mut self,
+        id: &str,
+        sources: &mut Sources,
+        with_images: bool,
+    ) -> Result<&Loaded, String> {
+        let reload = match self.loaded.get(id) {
+            Some(Ok(loaded)) => with_images && !loaded.with_images,
+            Some(Err(_)) => false,
+            None => true,
+        };
+        if reload {
+            let held = self.load_uncached(id, sources, with_images);
             self.loaded.insert(String::from(id), held);
         }
         match self
@@ -136,7 +148,12 @@ impl<'a> Models<'a> {
         }
     }
 
-    fn load_uncached(&self, id: &str, sources: &mut Sources) -> Result<Loaded, String> {
+    fn load_uncached(
+        &self,
+        id: &str,
+        sources: &mut Sources,
+        with_images: bool,
+    ) -> Result<Loaded, String> {
         let entry = self
             .scene
             .model(id)
@@ -149,12 +166,17 @@ impl<'a> Models<'a> {
             asset_dependency(self.scene, id, "buffer", source)?;
             bundle.insert(source.clone(), sources.read(source)?.1);
         }
-        for source in &dependencies.images {
-            asset_dependency(self.scene, id, "image", source)?;
-            bundle.insert(source.clone(), sources.read(source)?.1);
+        if with_images {
+            for source in &dependencies.images {
+                asset_dependency(self.scene, id, "image", source)?;
+                bundle.insert(source.clone(), sources.read(source)?.1);
+            }
         }
-        bundle.insert(path.clone(), bytes.clone());
-        let mut model = Model::parse(&bytes, &path, &bundle)?;
+        bundle.insert(path.clone(), Arc::clone(&bytes));
+        let mut model = match with_images {
+            true => Model::parse(&bytes, &path, &bundle)?,
+            false => Model::geometry(&bytes, &path, &bundle)?,
+        };
         let mut images = HashMap::new();
         for (index, image) in std::mem::take(&mut model.images).into_iter().enumerate() {
             let index = index as u32;
@@ -162,7 +184,11 @@ impl<'a> Models<'a> {
                 images.insert(index, image);
             }
         }
-        Ok(Loaded { model, images })
+        Ok(Loaded {
+            model,
+            images,
+            with_images,
+        })
     }
 
     pub(super) fn image(
@@ -171,6 +197,7 @@ impl<'a> Models<'a> {
         index: u32,
         what: &str,
         sources: &mut Sources,
+        limit: DecodeLimit,
     ) -> Result<Image, String> {
         let key = (String::from(id), index);
         let uses = self
@@ -180,12 +207,12 @@ impl<'a> Models<'a> {
         *uses -= 1;
         let last = *uses == 0;
         let decoded = {
-            let loaded = self.load_entry(id, sources)?;
+            let loaded = self.load_entry(id, sources, true)?;
             let image = loaded
                 .images
                 .get(&index)
                 .ok_or_else(|| format!("{what} reads the image {index} of the model {id}"))?;
-            image.decode(what)
+            image.decode(what, limit)
         };
         if last && let Some(Ok(loaded)) = self.loaded.get_mut(id) {
             loaded.images.remove(&index);
@@ -237,15 +264,16 @@ pub(super) fn decode_image(
     scene: &Scene,
     models: &mut Models<'_>,
     sources: &mut Sources,
+    limit: DecodeLimit,
 ) -> Result<ImageBytes, String> {
     let what = format!("the image {}", entry.id);
     let decoded = match &entry.source {
         ImageSource::Path(path) => {
             let (_, bytes) = sources.read(&scene.asset(path))?;
-            Image::decode(&bytes, &what)?
+            Image::decode(&bytes, &what, limit)?
         }
         ImageSource::Model { model, image } => {
-            models.image(model.as_str(), *image, &what, sources)?
+            models.image(model.as_str(), *image, &what, sources, limit)?
         }
     };
     Ok(ImageBytes {
@@ -398,13 +426,17 @@ pub(super) fn environment_data(
     scene: &Scene,
     entry: &EnvironmentEntry,
     sources: &mut Sources,
+    limit: DecodeLimit,
 ) -> Result<EnvironmentData, String> {
     match &entry.source {
         EnvironmentSource::Panorama(path) => {
             let file = scene.asset(path);
             let (_, bytes) = sources.read(&file)?;
-            let radiance =
-                Radiance::decode(&bytes, &format!("the environment {}", file.display()))?;
+            let radiance = Radiance::decode(
+                &bytes,
+                &format!("the environment {}", file.display()),
+                limit,
+            )?;
             Ok(EnvironmentData::Panorama(Panorama::new(
                 radiance.width(),
                 radiance.height(),

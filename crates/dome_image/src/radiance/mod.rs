@@ -10,9 +10,9 @@ pub struct Radiance {
 }
 
 impl Radiance {
-    pub fn decode(bytes: &[u8], what: &str) -> Result<Self, String> {
+    pub fn decode(bytes: &[u8], what: &str, limit: DecodeLimit) -> Result<Self, String> {
         let (exposure, layout, body) = header::header(bytes, what)?;
-        let texels = DecodeLimit::DEFAULT.guard(layout.width, layout.height, what)?;
+        let texels = limit.guard(layout.width, layout.height, what)?;
         let rgb = scanline::decode(body, &layout, 1.0 / exposure as f32, texels, what)?;
         Ok(Self {
             width: layout.width,

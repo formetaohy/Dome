@@ -8,6 +8,7 @@ use crate::digest::Digest;
 use crate::source::Sources;
 use dome_animation::{Clip, Interpolation, Property, Track};
 use dome_audio::Source;
+use dome_image::DecodeLimit;
 use dome_math::{Mat4, Vec3};
 use dome_physics::TriangleMesh;
 use dome_render::{
@@ -50,6 +51,7 @@ pub struct Library {
     generation: u64,
     fallback: Option<Fallback>,
     retired: Vec<Retired>,
+    limit: DecodeLimit,
 }
 
 enum Retired {
@@ -133,14 +135,8 @@ struct Fallback {
     environment: Environment,
 }
 
-impl Default for Library {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Library {
-    pub fn new() -> Self {
+    pub fn new(texel_side: u32) -> Self {
         Self {
             meshes: HashMap::new(),
             materials: HashMap::new(),
@@ -157,6 +153,7 @@ impl Library {
             generation: 0,
             fallback: None,
             retired: Vec::new(),
+            limit: DecodeLimit::of(texel_side),
         }
     }
 
@@ -180,6 +177,7 @@ impl Library {
             fingerprints: self.fingerprints(),
             textures: self.textures.keys().cloned().collect(),
             sources: self.sources.clone(),
+            limit: self.limit,
         });
         self.generation = self.worker.generation();
         self.batch = Some(Staging::new(self));
@@ -468,7 +466,7 @@ impl Assets for Library {
 
 impl Library {
     pub fn build(scene: &Scene, renderer: &mut Renderer) -> Library {
-        let mut library = Library::new();
+        let mut library = Library::new(renderer.max_texture_side());
         let outcome = library.refresh(
             Arc::new(scene.clone()),
             renderer,

@@ -222,6 +222,10 @@ impl World {
         self.column::<T>().map_or(0, Column::len)
     }
 
+    pub fn generation<T: Component>(&self) -> u64 {
+        self.column::<T>().map_or(0, Column::generation)
+    }
+
     pub fn column<T: Component>(&self) -> Option<&Column<T>> {
         let index = *self.index.get(&TypeId::of::<T>())?;
         self.columns[index].as_any().downcast_ref()

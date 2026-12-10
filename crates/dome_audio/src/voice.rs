@@ -10,6 +10,7 @@ const MIN_GAIN: f32 = 0.0;
 const MAX_GAIN: f32 = 8.0;
 const FADE_STEP: f32 = 1.0 / 256.0;
 const FADE_FRAMES: f64 = 256.0;
+const STALL_SECONDS: u64 = 2;
 
 pub(crate) struct Settings {
     pub(crate) gain: f32,
@@ -37,7 +38,7 @@ pub(crate) struct Voice {
     fade: f32,
     fading: bool,
     starved: u64,
-    awaited: u64,
+    stalled: u64,
 }
 
 impl Voice {
@@ -63,7 +64,7 @@ impl Voice {
             fade: 1.0,
             fading: false,
             starved: 0,
-            awaited: 0,
+            stalled: 0,
         };
         voice.aim();
         voice
@@ -153,15 +154,15 @@ impl Voice {
                 1.0
             };
             let Some(held) = self.input.sample(self.cursor, self.looping) else {
-                let missing = (frames - frame) as u64;
-                self.starved = self.starved.wrapping_add(missing);
-                self.awaited = self.awaited.saturating_add(missing);
-                if self.awaited > 2 * u64::from(self.rate) {
+                self.starved = self.starved.saturating_add(1);
+                self.stalled = self.stalled.saturating_add((frames - frame) as u64);
+                if self.stalled > STALL_SECONDS * u64::from(self.rate) {
+                    self.input.stall_out(STALL_SECONDS);
                     finished = true;
                 }
                 break;
             };
-            self.awaited = 0;
+            self.stalled = 0;
             let left = self.left.advance();
             let right = self.right.advance();
             self.states[0] += self.alpha * (held[0] - self.states[0]);

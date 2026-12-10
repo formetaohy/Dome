@@ -273,7 +273,7 @@ fn impacts(
     at: usize,
     what: &str,
 ) -> Result<SkinVertex, String> {
-    let mut held = Vec::with_capacity(influences.len() * IMPACTS);
+    let mut held = [(0u32, 0.0f32); IMPACTS];
     let mut total = 0.0;
     for (joints, weights) in influences {
         let joint = joints.joints(at)?;
@@ -285,29 +285,41 @@ fn impacts(
             return Err(format!("{what} holds the skin weights {weight:?}"));
         }
         for channel in 0..IMPACTS {
-            held.push((joint[channel], weight[channel]));
             total += weight[channel];
+            retain(&mut held, (joint[channel], weight[channel]));
         }
     }
     if !total.is_finite() || total <= 0.0 {
         return Err(format!("{what} holds a vertex of no skin weight"));
     }
-    held.sort_by(|first, second| second.1.total_cmp(&first.1));
     let mut joints = [0u32; IMPACTS];
-    let mut weights = [0f32; IMPACTS];
-    let mut kept = 0.0;
-    for (channel, (joint, weight)) in held.into_iter().take(IMPACTS).enumerate() {
-        if weight == 0.0 {
-            continue;
-        }
+    let mut kept = [0f32; IMPACTS];
+    let mut sum = 0.0;
+    for (channel, (joint, weight)) in held.into_iter().enumerate() {
         joints[channel] = joint;
-        weights[channel] = weight;
-        kept += weight;
+        kept[channel] = weight;
+        sum += weight;
     }
-    for weight in &mut weights {
-        *weight /= kept;
+    for weight in &mut kept {
+        *weight /= sum;
     }
-    Ok(SkinVertex::new(joints, weights))
+    Ok(SkinVertex::new(joints, kept))
+}
+
+fn retain(held: &mut [(u32, f32); IMPACTS], influence: (u32, f32)) {
+    let (joint, weight) = influence;
+    if weight == 0.0 {
+        return;
+    }
+    let at = held
+        .iter()
+        .position(|(_, held)| *held < weight)
+        .unwrap_or(IMPACTS);
+    if at == IMPACTS {
+        return;
+    }
+    held.copy_within(at..IMPACTS - 1, at + 1);
+    held[at] = (joint, weight);
 }
 
 fn attribute<'a>(

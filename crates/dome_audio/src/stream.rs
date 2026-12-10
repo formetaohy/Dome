@@ -28,6 +28,86 @@ impl TrackState {
     }
 }
 
+struct Signals {
+    path: PathBuf,
+    total: AtomicU64,
+    state: AtomicU8,
+    stalled: AtomicU64,
+    failure: Mutex<Option<Box<str>>>,
+}
+
+impl Signals {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            total: AtomicU64::new(UNKNOWN),
+            state: AtomicU8::new(TrackState::Open as u8),
+            stalled: AtomicU64::new(0),
+            failure: Mutex::new(None),
+        }
+    }
+
+    fn settle(&self, to: TrackState) {
+        let _ = self.state.compare_exchange(
+            TrackState::Open as u8,
+            to as u8,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+
+    fn conclude(&self, reason: Option<String>, served: u64) {
+        self.total.store(served, Ordering::Release);
+        match reason {
+            Some(reason) => {
+                *self
+                    .failure
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner()) = Some(reason.into_boxed_str());
+                self.settle(TrackState::Failed);
+            }
+            None => self.settle(TrackState::Done),
+        }
+    }
+
+    fn stall_out(&self, seconds: u64) {
+        self.stalled.store(seconds, Ordering::Release);
+        self.settle(TrackState::Failed);
+    }
+
+    fn total(&self) -> Option<u64> {
+        match self.total.load(Ordering::Acquire) {
+            UNKNOWN => None,
+            total => Some(total),
+        }
+    }
+
+    fn state(&self) -> TrackState {
+        TrackState::of(self.state.load(Ordering::Acquire))
+    }
+
+    fn failure(&self) -> Option<Box<str>> {
+        if let Some(held) = self
+            .failure
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+        {
+            return Some(held);
+        }
+        match self.stalled.load(Ordering::Acquire) {
+            0 => None,
+            seconds => Some(
+                format!(
+                    "the stream {} serves no frame for {seconds} seconds",
+                    self.path.display(),
+                )
+                .into_boxed_str(),
+            ),
+        }
+    }
+}
+
 pub struct Stream {
     path: PathBuf,
     sample_rate: u32,
@@ -93,44 +173,26 @@ impl Stream {
             start
         };
         let (producer, consumer) = frames::channel(LOOKAHEAD);
-        let total = Arc::new(AtomicU64::new(UNKNOWN));
-        let state = Arc::new(AtomicU8::new(TrackState::Open as u8));
-        let failure = Arc::new(Mutex::new(None));
-        let held_total = Arc::clone(&total);
-        let held_state = Arc::clone(&state);
-        let held_failure = Arc::clone(&failure);
-        let path = self.path.clone();
+        let signals = Arc::new(Signals::new(self.path.clone()));
+        let held = Arc::clone(&signals);
         let container = self.container.clone();
         let channels = self.channels;
         thread::Builder::new()
             .name(String::from("dome audio stream"))
             .spawn(move || {
                 let mut producer = producer;
+                let path = held.path.clone();
                 let decoded = panic::catch_unwind(AssertUnwindSafe(|| {
                     let mut source = decode::open(&path, &container, channels)?;
                     let mut sink = decode::Sink::new(&mut producer);
                     decode::run(source.as_mut(), seam, start, &mut sink).map(|()| sink.served())
                 }));
-                let mut failure = held_failure
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner());
                 let (reason, served) = match decoded {
                     Ok(Ok(served)) => (None, served),
                     Ok(Err(error)) => (Some(error), 0),
                     Err(payload) => (Some(crate::panic::describe(payload)), 0),
                 };
-                if let Some(reason) = reason.as_ref() {
-                    *failure = Some(reason.clone().into_boxed_str());
-                }
-                drop(failure);
-                held_total.store(served, Ordering::Release);
-                held_state.store(
-                    match reason {
-                        Some(_) => TrackState::Failed,
-                        None => TrackState::Done,
-                    } as u8,
-                    Ordering::Release,
-                );
+                held.conclude(reason, served);
             })
             .map_err(|error| {
                 format!(
@@ -140,9 +202,7 @@ impl Stream {
             })?;
         Ok(Track {
             frames: consumer,
-            total,
-            state,
-            failure,
+            signals,
             looping,
             start,
             length: self.frames,
@@ -155,9 +215,7 @@ impl Stream {
 
 pub struct Track {
     frames: frames::Consumer,
-    total: Arc<AtomicU64>,
-    state: Arc<AtomicU8>,
-    failure: Arc<Mutex<Option<Box<str>>>>,
+    signals: Arc<Signals>,
     looping: bool,
     start: u64,
     length: u64,
@@ -198,22 +256,22 @@ impl Track {
     }
 
     pub(crate) fn total(&self) -> Option<u64> {
-        match self.total.load(Ordering::Acquire) {
-            UNKNOWN => None,
-            _ if self.looping => None,
-            total => Some(total),
+        match self.signals.total() {
+            Some(_) if self.looping => None,
+            total => total,
         }
     }
 
     pub(crate) fn state(&self) -> TrackState {
-        TrackState::of(self.state.load(Ordering::Acquire))
+        self.signals.state()
     }
 
     pub(crate) fn failure(&self) -> Option<Box<str>> {
-        self.failure
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clone()
+        self.signals.failure()
+    }
+
+    pub(crate) fn stall_out(&self, seconds: u64) {
+        self.signals.stall_out(seconds);
     }
 
     pub(crate) fn end(&self) -> Option<u64> {

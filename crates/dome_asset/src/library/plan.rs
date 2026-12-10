@@ -174,7 +174,9 @@ pub(super) fn stream(
                 }
             }
             Work::Environment { entry, fingerprint } => {
-                let prepared = environment_data(decode.scene, &entry, &mut decode.sources);
+                let scene = decode.scene;
+                let limit = decode.limit;
+                let prepared = environment_data(scene, &entry, &mut decode.sources, limit);
                 let data = match prepared {
                     Ok(data) => data,
                     Err(message) => {
@@ -222,11 +224,12 @@ fn stream_image(
     window: &Arc<Window>,
     events: &Sender<(u64, Event)>,
 ) -> bool {
-    let entry = decode
-        .scene
+    let scene = decode.scene;
+    let limit = decode.limit;
+    let entry = scene
         .image(id)
         .expect("a scanned image keeps the entry its scene holds");
-    let decoded = decode_image(entry, decode.scene, &mut decode.models, &mut decode.sources);
+    let decoded = decode_image(entry, scene, &mut decode.models, &mut decode.sources, limit);
     let bytes = match decoded {
         Ok(bytes) => bytes,
         Err(message) => {
@@ -501,6 +504,7 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
         sources,
         files,
         scene,
+        limit: job.limit,
     };
     (manifest, work, decode)
 }

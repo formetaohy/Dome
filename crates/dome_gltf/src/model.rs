@@ -107,6 +107,23 @@ impl Model {
         path: &Path,
         blobs: &impl crate::blobs::Blobs,
     ) -> Result<Self, String> {
+        Self::build(bytes, path, blobs, true)
+    }
+
+    pub fn geometry(
+        bytes: &[u8],
+        path: &Path,
+        blobs: &impl crate::blobs::Blobs,
+    ) -> Result<Self, String> {
+        Self::build(bytes, path, blobs, false)
+    }
+
+    fn build(
+        bytes: &[u8],
+        path: &Path,
+        blobs: &impl crate::blobs::Blobs,
+        keep_images: bool,
+    ) -> Result<Self, String> {
         let what = format!("the model {}", path.display());
         let container = Container::open(bytes).map_err(|error| format!("{what} {error}"))?;
         let document: Document = serde_json::from_slice(container.json)
@@ -114,7 +131,10 @@ impl Model {
         check_version(&document, &what)?;
         let base = base_of(path);
         let store = Store::new(&document, base, container.binary, blobs, &what)?;
-        let images = images(&document, &store, base, blobs, &what)?;
+        let images = match keep_images {
+            true => images(&document, &store, base, blobs, &what)?,
+            false => Vec::new(),
+        };
         let textures = crate::texture::build(&document, &what)?;
         let materials = material::build(&document, &textures, &what)?;
         let meshes = meshes(&document, &store, &materials, &what)?;

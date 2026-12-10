@@ -177,6 +177,12 @@ impl Input {
         }
     }
 
+    pub(crate) fn stall_out(&mut self, seconds: u64) {
+        if let Self::Stream(stream) = self {
+            stream.track.stall_out(seconds);
+        }
+    }
+
     pub(crate) fn ready(&self) -> bool {
         match self {
             Self::Decoded(_) => true,
@@ -201,9 +207,6 @@ impl Streamed {
     }
 
     fn sample(&mut self, position: f64) -> Option<[f32; 2]> {
-        if self.track.state() == TrackState::Failed {
-            return Some([0.0; 2]);
-        }
         let floor = position.floor();
         let at = floor.max(0.0) as u64;
         while at + 2 >= self.base + self.window.len() as u64 {

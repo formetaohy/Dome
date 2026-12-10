@@ -1,3 +1,5 @@
+const TEXELS: usize = 16_777_216;
+
 #[derive(Clone, Copy)]
 pub struct DecodeLimit {
     texels: usize,
@@ -5,10 +7,11 @@ pub struct DecodeLimit {
 }
 
 impl DecodeLimit {
-    pub const DEFAULT: Self = Self::of(16_777_216, 16_384);
-
-    pub const fn of(texels: usize, extent: u32) -> Self {
-        Self { texels, extent }
+    pub const fn of(extent: u32) -> Self {
+        Self {
+            texels: TEXELS,
+            extent,
+        }
     }
 
     pub(crate) fn guard(self, width: u32, height: u32, what: &str) -> Result<usize, String> {

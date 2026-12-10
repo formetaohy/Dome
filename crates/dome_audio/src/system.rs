@@ -37,7 +37,7 @@ pub struct Audio {
     scratch: Vec<BusParams>,
     queue: Vec<(std::cmp::Reverse<u8>, Entity)>,
     stale: Vec<Entity>,
-    fingerprint: u64,
+    generation: u64,
     pending: Pending,
     revision: u64,
     reopen: bool,
@@ -71,7 +71,7 @@ impl Audio {
             scratch: vec![BusParams::default()],
             queue: Vec::new(),
             stale: Vec::new(),
-            fingerprint: 0,
+            generation: 0,
             pending: Pending::Synced,
             revision: 0,
             reopen: true,
@@ -230,7 +230,7 @@ impl Audio {
     }
 
     fn sync_buses(&mut self, world: &World) {
-        let fingerprint = graph::fingerprint(world);
+        let generation = world.generation::<AudioBus>();
         let empty = world.count::<AudioBus>() == 0;
         let mut rebuilt = std::mem::take(&mut self.reopen);
         if empty {
@@ -240,15 +240,13 @@ impl Audio {
                 self.bus_entities.clear();
             }
             rebuilt |= synthetic;
-        } else if self.described.synthetic() || fingerprint != self.fingerprint {
+        } else if self.described.synthetic() || generation != self.generation {
             let (layout, entities) = graph::compile(world);
             self.described = Arc::new(layout);
             self.bus_entities = entities;
             rebuilt = true;
-        } else {
-            graph::entities(world, &self.described, &mut self.bus_entities);
         }
-        self.fingerprint = fingerprint;
+        self.generation = generation;
         graph::params(
             world,
             &self.described,

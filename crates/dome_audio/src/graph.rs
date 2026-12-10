@@ -1,8 +1,6 @@
 use crate::bus::{AudioBus, AudioCompressor, AudioFilter, AudioReverb};
 use dome_ecs::{Entity, World};
 use std::collections::VecDeque;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 pub(crate) const MAX_BUSES: usize = 32;
@@ -147,7 +145,7 @@ pub(crate) fn compile(world: &World) -> (Layout, Vec<Entity>) {
     (layout, entities)
 }
 
-pub(crate) fn layout_of(links: &[BusLink<'_>]) -> Result<Layout, String> {
+fn layout_of(links: &[BusLink<'_>]) -> Result<Layout, String> {
     let topology = topology(links)?;
     let buses = links
         .iter()
@@ -164,45 +162,6 @@ pub(crate) fn layout_of(links: &[BusLink<'_>]) -> Result<Layout, String> {
         root: topology.root,
         synthetic: false,
     })
-}
-
-pub(crate) fn fingerprint(world: &World) -> u64 {
-    let mut links = world
-        .iter::<AudioBus>()
-        .map(|(_, bus)| BusLink {
-            id: bus.id(),
-            parent: bus.parent(),
-            send: bus.send(),
-        })
-        .collect::<Vec<_>>();
-    if links.is_empty() {
-        return 0;
-    }
-    links.sort_by(|left, right| left.id.cmp(right.id));
-    let mut hasher = DefaultHasher::new();
-    for link in &links {
-        link.id.hash(&mut hasher);
-        link.parent.hash(&mut hasher);
-        link.send.hash(&mut hasher);
-    }
-    hasher.finish()
-}
-
-pub(crate) fn entities(world: &World, layout: &Layout, out: &mut Vec<Entity>) {
-    out.clear();
-    for bus in layout.buses() {
-        let entity = world
-            .iter::<AudioBus>()
-            .find(|(_, held)| held.id() == bus.id())
-            .map(|(entity, _)| entity)
-            .unwrap_or_else(|| {
-                panic!(
-                    "the audio layout holds the bus {}, which no entity holds",
-                    bus.id(),
-                )
-            });
-        out.push(entity);
-    }
 }
 
 pub(crate) fn params(
@@ -223,27 +182,33 @@ pub(crate) fn params(
         layout.len(),
         entities.len(),
     );
+    let buses = world.column::<AudioBus>();
+    let filters = world.column::<AudioFilter>();
+    let compressors = world.column::<AudioCompressor>();
+    let reverbs = world.column::<AudioReverb>();
     for entity in entities {
-        let bus = world.get::<AudioBus>(*entity).unwrap_or_else(|| {
-            panic!(
-                "the audio layout names the bus of entity {}, which holds none",
-                entity.index(),
-            )
-        });
+        let bus = buses
+            .and_then(|column| column.get(*entity))
+            .unwrap_or_else(|| {
+                panic!(
+                    "the audio layout names the bus of entity {}, which holds none",
+                    entity.index(),
+                )
+            });
         out.push(BusParams {
             gain_db: bus.gain_db(),
             mute: bus.mute(),
             send_db: bus.send_db(),
-            filter: world
-                .get::<AudioFilter>(*entity)
+            filter: filters
+                .and_then(|column| column.get(*entity))
                 .copied()
                 .unwrap_or_else(AudioFilter::bypassed),
-            compressor: world
-                .get::<AudioCompressor>(*entity)
+            compressor: compressors
+                .and_then(|column| column.get(*entity))
                 .copied()
                 .unwrap_or_else(AudioCompressor::bypassed),
-            reverb: world
-                .get::<AudioReverb>(*entity)
+            reverb: reverbs
+                .and_then(|column| column.get(*entity))
                 .copied()
                 .unwrap_or_else(AudioReverb::bypassed),
         });

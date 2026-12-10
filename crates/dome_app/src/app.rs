@@ -196,7 +196,7 @@ impl LiveScene {
             file.root.clone(),
             registry.clone(),
         )?);
-        let mut assets = Library::new();
+        let mut assets = Library::new(renderer.max_texture_side());
         let mut sync = SceneSync::new(registry.clone());
         let mut messages = Vec::new();
         let (wanted, requested, deadline) = if load.blocking {
@@ -259,8 +259,8 @@ impl LiveScene {
         })
     }
 
-    fn unload(&mut self) {
-        self.assets = Library::new();
+    fn unload(&mut self, renderer: &Renderer) {
+        self.assets = Library::new(renderer.max_texture_side());
         self.sync.invalidate();
         self.wanted = None;
         self.requested = None;
@@ -277,7 +277,7 @@ impl LiveScene {
         world: &mut World,
         load: AssetLoad,
     ) -> Result<(), String> {
-        self.unload();
+        self.unload(renderer);
         self.recovering = true;
         if !load.blocking {
             assert!(
@@ -988,7 +988,7 @@ impl App {
         load: AssetLoad,
     ) -> Session {
         if let Some(live) = &mut self.live {
-            live.unload();
+            live.unload(&session.renderer);
         }
         drop(previous);
         if let Some(live) = self.live.take() {
@@ -1327,8 +1327,8 @@ impl Handler for App {
 
     fn suspended(&mut self, _window: &Window) {
         self.set_audio_paused(true);
-        if let Some(live) = &mut self.live {
-            live.unload();
+        if let (Some(session), Some(live)) = (&self.session, &mut self.live) {
+            live.unload(&session.renderer);
         }
         self.session = None;
         self.input_mut().handle(Event::Focused(false));

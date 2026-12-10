@@ -11,6 +11,7 @@ pub struct Column<T> {
     values: Vec<T>,
     marks: Vec<AtomicU64>,
     written: AtomicBool,
+    generation: u64,
 }
 
 impl<T> Column<T> {
@@ -21,11 +22,16 @@ impl<T> Column<T> {
             values: Vec::new(),
             marks: Vec::new(),
             written: AtomicBool::new(false),
+            generation: 0,
         }
     }
 
     pub fn len(&self) -> usize {
         self.values.len()
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub fn is_empty(&self) -> bool {
@@ -57,6 +63,7 @@ impl<T> Column<T> {
     }
 
     pub fn insert(&mut self, entity: Entity, value: T) -> Option<T> {
+        self.generation = self.generation.wrapping_add(1);
         if let Some(index) = self.dense(entity) {
             return Some(std::mem::replace(&mut self.values[index], value));
         }
@@ -75,6 +82,7 @@ impl<T> Column<T> {
 
     pub fn remove(&mut self, entity: Entity) -> Option<T> {
         let dense = self.dense(entity)?;
+        self.generation = self.generation.wrapping_add(1);
         self.sparse[entity.index() as usize] = VACANT;
         self.entities.swap_remove(dense);
         let removed = self.values.swap_remove(dense);

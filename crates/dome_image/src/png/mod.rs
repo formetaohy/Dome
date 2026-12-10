@@ -5,6 +5,8 @@ mod header;
 mod inflate;
 mod pass;
 
+use crate::limit::DecodeLimit;
+
 pub use encode::encode;
 
 pub struct Image {
@@ -17,12 +19,12 @@ const PNG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 const JPEG: [u8; 2] = [0xFF, 0xD8];
 
 impl Image {
-    pub fn decode(bytes: &[u8], what: &str) -> Result<Self, String> {
+    pub fn decode(bytes: &[u8], what: &str, limit: DecodeLimit) -> Result<Self, String> {
         if bytes.starts_with(&PNG) {
-            return Self::read(bytes, what);
+            return Self::read(bytes, what, limit);
         }
         if bytes.starts_with(&JPEG) {
-            return crate::jpeg::decode(bytes, what);
+            return crate::jpeg::decode(bytes, what, limit);
         }
         Err(format!("{what} holds neither a PNG nor a JPEG image"))
     }
@@ -35,7 +37,7 @@ impl Image {
         }
     }
 
-    pub(crate) fn read(bytes: &[u8], what: &str) -> Result<Self, String> {
+    pub(crate) fn read(bytes: &[u8], what: &str, limit: DecodeLimit) -> Result<Self, String> {
         if !bytes.starts_with(&PNG) {
             return Err(format!("{what} holds no portably networked graphic"));
         }
@@ -113,7 +115,7 @@ impl Image {
             }
         }
         let header = header.ok_or_else(|| format!("{what} holds no header"))?;
-        let texels = crate::limit::DecodeLimit::DEFAULT.guard(header.width, header.height, what)?;
+        let texels = limit.guard(header.width, header.height, what)?;
         let layout = pass::layout(&header);
         let raw_bytes = layout.raw_bytes();
         inflate::reachable(&data, raw_bytes, what)?;

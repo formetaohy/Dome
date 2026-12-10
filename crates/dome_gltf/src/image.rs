@@ -1,3 +1,4 @@
+use dome_image::DecodeLimit;
 use std::sync::Arc;
 
 pub struct Image {
@@ -14,7 +15,7 @@ impl Image {
         self.identity
     }
 
-    pub fn decode(&self, what: &str) -> Result<dome_image::Image, String> {
-        dome_image::Image::decode(&self.bytes, what)
+    pub fn decode(&self, what: &str, limit: DecodeLimit) -> Result<dome_image::Image, String> {
+        dome_image::Image::decode(&self.bytes, what, limit)
     }
 }

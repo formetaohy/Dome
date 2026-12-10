@@ -3,11 +3,11 @@ use crate::png::Image;
 use jpeg_decoder::PixelFormat;
 use std::io::Cursor;
 
-pub(crate) fn decode(bytes: &[u8], what: &str) -> Result<Image, String> {
+pub(crate) fn decode(bytes: &[u8], what: &str, limit: DecodeLimit) -> Result<Image, String> {
     let (mut decoder, info) = header(bytes, what)?;
     let width = u32::from(info.width);
     let height = u32::from(info.height);
-    let count = DecodeLimit::DEFAULT.guard(width, height, what)?;
+    let count = limit.guard(width, height, what)?;
     let pixels = decoder
         .decode()
         .map_err(|error| format!("{what} decodes no JPEG image: {error}"))?;

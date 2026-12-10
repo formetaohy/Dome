@@ -5,13 +5,8 @@ use dome_render::{MaterialDesc, SkinVertexRecord};
 use dome_scene::Shape;
 use std::sync::Arc;
 
-const IMAGE_TEXEL: [u8; 4] = [255, 0, 255, 255];
 const SAMPLE_RATE: u32 = 48_000;
 const SILENT_FRAME: f32 = 0.0;
-
-pub(super) fn texel() -> Vec<u8> {
-    IMAGE_TEXEL.to_vec()
-}
 
 pub(super) fn material_desc() -> MaterialDesc {
     MaterialDesc::new(Vec3::new(0.5, 0.5, 0.5))
