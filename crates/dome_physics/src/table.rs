@@ -28,7 +28,7 @@ pub(crate) struct Table {
     dead: Vec<u32>,
     found: Vec<Entity>,
     stale: Vec<Entity>,
-    teleported: Vec<Entity>,
+    rewritten: Vec<Entity>,
     rebuilt: Vec<Entity>,
     joint_ends: Marks,
     touched: Vec<Entity>,
@@ -56,7 +56,7 @@ impl Table {
             dead: Vec::new(),
             found: Vec::new(),
             stale: Vec::new(),
-            teleported: Vec::new(),
+            rewritten: Vec::new(),
             rebuilt: Vec::new(),
             joint_ends: Marks::default(),
             touched: Vec::new(),
@@ -74,13 +74,13 @@ impl Table {
         &mut self.bodies
     }
 
-    pub(crate) fn teleported(&self) -> &[Entity] {
-        &self.teleported
+    pub(crate) fn rewritten(&self) -> &[Entity] {
+        &self.rewritten
     }
 
-    pub(crate) fn teleported_body(&self, entity: Entity) -> bool {
+    pub(crate) fn rewritten_body(&self, entity: Entity) -> bool {
         self.index(entity)
-            .is_some_and(|at| self.teleported.contains(&self.bodies[at].entity))
+            .is_some_and(|at| self.rewritten.contains(&self.bodies[at].entity))
     }
 
     pub(crate) fn rebuilt(&self) -> &[Entity] {
@@ -100,7 +100,7 @@ impl Table {
         joints: &[(Entity, Joint)],
         delta: f32,
     ) {
-        self.teleported.clear();
+        self.rewritten.clear();
         self.rebuilt.clear();
         self.mark_joint_ends(joints);
         self.collect(world, broad, joints);
@@ -280,8 +280,8 @@ impl Table {
             self.rebuilt.push(self.bodies[at].entity);
             self.rebuild(at, world, broad);
         }
-        if refresh.teleported() {
-            self.teleported.push(self.bodies[at].entity);
+        if refresh.rewritten() {
+            self.rewritten.push(self.bodies[at].entity);
         }
     }
 

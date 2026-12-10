@@ -102,10 +102,18 @@ pub(crate) struct TextureInfo {
 }
 
 #[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Extensions {
-    #[serde(rename = "KHR_texture_transform")]
-    pub(crate) texture_transform: Option<TextureTransform>,
+pub(crate) struct Extensions(BTreeMap<String, serde_json::Value>);
+
+impl Extensions {
+    pub(crate) fn parse<T: serde::de::DeserializeOwned>(
+        &self,
+        name: &str,
+    ) -> Result<Option<T>, serde_json::Error> {
+        match self.0.get(name) {
+            Some(value) => serde_json::from_value(value.clone()).map(Some),
+            None => Ok(None),
+        }
+    }
 }
 
 #[derive(Clone, Deserialize)]

@@ -209,7 +209,7 @@ impl Session {
         self.format
     }
 
-    pub fn play(mut self, mut render: Render, stop: &AtomicBool, ready: &dyn Fn()) -> Ending {
+    pub fn play(mut self, render: &mut Render, stop: &AtomicBool, ready: &dyn Fn()) -> Ending {
         if let Err(error) = unsafe { self.client.Start() } {
             return Ending::Device(Unavailable::new(format!("the audio client plays: {error}")));
         }

@@ -228,13 +228,12 @@ impl Session {
         Ok(held)
     }
 
-    pub fn play(self, render: Render, stop: &AtomicBool, ready: &dyn Fn()) -> Ending {
+    pub fn play(self, render: &mut Render, stop: &AtomicBool, ready: &dyn Fn()) -> Ending {
         let failed = render.failure();
         let violated = render.violation();
-        let mut render = Box::new(render);
         let callback = RenderCallback {
             input_proc: output,
-            input_proc_ref_con: (&mut *render as *mut Render).cast(),
+            input_proc_ref_con: (render as *mut Render).cast(),
         };
         let status = unsafe {
             AudioUnitSetProperty(
@@ -284,7 +283,6 @@ impl Session {
         } else {
             Ending::Stopped
         };
-        drop(render);
         ending
     }
 }

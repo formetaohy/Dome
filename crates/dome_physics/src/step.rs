@@ -53,8 +53,8 @@ impl Simulation {
             return;
         }
         self.narrow
-            .forget(self.broad.teleported(), self.broad.rebuilt());
-        self.broad.reset_teleported(world);
+            .forget(self.broad.rewritten(), self.broad.rebuilt());
+        self.broad.reset_rewritten(world);
         self.broad.wake_carried();
         self.broad.resolve();
         let (bodies, joints) = self.broad.split();

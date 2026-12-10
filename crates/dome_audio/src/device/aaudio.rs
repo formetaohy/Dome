@@ -81,7 +81,7 @@ impl Session {
         self.format
     }
 
-    pub fn play(self, mut render: Render, stop: &AtomicBool, ready: &dyn Fn()) -> Ending {
+    pub fn play(self, render: &mut Render, stop: &AtomicBool, ready: &dyn Fn()) -> Ending {
         let started = unsafe { AAudioStream_requestStart(self.stream) };
         if started != 0 {
             return Ending::Device(Unavailable::new(format!(

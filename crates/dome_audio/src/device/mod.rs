@@ -211,6 +211,7 @@ impl std::error::Error for Unavailable {}
 pub struct Output {
     format: OutputFormat,
     render: Option<SyncSender<Render>>,
+    parked: Arc<Mutex<Option<Render>>>,
     ready: Receiver<Result<(), Unavailable>>,
     hangup: Arc<Mutex<Option<Hangup>>>,
     stop: Arc<AtomicBool>,
@@ -222,6 +223,8 @@ impl Output {
     pub fn open() -> Result<Self, Unavailable> {
         let (format_send, format_recv) = sync_channel(1);
         let (render_send, render_recv) = sync_channel(1);
+        let parked = Arc::new(Mutex::new(None));
+        let thread_parked = Arc::clone(&parked);
         let (ready_send, ready_recv) = sync_channel(1);
         let hangup = Arc::new(Mutex::new(None));
         let stop = Arc::new(AtomicBool::new(false));
@@ -245,7 +248,7 @@ impl Output {
                     if format_send.send(Ok(session.format())).is_err() {
                         return;
                     }
-                    let Ok(render) = render_recv.recv() else {
+                    let Ok(mut render) = render_recv.recv() else {
                         return;
                     };
                     let playing = AtomicBool::new(false);
@@ -253,7 +256,11 @@ impl Output {
                         playing.store(true, Ordering::Release);
                         let _ = ready_send.send(Ok(()));
                     };
-                    match session.play(render, &thread_stop, &ready) {
+                    let ending = session.play(&mut render, &thread_stop, &ready);
+                    *thread_parked
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner()) = Some(render);
+                    match ending {
                         Ending::Stopped => {}
                         Ending::Device(error) => {
                             if playing.load(Ordering::Acquire) {
@@ -285,6 +292,7 @@ impl Output {
         Ok(Self {
             format,
             render: Some(render_send),
+            parked,
             ready: ready_recv,
             hangup,
             stop,
@@ -314,6 +322,7 @@ impl Output {
                     stop: Arc::clone(&self.stop),
                     alive: Arc::clone(&self.alive),
                     hangup: Arc::clone(&self.hangup),
+                    parked: Arc::clone(&self.parked),
                     join,
                 })
             }
@@ -350,6 +359,7 @@ pub struct Stream {
     stop: Arc<AtomicBool>,
     alive: Arc<AtomicBool>,
     hangup: Arc<Mutex<Option<Hangup>>>,
+    parked: Arc<Mutex<Option<Render>>>,
     join: Option<JoinHandle<()>>,
 }
 
@@ -372,5 +382,11 @@ impl Drop for Stream {
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
+        let parked = self
+            .parked
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take();
+        drop(parked);
     }
 }

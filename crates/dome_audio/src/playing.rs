@@ -1,14 +1,22 @@
 use crate::command::Voice;
 use crate::component::AudioSource;
-use crate::playback::State;
+use crate::playback::{Playback, State};
 use dome_ecs::Entity;
 use std::collections::BTreeMap;
 
 pub(crate) const MISSING_BEATS: u32 = 4;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fate {
+    Natural,
+    Stopped,
+    Preempted,
+}
+
 pub(crate) struct Playing {
     pub(crate) voice: Voice,
     pub(crate) state: State,
+    pub(crate) fate: Fate,
     pub(crate) position: u64,
     pub(crate) starved: u64,
     pub(crate) missing: u32,
@@ -42,33 +50,13 @@ pub(crate) struct Params {
     pub(crate) cutoff: f32,
 }
 
-pub(crate) struct Stopping {
-    pub(crate) voice: Voice,
-    pub(crate) missing: u32,
-}
-
-pub(crate) enum Seized {
-    Free(u32),
-    Stopping(u32, Stopping),
-    Victim(u32, Entity),
-}
-
-impl Seized {
-    pub(crate) fn slot(&self) -> u32 {
-        match self {
-            Self::Free(slot) | Self::Stopping(slot, _) | Self::Victim(slot, _) => *slot,
-        }
-    }
-}
-
 pub(crate) struct Voices {
-    pub(crate) free: Vec<u32>,
     pub(crate) tokens: u32,
     pub(crate) sequences: u64,
+    occupied: Vec<bool>,
     pub(crate) playing: BTreeMap<Entity, Playing>,
-    pub(crate) stopping: Vec<Stopping>,
     pub(crate) suspended: BTreeMap<Entity, (u64, u64)>,
-    pub(crate) owners: BTreeMap<u32, Entity>,
+    owners: BTreeMap<u32, Entity>,
     pub(crate) finished: Vec<(Entity, u64)>,
 }
 
@@ -79,11 +67,10 @@ impl Voices {
             "a voice ledger of {capacity} slots spans no voice",
         );
         Self {
-            free: (0..capacity as u32).rev().collect(),
             tokens: 1,
             sequences: 0,
+            occupied: vec![false; capacity],
             playing: BTreeMap::new(),
-            stopping: Vec::new(),
             suspended: BTreeMap::new(),
             owners: BTreeMap::new(),
             finished: Vec::new(),
@@ -105,6 +92,12 @@ impl Voices {
         sequence
     }
 
+    pub(crate) fn reserve(&self, playback: &Playback) -> Option<u32> {
+        (0..self.occupied.len() as u32).find(|slot| {
+            !self.occupied[*slot as usize] && playback.report(*slot as usize).is_none()
+        })
+    }
+
     pub(crate) fn victim(&self, priority: u8, gain: f32) -> Option<Entity> {
         let (entity, playing) = self.playing.iter().min_by(|(_, left), (_, right)| {
             left.priority
@@ -117,29 +110,20 @@ impl Voices {
         worth.then_some(*entity)
     }
 
-    pub(crate) fn reserve(&mut self, priority: u8, gain: f32) -> Option<Seized> {
-        if let Some(slot) = self.free.pop() {
-            return Some(Seized::Free(slot));
-        }
-        if let Some(stopping) = self.stopping.pop() {
-            return Some(Seized::Stopping(stopping.voice.slot, stopping));
-        }
-        let entity = self.victim(priority, gain)?;
-        let slot = self.playing.get(&entity)?.voice.slot;
-        Some(Seized::Victim(slot, entity))
+    pub(crate) fn attach(&mut self, entity: Entity, playing: Playing) {
+        self.occupied[playing.voice.slot as usize] = true;
+        self.owners.insert(playing.voice.token, entity);
+        self.playing.insert(entity, playing);
     }
 
-    pub(crate) fn seize(&mut self, entity: Entity) -> Option<Playing> {
+    pub(crate) fn detach(&mut self, entity: Entity) -> Option<Playing> {
         let playing = self.playing.remove(&entity)?;
+        self.occupied[playing.voice.slot as usize] = false;
         self.owners.remove(&playing.voice.token);
         Some(playing)
     }
 
-    pub(crate) fn unreserve(&mut self, seized: Seized) {
-        match seized {
-            Seized::Victim(..) => {}
-            Seized::Stopping(_, stopping) => self.stopping.push(stopping),
-            Seized::Free(slot) => self.free.push(slot),
-        }
+    pub(crate) fn owner(&self, token: u32) -> Option<Entity> {
+        self.owners.get(&token).copied()
     }
 }

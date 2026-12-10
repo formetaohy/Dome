@@ -1,6 +1,8 @@
-use crate::document::{Document, Extensions, TextureInfo};
+use crate::document::{Document, Extensions, TextureInfo, TextureTransform as Spec};
 use crate::texture::Texture;
 use dome_math::{Vec2, Vec3};
+
+const TEXTURE_TRANSFORM: &str = "KHR_texture_transform";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlphaMode {
@@ -217,7 +219,12 @@ fn placement(
     coordinate: Option<u32>,
     what: &str,
 ) -> Result<(TextureTransform, TextureCoordinate), String> {
-    let Some(transform) = extensions.and_then(|held| held.texture_transform.as_ref()) else {
+    let held = extensions
+        .map(|extensions| extensions.parse::<Spec>(TEXTURE_TRANSFORM))
+        .transpose()
+        .map_err(|error| format!("{what} holds the texture transform {error}"))?
+        .flatten();
+    let Some(transform) = held else {
         return Ok((
             TextureTransform::IDENTITY,
             TextureCoordinate::of(coordinate.unwrap_or(0), what)?,

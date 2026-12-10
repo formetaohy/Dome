@@ -6,8 +6,8 @@ use dome_ecs::{Entity, LocalTransform, Parent, World, children};
 use dome_math::{Aabb, Mat3, Quat, Transform, Vec3};
 
 const DEFAULT_MASS: f32 = 1.0;
-const RELOCATION_TURN: f32 = std::f32::consts::FRAC_PI_2;
-const RELOCATION_SPEED: f32 = 20.0;
+const CARRIED_TURN: f32 = std::f32::consts::FRAC_PI_2;
+const CARRIED_SPEED: f32 = 20.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BodyKind {
@@ -279,17 +279,17 @@ enum Nodes {
 pub(crate) enum Refresh {
     Stable,
     Rebuilt,
-    Teleported,
-    Relocated,
+    Carried,
+    Rewritten,
 }
 
 impl Refresh {
     pub(crate) fn rebuilt(self) -> bool {
-        self != Self::Stable
+        matches!(self, Self::Rebuilt | Self::Rewritten)
     }
 
-    pub(crate) fn teleported(self) -> bool {
-        matches!(self, Self::Teleported | Self::Relocated)
+    pub(crate) fn rewritten(self) -> bool {
+        matches!(self, Self::Rewritten)
     }
 }
 
@@ -480,36 +480,30 @@ impl Body {
         };
         let mut status = Refresh::Stable;
         if transform != self.transform || local != self.local {
-            let relocated = self.relocated(transform, delta);
-            let moved = local.translation != self.local.translation
-                || local.rotation != self.local.rotation
-                || reparented;
+            let authored = local != self.local;
             let dynamic = self.rigid.kind == BodyKind::Dynamic;
+            let rewritten = authored && dynamic;
             let held = (self.position, self.rotation);
             rebuilt |= transform.scale != self.transform.scale;
             self.transform = transform;
             self.local = local;
             self.place();
-            self.carried = if relocated || dynamic {
+            self.carried = if rewritten || !self.continuous(held, delta) {
                 Velocity::STILL
             } else {
                 Velocity::between(held, (self.position, self.rotation), delta)
             };
-            if relocated {
-                if dynamic {
-                    self.rigid.linear_velocity = Vec3::ZERO;
-                    self.rigid.angular_velocity = Vec3::ZERO;
-                }
-                self.rigid.wake();
+            if rewritten {
+                self.rigid.linear_velocity = Vec3::ZERO;
+                self.rigid.angular_velocity = Vec3::ZERO;
                 rebuilt = true;
-                status = if moved && dynamic {
-                    Refresh::Teleported
-                } else {
-                    Refresh::Relocated
-                };
-            } else if dynamic {
-                self.rigid.wake();
             }
+            self.rigid.wake();
+            status = if rewritten {
+                Refresh::Rewritten
+            } else {
+                Refresh::Carried
+            };
         } else {
             self.carried = Velocity::STILL;
         }
@@ -536,23 +530,18 @@ impl Body {
                 }
             }
         }
-        if rebuilt && status == Refresh::Stable {
+        if rebuilt && !status.rebuilt() {
             status = Refresh::Rebuilt;
         }
         status
     }
 
-    fn relocated(&self, transform: Transform, delta: f32) -> bool {
-        let moved = (transform.translation - self.transform.translation).length();
-        let turned = (transform.rotation.normalize()
-            * self.transform.rotation.normalize().inverse())
-        .to_axis_angle()
-        .1;
-        moved > self.relocation_distance(delta) || turned > RELOCATION_TURN
-    }
-
-    fn relocation_distance(&self, delta: f32) -> f32 {
-        delta * RELOCATION_SPEED
+    fn continuous(&self, previous: (Vec3, Quat), delta: f32) -> bool {
+        let moved = (self.position - previous.0).length();
+        let turned = (self.rotation.normalize() * previous.1.normalize().inverse())
+            .to_axis_angle()
+            .1;
+        moved <= delta * CARRIED_SPEED && turned <= CARRIED_TURN
     }
 
     fn nodes_changed(&mut self, world: &World) -> Nodes {

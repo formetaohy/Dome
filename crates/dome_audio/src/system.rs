@@ -6,7 +6,7 @@ use crate::device::Hangup;
 use crate::graph::{self, BusParams, Layout};
 use crate::mixer::MAX_VOICES;
 use crate::playback::{Playback, State};
-use crate::playing::{End, MISSING_BEATS, Params, Playing, Seized, Stopping, Voices};
+use crate::playing::{End, Fate, MISSING_BEATS, Params, Playing, Voices};
 use crate::source::Source;
 use crate::spatial::{self, Listener};
 use dome_ecs::{Entity, World};
@@ -37,6 +37,7 @@ pub struct Audio {
     scratch: Vec<BusParams>,
     queue: Vec<(std::cmp::Reverse<u8>, Entity)>,
     stale: Vec<Entity>,
+    ended: Vec<(Entity, End)>,
     generation: u64,
     pending: Pending,
     revision: u64,
@@ -71,6 +72,7 @@ impl Audio {
             scratch: vec![BusParams::default()],
             queue: Vec::new(),
             stale: Vec::new(),
+            ended: Vec::new(),
             generation: 0,
             pending: Pending::Synced,
             revision: 0,
@@ -208,17 +210,16 @@ impl Audio {
     }
 
     fn suspend_all(&mut self) {
-        let entities = self.voices.playing.keys().copied().collect::<Vec<_>>();
-        for entity in entities {
-            if let Some(playing) = self.release(entity) {
+        self.stale.clear();
+        self.stale.extend(self.voices.playing.keys().copied());
+        for at in 0..self.stale.len() {
+            let entity = self.stale[at];
+            if let Some(playing) = self.voices.detach(entity) {
                 self.voices.suspended.insert(
                     entity,
                     (playing.generation, playing.position.max(playing.start)),
                 );
             }
-        }
-        for stopping in self.voices.stopping.drain(..) {
-            self.voices.free.push(stopping.voice.slot);
         }
     }
 
@@ -317,13 +318,10 @@ impl Audio {
                 source.bus(),
             );
         }
-        let Some(seized) = self.voices.reserve(source.priority(), params.gain) else {
-            if !source.looping() {
-                self.voices.finished.push((entity, source.generation()));
-            }
+        let Some(slot) = self.voices.reserve(&self.playback) else {
+            self.preempt(source.priority(), params.gain);
             return false;
         };
-        let slot = seized.slot();
         let gain = params.gain;
         let pan = params.pan;
         let cutoff = params.cutoff;
@@ -356,28 +354,16 @@ impl Audio {
             })
         });
         if !accepted {
-            self.voices.unreserve(seized);
             return false;
         }
         let voice = handed.expect("an accepted play hands out its voice");
-        if let Seized::Victim(_, stolen) = seized
-            && let Some(playing) = self.voices.seize(stolen)
-        {
-            if playing.looping {
-                self.voices.suspended.insert(
-                    stolen,
-                    (playing.generation, playing.position.max(playing.start)),
-                );
-            } else {
-                self.voices.finished.push((stolen, playing.generation));
-            }
-        }
         let sequence = self.voices.sequence();
-        self.voices.playing.insert(
+        self.voices.attach(
             entity,
             Playing {
                 voice,
                 state: State::Pending,
+                fate: Fate::Natural,
                 position: start,
                 starved: 0,
                 missing: 0,
@@ -385,51 +371,69 @@ impl Audio {
                 generation: source.generation(),
                 last: params,
                 bus: String::from(source.bus()),
-                looping: source.looping(),
+                looping,
                 start,
                 priority: source.priority(),
                 source: source.source().identity(),
-                pitch: source.pitch(),
+                pitch,
             },
         );
-        self.voices.owners.insert(voice.token, entity);
         self.voices.suspended.remove(&entity);
         self.revision = self.revision.wrapping_add(1);
         true
     }
 
-    fn detach(&mut self, entity: Entity) -> Option<Playing> {
-        let playing = self.voices.playing.remove(&entity)?;
-        self.voices.owners.remove(&playing.voice.token);
-        self.revision = self.revision.wrapping_add(1);
-        Some(playing)
+    fn preempt(&mut self, priority: u8, gain: f32) {
+        let Some(victim) = self.voices.victim(priority, gain) else {
+            return;
+        };
+        self.stop(victim, Fate::Preempted);
     }
 
-    fn release(&mut self, entity: Entity) -> Option<Playing> {
-        let playing = self.detach(entity)?;
-        self.playback
-            .release(playing.voice.slot as usize, playing.voice.token);
-        self.voices.free.push(playing.voice.slot);
-        Some(playing)
-    }
-
-    fn stop(&mut self, entity: Entity) -> bool {
+    fn stop(&mut self, entity: Entity, fate: Fate) -> bool {
         self.voices.suspended.remove(&entity);
-        let Some(playing) = self.voices.playing.get(&entity) else {
+        let Some(held) = self.voices.playing.get(&entity) else {
             return true;
         };
-        let voice = playing.voice;
+        if held.state == State::Fading {
+            return true;
+        }
+        let voice = held.voice;
         if !self.send_with(|| Command::Stop { voice }) {
             return false;
         }
-        let Some(playing) = self.detach(entity) else {
-            return true;
-        };
-        self.voices.stopping.push(Stopping {
-            voice: playing.voice,
-            missing: 0,
-        });
+        if let Some(held) = self.voices.playing.get_mut(&entity) {
+            held.state = State::Fading;
+            held.fate = fate;
+            held.missing = 0;
+        }
         true
+    }
+
+    fn finish(&mut self, entity: Entity, end: End) {
+        let Some(held) = self.voices.detach(entity) else {
+            return;
+        };
+        let resume = (held.generation, held.position.max(held.start));
+        let voice = held.voice;
+        match (end, held.fate, held.looping) {
+            (End::Played, Fate::Stopped, _) => {
+                self.playback.release(voice.slot as usize, voice.token);
+            }
+            (End::Played, Fate::Natural, _) => {
+                self.playback.release(voice.slot as usize, voice.token);
+                self.voices.finished.push((entity, held.generation));
+            }
+            (End::Played, Fate::Preempted, false) => {
+                self.playback.release(voice.slot as usize, voice.token);
+                self.voices.finished.push((entity, held.generation));
+            }
+            (End::Played, Fate::Preempted, true) | (End::Lost, _, true) => {
+                self.voices.suspended.insert(entity, resume);
+            }
+            (End::Lost, _, false) => self.voices.finished.push((entity, held.generation)),
+        }
+        self.revision = self.revision.wrapping_add(1);
     }
 
     fn reconcile(&mut self) {
@@ -439,36 +443,28 @@ impl Audio {
             for playing in self.voices.playing.values_mut() {
                 playing.missing = playing.missing.saturating_add(1);
             }
-            for stopping in &mut self.voices.stopping {
-                stopping.missing = stopping.missing.saturating_add(1);
-            }
         }
-        let mut confirmed = vec![false; self.voices.stopping.len()];
+        let mut ended = std::mem::take(&mut self.ended);
+        ended.clear();
         let mut starved = 0u64;
         for slot in 0..self.playback.len() {
             let Some(report) = self.playback.report(slot) else {
                 continue;
             };
-            if let Some(at) = self
-                .voices
-                .stopping
-                .iter()
-                .position(|stopping| stopping.voice.token == report.token)
-            {
-                match report.state {
-                    State::Finished => confirmed[at] = true,
-                    State::Fading => self.voices.stopping[at].missing = 0,
-                    _ => {}
+            let Some(entity) = self.voices.owner(report.token) else {
+                if report.state == State::Finished {
+                    self.playback.release(slot, report.token);
                 }
-                continue;
-            }
-            let Some(entity) = self.voices.owners.get(&report.token).copied() else {
                 continue;
             };
             let Some(playing) = self.voices.playing.get_mut(&entity) else {
                 continue;
             };
             if playing.voice.slot as usize != slot {
+                continue;
+            }
+            if report.state == State::Finished {
+                ended.push((entity, End::Played));
                 continue;
             }
             playing.missing = 0;
@@ -482,43 +478,21 @@ impl Audio {
             }
         }
         self.underruns = self.underruns.saturating_add(starved);
-        let mut at = self.voices.stopping.len();
-        while at > 0 {
-            at -= 1;
-            let done = confirmed[at] || self.voices.stopping[at].missing > MISSING_BEATS;
-            if done {
-                let stopping = self.voices.stopping.swap_remove(at);
-                self.playback
-                    .release(stopping.voice.slot as usize, stopping.voice.token);
-                self.voices.free.push(stopping.voice.slot);
-            }
+        let mut stale = std::mem::take(&mut self.stale);
+        stale.clear();
+        stale.extend(
+            self.voices.playing.iter().filter_map(|(entity, playing)| {
+                (playing.missing > MISSING_BEATS).then_some(*entity)
+            }),
+        );
+        for entity in stale.iter().copied() {
+            ended.push((entity, End::Lost));
         }
-        let ended = self
-            .voices
-            .playing
-            .iter()
-            .filter_map(|(entity, playing)| match playing.state {
-                State::Finished => Some((*entity, End::Played)),
-                State::Pending => None,
-                _ if playing.missing > MISSING_BEATS => Some((*entity, End::Lost)),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        for (entity, end) in ended {
-            let Some(playing) = self.release(entity) else {
-                continue;
-            };
-            match end {
-                End::Played => self.voices.finished.push((entity, playing.generation)),
-                End::Lost if playing.looping => {
-                    self.voices.suspended.insert(
-                        entity,
-                        (playing.generation, playing.position.max(playing.start)),
-                    );
-                }
-                End::Lost => self.voices.finished.push((entity, playing.generation)),
-            }
+        self.stale = stale;
+        for (entity, end) in ended.iter().copied() {
+            self.finish(entity, end);
         }
+        self.ended = ended;
     }
 
     fn take_finished(&mut self) -> Vec<(Entity, u64)> {
@@ -529,19 +503,21 @@ impl Audio {
         let held = self.voices.playing.get(&entity).map(|playing| {
             (
                 playing.voice,
+                playing.state,
                 playing.generation,
                 playing.position,
                 playing.rebinds(source),
             )
         });
-        let Some((voice, generation, position, rebinds)) = held else {
+        let Some((voice, state, generation, position, rebinds)) = held else {
             self.start(entity, source, params, 0);
             return;
         };
+        if state == State::Fading {
+            return;
+        }
         if generation != source.generation() {
-            if self.stop(entity) {
-                self.start(entity, source, params, 0);
-            }
+            self.stop(entity, Fate::Stopped);
             return;
         }
         if let Some(playing) = self.voices.playing.get_mut(&entity) {
@@ -668,7 +644,7 @@ impl Audio {
                 .filter(|entity| world.get::<AudioSource>(*entity).is_none()),
         );
         for at in 0..self.stale.len() {
-            self.stop(self.stale[at]);
+            self.stop(self.stale[at], Fate::Stopped);
         }
         self.voices
             .suspended
@@ -708,7 +684,7 @@ pub fn sync(world: &mut World, phase: f32) {
             continue;
         };
         if !source.is_playing() {
-            audio.stop(entity);
+            audio.stop(entity, Fate::Stopped);
             continue;
         }
         let position = source.spatial().then(|| {

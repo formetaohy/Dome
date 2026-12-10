@@ -13,7 +13,6 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 pub(crate) const MAX_VOICES: usize = 256;
 const COMMAND_BUDGET: usize = 512;
-const RETIRING_CAPACITY: usize = MAX_VOICES + COMMAND_BUDGET;
 
 struct Bus {
     id: Arc<str>,
@@ -100,6 +99,25 @@ impl Assigned {
     }
 }
 
+enum Slot {
+    Idle,
+    Sounding(Assigned),
+    Ending(Assigned),
+}
+
+impl Slot {
+    fn idle(&self) -> bool {
+        matches!(self, Self::Idle)
+    }
+
+    fn sounding(&mut self, voice: Voice) -> Option<&mut Assigned> {
+        match self {
+            Self::Sounding(held) if held.holds(voice) => Some(held),
+            _ => None,
+        }
+    }
+}
+
 struct Master {
     gain: Slew,
     pause: Slew,
@@ -147,8 +165,7 @@ pub(crate) struct Mixer {
     pending: Option<Command>,
     garbage: garbage::Queue,
     playback: Arc<Playback>,
-    voices: Box<[Option<Assigned>; MAX_VOICES]>,
-    retiring: Vec<Assigned>,
+    slots: Box<[Slot; MAX_VOICES]>,
     buses: Vec<Bus>,
     spares: Vec<Bus>,
     pool: Vec<Option<Bus>>,
@@ -190,8 +207,7 @@ impl Mixer {
             pending: None,
             garbage,
             playback,
-            voices: Box::new(std::array::from_fn(|_| None)),
-            retiring: Vec::with_capacity(RETIRING_CAPACITY),
+            slots: Box::new(std::array::from_fn(|_| Slot::Idle)),
             buses,
             spares,
             pool: Vec::with_capacity(MAX_BUSES),
@@ -210,7 +226,7 @@ impl Mixer {
         let frames = out.len() / 2;
         let silent = self.paused && self.master.silent();
         if silent {
-            self.drain_retiring();
+            self.release_ended();
         }
         if silent || frames == 0 {
             self.master.process(&mut out[..frames * 2]);
@@ -232,13 +248,11 @@ impl Mixer {
         for bus in &mut self.buses {
             bus.flush();
         }
-        for assigned in self
-            .voices
-            .iter_mut()
-            .flatten()
-            .chain(self.retiring.iter_mut())
-        {
-            assigned.playing.flush();
+        for slot in self.slots.iter_mut() {
+            match slot {
+                Slot::Idle => {}
+                Slot::Sounding(assigned) | Slot::Ending(assigned) => assigned.playing.flush(),
+            }
         }
     }
 
@@ -252,7 +266,10 @@ impl Mixer {
                     None => return,
                 },
             };
-            if !self.garbage.spare(command.releases()) {
+            if !self
+                .garbage
+                .spare(command.releases() + self.awaiting_release())
+            {
                 self.pending = Some(command);
                 return;
             }
@@ -262,37 +279,47 @@ impl Mixer {
     }
 
     fn count(&self) -> usize {
-        self.voices.iter().flatten().count() + self.retiring.len()
+        self.slots.iter().filter(|slot| !slot.idle()).count()
     }
 
-    fn drain_retiring(&mut self) {
-        let Self {
-            retiring,
-            garbage,
-            playback,
-            ..
-        } = self;
-        while let Some(assigned) = retiring.pop() {
-            if !garbage.spare(1) {
-                retiring.push(assigned);
+    fn awaiting_release(&self) -> usize {
+        self.slots
+            .iter()
+            .filter(|slot| matches!(slot, Slot::Ending(_)))
+            .count()
+    }
+
+    fn release_ended(&mut self) {
+        for at in 0..self.slots.len() {
+            if !matches!(self.slots[at], Slot::Ending(_)) {
+                continue;
+            }
+            if !self.garbage.spare(1) {
                 return;
             }
+            let Slot::Ending(assigned) = std::mem::replace(&mut self.slots[at], Slot::Idle) else {
+                continue;
+            };
             let voice = assigned.voice;
             let position = assigned.playing.position();
-            playback.publish(voice.slot as usize, voice.token, State::Finished, position);
-            garbage.discard(assigned.discard());
+            self.playback
+                .publish(voice.slot as usize, voice.token, State::Finished, position);
+            self.garbage.discard(assigned.discard());
         }
     }
 
     fn republish(&mut self) {
-        for (at, slot) in self.voices.iter_mut().enumerate() {
-            let Some(assigned) = slot.as_mut() else {
+        for (at, slot) in self.slots.iter().enumerate() {
+            let Slot::Sounding(assigned) = slot else {
                 continue;
             };
-            let position = assigned.playing.position();
             let voice = assigned.voice;
-            self.playback
-                .publish(at, voice.token, assigned.playing.reported(), position);
+            self.playback.publish(
+                at,
+                voice.token,
+                assigned.playing.reported(),
+                assigned.playing.position(),
+            );
             self.playback
                 .starve(at, voice.token, assigned.playing.starved());
         }
@@ -301,93 +328,73 @@ impl Mixer {
     fn render_block(&mut self, out: &mut [f32], layout: &Layout) {
         let frames = out.len() / 2;
         let samples = frames * 2;
-        let Self {
-            voices,
-            retiring,
-            buses,
-            garbage,
-            playback,
-            ..
-        } = self;
-        for bus in buses.iter_mut() {
-            bus.buffer[..samples].fill(0.0);
-        }
-        let mut at = 0;
-        while at < retiring.len() {
-            let index = retiring[at].index;
-            let finished = retiring[at]
-                .playing
-                .advance(&mut buses[index].buffer[..samples])
-                .ended();
-            if !finished {
-                at += 1;
-                continue;
+        {
+            let Self {
+                slots,
+                buses,
+                playback,
+                ..
+            } = self;
+            for bus in buses.iter_mut() {
+                bus.buffer[..samples].fill(0.0);
             }
-            let assigned = &retiring[at];
-            let voice = assigned.voice;
-            let position = assigned.playing.position();
-            playback.publish(voice.slot as usize, voice.token, State::Finished, position);
-            if garbage.spare(1) {
-                garbage.discard(retiring.swap_remove(at).discard());
-            } else {
-                at += 1;
-            }
-        }
-        for (at, slot) in voices.iter_mut().enumerate() {
-            let Some(assigned) = slot.as_mut() else {
-                continue;
-            };
-            let index = assigned.index;
-            let stage = assigned
-                .playing
-                .advance(&mut buses[index].buffer[..samples]);
-            let position = assigned.playing.position();
-            let voice = assigned.voice;
-            playback.publish(at, voice.token, stage.reported(), position);
-            playback.starve(at, voice.token, assigned.playing.starved());
-            if stage.ended()
-                && garbage.spare(1)
-                && let Some(assigned) = slot.take()
-            {
-                garbage.discard(assigned.discard());
-            }
-        }
-        for &index in layout.order() {
-            let mut buffer = std::mem::take(&mut buses[index].buffer);
-            {
-                let bus = &mut buses[index];
-                for frame in 0..frames {
-                    let gain = bus.gain.advance().clamp(0.0, 8.0);
-                    buffer[frame * 2] *= gain;
-                    buffer[frame * 2 + 1] *= gain;
-                }
-                bus.filter
-                    .process(&bus.params.filter, &mut buffer[..samples]);
-                bus.compressor
-                    .process(&bus.params.compressor, &mut buffer[..samples]);
-                bus.reverb
-                    .process(&bus.params.reverb, &mut buffer[..samples]);
-            }
-            if layout.root() == index {
-                for (output, sample) in out.iter_mut().zip(&buffer[..samples]) {
-                    *output += *sample;
+            for (at, slot) in slots.iter_mut().enumerate() {
+                let Slot::Sounding(assigned) = slot else {
+                    continue;
+                };
+                let index = assigned.index;
+                let stage = assigned
+                    .playing
+                    .advance(&mut buses[index].buffer[..samples]);
+                let voice = assigned.voice;
+                let position = assigned.playing.position();
+                playback.publish(at, voice.token, stage.reported(), position);
+                playback.starve(at, voice.token, assigned.playing.starved());
+                if stage.ended() {
+                    let Slot::Sounding(assigned) = std::mem::replace(slot, Slot::Idle) else {
+                        continue;
+                    };
+                    *slot = Slot::Ending(assigned);
                 }
             }
-            if let Some(parent) = layout.buses()[index].parent() {
-                mix_into(&mut buses[parent].buffer[..samples], &buffer[..samples]);
-            }
-            if let Some(send) = layout.buses()[index].send() {
-                let mut slew = buses[index].send;
-                let held = &mut buses[send].buffer[..samples];
-                for frame in 0..frames {
-                    let gain = slew.advance().clamp(0.0, 8.0);
-                    held[frame * 2] += buffer[frame * 2] * gain;
-                    held[frame * 2 + 1] += buffer[frame * 2 + 1] * gain;
+            for &index in layout.order() {
+                let mut buffer = std::mem::take(&mut buses[index].buffer);
+                {
+                    let bus = &mut buses[index];
+                    for frame in 0..frames {
+                        let gain = bus.gain.advance().clamp(0.0, 8.0);
+                        buffer[frame * 2] *= gain;
+                        buffer[frame * 2 + 1] *= gain;
+                    }
+                    bus.filter
+                        .process(&bus.params.filter, &mut buffer[..samples]);
+                    bus.compressor
+                        .process(&bus.params.compressor, &mut buffer[..samples]);
+                    bus.reverb
+                        .process(&bus.params.reverb, &mut buffer[..samples]);
                 }
-                buses[index].send = slew;
+                if layout.root() == index {
+                    for (output, sample) in out.iter_mut().zip(&buffer[..samples]) {
+                        *output += *sample;
+                    }
+                }
+                if let Some(parent) = layout.buses()[index].parent() {
+                    mix_into(&mut buses[parent].buffer[..samples], &buffer[..samples]);
+                }
+                if let Some(send) = layout.buses()[index].send() {
+                    let mut slew = buses[index].send;
+                    let held = &mut buses[send].buffer[..samples];
+                    for frame in 0..frames {
+                        let gain = slew.advance().clamp(0.0, 8.0);
+                        held[frame * 2] += buffer[frame * 2] * gain;
+                        held[frame * 2 + 1] += buffer[frame * 2 + 1] * gain;
+                    }
+                    buses[index].send = slew;
+                }
+                buses[index].buffer = buffer;
             }
-            buses[index].buffer = buffer;
         }
+        self.release_ended();
     }
 
     fn adopt(&mut self, layout: &Arc<Layout>, params: &[BusParams]) {
@@ -468,9 +475,10 @@ impl Mixer {
                     self.garbage.discard(Garbage::Voice { input, bus });
                     return;
                 };
-                if let Some(held) = self.voices[slot].take() {
-                    self.retire(held);
-                }
+                assert!(
+                    self.slots[slot].idle(),
+                    "the mixer starts the voice of slot {slot} where it still sounds one",
+                );
                 let settings = Settings {
                     gain,
                     pan,
@@ -483,7 +491,7 @@ impl Mixer {
                 let playing = Playing::new(input, settings, self.rate);
                 self.playback
                     .begin(slot, voice.token, playing.reported(), start);
-                self.voices[slot] = Some(Assigned {
+                self.slots[slot] = Slot::Sounding(Assigned {
                     voice,
                     playing,
                     bus,
@@ -497,13 +505,13 @@ impl Mixer {
                 cutoff,
                 pitch,
             } => {
-                if let Some(held) = self.assigned_mut(voice) {
+                if let Some(held) = self.sounding(voice) {
                     held.playing.update(gain, pan, cutoff, pitch);
                 }
             }
             Command::Route { voice, bus } => {
                 let index = bus_index(bus.as_deref(), &self.layout);
-                let replaced = match self.assigned_mut(voice) {
+                let replaced = match self.sounding(voice) {
                     Some(held) => {
                         held.index = index;
                         std::mem::replace(&mut held.bus, bus)
@@ -519,7 +527,7 @@ impl Mixer {
                 looping,
             } => {
                 let playback = Arc::clone(&self.playback);
-                let Some(held) = self.assigned_mut(voice) else {
+                let Some(held) = self.sounding(voice) else {
                     self.garbage.discard(Garbage::Voice { input, bus: None });
                     return;
                 };
@@ -539,22 +547,26 @@ impl Mixer {
                 let Some(slot) = slot_of(voice) else {
                     return;
                 };
-                let held = self.voices[slot]
-                    .as_ref()
-                    .is_some_and(|held| held.holds(voice));
-                if held && let Some(assigned) = self.voices[slot].take() {
-                    self.retire(assigned);
+                let Slot::Sounding(held) = &mut self.slots[slot] else {
+                    return;
+                };
+                if !held.holds(voice) {
+                    return;
                 }
+                held.playing.stop();
+                let position = held.playing.position();
+                self.playback
+                    .publish(voice.slot as usize, voice.token, State::Fading, position);
             }
             Command::Layout { layout, params } => {
                 self.adopt(&layout, &params);
-                for assigned in self
-                    .voices
-                    .iter_mut()
-                    .flatten()
-                    .chain(self.retiring.iter_mut())
-                {
-                    assigned.index = bus_index(assigned.bus.as_deref(), &layout);
+                for slot in self.slots.iter_mut() {
+                    match slot {
+                        Slot::Idle => {}
+                        Slot::Sounding(assigned) | Slot::Ending(assigned) => {
+                            assigned.index = bus_index(assigned.bus.as_deref(), &layout);
+                        }
+                    }
                 }
                 let replaced = std::mem::replace(&mut self.layout, layout);
                 self.garbage.discard(Garbage::Layout(replaced));
@@ -581,29 +593,8 @@ impl Mixer {
         }
     }
 
-    fn retire(&mut self, mut assigned: Assigned) {
-        assigned.playing.stop();
-        if slot_of(assigned.voice).is_none() {
-            self.garbage.discard(assigned.discard());
-            return;
-        }
-        let position = assigned.playing.position();
-        let voice = assigned.voice;
-        self.playback
-            .publish(voice.slot as usize, voice.token, State::Fading, position);
-        assert!(
-            self.retiring.len() < self.retiring.capacity(),
-            "the audio callback fades {} voices where it reserved {}",
-            self.retiring.len() + 1,
-            self.retiring.capacity(),
-        );
-        self.retiring.push(assigned);
-    }
-
-    fn assigned_mut(&mut self, voice: Voice) -> Option<&mut Assigned> {
-        self.voices[slot_of(voice)?]
-            .as_mut()
-            .filter(|held| held.holds(voice))
+    fn sounding(&mut self, voice: Voice) -> Option<&mut Assigned> {
+        self.slots[slot_of(voice)?].sounding(voice)
     }
 }
 

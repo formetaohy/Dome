@@ -114,7 +114,7 @@ impl Session {
         self.format
     }
 
-    pub fn play(self, mut render: Render, stop: &AtomicBool, ready: &dyn Fn()) -> Ending {
+    pub fn play(self, render: &mut Render, stop: &AtomicBool, ready: &dyn Fn()) -> Ending {
         ready();
         let mut block = vec![0.0f32; PERIOD_FRAMES as usize * 2];
         let mut ending = Ending::Stopped;

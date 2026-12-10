@@ -24,8 +24,8 @@ pub(crate) struct Narrow {
 }
 
 impl Narrow {
-    pub(crate) fn forget(&mut self, teleported: &[Entity], rebuilt: &[Entity]) {
-        for entity in teleported.iter().chain(rebuilt.iter()) {
+    pub(crate) fn forget(&mut self, rewritten: &[Entity], rebuilt: &[Entity]) {
+        for entity in rewritten.iter().chain(rebuilt.iter()) {
             self.held.forget(*entity);
         }
     }

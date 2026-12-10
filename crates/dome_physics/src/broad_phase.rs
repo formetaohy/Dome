@@ -28,12 +28,12 @@ impl BroadPhase {
         self.table.bodies().is_empty()
     }
 
-    pub(crate) fn reset_teleported(&mut self, world: &mut World) {
-        if self.table.teleported().is_empty() {
+    pub(crate) fn reset_rewritten(&mut self, world: &mut World) {
+        if self.table.rewritten().is_empty() {
             return;
         }
         for (entity, held) in &mut self.sources {
-            if !self.table.teleported_body(*entity) && !self.table.teleported_body(held.other()) {
+            if !self.table.rewritten_body(*entity) && !self.table.rewritten_body(held.other()) {
                 continue;
             }
             let mut joint = *held;
@@ -98,8 +98,8 @@ impl BroadPhase {
         &self.jointed
     }
 
-    pub(crate) fn teleported(&self) -> &[Entity] {
-        self.table.teleported()
+    pub(crate) fn rewritten(&self) -> &[Entity] {
+        self.table.rewritten()
     }
 
     pub(crate) fn rebuilt(&self) -> &[Entity] {
