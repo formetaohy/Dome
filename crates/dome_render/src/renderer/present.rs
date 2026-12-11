@@ -14,6 +14,7 @@ pub(super) struct Regions {
     pub(super) cluster: u32,
     pub(super) capture_cluster: u32,
     pub(super) transparency: u32,
+    pub(super) capture_overflow: u32,
 }
 
 fn stats_of(
@@ -50,6 +51,7 @@ fn stats_of(
         capture: sum(regions.capture, regions.cluster),
         lights: lights(regions.cluster).joined(lights(regions.capture_cluster)),
         transparency: counted[regions.transparency as usize][0],
+        capture_overflow: counted[regions.capture_overflow as usize][0],
         memory,
     }
 }
@@ -67,7 +69,18 @@ impl Renderer {
         self.statistics.copy_word(
             submission,
             self.transparency_statistics,
-            STATISTICS_TRANSPARENCY_WORD,
+            STATISTICS_OVERFLOW_WORD,
+            source,
+            offset,
+        );
+    }
+
+    pub(super) fn sample_capture_overflow(&self, submission: &mut Submission) {
+        let (source, offset) = self.captures.overflow();
+        self.statistics.copy_word(
+            submission,
+            self.capture_overflow_statistics,
+            STATISTICS_OVERFLOW_WORD,
             source,
             offset,
         );
@@ -85,6 +98,8 @@ impl Renderer {
         if let Some(held) = &self.timestamps {
             held.discard();
         }
+        self.statistics.discard();
+        self.queued.clear();
     }
 
     pub fn wait(&self) {
@@ -124,6 +139,7 @@ impl Renderer {
                 cluster: self.cluster_statistics,
                 capture_cluster: self.capture_cluster_statistics,
                 transparency: self.transparency_statistics,
+                capture_overflow: self.capture_overflow_statistics,
             },
             self.memory,
         ))

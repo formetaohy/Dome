@@ -250,7 +250,6 @@ impl Renderer {
             );
         }
         submission.clear(&self.captures.heads, 0, self.captures.heads.size());
-        self.captures.pool.reset(submission);
         let viewport = crate::capture::face_viewport(face);
         let scissor = crate::capture::face_scissor(face);
         submission.render(

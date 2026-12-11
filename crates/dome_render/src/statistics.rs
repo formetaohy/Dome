@@ -105,6 +105,11 @@ impl Statistics {
         self.readbacks.committed(committed);
     }
 
+    pub(crate) fn discard(&mut self) {
+        self.readbacks.discard();
+        self.frames.clear();
+    }
+
     fn align(&mut self) {
         while self.frames.len() > self.readbacks.pending() {
             self.frames.pop_front();

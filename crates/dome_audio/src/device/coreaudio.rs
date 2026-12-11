@@ -62,18 +62,28 @@ impl StreamDescription {
         }
     }
 
-    fn matches(&self, wanted: &Self) -> Result<(), Unavailable> {
+    fn accepted_rate(&self) -> Result<u32, Unavailable> {
+        let frame_bytes = CHANNELS * (BITS_PER_CHANNEL / 8);
         let packed = self.format_flags & FLAG_PACKED != 0;
         let floats = self.format_flags & FLAG_FLOAT != 0;
-        if self.sample_rate != wanted.sample_rate
-            || self.format_id != wanted.format_id
+        let rate = if self.sample_rate.is_finite()
+            && self.sample_rate.fract() == 0.0
+            && self.sample_rate >= 1.0
+            && self.sample_rate <= f64::from(u32::MAX)
+        {
+            Some(self.sample_rate as u32)
+        } else {
+            None
+        };
+        if rate.is_none()
+            || self.format_id != FORMAT_LINEAR_PCM
             || !packed
             || !floats
-            || self.bytes_per_packet != wanted.bytes_per_packet
-            || self.frames_per_packet != wanted.frames_per_packet
-            || self.bytes_per_frame != wanted.bytes_per_frame
-            || self.channels_per_frame != wanted.channels_per_frame
-            || self.bits_per_channel != wanted.bits_per_channel
+            || self.bytes_per_packet != frame_bytes
+            || self.frames_per_packet != 1
+            || self.bytes_per_frame != frame_bytes
+            || self.channels_per_frame != CHANNELS
+            || self.bits_per_channel != BITS_PER_CHANNEL
         {
             return Err(Unavailable::new(format!(
                 "the audio output unit negotiates {} hertz, {} channels, {} bits, {} bytes per packet, {} frames per packet, {} bytes per frame and {:#x} flags",
@@ -86,7 +96,7 @@ impl StreamDescription {
                 self.format_flags,
             )));
         }
-        Ok(())
+        Ok(rate.expect("a negotiated rate that passed its checks names whole hertz"))
     }
 }
 
@@ -175,11 +185,20 @@ impl Session {
                 "the default audio output unit opens: {created}",
             )));
         }
-        let session = Self {
+        let mut session = Self {
             unit,
             format: OutputFormat::new(SAMPLE_RATE, 2),
         };
-        session.describe()?;
+        session.describe(SAMPLE_RATE)?;
+        let status = unsafe { AudioUnitInitialize(session.unit) };
+        if status != 0 {
+            return Err(Unavailable::new(format!(
+                "the audio output unit initializes: {status}",
+            )));
+        }
+        let negotiated = session.negotiated().and_then(|held| held.accepted_rate());
+        let _ = unsafe { AudioUnitUninitialize(session.unit) };
+        session.format = OutputFormat::new(negotiated?, 2);
         Ok(session)
     }
 
@@ -187,8 +206,8 @@ impl Session {
         self.format
     }
 
-    fn describe(&self) -> Result<(), Unavailable> {
-        let description = StreamDescription::stereo_float(SAMPLE_RATE);
+    fn describe(&self, sample_rate: u32) -> Result<(), Unavailable> {
+        let description = StreamDescription::stereo_float(sample_rate);
         let status = unsafe {
             AudioUnitSetProperty(
                 self.unit,
@@ -229,6 +248,9 @@ impl Session {
     }
 
     pub fn play(self, render: &mut Render, stop: &AtomicBool, ready: &dyn Fn()) -> Ending {
+        if let Err(error) = self.describe(self.format.sample_rate()) {
+            return Ending::Device(error);
+        }
         let failed = render.failure();
         let violated = render.violation();
         let callback = RenderCallback {
@@ -256,13 +278,26 @@ impl Session {
                 "the audio output unit initializes: {status}",
             )));
         }
-        let wanted = StreamDescription::stereo_float(SAMPLE_RATE);
-        if let Err(error) = self.negotiated().and_then(|held| held.matches(&wanted)) {
+        let negotiated = self
+            .negotiated()
+            .and_then(|held| held.accepted_rate())
+            .and_then(|rate| {
+                if rate == self.format.sample_rate() {
+                    Ok(())
+                } else {
+                    Err(Unavailable::new(format!(
+                        "the audio output unit renegotiates {rate} hertz where it negotiated {} hertz at open",
+                        self.format.sample_rate(),
+                    )))
+                }
+            });
+        if let Err(error) = negotiated {
             let _ = unsafe { AudioUnitUninitialize(self.unit) };
             return Ending::Device(error);
         }
         let status = unsafe { AudioOutputUnitStart(self.unit) };
         if status != 0 {
+            let _ = unsafe { AudioUnitUninitialize(self.unit) };
             return Ending::Device(Unavailable::new(format!(
                 "the audio output unit starts: {status}",
             )));

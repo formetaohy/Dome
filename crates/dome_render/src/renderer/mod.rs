@@ -99,7 +99,7 @@ const STATISTICS_DRAW: u32 = 0;
 const STATISTICS_DEPTH: u32 = 1;
 const STATISTICS_CASCADE: u32 = 2;
 const STATISTICS_CELL: u32 = STATISTICS_CASCADE + CASCADE_COUNT;
-const STATISTICS_TRANSPARENCY_WORD: usize = 0;
+const STATISTICS_OVERFLOW_WORD: usize = 0;
 
 #[derive(Clone, Copy)]
 
@@ -231,6 +231,7 @@ pub struct Renderer {
     capture_cluster_statistics: u32,
     capture_statistics: u32,
     transparency_statistics: u32,
+    capture_overflow_statistics: u32,
     frame: u64,
     memory: Memory,
 }
@@ -361,6 +362,7 @@ impl Renderer {
         let depth = self.scene_depth(texture.width(), texture.height());
         let mut submission = Submission::new(&self.device, "dome frame");
         self.statistics.reset(&mut submission);
+        self.captures.pool.reset(&mut submission);
         if collection.total == 0 {
             self.cluster = None;
             submission.clear(&self.cluster_reserved, 0, RESERVED_BYTES);
@@ -440,6 +442,7 @@ impl Renderer {
             );
             self.sample_clusters(&mut submission);
             self.sample_transparency(&mut submission);
+            self.sample_capture_overflow(&mut submission);
             self.commit(submission, timings, surface, queued, drawn);
             if let Some(bake) = bake {
                 self.bake_capture(bake);
@@ -536,6 +539,7 @@ impl Renderer {
             capture_rotation,
             capture_intensity,
         );
+        self.sample_capture_overflow(&mut submission);
         self.commit(submission, timings, surface, queued, drawn);
         if let Some(bake) = bake {
             self.bake_capture(bake);

@@ -136,6 +136,7 @@ pub struct FrameStats {
     pub capture: Workload,
     pub lights: LightWorkload,
     pub transparency: u32,
+    pub capture_overflow: u32,
     pub memory: Memory,
 }
 

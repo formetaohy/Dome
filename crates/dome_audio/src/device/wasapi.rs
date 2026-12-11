@@ -1,6 +1,6 @@
 use crate::device::{Ending, OutputFormat, Render, Unavailable};
 use std::ffi::c_void;
-use std::mem::size_of;
+use std::mem::{offset_of, size_of};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
@@ -20,6 +20,8 @@ use windows::core::IUnknown;
 const WAIT_MILLISECONDS: u32 = 20;
 const STREAM_BUFFERING: i64 = 0;
 const CHANNEL_TAG_PCM: u16 = 1;
+const SPEAKER_FRONT_LEFT: u32 = 0x1;
+const SPEAKER_FRONT_RIGHT: u32 = 0x2;
 
 struct Com;
 
@@ -71,6 +73,16 @@ impl MixFormat {
         let held = unsafe { ptr::read_unaligned(self.0.cast::<WAVEFORMATEXTENSIBLE>()) };
         held.SubFormat
     }
+
+    fn channel_mask(&self, extra: u16) -> u32 {
+        let needed = offset_of!(WAVEFORMATEXTENSIBLE, dwChannelMask) + size_of::<u32>()
+            - size_of::<WAVEFORMATEX>();
+        if usize::from(extra) < needed {
+            return 0;
+        }
+        let held = unsafe { ptr::read_unaligned(self.0.cast::<WAVEFORMATEXTENSIBLE>()) };
+        held.dwChannelMask
+    }
 }
 
 impl Drop for MixFormat {
@@ -120,6 +132,8 @@ pub struct Session {
     format: OutputFormat,
     storage: Storage,
     device_channels: usize,
+    front_left: usize,
+    front_right: usize,
     buffer_frames: u32,
     started: bool,
     scratch: Vec<f32>,
@@ -156,6 +170,12 @@ impl Session {
         };
         let storage = storage_of(tag, bits, extra, subformat)?;
         let device_channels = usize::from(channels);
+        let mask = if tag == WAVE_FORMAT_EXTENSIBLE as u16 {
+            mix.channel_mask(extra)
+        } else {
+            0
+        };
+        let (front_left, front_right) = front_channels(device_channels, mask)?;
         if device_channels == 0 || block_align == 0 {
             return Err(Unavailable::new(format!(
                 "an audio endpoint of {device_channels} channels and {block_align} bytes belts no frame",
@@ -198,6 +218,8 @@ impl Session {
             format: OutputFormat::new(rate, 2),
             storage,
             device_channels,
+            front_left,
+            front_right,
             buffer_frames,
             started: false,
             scratch: vec![0.0; buffer_frames as usize * 2],
@@ -274,10 +296,12 @@ impl Session {
         if self.device_channels == 1 {
             return (left + right) * 0.5;
         }
-        match channel {
-            0 => left,
-            1 => right,
-            _ => 0.0,
+        if channel == self.front_left {
+            left
+        } else if channel == self.front_right {
+            right
+        } else {
+            0.0
         }
     }
 
@@ -356,6 +380,28 @@ impl Drop for Session {
             let _ = unsafe { self.client.Stop() };
         }
     }
+}
+
+fn front_channels(channels: usize, mask: u32) -> Result<(usize, usize), Unavailable> {
+    if channels <= 1 {
+        return Ok((0, 0));
+    }
+    if mask == 0 {
+        return Ok((0, 1));
+    }
+    if mask.count_ones() as usize != channels {
+        return Err(Unavailable::new(format!(
+            "an audio endpoint belts {channels} channels where its speaker mask {mask:#x} names {} positions",
+            mask.count_ones(),
+        )));
+    }
+    if mask & SPEAKER_FRONT_LEFT == 0 || mask & SPEAKER_FRONT_RIGHT == 0 {
+        return Err(Unavailable::new(format!(
+            "an audio endpoint of {channels} channels belts no front pair under its speaker mask {mask:#x}",
+        )));
+    }
+    let index_of = |speaker: u32| (mask & (speaker - 1)).count_ones() as usize;
+    Ok((index_of(SPEAKER_FRONT_LEFT), index_of(SPEAKER_FRONT_RIGHT)))
 }
 
 fn storage_of(

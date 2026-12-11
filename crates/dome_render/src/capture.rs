@@ -800,6 +800,10 @@ impl Captures {
         self.pool.feedback(submission);
     }
 
+    pub(crate) fn overflow(&self) -> (&GpuBuffer, u64) {
+        self.pool.overflow()
+    }
+
     pub(crate) fn committed(&mut self, committed: &Committed) {
         self.pool.committed(committed);
     }
