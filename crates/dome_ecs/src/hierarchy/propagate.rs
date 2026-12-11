@@ -1,8 +1,8 @@
-use crate::{Entity, LocalTransform, Parent, World};
-use dome_math::Transform;
+use crate::{Entity, LocalTransform, Parent, World, WorldTransform};
+use dome_math::Mat4;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PreviousTransform(pub Transform);
+pub struct PreviousTransform(pub Mat4);
 
 #[derive(Default)]
 pub(crate) struct Propagation {
@@ -14,7 +14,7 @@ pub(crate) struct Propagation {
     epoch: u64,
     all: bool,
     snap: bool,
-    spread: Vec<(Entity, Transform)>,
+    spread: Vec<(Entity, Mat4)>,
 }
 
 pub fn propagate(world: &mut World) {
@@ -151,7 +151,7 @@ impl Propagation {
         root
     }
 
-    fn spread(&mut self, world: &mut World, root: Entity, world_transform: Transform) {
+    fn spread(&mut self, world: &mut World, root: Entity, world_transform: Mat4) {
         let epoch = self.epoch;
         self.spread.push((root, world_transform));
         while let Some((entity, held)) = self.spread.pop() {
@@ -164,8 +164,8 @@ impl Propagation {
             {
                 world.insert(entity, PreviousTransform(held));
             }
-            if world.get::<Transform>(entity) != Some(&held) {
-                world.insert(entity, held);
+            if world.get::<WorldTransform>(entity) != Some(&WorldTransform(held)) {
+                world.insert(entity, WorldTransform(held));
             }
             for child in world.tree.children(entity) {
                 if self.stamped(*child, epoch) {
@@ -177,7 +177,7 @@ impl Propagation {
                         child.index(),
                     )
                 });
-                self.spread.push((*child, held.compose(local.0)));
+                self.spread.push((*child, held * local.0.matrix()));
             }
         }
     }
@@ -211,7 +211,7 @@ impl Propagation {
     }
 }
 
-fn local_root(world: &World, entity: Entity) -> Transform {
+fn local_root(world: &World, entity: Entity) -> Mat4 {
     let local = world.get::<LocalTransform>(entity).unwrap_or_else(|| {
         panic!(
             "the node of entity {} holds no local transform",
@@ -221,20 +221,25 @@ fn local_root(world: &World, entity: Entity) -> Transform {
     match world.get::<Parent>(entity) {
         Some(parent) => {
             let held = parent.entity();
-            let frame = world.get::<Transform>(held).copied().unwrap_or_else(|| {
-                let ancestral = world.get::<LocalTransform>(held).unwrap_or_else(|| {
-                    panic!(
-                        "the node of entity {} holds no local transform",
-                        held.index(),
-                    )
+            let frame = world
+                .get::<WorldTransform>(held)
+                .map(|held| held.0)
+                .unwrap_or_else(|| {
+                    let ancestral = world.get::<LocalTransform>(held).unwrap_or_else(|| {
+                        panic!(
+                            "the node of entity {} holds no local transform",
+                            held.index(),
+                        )
+                    });
+                    match world.get::<Parent>(held) {
+                        Some(ancestor) => {
+                            local_root(world, ancestor.entity()) * ancestral.0.matrix()
+                        }
+                        None => ancestral.0.matrix(),
+                    }
                 });
-                match world.get::<Parent>(held) {
-                    Some(ancestor) => local_root(world, ancestor.entity()).compose(ancestral.0),
-                    None => ancestral.0,
-                }
-            });
-            frame.compose(local.0)
+            frame * local.0.matrix()
         }
-        None => local.0,
+        None => local.0.matrix(),
     }
 }

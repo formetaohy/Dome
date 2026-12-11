@@ -154,11 +154,14 @@ impl SceneComponent for JointRef {
             ("rest_length", Toml::from(self.rest_length)),
             ("collide", Toml::boolean(self.collide)),
             ("limit", Toml::boolean(self.limit)),
-            ("lower", Toml::from(self.lower)),
-            ("upper", Toml::from(self.upper)),
-            ("cone", Toml::from(self.cone)),
+            ("lower", Toml::from(angle_of(self.primary(), self.lower))),
+            ("upper", Toml::from(angle_of(self.primary(), self.upper))),
+            ("cone", Toml::from(degrees(self.cone))),
             ("motor", Toml::boolean(self.motor)),
-            ("motor_speed", Toml::from(self.motor_speed)),
+            (
+                "motor_speed",
+                Toml::from(angle_of(self.primary(), self.motor_speed)),
+            ),
             ("motor_force", Toml::from(self.motor_force)),
         ])
     }
@@ -210,10 +213,10 @@ impl SceneComponent for JointRef {
         let second = scene
             .node_index(other.as_str())
             .expect("a joint names a node of its scene");
-        let first = scene.world_transform(first);
-        let second = scene.world_transform(second);
-        let first_rotation = first.rotation.normalize();
-        let second_rotation = second.rotation.normalize();
+        let first = scene.world_matrix(first);
+        let second = scene.world_matrix(second);
+        let first_rotation = first.rotation();
+        let second_rotation = second.rotation();
         let other = world
             .resource::<NodeMap>()
             .expect("a scene installs the nodes its components name")
@@ -319,6 +322,17 @@ impl SceneComponent for JointRef {
             if !(self.lower.is_finite() && self.upper.is_finite() && self.lower <= self.upper) {
                 return Err(format!(
                     "the joint {node} holds the limits {} to {}",
+                    self.lower, self.upper,
+                ));
+            }
+            let span: std::ops::RangeInclusive<f32> = match self.primary() {
+                Some(Coordinate::Twist) => -PI..=PI,
+                Some(Coordinate::Swing) => 0.0..=PI,
+                _ => f32::NEG_INFINITY..=f32::INFINITY,
+            };
+            if !span.contains(&self.lower) || !span.contains(&self.upper) {
+                return Err(format!(
+                    "the joint {node} holds the limits {} to {} outside its coordinate",
                     self.lower, self.upper,
                 ));
             }
@@ -430,21 +444,17 @@ impl SceneComponent for JointRef {
         let limit = fields
             .need("limit")?
             .boolean_value(&format!("the limit of {what}"))?;
-        let lower = fields
-            .need("lower")?
-            .f32_value(&format!("the lower limit of {what}"))?;
-        let upper = fields
-            .need("upper")?
-            .f32_value(&format!("the upper limit of {what}"))?;
-        let cone = fields
-            .need("cone")?
-            .f32_value(&format!("the cone of {what}"))?;
+        let lower = angle_field(&mut fields, kind, "lower", "lower limit", what)?;
+        let upper = angle_field(&mut fields, kind, "upper", "upper limit", what)?;
+        let cone = radians(
+            fields
+                .need("cone")?
+                .f32_value(&format!("the cone of {what}"))?,
+        );
         let motor = fields
             .need("motor")?
             .boolean_value(&format!("the motor of {what}"))?;
-        let motor_speed = fields
-            .need("motor_speed")?
-            .f32_value(&format!("the motor speed of {what}"))?;
+        let motor_speed = angle_field(&mut fields, kind, "motor_speed", "motor speed", what)?;
         let motor_force = fields
             .need("motor_force")?
             .f32_value(&format!("the motor force of {what}"))?;
@@ -544,6 +554,21 @@ impl SceneComponent for JointRef {
             self.other = Some(NodeId::new(format!("{prefix}{other}")));
         }
     }
+}
+
+fn angle_field(
+    fields: &mut Fields,
+    kind: JointKind,
+    name: &str,
+    field: &str,
+    what: &str,
+) -> Result<f32, String> {
+    Ok(angle_to(
+        primary(kind),
+        fields
+            .need(name)?
+            .f32_value(&format!("the {field} of {what}"))?,
+    ))
 }
 
 fn degrees(value: f32) -> f32 {

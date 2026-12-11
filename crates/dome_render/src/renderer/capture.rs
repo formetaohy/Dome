@@ -32,7 +32,7 @@ impl Renderer {
             if world.contains::<Hidden>(entity) {
                 continue;
             }
-            let Some(transform) = world.get::<Transform>(entity) else {
+            let Some(transform) = world.get::<WorldTransform>(entity).map(|held| held.0) else {
                 continue;
             };
             let Some(environment) = world.get::<Environment>(entity) else {
@@ -41,7 +41,7 @@ impl Renderer {
             if self.captures.in_flight(entity) {
                 continue;
             }
-            if !probe.stale(*transform) && !self.damage.pending(entity) {
+            if !probe.stale(transform) && !self.damage.pending(entity) {
                 continue;
             }
             let age = self.captures.age_of(entity).unwrap_or(0);
@@ -50,7 +50,7 @@ impl Renderer {
                 entity,
                 Probe {
                     entity,
-                    transform: *transform,
+                    transform,
                     probe: *probe,
                     environment: environment.clone(),
                 },
@@ -111,13 +111,13 @@ impl Renderer {
             let probe = self.captures.probe(slot);
             (probe.entity, probe.transform)
         };
-        let radius = transform.scale.length();
-        let shadow = shadow::probe(transform.translation, radius, travel, radius);
+        let radius = transform.extents().length();
+        let shadow = shadow::probe(transform.translation(), radius, travel, radius);
         self.captures.prepare(&CaptureFrame {
             device: self.device.clone(),
             queue: self.queue.clone(),
-            eye: transform.translation,
-            basis: transform.rotation.normalize(),
+            eye: transform.translation(),
+            basis: transform.rotation(),
             rotation,
             intensity,
             shadow,

@@ -2,9 +2,10 @@ use crate::column::{Column, Mut};
 use crate::component::Component;
 
 use crate::entity::{Entity, EntityAllocator};
-use crate::hierarchy::{LocalTransform, Parent, PreviousTransform, Propagation, Tree};
+use crate::hierarchy::{
+    LocalTransform, Parent, PreviousTransform, Propagation, Tree, WorldTransform,
+};
 use crate::resource::Resource;
-use dome_math::Transform;
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 
@@ -283,7 +284,7 @@ impl World {
         let Some(local) = self.index.get(&TypeId::of::<LocalTransform>()).copied() else {
             return;
         };
-        let Some(current) = self.index.get(&TypeId::of::<Transform>()).copied() else {
+        let Some(current) = self.index.get(&TypeId::of::<WorldTransform>()).copied() else {
             return;
         };
         let previous = match self.index.get(&TypeId::of::<PreviousTransform>()).copied() {
@@ -308,13 +309,13 @@ impl World {
             &mut rear[third - second - 1],
         ];
         let mut locals: Option<&Column<LocalTransform>> = None;
-        let mut transforms: Option<&Column<Transform>> = None;
+        let mut transforms: Option<&Column<WorldTransform>> = None;
         let mut published: Option<&mut Column<PreviousTransform>> = None;
         for (at, column) in order.into_iter().zip(held) {
             if at == local {
                 locals = column.as_any().downcast_ref::<Column<LocalTransform>>();
             } else if at == current {
-                transforms = column.as_any().downcast_ref::<Column<Transform>>();
+                transforms = column.as_any().downcast_ref::<Column<WorldTransform>>();
             } else {
                 published = column
                     .as_any_mut()
@@ -327,9 +328,9 @@ impl World {
         };
         for (entity, _) in locals.iter() {
             if let Some(held) = transforms.get(entity)
-                && published.get(entity) != Some(&PreviousTransform(*held))
+                && published.get(entity) != Some(&PreviousTransform(held.0))
             {
-                published.insert(entity, PreviousTransform(*held));
+                published.insert(entity, PreviousTransform(held.0));
             }
         }
     }

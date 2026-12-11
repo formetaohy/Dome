@@ -1,10 +1,10 @@
 use crate::view::View;
-use dome_math::{Mat4, Transform, Vec2, Vec3, Vec4};
+use dome_math::{Mat4, Vec2, Vec3, Vec4};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Sight {
     pub(crate) camera: Camera,
-    pub(crate) transform: Transform,
+    pub(crate) transform: Mat4,
     pub(crate) aspect: f32,
 }
 
@@ -40,13 +40,13 @@ impl Camera {
         );
     }
 
-    pub fn view(self, transform: Transform, aspect: f32) -> View {
+    pub fn view(self, transform: Mat4, aspect: f32) -> View {
         self.view_jittered(transform, aspect, Vec2::ZERO, 1, 1)
     }
 
     pub fn view_jittered(
         self,
-        transform: Transform,
+        transform: Mat4,
         aspect: f32,
         jitter: Vec2,
         width: u32,
@@ -57,9 +57,9 @@ impl Camera {
             width > 0 && height > 0,
             "a {width} by {height} viewport holds no subpixel offset",
         );
-        let eye = transform.translation;
-        let forward = transform.rotation.rotate_vec3(Vec3::new(0.0, 0.0, -1.0));
-        let up = transform.rotation.rotate_vec3(Vec3::Y);
+        let eye = transform.translation();
+        let forward = transform.rotation().rotate_vec3(Vec3::new(0.0, 0.0, -1.0));
+        let up = transform.rotation().rotate_vec3(Vec3::Y);
         let projection = Mat4::perspective(self.vertical_fov, aspect, self.near, self.far);
         let vertical = -0.5;
         let offset = Vec4::new(

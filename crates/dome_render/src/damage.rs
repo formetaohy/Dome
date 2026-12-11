@@ -1,8 +1,8 @@
 use crate::capture::CaptureProbe;
 use crate::environment::Environment;
 use crate::hidden::Hidden;
-use dome_ecs::{Entity, World};
-use dome_math::{Quat, Transform, Vec3};
+use dome_ecs::{Entity, World, WorldTransform};
+use dome_math::{Quat, Vec3};
 use std::collections::{HashMap, HashSet};
 
 pub struct SceneDamage {
@@ -100,13 +100,13 @@ impl Damage {
                 .iter::<CaptureProbe>()
                 .filter(|(entity, _)| !world.contains::<Hidden>(*entity))
                 .filter_map(|(entity, _)| {
-                    let transform = *world.get::<Transform>(entity)?;
+                    let matrix = world.get::<WorldTransform>(entity)?.0;
                     let blend = world.get::<Environment>(entity)?.blend;
-                    let extent = transform.scale.abs();
+                    let extent = matrix.extents();
                     Some(ProbeSite {
                         entity,
-                        translation: transform.translation,
-                        inverse: transform.rotation.normalize().inverse(),
+                        translation: matrix.translation(),
+                        inverse: matrix.rotation().inverse(),
                         reach: extent.length(),
                         extent,
                         blend,

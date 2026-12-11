@@ -2,8 +2,8 @@ use crate::island::{SLEEP_ANGULAR, SLEEP_LINEAR};
 use crate::node::{NONE, Node};
 use crate::part::{Part, Reach};
 use crate::{Collider, Joint};
-use dome_ecs::{Entity, LocalTransform, Parent, World, children};
-use dome_math::{Aabb, Mat3, Quat, Transform, Vec3};
+use dome_ecs::{Entity, LocalTransform, Parent, World, WorldTransform, children};
+use dome_math::{Aabb, Mat3, Mat4, Quat, Transform, Vec3};
 
 const DEFAULT_MASS: f32 = 1.0;
 const CARRIED_TURN: f32 = std::f32::consts::FRAC_PI_2;
@@ -411,7 +411,10 @@ impl Body {
             };
             let relative = match parent {
                 NONE => Transform::IDENTITY,
-                parent => self.nodes[parent as usize].relative.compose(local),
+                parent => uniform_transform(
+                    self.nodes[parent as usize].relative.matrix() * local.matrix(),
+                    entity,
+                ),
             };
             let at = self.nodes.len() as u32;
             self.nodes.push(Node::new(entity, local, relative, parent));
@@ -592,7 +595,10 @@ impl Body {
             let local = self.nodes[at].local;
             self.nodes[at].relative = match parent {
                 NONE => Transform::IDENTITY,
-                parent => self.nodes[parent as usize].relative.compose(local),
+                parent => uniform_transform(
+                    self.nodes[parent as usize].relative.matrix() * local.matrix(),
+                    self.nodes[at].entity,
+                ),
             };
         }
         let mut changed = false;
@@ -877,13 +883,28 @@ impl Body {
     }
 }
 
+fn uniform_transform(matrix: Mat4, entity: Entity) -> Transform {
+    let scale = matrix
+        .uniform_scale()
+        .unwrap_or_else(|| panic!("the node of entity {} shrinks unevenly", entity.index(),));
+    Transform::from_scale_rotation_translation(
+        Vec3::splat(scale),
+        matrix.rotation(),
+        matrix.translation(),
+    )
+}
+
 fn frame_transform(world: &World, entity: Entity) -> Transform {
-    world.get::<Transform>(entity).copied().unwrap_or_else(|| {
-        panic!(
-            "the node of entity {} holds no world transform",
-            entity.index(),
-        )
-    })
+    let matrix = world
+        .get::<WorldTransform>(entity)
+        .map(|held| held.0)
+        .unwrap_or_else(|| {
+            panic!(
+                "the node of entity {} holds no world transform",
+                entity.index(),
+            )
+        });
+    uniform_transform(matrix, entity)
 }
 
 fn local_transform(world: &World, entity: Entity) -> Transform {
@@ -895,12 +916,15 @@ fn local_transform(world: &World, entity: Entity) -> Transform {
                 "the body of entity {} follows a parent but holds no local transform",
                 entity.index(),
             );
-            world.get::<Transform>(entity).copied().unwrap_or_else(|| {
-                panic!(
-                    "the body of entity {} holds no local transform",
-                    entity.index()
-                )
-            })
+            world
+                .get::<WorldTransform>(entity)
+                .map(|held| uniform_transform(held.0, entity))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "the body of entity {} holds no local transform",
+                        entity.index()
+                    )
+                })
         }
     }
 }

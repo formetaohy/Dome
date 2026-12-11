@@ -1,4 +1,5 @@
 use crate::abi::Fvec4;
+use crate::abi::PROBE_LIMIT;
 use crate::abi::{CascadeRecord, InstanceRecord, NO_HIGHLIGHT, ViewRecord};
 use crate::camera::Camera;
 use crate::environment::Environment;
@@ -6,12 +7,11 @@ use crate::hidden::Hidden;
 use crate::light::DirectionalLight;
 use crate::mesh::Mesh;
 use crate::palette::Skinning;
-use crate::probe::PROBE_LIMIT;
 use crate::shadow::Cascade;
 use crate::view::View;
 use arrayvec::ArrayVec;
 use dome_ecs::{Entity, World, pose};
-use dome_math::{Mat4, Transform, Vec3, Vec4};
+use dome_math::{Mat4, Vec3, Vec4};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Batch {
@@ -38,7 +38,7 @@ pub(crate) fn vertical() -> f32 {
     -0.5
 }
 
-pub(crate) fn camera_of(world: &World, phase: f32) -> (Camera, Transform) {
+pub(crate) fn camera_of(world: &World, phase: f32) -> (Camera, Mat4) {
     world
         .iter::<Camera>()
         .filter(|(entity, _)| !world.contains::<Hidden>(*entity))
@@ -50,7 +50,7 @@ pub(crate) fn camera_of(world: &World, phase: f32) -> (Camera, Transform) {
         .unwrap_or_else(|| panic!("a rendered world holds a camera with a transform"))
 }
 
-pub(crate) fn light_of(world: &World, phase: f32) -> (DirectionalLight, Transform) {
+pub(crate) fn light_of(world: &World, phase: f32) -> (DirectionalLight, Mat4) {
     world
         .iter::<DirectionalLight>()
         .filter(|(entity, _)| !world.contains::<Hidden>(*entity))
@@ -65,31 +65,41 @@ pub(crate) fn light_of(world: &World, phase: f32) -> (DirectionalLight, Transfor
                 intensity: 0.0,
                 shadow_distance: 1_000.0,
             },
-            Transform::IDENTITY,
+            Mat4::IDENTITY,
         ))
 }
 
 pub(crate) struct Ambient<'a> {
-    pub(crate) global: Option<(&'a Environment, Transform)>,
-    pub(crate) local: ArrayVec<(&'a Environment, Transform), PROBE_LIMIT>,
+    pub(crate) global: Option<(&'a Environment, Mat4)>,
+    pub(crate) local: ArrayVec<(&'a Environment, Mat4), { PROBE_LIMIT as usize }>,
 }
 
-pub(crate) fn ambient_of(world: &World, phase: f32) -> Ambient<'_> {
-    let mut found = ArrayVec::<(Entity, &Environment), PROBE_LIMIT>::new();
+pub(crate) fn ambient_of(world: &World, phase: f32, eye: Vec3, limit: usize) -> Ambient<'_> {
+    let mut locals: Vec<(Entity, &Environment, Mat4)> = Vec::new();
     let mut global = None;
     for (entity, environment) in world.iter::<Environment>() {
         if world.contains::<Hidden>(entity) {
             continue;
         }
         if environment.local {
-            found
-                .try_push((entity, environment))
-                .expect("a frame holds no more local environments than its probes");
+            let transform =
+                pose(world, entity, phase).expect("a rendered environment holds a transform");
+            locals.push((entity, environment, transform));
         } else if global.is_none_or(|held: Entity| entity < held) {
             global = Some(entity);
         }
     }
-    found.sort_unstable_by_key(|(entity, _)| *entity);
+    if locals.len() > limit {
+        locals.sort_by(|first, second| {
+            let distance =
+                |held: &(Entity, &Environment, Mat4)| held.2.translation().distance_squared(eye);
+            distance(first)
+                .total_cmp(&distance(second))
+                .then_with(|| first.0.cmp(&second.0))
+        });
+        locals.truncate(limit);
+    }
+    locals.sort_unstable_by_key(|(entity, _, _)| *entity);
     let mut ambient = Ambient {
         global: global.and_then(|entity| {
             world.get::<Environment>(entity).map(|environment| {
@@ -101,9 +111,7 @@ pub(crate) fn ambient_of(world: &World, phase: f32) -> Ambient<'_> {
         }),
         local: ArrayVec::new(),
     };
-    for (entity, environment) in found {
-        let transform =
-            pose(world, entity, phase).expect("a rendered environment holds a transform");
+    for (_, environment, transform) in locals {
         ambient
             .local
             .try_push((environment, transform))
@@ -288,29 +296,20 @@ pub(crate) fn record_of(
     bounds: (Vec3, f32),
     placement: Placement,
 ) -> InstanceRecord {
-    let transform = source.transform;
+    let model = source.model;
     assert!(
-        transform.translation.x.is_finite()
-            && transform.translation.y.is_finite()
-            && transform.translation.z.is_finite()
-            && transform.rotation.x.is_finite()
-            && transform.rotation.y.is_finite()
-            && transform.rotation.z.is_finite()
-            && transform.rotation.w.is_finite()
-            && transform.scale.x.is_finite()
-            && transform.scale.y.is_finite()
-            && transform.scale.z.is_finite(),
-        "a rendered instance holds the finite transform {transform:?}"
+        model
+            .cols
+            .iter()
+            .all(|column| column.to_array().iter().all(|value| value.is_finite())),
+        "a rendered instance holds the finite transform {model:?}"
     );
     assert!(
-        transform.scale.x != 0.0 && transform.scale.y != 0.0 && transform.scale.z != 0.0,
+        model.determinant() != 0.0,
         "a rendered instance scales a normal by zero"
     );
-    let rotation = transform.rotation;
-    let normal = |axis, scale| rotation.rotate_vec3(axis) / scale;
-    let scale = transform.scale;
+    let normals = model.to_mat3().inverse().transpose();
     let center = bounds.0;
-    let model = source.model;
     InstanceRecord {
         model0: vector(model.col(0)),
         model1: vector(model.col(1)),
@@ -320,9 +319,9 @@ pub(crate) fn record_of(
         previous1: vector(previous.col(1)),
         previous2: vector(previous.col(2)),
         previous3: vector(previous.col(3)),
-        normal0: direction_record(normal(Vec3::X, scale.x)),
-        normal1: direction_record(normal(Vec3::Y, scale.y)),
-        normal2: direction_record(normal(Vec3::Z, scale.z)),
+        normal0: direction_record(normals.col(0)),
+        normal1: direction_record(normals.col(1)),
+        normal2: direction_record(normals.col(2)),
         tint: vector(source.tint.extend(0.0)),
         bounds: Fvec4 {
             x: center.x,

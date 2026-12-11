@@ -3,12 +3,11 @@ use crate::material::Material;
 use crate::mesh::Mesh;
 use crate::palette::{Skinning, Stamp};
 use dome_ecs::Entity;
-use dome_math::{Mat4, Transform, Vec3};
+use dome_math::{Mat4, Vec3};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Source {
-    pub(crate) transform: Transform,
     pub(crate) model: Mat4,
     pub(crate) mirrored: bool,
     pub(crate) mesh: Mesh,

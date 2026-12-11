@@ -5,7 +5,7 @@ use crate::abi::{
 };
 use crate::camera::Sight;
 use crate::light::DirectionalLight;
-use dome_math::{Mat4, Transform, Vec2, Vec3};
+use dome_math::{Mat4, Vec2, Vec3};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Cascade {
@@ -41,8 +41,8 @@ pub(crate) struct Travel {
 }
 
 impl Travel {
-    pub(crate) fn of(light_transform: Transform) -> Self {
-        let travel = light_transform.rotation.rotate_vec3(-Vec3::Z).normalize();
+    pub(crate) fn of(light_transform: Mat4) -> Self {
+        let travel = light_transform.rotation().rotate_vec3(-Vec3::Z).normalize();
         Self::framed(travel)
     }
 
@@ -114,8 +114,8 @@ pub(crate) fn cascades(
         camera.near,
     );
     let reach = camera.far.min(light.shadow_distance);
-    let eye = transform.translation;
-    let forward = transform.rotation.rotate_vec3(-Vec3::Z).normalize();
+    let eye = transform.translation();
+    let forward = transform.rotation().rotate_vec3(-Vec3::Z).normalize();
     let mut splits = [0.0f32; SHADOW_CASCADES as usize + 1];
     splits[0] = camera.near;
     for (index, split) in splits.iter_mut().enumerate().skip(1) {

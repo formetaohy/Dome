@@ -2,7 +2,7 @@ use dome_math::{Aabb, Vec3};
 use std::collections::{HashMap, HashSet};
 
 const LEAF_TRIANGLES: usize = 4;
-const DEGENERATE_AREA: f32 = 1e-12;
+const DEGENERATE_SINE_SQUARED: f32 = 1e-12;
 const PARALLEL_RAY: f32 = 1e-12;
 const SMOOTH_EDGE: f32 = 0.984_807_7;
 
@@ -36,8 +36,8 @@ struct Node {
 impl TriangleMesh {
     pub fn from_indexed(positions: &[[f32; 3]], indices: &[u32]) -> Self {
         assert!(
-            !indices.is_empty() && indices.len().is_multiple_of(3),
-            "a triangle mesh of {} indices holds no triangle",
+            indices.len().is_multiple_of(3),
+            "a triangle mesh of {} indices holds no whole triangle",
             indices.len(),
         );
         let mut triangles = Vec::with_capacity(indices.len() / 3);
@@ -56,8 +56,12 @@ impl TriangleMesh {
                 );
                 vertex
             });
-            let normal = (vertices[1] - vertices[0]).cross(vertices[2] - vertices[0]);
-            if normal.length_squared() <= DEGENERATE_AREA {
+            let first = vertices[1] - vertices[0];
+            let second = vertices[2] - vertices[0];
+            let normal = first.cross(second);
+            if normal.length_squared()
+                <= DEGENERATE_SINE_SQUARED * first.length_squared() * second.length_squared()
+            {
                 continue;
             }
             triangles.push(Triangle {
@@ -65,21 +69,18 @@ impl TriangleMesh {
                 bounds: Aabb::from_points(&vertices),
             });
         }
-        assert!(
-            !triangles.is_empty(),
-            "a triangle mesh of {} indices holds no triangle of area",
-            indices.len(),
-        );
         let bounds = triangles
             .iter()
             .map(|triangle| triangle.bounds)
             .reduce(Aabb::union)
-            .expect("a triangle mesh holds a triangle");
+            .unwrap_or_else(|| Aabb::new(Vec3::ZERO, Vec3::ZERO));
         let internal = feature_normals(&triangles);
         let edges = unique_edges(&triangles);
         let mut order = (0..triangles.len() as u32).collect::<Vec<_>>();
         let mut nodes = Vec::with_capacity(triangles.len() * 2);
-        build(&mut nodes, &triangles, &mut order, 0);
+        if !triangles.is_empty() {
+            build(&mut nodes, &triangles, &mut order, 0);
+        }
         Self {
             triangles,
             edges,
@@ -121,7 +122,7 @@ impl TriangleMesh {
 
     pub(crate) fn candidates(&self, bounds: Aabb, out: &mut Vec<u32>) {
         out.clear();
-        if self.bounds.intersects(bounds) {
+        if !self.nodes.is_empty() && self.bounds.intersects(bounds) {
             self.collect(0, bounds, out);
         }
         out.sort_unstable();
@@ -134,6 +135,9 @@ impl TriangleMesh {
         direction: Vec3,
         max_distance: f32,
     ) -> Option<(f32, Vec3)> {
+        if self.nodes.is_empty() {
+            return None;
+        }
         let mut best: Option<(f32, Vec3)> = None;
         self.trace(0, origin, direction, max_distance, &mut best);
         best

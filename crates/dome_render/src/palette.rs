@@ -1,7 +1,7 @@
 use crate::abi::JointRecord;
 use dome_ecs::Entity;
 use dome_gpu::{BufferBinding, BufferUsages, Device, GpuBuffer, Queue, Submission};
-use dome_math::{Mat4, Transform, Vec3};
+use dome_math::{Mat4, Vec3};
 use std::collections::HashMap;
 
 const JOINT_BYTES: u64 = std::mem::size_of::<Mat4>() as u64;
@@ -27,21 +27,6 @@ pub(crate) struct Stamp(u64);
 impl Stamp {
     pub(crate) fn new() -> Self {
         Self(FNV_BASIS)
-    }
-
-    pub(crate) fn transform(self, transform: Transform) -> Self {
-        self.floats(&[
-            transform.translation.x,
-            transform.translation.y,
-            transform.translation.z,
-            transform.rotation.x,
-            transform.rotation.y,
-            transform.rotation.z,
-            transform.rotation.w,
-            transform.scale.x,
-            transform.scale.y,
-            transform.scale.z,
-        ])
     }
 
     pub(crate) fn point(self, point: Vec3) -> Self {
@@ -85,7 +70,7 @@ struct Range {
 struct Held {
     range: Range,
     matrices: Vec<Mat4>,
-    joints: Vec<(Transform, Mat4)>,
+    joints: Vec<(Mat4, Mat4)>,
     center: Vec3,
     radius: f32,
     bind_base: Stamp,
@@ -143,7 +128,7 @@ impl Palettes {
     pub(crate) fn try_reuse(
         &mut self,
         entity: Entity,
-        joints: &[(Transform, Mat4)],
+        joints: &[(Mat4, Mat4)],
         center: Vec3,
         radius: f32,
     ) -> Option<Posed> {
@@ -169,7 +154,7 @@ impl Palettes {
     pub(crate) fn store(
         &mut self,
         entity: Entity,
-        joints: &[(Transform, Mat4)],
+        joints: &[(Mat4, Mat4)],
         center: Vec3,
         radius: f32,
     ) -> Posed {
@@ -209,11 +194,8 @@ impl Palettes {
             held.joints.clear();
             held.joints.extend_from_slice(joints);
             held.matrices.clear();
-            held.matrices.extend(
-                joints
-                    .iter()
-                    .map(|(transform, bind)| transform.matrix() * *bind),
-            );
+            held.matrices
+                .extend(joints.iter().map(|(world, bind)| *world * *bind));
             let bounds = skinned_bounds(center, radius, &held.matrices);
             held.bounds = bounds;
             let stamp = pose_stamp(held.bind_base, joints);
@@ -485,17 +467,17 @@ fn storage() -> BufferUsages {
     BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC
 }
 
-fn bind_stamp(center: Vec3, radius: f32, joints: &[(Transform, Mat4)]) -> Stamp {
+fn bind_stamp(center: Vec3, radius: f32, joints: &[(Mat4, Mat4)]) -> Stamp {
     joints.iter().fold(
         Stamp::new().point(center).reach(radius),
         |stamp, (_, bind)| stamp.matrix(*bind),
     )
 }
 
-fn pose_stamp(base: Stamp, joints: &[(Transform, Mat4)]) -> Stamp {
+fn pose_stamp(base: Stamp, joints: &[(Mat4, Mat4)]) -> Stamp {
     joints
         .iter()
-        .fold(base, |stamp, (transform, _)| stamp.transform(*transform))
+        .fold(base, |stamp, (world, _)| stamp.matrix(*world))
 }
 
 fn skinned_bounds(center: Vec3, radius: f32, palette: &[Mat4]) -> (Vec3, f32) {

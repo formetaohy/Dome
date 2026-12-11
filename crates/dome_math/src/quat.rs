@@ -150,6 +150,53 @@ impl Quat {
         vector + doubled * self.w + axis.cross(doubled)
     }
 
+    pub fn from_mat3(matrix: Mat3) -> Self {
+        let m00 = matrix.col(0).x;
+        let m10 = matrix.col(0).y;
+        let m20 = matrix.col(0).z;
+        let m01 = matrix.col(1).x;
+        let m11 = matrix.col(1).y;
+        let m21 = matrix.col(1).z;
+        let m02 = matrix.col(2).x;
+        let m12 = matrix.col(2).y;
+        let m22 = matrix.col(2).z;
+        let trace = m00 + m11 + m22;
+        let held = if trace > 0.0 {
+            let scale = (trace + 1.0).sqrt() * 2.0;
+            Self::new(
+                (m21 - m12) / scale,
+                (m02 - m20) / scale,
+                (m10 - m01) / scale,
+                0.25 * scale,
+            )
+        } else if m00 > m11 && m00 > m22 {
+            let scale = (1.0 + m00 - m11 - m22).sqrt() * 2.0;
+            Self::new(
+                0.25 * scale,
+                (m01 + m10) / scale,
+                (m02 + m20) / scale,
+                (m21 - m12) / scale,
+            )
+        } else if m11 > m22 {
+            let scale = (1.0 + m11 - m00 - m22).sqrt() * 2.0;
+            Self::new(
+                (m01 + m10) / scale,
+                0.25 * scale,
+                (m12 + m21) / scale,
+                (m02 - m20) / scale,
+            )
+        } else {
+            let scale = (1.0 + m22 - m00 - m11).sqrt() * 2.0;
+            Self::new(
+                (m02 + m20) / scale,
+                (m12 + m21) / scale,
+                0.25 * scale,
+                (m10 - m01) / scale,
+            )
+        };
+        held.normalize()
+    }
+
     pub fn to_mat3(self) -> Mat3 {
         let Self { x, y, z, w } = self;
         let x2 = x + x;

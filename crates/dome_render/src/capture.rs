@@ -15,13 +15,13 @@ use crate::program;
 use crate::shadow::Cascade;
 use crate::upload::Upload;
 use crate::view::View;
-use dome_ecs::{Entity, World};
+use dome_ecs::{Entity, World, WorldTransform};
 use dome_gpu::{
     AddressMode, BufferBinding, BufferUsages, ColorTarget, ColorWrites, Committed, CompareFunction,
     Device, FilterMode, Gpu, GpuBuffer, GraphicsPipeline, MipFilter, PipelineState, Queue, Sampler,
     SamplerDesc, Scissor, Submission, Texture, TextureFormat, TextureUsages, Viewport,
 };
-use dome_math::{Mat4, Quat, Transform, Vec3};
+use dome_math::{Mat4, Quat, Vec3};
 use std::collections::HashMap;
 use std::mem::size_of;
 
@@ -69,15 +69,15 @@ const FACES_OF: [(Vec3, Vec3); CUBE_FACES as usize] = [
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CaptureProbe {
-    captured: Option<Transform>,
+    captured: Option<Mat4>,
 }
 
 impl CaptureProbe {
-    pub fn stale(&self, transform: Transform) -> bool {
+    pub fn stale(&self, transform: Mat4) -> bool {
         self.captured != Some(transform)
     }
 
-    pub fn captured(&mut self, transform: Transform) {
+    pub fn captured(&mut self, transform: Mat4) {
         self.captured = Some(transform);
     }
 
@@ -104,7 +104,7 @@ pub fn install_captures(world: &mut World, captures: impl IntoIterator<Item = Ca
 
 pub(crate) struct Probe {
     pub(crate) entity: Entity,
-    pub(crate) transform: Transform,
+    pub(crate) transform: Mat4,
     pub(crate) probe: CaptureProbe,
     pub(crate) environment: Environment,
 }
@@ -197,7 +197,7 @@ pub(crate) struct Captures {
     visible_span: u64,
     argument_span: u64,
     results: Vec<Capture>,
-    claims: HashMap<Entity, Transform>,
+    claims: HashMap<Entity, Mat4>,
 }
 
 impl Captures {
@@ -530,8 +530,8 @@ impl Captures {
         };
         let held = &pending.probe.environment;
         world
-            .get::<Transform>(pending.entity)
-            .is_some_and(|transform| *transform == pending.probe.transform)
+            .get::<WorldTransform>(pending.entity)
+            .is_some_and(|transform| transform.0 == pending.probe.transform)
             && world.get::<CaptureProbe>(pending.entity).is_some()
             && world
                 .get::<Environment>(pending.entity)
@@ -539,6 +539,7 @@ impl Captures {
                     environment.identity() == held.identity()
                         && environment.intensity == held.intensity
                         && environment.background == held.background
+                        && environment.local == held.local
                         && environment.blend == held.blend
                 })
     }
@@ -570,7 +571,7 @@ impl Captures {
         );
         environment.intensity = held.intensity;
         environment.background = held.background;
-        environment.local = true;
+        environment.local = held.local;
         environment.blend = held.blend;
         environment.reach = Some(pending.reach);
         self.slots[slot].panorama = panorama(&self.device);

@@ -68,11 +68,11 @@ impl Renderer {
             erased,
             joints,
         } = scratch;
-        let transforms = world.column::<Transform>();
+        let transforms = world.column::<WorldTransform>();
         let previous_transforms = world.column::<dome_ecs::PreviousTransform>();
         let hidden = world.column::<Hidden>();
         gathered.clear();
-        world.for_each_pair::<Transform, MeshInstance>(|entity, transform, instance| {
+        world.for_each_pair::<WorldTransform, MeshInstance>(|entity, transform, instance| {
             if hidden.is_some_and(|column| column.contains(entity)) {
                 return;
             }
@@ -80,27 +80,23 @@ impl Renderer {
                 return;
             }
             let transform = posed_transform(transforms, previous_transforms, entity, phase)
-                .unwrap_or(*transform);
+                .unwrap_or(transform.0);
             let blended = materials.mode(instance.material) == AlphaMode::Blend;
-            let model = transform.matrix();
-            let mirrored = model.determinant() < 0.0;
+            let mirrored = transform.determinant() < 0.0;
             let two_sided = materials.double_sided(instance.material) || mirrored;
-            gathered.push((
-                entity, transform, *instance, blended, two_sided, model, mirrored,
-            ));
+            gathered.push((entity, transform, *instance, blended, two_sided, mirrored));
         });
         instances.begin();
         for (entity, ..) in gathered.iter() {
             instances.claim(*entity);
         }
         instances.settle();
-        for (entity, transform, instance, blended, two_sided, model, mirrored) in gathered.iter() {
+        for (entity, transform, instance, blended, two_sided, mirrored) in gathered.iter() {
             let index = instances
                 .slot_of(*entity)
                 .expect("a claimed slot answers the entity that claimed it");
             instances.at_mut(index as usize).staged = Some(Source {
-                transform: *transform,
-                model: *model,
+                model: *transform,
                 mirrored: *mirrored,
                 mesh: instance.mesh,
                 material: instance.material,
@@ -193,7 +189,7 @@ impl Renderer {
             };
             let bounds = slot
                 .bounds
-                .unwrap_or_else(|| static_bounds(geometry, source.transform));
+                .unwrap_or_else(|| static_bounds(geometry, source.model));
             if material_shadow
                 .binary_search(&source.material.index())
                 .is_ok()
@@ -338,18 +334,18 @@ fn fill_lights(world: &World, phase: f32, eye: Vec3, slot: &mut PointSlot, out: 
         adopted,
     } = out;
     gathered.clear();
-    world.for_each_pair::<Transform, PointLight>(|entity, transform, light| {
+    world.for_each_pair::<WorldTransform, PointLight>(|entity, transform, light| {
         if world.contains::<Hidden>(entity) {
             return;
         }
-        let transform = dome_ecs::pose(world, entity, phase).unwrap_or(*transform);
+        let transform = dome_ecs::pose(world, entity, phase).unwrap_or(transform.0);
         gathered.push((
             entity,
             PointLightRecord {
                 position: Fvec4 {
-                    x: transform.translation.x,
-                    y: transform.translation.y,
-                    z: transform.translation.z,
+                    x: transform.translation().x,
+                    y: transform.translation().y,
+                    z: transform.translation().z,
                     w: light.range,
                 },
                 radiance: Fvec4 {

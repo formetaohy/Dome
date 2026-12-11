@@ -67,14 +67,14 @@ use crate::temporality::{Frame, Pose, Temporality};
 use crate::transparency::Transparency;
 use crate::upload::Upload;
 use crate::view::View;
-use dome_ecs::{Entity, World};
+use dome_ecs::{Entity, World, WorldTransform};
 use dome_gpu::{
     AddressMode, BindGroup, BufferUsages, ColorTarget, CompareFunction, ComputePipeline, Culling,
     DepthOps, Device, Draw, FilterMode, Gpu, GpuBuffer, GraphicsPipeline, MipFilter, Pass,
     PipelineState, Queue, Sampler, SamplerDesc, Submission, SubmissionIndex, SurfaceFrame, Texture,
     TextureFormat, TextureUsages, Timestamps, Viewport,
 };
-use dome_math::{Mat4, Transform, Vec2, Vec3};
+use dome_math::{Mat4, Vec2, Vec3};
 use std::collections::VecDeque;
 use std::mem::size_of;
 
@@ -275,19 +275,19 @@ impl Renderer {
         let phase = self.interpolation;
         let (camera, transform) = camera_of(world, phase);
         let (light, light_transform) = light_of(world, phase);
-        let eye = transform.translation;
-        let forward = transform.rotation.rotate_vec3(-Vec3::Z).normalize();
+        let eye = transform.translation();
+        let forward = transform.rotation().rotate_vec3(-Vec3::Z).normalize();
         let mut scratch = std::mem::take(&mut self.scratch);
         let collection = self.collect(world, highlight, phase, eye, &mut scratch);
         self.absorb_damage(world, &collection);
-        let ambient = ambient_of(world, phase);
+        let ambient = ambient_of(world, phase, eye, self.probes.limit());
         let (environment, environment_transform) = match ambient.global {
             Some((environment, transform)) => (Some(environment), transform),
-            None => (None, Transform::IDENTITY),
+            None => (None, Mat4::IDENTITY),
         };
         let (capture_rotation, capture_intensity) = match ambient.global {
             Some((held, transform)) => (
-                Mat4::from_quat(transform.rotation.normalize().inverse()),
+                Mat4::from_quat(transform.rotation().inverse()),
                 held.intensity,
             ),
             None => (Mat4::IDENTITY, 0.0),

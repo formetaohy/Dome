@@ -13,7 +13,7 @@ use crate::owner::Owners;
 use crate::skin::SkinEntry;
 use crate::sound::SoundEntry;
 use crate::table::Table;
-use dome_math::Transform;
+use dome_math::{Mat4, Transform};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
@@ -421,7 +421,7 @@ impl Scene {
             .transform()
     }
 
-    pub fn world_transform(&self, index: usize) -> Transform {
+    pub fn world_matrix(&self, index: usize) -> Mat4 {
         let mut chain = Vec::new();
         let mut at = Some(index);
         while let Some(current) = at {
@@ -433,9 +433,9 @@ impl Scene {
             );
             at = self.parent_index(current);
         }
-        let mut world = Transform::IDENTITY;
+        let mut world = Mat4::IDENTITY;
         for at in chain.into_iter().rev() {
-            world = world.compose(self.transform(at));
+            world = world * self.transform(at).matrix();
         }
         world
     }

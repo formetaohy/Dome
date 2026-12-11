@@ -1,8 +1,11 @@
 use crate::Entity;
-use dome_math::Transform;
+use dome_math::{Mat4, Transform};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LocalTransform(pub Transform);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldTransform(pub Mat4);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AuthoredTransform(pub Transform);

@@ -190,8 +190,9 @@ struct Step {
 pub(super) struct Graph {
     step: Vec<Step>,
     access: Vec<(Resource, Access)>,
-    order: Vec<Kind>,
+    order: [Vec<Kind>; 4],
     edge: Vec<(usize, usize)>,
+    variant: usize,
 }
 
 impl Graph {
@@ -206,9 +207,12 @@ impl Graph {
     }
 
     pub(super) fn build(&mut self, empty: bool, blended: bool) {
+        self.variant = usize::from(empty) * 2 + usize::from(blended);
+        if !self.order[self.variant].is_empty() {
+            return;
+        }
         self.step.clear();
         self.access.clear();
-        self.order.clear();
         self.edge.clear();
         self.step(
             Kind::Reset,
@@ -450,6 +454,9 @@ impl Graph {
     }
 
     pub(super) fn compile(&mut self) {
+        if !self.order[self.variant].is_empty() {
+            return;
+        }
         for (at, step) in self.step.iter().enumerate() {
             assert!(
                 !self.step[..at].iter().any(|held| held.kind == step.kind),
@@ -502,13 +509,14 @@ impl Graph {
                 panic!("a frame graph holds a cycle its steps cannot order");
             };
             placed[at] = true;
-            self.order.push(self.step[at].kind);
+            let kind = self.step[at].kind;
+            self.order[self.variant].push(kind);
         }
         let mut produced = [false; Resource::COUNT];
         for resource in INPUT {
             produced[resource.index()] = true;
         }
-        for kind in self.order.iter().copied() {
+        for kind in self.order[self.variant].iter().copied() {
             let step = self
                 .step
                 .iter()
@@ -541,11 +549,11 @@ impl Graph {
     }
 
     pub(super) fn len(&self) -> usize {
-        self.order.len()
+        self.order[self.variant].len()
     }
 
     pub(super) fn kind(&self, at: usize) -> Kind {
-        self.order[at]
+        self.order[self.variant][at]
     }
 }
 

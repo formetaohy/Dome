@@ -216,19 +216,26 @@ impl SceneComponent for ColliderRef {
         let index = scene
             .node_index(node)
             .ok_or_else(|| format!("the scene holds no node {node}"))?;
-        for scale in [
-            scene.transform(index).scale,
-            scene.world_transform(index).scale,
-        ] {
-            let tolerance = 1e-4 * scale.x.abs().max(scale.y.abs()).max(scale.z.abs());
-            if !(scale.x > 0.0
-                && (scale.x - scale.y).abs() <= tolerance
-                && (scale.x - scale.z).abs() <= tolerance)
-            {
-                return Err(format!(
-                    "the collider of node {node} holds the scale {scale:?}",
-                ));
-            }
+        let scale = scene.transform(index).scale;
+        let tolerance = 1e-4 * scale.x.abs().max(scale.y.abs()).max(scale.z.abs());
+        if !(scale.x > 0.0
+            && (scale.x - scale.y).abs() <= tolerance
+            && (scale.x - scale.z).abs() <= tolerance)
+        {
+            return Err(format!(
+                "the collider of node {node} holds the scale {scale:?}",
+            ));
+        }
+        let matrix = scene.world_matrix(index);
+        if matrix.uniform_scale().is_none() {
+            let scale = Vec3::new(
+                matrix.col(0).truncate().length(),
+                matrix.col(1).truncate().length(),
+                matrix.col(2).truncate().length(),
+            );
+            return Err(format!(
+                "the collider of node {node} holds the scale {scale:?}",
+            ));
         }
         if scene.nodes()[index].has_component("animation")
             || scene.ancestors_hold(index, "animation")

@@ -1,8 +1,8 @@
 use crate::scratch::Scratch;
 use crate::solid::Solid;
 use crate::{Collider, CollisionFilter, Shape};
-use dome_ecs::{Entity, World};
-use dome_math::{Aabb, Quat, Transform, Vec3};
+use dome_ecs::{Entity, World, WorldTransform};
+use dome_math::{Aabb, Quat, Vec3};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RayHit {
@@ -49,25 +49,28 @@ pub fn raycast(
         if collider.is_sensor() || !filter.accepts(collider.filter()) {
             continue;
         }
-        let transform = world.get::<Transform>(entity).copied().unwrap_or_else(|| {
-            panic!(
-                "the collider of entity {} holds no transform",
-                entity.index(),
-            )
+        let matrix = world
+            .get::<WorldTransform>(entity)
+            .map(|held| held.0)
+            .unwrap_or_else(|| {
+                panic!(
+                    "the collider of entity {} holds no transform",
+                    entity.index(),
+                )
+            });
+        let scale = matrix.uniform_scale().unwrap_or_else(|| {
+            let lengths = Vec3::new(
+                matrix.col(0).truncate().length(),
+                matrix.col(1).truncate().length(),
+                matrix.col(2).truncate().length(),
+            );
+            panic!("a collider of scale {lengths:?} shrinks its body unevenly")
         });
-        let scale = transform.scale;
-        let tolerance = 1e-4 * scale.x.abs().max(scale.y.abs()).max(scale.z.abs());
-        assert!(
-            scale.x > 0.0
-                && (scale.x - scale.y).abs() <= tolerance
-                && (scale.x - scale.z).abs() <= tolerance,
-            "a collider of scale {scale:?} shrinks its body unevenly",
-        );
-        let rotation = transform.rotation.normalize();
+        let rotation = matrix.rotation();
         let solid = Solid::new(
-            transform.translation + rotation.rotate_vec3(collider.center() * scale.x),
+            matrix.translation() + rotation.rotate_vec3(collider.center() * scale),
             rotation,
-            collider.shape().scaled(scale.x),
+            collider.shape().scaled(scale),
         );
         if !reaches(
             &solid.shape.aabb(solid.position, solid.rotation),

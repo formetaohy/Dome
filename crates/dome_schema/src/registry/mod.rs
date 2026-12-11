@@ -200,6 +200,7 @@ impl Schema for Registry {
     fn validate(&self, scene: &Scene) -> Result<(), String> {
         self.validate_buses(scene)?;
         self.validate_camera(scene)?;
+        self.validate_selection(scene)?;
         self.validate_skins(scene)
     }
 }
@@ -235,6 +236,56 @@ impl Registry {
                 "the scene holds no visible camera, so it renders no view",
             ))
         }
+    }
+
+    fn validate_selection(&self, scene: &Scene) -> Result<(), String> {
+        if scene.is_prefab() {
+            return Ok(());
+        }
+        let mut cameras = 0;
+        let mut lights = 0;
+        let mut globals = 0;
+        let mut locals = 0;
+        for node in scene.nodes().iter() {
+            if node.component::<Hidden>().is_some() {
+                continue;
+            }
+            if node.component::<Camera>().is_some() {
+                cameras += 1;
+            }
+            if node.component::<DirectionalLight>().is_some() {
+                lights += 1;
+            }
+            if let Some(environment) = node.component::<crate::environment::EnvironmentRef>() {
+                if environment.local {
+                    locals += 1;
+                } else {
+                    globals += 1;
+                }
+            }
+        }
+        if cameras > 1 {
+            return Err(format!(
+                "the scene holds {cameras} visible cameras, so only one of them can render",
+            ));
+        }
+        if lights > 1 {
+            return Err(format!(
+                "the scene holds {lights} directional lights, so only one of them can light",
+            ));
+        }
+        if globals > 1 {
+            return Err(format!(
+                "the scene holds {globals} global environments, so only one of them can light",
+            ));
+        }
+        if locals > dome_render::PROBE_LIMIT as usize {
+            return Err(format!(
+                "the scene holds {locals} local environments, beyond the {} its probes bind",
+                dome_render::PROBE_LIMIT,
+            ));
+        }
+        Ok(())
     }
 
     fn validate_skins(&self, scene: &Scene) -> Result<(), String> {

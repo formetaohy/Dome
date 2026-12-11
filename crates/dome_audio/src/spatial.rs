@@ -1,4 +1,4 @@
-use dome_math::{Transform, Vec3};
+use dome_math::{Mat4, Vec3};
 
 const MIN_DISTANCE: f32 = 1.0;
 const MAX_DISTANCE: f32 = 50.0;
@@ -11,10 +11,10 @@ pub(crate) struct Listener {
 }
 
 impl Listener {
-    pub(crate) fn of(transform: &Transform) -> Self {
+    pub(crate) fn of(transform: &Mat4) -> Self {
         Self {
-            position: transform.translation,
-            right: transform.rotation.rotate_vec3(Vec3::X),
+            position: transform.translation(),
+            right: transform.rotation().rotate_vec3(Vec3::X),
         }
     }
 }

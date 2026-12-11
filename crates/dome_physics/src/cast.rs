@@ -6,8 +6,8 @@ use crate::gjk::{self, Core};
 use crate::mesh_contact;
 use crate::scratch::Scratch;
 use crate::solid::Solid;
-use dome_ecs::{Entity, LocalTransform, World};
-use dome_math::{Aabb, Quat, Transform, Vec3};
+use dome_ecs::{Entity, LocalTransform, World, WorldTransform};
+use dome_math::{Aabb, Quat, Vec3};
 
 pub(crate) const SKIN: f32 = 1e-3;
 const BLOCKING: f32 = 1e-5;
@@ -233,6 +233,17 @@ impl<'a> Probe<'a> {
                     mesh_contact::convex_triangle(&solid, triangle, 0.0).and_then(|contact| {
                         facing(contact.manifold.normal, &contact.manifold, direction)
                             .map(|(point, normal)| (0.0, point, normal))
+                            .or_else(|| {
+                                contact
+                                    .manifold
+                                    .points
+                                    .iter()
+                                    .filter(|point| point.separation <= 0.0)
+                                    .min_by(|left, right| {
+                                        left.separation.total_cmp(&right.separation)
+                                    })
+                                    .map(|point| (0.0, point.position, contact.manifold.normal))
+                            })
                     })
                 }
             };
@@ -256,11 +267,27 @@ impl<'a> Probe<'a> {
         query: &Query,
     ) -> Option<(f32, Vec3, Vec3)> {
         contact::collide(moving, obstacle, 0.0, self.scratch);
-        self.scratch
+        if let Some((point, normal)) = self
+            .scratch
             .manifold
             .iter()
             .find_map(|manifold| facing(-manifold.normal, manifold, query.direction))
-            .map(|(point, normal)| (0.0, point, normal))
+        {
+            return Some((0.0, point, normal));
+        }
+        let deepest = self
+            .scratch
+            .manifold
+            .iter()
+            .flat_map(|manifold| {
+                manifold
+                    .points
+                    .iter()
+                    .filter(|point| point.separation <= 0.0)
+                    .map(move |point| (point.separation, point.position, manifold.normal))
+            })
+            .min_by(|left, right| left.0.total_cmp(&right.0))?;
+        Some((0.0, deepest.1, -deepest.2))
     }
 }
 
@@ -332,7 +359,12 @@ fn sweep(moving: &Core, obstacle: &Core, direction: Vec3, reach: f32) -> Swept {
             return Swept::Clear;
         }
     }
-    Swept::Clear
+    let (point, normal) = held.expect("a sweep that advances steps from a witness");
+    Swept::Hit(Sweep {
+        distance: at.min(reach),
+        point,
+        normal,
+    })
 }
 
 fn swept_volume(core: &Core, direction: Vec3, reach: f32) -> Aabb {
@@ -368,29 +400,33 @@ pub(crate) fn core(shape: &Shape, position: Vec3, rotation: Quat) -> Core {
 }
 
 pub(crate) fn pose(world: &World, entity: Entity, collider: &Collider) -> (Vec3, Quat, f32) {
-    let transform = world
-        .get::<Transform>(entity)
-        .copied()
-        .or_else(|| world.get::<LocalTransform>(entity).map(|held| held.0))
+    let matrix = world
+        .get::<WorldTransform>(entity)
+        .map(|held| held.0)
+        .or_else(|| {
+            world
+                .get::<LocalTransform>(entity)
+                .map(|held| held.0.matrix())
+        })
         .unwrap_or_else(|| {
             panic!(
                 "the collider of entity {} holds no transform",
                 entity.index(),
             )
         });
-    let scale = transform.scale;
-    let tolerance = 1e-4 * scale.x.abs().max(scale.y.abs()).max(scale.z.abs());
-    assert!(
-        scale.x > 0.0
-            && (scale.x - scale.y).abs() <= tolerance
-            && (scale.x - scale.z).abs() <= tolerance,
-        "a collider of scale {scale:?} shrinks its body unevenly",
-    );
-    let rotation = transform.rotation.normalize();
+    let scale = matrix.uniform_scale().unwrap_or_else(|| {
+        let lengths = Vec3::new(
+            matrix.col(0).truncate().length(),
+            matrix.col(1).truncate().length(),
+            matrix.col(2).truncate().length(),
+        );
+        panic!("a collider of scale {lengths:?} shrinks its body unevenly")
+    });
+    let rotation = matrix.rotation();
     (
-        transform.translation + rotation.rotate_vec3(collider.center() * scale.x),
+        matrix.translation() + rotation.rotate_vec3(collider.center() * scale),
         rotation,
-        scale.x,
+        scale,
     )
 }
 

@@ -10,11 +10,11 @@ pub(super) struct FrameRecord<'a> {
     pub(super) eye: Vec3,
     pub(super) forward: Vec3,
     pub(super) camera: Camera,
-    pub(super) transform: Transform,
+    pub(super) transform: Mat4,
     pub(super) light: crate::light::DirectionalLight,
-    pub(super) light_transform: Transform,
+    pub(super) light_transform: Mat4,
     pub(super) environment: Option<&'a Environment>,
-    pub(super) environment_transform: Transform,
+    pub(super) environment_transform: Mat4,
     pub(super) vertical: f32,
     pub(super) aspect: f32,
     pub(super) point_lights: &'a [PointLightRecord],
@@ -217,8 +217,7 @@ impl Renderer {
             .map_or((Vec3::ZERO, Vec3::ZERO, Vec3::ZERO), |held| {
                 held.extinction()
             });
-        let environment_rotation =
-            Mat4::from_quat(environment_transform.rotation.normalize().inverse());
+        let environment_rotation = Mat4::from_quat(environment_transform.rotation().inverse());
         self.light_up.write(
             &self.queue,
             &self.light,

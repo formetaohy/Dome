@@ -1,6 +1,6 @@
 use crate::{Collider, Joint, Shape};
-use dome_ecs::{Entity, World};
-use dome_math::{Transform, Vec3, Vec4};
+use dome_ecs::{Entity, World, WorldTransform};
+use dome_math::{Mat4, Vec3, Vec4};
 use std::f32::consts::{PI, TAU};
 
 const SEGMENTS: usize = 24;
@@ -21,10 +21,10 @@ pub struct DebugLine {
 pub fn debug_lines(world: &World) -> Vec<DebugLine> {
     let mut lines = Vec::new();
     for (entity, collider) in world.iter::<Collider>() {
-        let Some(transform) = world.get::<Transform>(entity) else {
+        let Some(transform) = world.get::<WorldTransform>(entity) else {
             continue;
         };
-        collider_lines(collider, *transform, &mut lines);
+        collider_lines(collider, transform.0, &mut lines);
     }
     for (entity, joint) in world.iter::<Joint>() {
         joint_lines(world, entity, joint, &mut lines);
@@ -32,7 +32,7 @@ pub fn debug_lines(world: &World) -> Vec<DebugLine> {
     lines
 }
 
-fn collider_lines(collider: &Collider, transform: Transform, lines: &mut Vec<DebugLine>) {
+fn collider_lines(collider: &Collider, transform: Mat4, lines: &mut Vec<DebugLine>) {
     let color = if collider.is_sensor() { SENSOR } else { SOLID };
     let center = collider.center();
     match collider.shape() {
@@ -57,16 +57,19 @@ fn collider_lines(collider: &Collider, transform: Transform, lines: &mut Vec<Deb
 }
 
 fn joint_lines(world: &World, entity: Entity, joint: &Joint, lines: &mut Vec<DebugLine>) {
-    let Some(first) = world.get::<Transform>(entity) else {
+    let Some(first) = world.get::<WorldTransform>(entity).map(|held| held.0) else {
         return;
     };
-    let Some(second) = world.get::<Transform>(joint.other()) else {
+    let Some(second) = world
+        .get::<WorldTransform>(joint.other())
+        .map(|held| held.0)
+    else {
         return;
     };
     let anchor = first.transform_point(joint.anchor());
     let other_anchor = second.transform_point(joint.other_anchor());
-    let axis = first.rotation.rotate_vec3(joint.axis());
-    let other_axis = second.rotation.rotate_vec3(joint.other_axis());
+    let axis = first.rotation().rotate_vec3(joint.axis());
+    let other_axis = second.rotation().rotate_vec3(joint.other_axis());
     lines.push(DebugLine {
         start: anchor,
         end: other_anchor,
@@ -84,7 +87,7 @@ fn joint_lines(world: &World, entity: Entity, joint: &Joint, lines: &mut Vec<Deb
     });
 }
 
-fn push(lines: &mut Vec<DebugLine>, transform: Transform, color: Vec4, start: Vec3, end: Vec3) {
+fn push(lines: &mut Vec<DebugLine>, transform: Mat4, color: Vec4, start: Vec3, end: Vec3) {
     lines.push(DebugLine {
         start: transform.transform_point(start),
         end: transform.transform_point(end),
@@ -92,13 +95,7 @@ fn push(lines: &mut Vec<DebugLine>, transform: Transform, color: Vec4, start: Ve
     });
 }
 
-fn sphere(
-    center: Vec3,
-    radius: f32,
-    transform: Transform,
-    color: Vec4,
-    lines: &mut Vec<DebugLine>,
-) {
+fn sphere(center: Vec3, radius: f32, transform: Mat4, color: Vec4, lines: &mut Vec<DebugLine>) {
     for plane in 0..3 {
         let mut previous = center + direction(plane, 0) * radius;
         for step in 1..=SEGMENTS {
@@ -122,7 +119,7 @@ fn direction(plane: usize, step: usize) -> Vec3 {
 fn cuboid(
     center: Vec3,
     half_extents: Vec3,
-    transform: Transform,
+    transform: Mat4,
     color: Vec4,
     lines: &mut Vec<DebugLine>,
 ) {
@@ -162,7 +159,7 @@ fn capsule(
     center: Vec3,
     radius: f32,
     half_height: f32,
-    transform: Transform,
+    transform: Mat4,
     color: Vec4,
     lines: &mut Vec<DebugLine>,
 ) {
@@ -204,7 +201,7 @@ fn cap(center: Vec3, half_height: f32, radius: f32, plane: usize, step: usize, t
     }
 }
 
-fn ring(center: Vec3, radius: f32, transform: Transform, color: Vec4, lines: &mut Vec<DebugLine>) {
+fn ring(center: Vec3, radius: f32, transform: Mat4, color: Vec4, lines: &mut Vec<DebugLine>) {
     let mut previous = center + Vec3::new(radius, 0.0, 0.0);
     for step in 1..=SEGMENTS {
         let angle = TAU * step as f32 / SEGMENTS as f32;

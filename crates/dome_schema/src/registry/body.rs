@@ -192,17 +192,22 @@ impl SceneComponent for BodyRef {
             .node_index(node)
             .ok_or_else(|| format!("the scene holds no node {node}"))?;
         let held = &scene.nodes()[index];
-        for scale in [
-            scene.transform(index).scale,
-            scene.world_transform(index).scale,
-        ] {
-            let tolerance = 1e-4 * scale.x.abs().max(scale.y.abs()).max(scale.z.abs());
-            if !(scale.x > 0.0
-                && (scale.x - scale.y).abs() <= tolerance
-                && (scale.x - scale.z).abs() <= tolerance)
-            {
-                return Err(format!("the body of node {node} holds the scale {scale:?}",));
-            }
+        let scale = scene.transform(index).scale;
+        let tolerance = 1e-4 * scale.x.abs().max(scale.y.abs()).max(scale.z.abs());
+        if !(scale.x > 0.0
+            && (scale.x - scale.y).abs() <= tolerance
+            && (scale.x - scale.z).abs() <= tolerance)
+        {
+            return Err(format!("the body of node {node} holds the scale {scale:?}",));
+        }
+        let matrix = scene.world_matrix(index);
+        if matrix.uniform_scale().is_none() {
+            let scale = Vec3::new(
+                matrix.col(0).truncate().length(),
+                matrix.col(1).truncate().length(),
+                matrix.col(2).truncate().length(),
+            );
+            return Err(format!("the body of node {node} holds the scale {scale:?}",));
         }
         if self.kind != BodyKind::Static && held.parent.is_some() {
             return Err(format!(

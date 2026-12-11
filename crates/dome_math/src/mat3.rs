@@ -72,6 +72,93 @@ impl Mat3 {
         )
     }
 
+    pub fn orthonormalized(self) -> Self {
+        let x = self.col(0).normalize();
+        let y = (self.col(1) - x * x.dot(self.col(1))).normalize();
+        let z = x.cross(y);
+        Self::from_cols(x, y, z)
+    }
+
+    pub fn uniform_scale(self) -> Option<f32> {
+        let lengths = [
+            self.col(0).length(),
+            self.col(1).length(),
+            self.col(2).length(),
+        ];
+        let widest = lengths.iter().copied().fold(0.0_f32, f32::max);
+        if widest <= 0.0 {
+            return None;
+        }
+        let tolerance = 1e-4 * widest;
+        if lengths
+            .iter()
+            .any(|length| (length - widest).abs() > tolerance)
+        {
+            return None;
+        }
+        let orthogonal = 1e-4 * widest * widest;
+        if self.col(0).dot(self.col(1)).abs() > orthogonal
+            || self.col(0).dot(self.col(2)).abs() > orthogonal
+            || self.col(1).dot(self.col(2)).abs() > orthogonal
+        {
+            return None;
+        }
+        (self.determinant() > 0.0).then_some(lengths[0])
+    }
+
+    pub fn max_singular(self) -> f32 {
+        let mut gram = Mat3::from_cols(
+            Vec3::new(
+                self.col(0).dot(self.col(0)),
+                self.col(1).dot(self.col(0)),
+                self.col(2).dot(self.col(0)),
+            ),
+            Vec3::new(
+                self.col(0).dot(self.col(1)),
+                self.col(1).dot(self.col(1)),
+                self.col(2).dot(self.col(1)),
+            ),
+            Vec3::new(
+                self.col(0).dot(self.col(2)),
+                self.col(1).dot(self.col(2)),
+                self.col(2).dot(self.col(2)),
+            ),
+        );
+        for _ in 0..24 {
+            let candidates = [
+                (gram.col(1).x.abs(), 0, 1),
+                (gram.col(2).x.abs(), 0, 2),
+                (gram.col(2).y.abs(), 1, 2),
+            ];
+            let (off, row, column) = candidates
+                .into_iter()
+                .max_by(|left, right| left.0.total_cmp(&right.0))
+                .unwrap_or((0.0, 0, 1));
+            if off == 0.0 {
+                break;
+            }
+            let diagonal = gram.col(row).to_array()[row];
+            let other = gram.col(column).to_array()[column];
+            let theta = (other - diagonal) / (2.0 * gram.col(column).to_array()[row]);
+            let sign = if theta >= 0.0 { 1.0 } else { -1.0 };
+            let t = sign / (theta.abs() + theta.abs().hypot(1.0));
+            let c = 1.0 / t.hypot(1.0);
+            let s = t * c;
+            let mut rotation = Mat3::IDENTITY;
+            let mut tail = rotation.col(row).to_array();
+            tail[row] = c;
+            tail[column] = -s;
+            rotation.cols[row] = Vec3::from_array(tail);
+            let mut tail = rotation.col(column).to_array();
+            tail[row] = s;
+            tail[column] = c;
+            rotation.cols[column] = Vec3::from_array(tail);
+            gram = rotation.transpose() * gram * rotation;
+        }
+        let widest = gram.col(0).x.max(gram.col(1).y).max(gram.col(2).z).max(0.0);
+        widest.sqrt() * 1.001
+    }
+
     pub fn mul_vec3(self, vector: Vec3) -> Vec3 {
         self.cols[0] * vector.x + self.cols[1] * vector.y + self.cols[2] * vector.z
     }

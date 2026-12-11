@@ -62,6 +62,10 @@ impl Vec3 {
         (other - self).length()
     }
 
+    pub fn distance_squared(self, other: Self) -> f32 {
+        (other - self).length_squared()
+    }
+
     pub fn normalize(self) -> Self {
         let length = self.length();
         assert!(length > 0.0, "a vector of no length has no direction");

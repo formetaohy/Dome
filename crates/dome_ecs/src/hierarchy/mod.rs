@@ -6,6 +6,6 @@ mod world;
 pub(crate) use propagate::Propagation;
 pub(crate) use tree::Tree;
 
-pub use component::{AuthoredTransform, LocalTransform, Parent};
+pub use component::{AuthoredTransform, LocalTransform, Parent, WorldTransform};
 pub use propagate::{PreviousTransform, capture, propagate, propagate_from, propagate_step};
 pub use world::{children, clear_parent, pose, set_parent};

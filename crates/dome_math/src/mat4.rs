@@ -109,6 +109,83 @@ impl Mat4 {
         self.cols[index]
     }
 
+    pub fn translation(self) -> Vec3 {
+        self.cols[3].truncate()
+    }
+
+    pub fn rotation(self) -> Quat {
+        Quat::from_mat3(self.to_mat3().orthonormalized())
+    }
+
+    pub fn uniform_scale(self) -> Option<f32> {
+        self.to_mat3().uniform_scale()
+    }
+
+    pub fn extents(self) -> Vec3 {
+        let basis = self.to_mat3().orthonormalized();
+        let turned = basis.transpose() * self.to_mat3();
+        Vec3::new(
+            turned
+                .row(0)
+                .to_array()
+                .iter()
+                .map(|value| value.abs())
+                .sum(),
+            turned
+                .row(1)
+                .to_array()
+                .iter()
+                .map(|value| value.abs())
+                .sum(),
+            turned
+                .row(2)
+                .to_array()
+                .iter()
+                .map(|value| value.abs())
+                .sum(),
+        )
+    }
+
+    pub fn max_scale(self) -> f32 {
+        self.to_mat3().max_singular()
+    }
+
+    pub fn interpolate(previous: Self, current: Self, phase: f32) -> Self {
+        assert!(
+            phase.is_finite() && (0.0..=1.0).contains(&phase),
+            "a matrix blends at {phase} outside its unit span",
+        );
+        if phase == 0.0 {
+            return previous;
+        }
+        if phase == 1.0 {
+            return current;
+        }
+        let (previous_rotation, previous_turned) = previous.decompose();
+        let (current_rotation, current_turned) = current.decompose();
+        let rotation = previous_rotation.slerp(current_rotation, phase);
+        let turned = Mat3::from_cols(
+            previous_turned.col(0).lerp(current_turned.col(0), phase),
+            previous_turned.col(1).lerp(current_turned.col(1), phase),
+            previous_turned.col(2).lerp(current_turned.col(2), phase),
+        );
+        let linear = rotation.to_mat3() * turned;
+        Self::from_cols(
+            linear.col(0).extend(0.0),
+            linear.col(1).extend(0.0),
+            linear.col(2).extend(0.0),
+            previous
+                .translation()
+                .lerp(current.translation(), phase)
+                .extend(1.0),
+        )
+    }
+
+    fn decompose(self) -> (Quat, Mat3) {
+        let basis = self.to_mat3().orthonormalized();
+        (Quat::from_mat3(basis), basis.transpose() * self.to_mat3())
+    }
+
     pub fn flip_clip_y(self) -> Self {
         let [x, y, z, w] = self.cols;
         Self::from_cols(

@@ -696,7 +696,7 @@ pub fn sync(world: &mut World, phase: f32) {
         }
         let position = source.spatial().then(|| {
             dome_ecs::pose(world, entity, phase)
-                .map(|transform| transform.translation)
+                .map(|transform| transform.translation())
                 .unwrap_or_else(|| {
                     panic!(
                         "the spatial audio source of entity {} holds no transform",

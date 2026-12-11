@@ -40,7 +40,7 @@ mod upload;
 mod view;
 mod watermark;
 
-pub use abi::{SkinVertexRecord, Vertex};
+pub use abi::{PROBE_LIMIT, SkinVertexRecord, Vertex};
 pub use camera::Camera;
 pub use capture::{Capture, CaptureProbe, PROBE_RESOLUTION, install_captures};
 pub use damage::SceneDamage;

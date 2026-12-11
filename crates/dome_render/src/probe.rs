@@ -1,4 +1,4 @@
-use crate::abi::ProbeRecord;
+use crate::abi::{PROBE_LIMIT, ProbeRecord};
 use crate::environment::{Environment, ProbeIdentity};
 use crate::growing::Growing;
 use crate::upload::Upload;
@@ -6,11 +6,10 @@ use dome_gpu::{
     BufferBinding, BufferUsages, Device, Queue, Sampler, SamplerTable, TableCapacity, Texture,
     TextureFormat, TextureTable, TextureUsages,
 };
-use dome_math::{Mat4, Transform, Vec3};
+use dome_math::{Mat4, Vec3};
 use std::mem::size_of;
 
 const PROBE_BYTES: u64 = size_of::<ProbeRecord>() as u64;
-pub(crate) const PROBE_LIMIT: usize = 64;
 const UNBOUNDED_REACH: f32 = 60_000.0;
 const IMAGES_PER_PROBE: u32 = 2;
 
@@ -22,7 +21,7 @@ impl Capacity {
         Self(
             (tables.textures / IMAGES_PER_PROBE)
                 .min(tables.samplers)
-                .min(PROBE_LIMIT as u32),
+                .min(PROBE_LIMIT),
         )
     }
 
@@ -42,7 +41,7 @@ pub(crate) struct Probes {
     records: Growing,
     identities: Vec<ProbeIdentity>,
     images: Vec<Images>,
-    placed: Vec<(ProbeIdentity, Transform)>,
+    placed: Vec<Placed>,
     staging: Vec<ProbeRecord>,
     uploaded: Upload<ProbeRecord>,
     fallback_texture: Texture,
@@ -101,7 +100,7 @@ impl Probes {
         &mut self,
         device: &Device,
         queue: &Queue,
-        locals: &[(&Environment, Transform)],
+        locals: &[(&Environment, Mat4)],
     ) -> (u32, bool) {
         assert!(
             locals.len() as u32 <= self.capacity.probes(),
@@ -133,17 +132,19 @@ impl Probes {
         let bytes = locals.len() as u64 * PROBE_BYTES;
         let resized = self.records.fit(device, queue, bytes);
         let placed = self.placed.len() == locals.len()
-            && locals.iter().zip(&self.placed).all(
-                |((environment, transform), (identity, held))| {
-                    environment.identity() == *identity && *transform == *held
-                },
-            );
+            && locals
+                .iter()
+                .zip(&self.placed)
+                .all(|((environment, transform), held)| {
+                    let next = Placed::of(environment, *transform);
+                    next == *held
+                });
         if !placed || resized {
             self.placed.clear();
             self.placed.extend(
                 locals
                     .iter()
-                    .map(|(environment, transform)| (environment.identity(), *transform)),
+                    .map(|(environment, transform)| Placed::of(environment, *transform)),
             );
             self.staging.clear();
             self.staging.extend(locals.iter().zip(&self.images).map(
@@ -155,6 +156,10 @@ impl Probes {
                 .write(queue, self.records.buffer(), &self.staging);
         }
         (locals.len() as u32, changed)
+    }
+
+    pub(crate) fn limit(&self) -> usize {
+        self.capacity.probes() as usize
     }
 
     pub(crate) fn textures(&self) -> &TextureTable {
@@ -172,15 +177,15 @@ impl Probes {
     }
 }
 
-fn record(environment: &Environment, transform: Transform, images: Images) -> ProbeRecord {
-    let extent = transform.scale;
+fn record(environment: &Environment, matrix: Mat4, images: Images) -> ProbeRecord {
     assert!(
-        extent.x > 0.0 && extent.y > 0.0 && extent.z > 0.0,
-        "a local environment scales its box by {extent:?}",
+        matrix.determinant() != 0.0,
+        "a local environment scales its box to nothing",
     );
-    let inverse = Mat4::from_quat(transform.rotation.normalize().inverse());
+    let extent = matrix.extents();
+    let inverse = Mat4::from_quat(matrix.rotation().inverse());
     ProbeRecord {
-        center: vector(transform.translation, environment.blend),
+        center: vector(matrix.translation(), environment.blend),
         inverse0: column(inverse, 0),
         inverse1: column(inverse, 1),
         inverse2: column(inverse, 2),
@@ -217,6 +222,29 @@ fn column(matrix: Mat4, index: usize) -> crate::abi::Fvec4 {
         y: held.y,
         z: held.z,
         w: held.w,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Placed {
+    identity: ProbeIdentity,
+    transform: Mat4,
+    blend: f32,
+    intensity: f32,
+    levels: u32,
+    irradiance: [Vec3; 9],
+}
+
+impl Placed {
+    fn of(environment: &Environment, transform: Mat4) -> Self {
+        Self {
+            identity: environment.identity(),
+            transform,
+            blend: environment.blend,
+            intensity: environment.intensity,
+            levels: environment.levels,
+            irradiance: environment.irradiance,
+        }
     }
 }
 
