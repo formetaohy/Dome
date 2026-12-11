@@ -4,8 +4,6 @@ use crate::environment::Environment;
 
 pub(super) struct FrameRecord<'a> {
     pub(super) texture: &'a Texture,
-    pub(super) render_width: u32,
-    pub(super) render_height: u32,
     pub(super) clear: [f32; 4],
     pub(super) view: &'a View,
     pub(super) cluster: &'a View,
@@ -42,8 +40,6 @@ impl Renderer {
     pub(super) fn record(&mut self, frame: FrameRecord<'_>) -> FrameShared {
         let FrameRecord {
             texture,
-            render_width,
-            render_height,
             clear,
             view,
             cluster,
@@ -75,7 +71,7 @@ impl Renderer {
             },
             light,
             &travel,
-            render_height,
+            texture.height(),
             self.device.limits().max_texture_dimension_2d,
             &keys,
         );
@@ -85,29 +81,29 @@ impl Renderer {
         let hzb_levels = if total == 0 {
             0u32
         } else {
-            self.ensure_hzb(render_width, render_height, vertical);
+            self.ensure_hzb(texture.width(), texture.height(), vertical);
             let hzb = self
                 .hzb
                 .as_ref()
                 .expect("a rendered frame owns its depth pyramid");
             hzb.levels()
         };
-        let cluster_x = render_width.div_ceil(LIGHT_TILE);
-        let cluster_y = render_height.div_ceil(LIGHT_TILE);
+        let cluster_x = texture.width().div_ceil(LIGHT_TILE);
+        let cluster_y = texture.height().div_ceil(LIGHT_TILE);
         let cluster_count = cluster_x * cluster_y * LIGHT_SLICES;
         let cluster_bytes = u64::from(cluster_count) * CLUSTER_BYTES;
         let cluster_counts_bytes = u64::from(cluster_count) * WORD_BYTES;
         assert!(
             cluster_bytes <= self.device.limits().max_storage_buffer_binding_size,
             "a {} by {} frame of {cluster_bytes} cluster bytes outruns the device storage binding",
-            render_width,
-            render_height,
+            texture.width(),
+            texture.height(),
         );
         assert!(
             cluster_x * cluster_y <= self.device.limits().max_compute_workgroups_per_dimension,
             "a {} by {} frame dispatches {} light tiles beyond the device grid",
-            render_width,
-            render_height,
+            texture.width(),
+            texture.height(),
             cluster_x * cluster_y,
         );
         let point_bytes =
@@ -137,8 +133,8 @@ impl Renderer {
             palette_base,
             camera,
             Screen {
-                width: render_width,
-                height: render_height,
+                width: texture.width(),
+                height: texture.height(),
                 vertical,
                 hzb_levels,
                 cluster_x,
@@ -173,8 +169,8 @@ impl Renderer {
                 palette_base,
                 camera,
                 Screen {
-                    width: render_width,
-                    height: render_height,
+                    width: texture.width(),
+                    height: texture.height(),
                     vertical,
                     hzb_levels: 0,
                     cluster_x,
@@ -282,19 +278,13 @@ impl Renderer {
                 }),
             );
         }
-        self.post.ensure(
-            &self.device,
-            &self.queue,
-            render_width,
-            render_height,
-            texture.width(),
-            texture.height(),
-        );
+        self.post
+            .ensure(&self.device, &self.queue, texture.width(), texture.height());
         self.transparency.ensure(
             &self.device,
             &self.queue,
-            render_width,
-            render_height,
+            texture.width(),
+            texture.height(),
             camera.far / (camera.near - camera.far),
             camera.near,
         );

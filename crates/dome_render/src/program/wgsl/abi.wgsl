@@ -338,16 +338,6 @@ struct Tonemap {
     source_height: f32,
 };
 
-struct Upsample {
-    source_width: f32,
-    source_height: f32,
-    near: f32,
-    far: f32,
-    tan_vertical: f32,
-    aspect: f32,
-    vertical: f32,
-};
-
 struct TransparentSetup {
     width: u32,
     height: u32,

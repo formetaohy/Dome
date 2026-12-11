@@ -31,7 +31,7 @@ pub(crate) use forward::{
 pub(crate) use hzb::{hzb_base, hzb_reduce};
 pub(crate) use post::{
     bloom_down, bloom_extract, bloom_up, capture_resolve, sky_program, temporal_resolve, tonemap,
-    transparency_resolve, upsample,
+    transparency_resolve,
 };
 
 pub(crate) use crate::abi::{
@@ -54,7 +54,7 @@ pub(crate) use crate::abi::{
     TABLE_SAMPLERS, TABLE_TEXTURES, TEMPORAL_FILTER, TEMPORAL_FRAME, TEMPORAL_HISTORY,
     TEMPORAL_MOTION, TEMPORAL_NEAREST, TEMPORAL_PREVIOUS, TEMPORAL_SOURCE, TONEMAP_BLOOM,
     TONEMAP_COVER, TONEMAP_FILTER, TONEMAP_LIT, TONEMAP_SETTINGS, UP_FILTER, UP_HIGH, UP_LOW,
-    UPSAMPLE_COVER, UPSAMPLE_DEPTH, UPSAMPLE_SETTINGS, UPSAMPLE_SOURCE, VIEW_VIEW, VIEW_VISIBLE,
+    VIEW_VIEW, VIEW_VISIBLE,
 };
 use crate::material;
 use dome_gpu::{BindingKind, BindingSpec, ComputeShader, Device, GraphicsShader, TableCapacity};
