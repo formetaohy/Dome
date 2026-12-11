@@ -215,19 +215,16 @@ impl Renderer {
         let face_view_group = self.capture_view_group(face);
         let face_sky_group = self.capture_sky_group(face);
         let shadow_view_group = self.capture_view_group(crate::capture::SHADOW_VIEW);
-        let batch_groups = inputs
-            .batches
-            .iter()
-            .map(|batch| self.batch_group(batch.id, batch.mesh))
-            .collect::<Vec<_>>();
         let opaque = inputs.batches.len().min(inputs.opaque as usize);
+        let pool_group = self.pool_group();
+        let opaque_runs = crate::frame::runs(inputs.batches, |at, _| at < opaque);
+        let blended_runs = crate::frame::runs(inputs.batches, |at, _| at >= opaque);
         if shadowed {
             submission.render(
                 Pass::depth_only("capture shadow", &self.captures.shadow),
                 |render| {
-                    for (at, batch) in inputs.batches.iter().enumerate().take(opaque) {
-                        let geometry = self.meshes.geometry(batch.mesh);
-                        let pipeline = if batch.two_sided {
+                    for run in &opaque_runs {
+                        let pipeline = if run.two_sided {
                             &self.shadow_two_sided
                         } else {
                             &self.shadow
@@ -236,14 +233,15 @@ impl Renderer {
                             pipeline,
                             &[
                                 geometry_scene.clone(),
-                                tables[batch.page as usize]
+                                tables[run.page as usize]
                                     .clone()
-                                    .expect("a captured batch names a page its tables hold"),
+                                    .expect("a captured run names a page its tables hold"),
                                 shadow_view_group.clone(),
-                                batch_groups[at].clone(),
+                                pool_group.clone(),
                             ],
-                            self.meshes.index_binding(geometry),
-                            self.captures.shadow_arguments(batch.id),
+                            self.meshes.index_binding(),
+                            self.captures.shadow_arguments(run.start, run.count),
+                            run.count,
                         ));
                     }
                 },
@@ -259,9 +257,8 @@ impl Renderer {
                 render.draw(Draw::new(&self.capture_clear, &[], CLEAR_VERTICES).scissor(scissor));
                 let sky = [face_sky_group, self.sky_shade.clone()];
                 render.draw(Draw::new(&self.capture_sky, &sky, SKY_VERTICES).viewport(viewport));
-                for (at, batch) in inputs.batches.iter().enumerate().take(opaque) {
-                    let geometry = self.meshes.geometry(batch.mesh);
-                    let pipeline = if batch.two_sided {
+                for run in &opaque_runs {
+                    let pipeline = if run.two_sided {
                         &self.capture_draw_two_sided
                     } else {
                         &self.capture_draw
@@ -271,21 +268,21 @@ impl Renderer {
                             pipeline,
                             &[
                                 capture_scene.clone(),
-                                tables[batch.page as usize]
+                                tables[run.page as usize]
                                     .clone()
-                                    .expect("a captured batch names a page its tables hold"),
+                                    .expect("a captured run names a page its tables hold"),
                                 face_view_group.clone(),
-                                batch_groups[at].clone(),
+                                pool_group.clone(),
                             ],
-                            self.meshes.index_binding(geometry),
-                            self.captures.arguments(face, batch.id),
+                            self.meshes.index_binding(),
+                            self.captures.arguments(face, run.start, run.count),
+                            run.count,
                         )
                         .viewport(viewport),
                     );
                 }
-                for (at, batch) in inputs.batches.iter().enumerate().skip(opaque) {
-                    let geometry = self.meshes.geometry(batch.mesh);
-                    let pipeline = if batch.two_sided {
+                for run in &blended_runs {
+                    let pipeline = if run.two_sided {
                         &self.capture_blended_two_sided
                     } else {
                         &self.capture_blended
@@ -295,14 +292,15 @@ impl Renderer {
                             pipeline,
                             &[
                                 capture_scene.clone(),
-                                tables[batch.page as usize]
+                                tables[run.page as usize]
                                     .clone()
-                                    .expect("a captured batch names a page its tables hold"),
+                                    .expect("a captured run names a page its tables hold"),
                                 face_view_group.clone(),
-                                batch_groups[at].clone(),
+                                pool_group.clone(),
                             ],
-                            self.meshes.index_binding(geometry),
-                            self.captures.arguments(face, batch.id),
+                            self.meshes.index_binding(),
+                            self.captures.arguments(face, run.start, run.count),
+                            run.count,
                         )
                         .viewport(viewport),
                     );

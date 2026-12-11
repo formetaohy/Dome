@@ -564,9 +564,11 @@ impl Captures {
             .binding(offset, u64::from(self.ids).max(1) * ARGUMENT_BYTES)
     }
 
-    pub(crate) fn arguments(&self, view: u32, batch: u32) -> BufferBinding<'_> {
-        let base = u64::from(view) * self.argument_span + u64::from(batch) * ARGUMENT_BYTES;
-        self.arguments.buffer().binding(base, ARGUMENT_BYTES)
+    pub(crate) fn arguments(&self, view: u32, position: u32, draws: u32) -> BufferBinding<'_> {
+        let base = u64::from(view) * self.argument_span + u64::from(position) * ARGUMENT_BYTES;
+        self.arguments
+            .buffer()
+            .binding(base, u64::from(draws) * ARGUMENT_BYTES)
     }
 
     pub(crate) fn bases(&self) -> BufferBinding<'_> {
@@ -792,8 +794,8 @@ impl Captures {
         );
     }
 
-    pub(crate) fn shadow_arguments(&self, batch: u32) -> BufferBinding<'_> {
-        self.arguments(SHADOW_VIEW, batch)
+    pub(crate) fn shadow_arguments(&self, position: u32, draws: u32) -> BufferBinding<'_> {
+        self.arguments(SHADOW_VIEW, position, draws)
     }
 
     pub(crate) fn feedback(&mut self, submission: &mut Submission) {

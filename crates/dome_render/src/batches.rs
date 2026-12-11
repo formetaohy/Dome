@@ -1,6 +1,6 @@
 use crate::abi::BatchRecord;
 use crate::frame::Batch;
-use crate::mesh::Mesh;
+use crate::mesh::{Geometry, Mesh};
 use crate::stats::Footprint;
 use crate::watermark::Watermark;
 use std::collections::HashMap;
@@ -15,8 +15,8 @@ struct Identity {
 }
 
 impl Identity {
-    fn order(&self) -> (bool, u32, u32, bool) {
-        (self.blended, self.page, self.mesh.index(), self.two_sided)
+    fn order(&self) -> (bool, u32, bool, u32) {
+        (self.blended, self.page, self.two_sided, self.mesh.index())
     }
 }
 
@@ -34,6 +34,8 @@ struct Slot {
     capacity: u32,
     base: u32,
     index_count: u32,
+    index_first: u32,
+    base_vertex: u32,
 }
 
 const SLOT_BYTES: u64 = size_of::<Option<Slot>>() as u64;
@@ -56,7 +58,7 @@ pub(crate) struct Batches {
     records: Vec<BatchRecord>,
     record_dirty: Vec<u32>,
     record_runs: Vec<std::ops::Range<u32>>,
-    claimed: Vec<(Mesh, u32)>,
+    claimed: Vec<(Mesh, Geometry)>,
     mesh_stamps: Vec<u32>,
     mesh_slots: HashMap<Mesh, Vec<u32>>,
     depth: u32,
@@ -167,7 +169,7 @@ impl Batches {
         blended: bool,
         two_sided: bool,
         page: u32,
-        index_count: u32,
+        geometry: &Geometry,
     ) {
         let absent = self.epoch.wrapping_sub(1);
         let epoch = self.epoch;
@@ -196,7 +198,7 @@ impl Batches {
             .resize(self.mesh_stamps.len().max(held + 1), absent);
         if self.mesh_stamps[held] != epoch {
             self.mesh_stamps[held] = epoch;
-            self.claimed.push((mesh, index_count));
+            self.claimed.push((mesh, *geometry));
         }
     }
 
@@ -227,10 +229,12 @@ impl Batches {
             };
             self.order.push(id);
         }
-        for (mesh, index_count) in self.claimed.drain(..) {
+        for (mesh, geometry) in self.claimed.drain(..) {
             for id in self.mesh_slots.get(&mesh).into_iter().flatten() {
                 if let Some(slot) = self.slots[*id as usize].as_mut() {
-                    slot.index_count = index_count;
+                    slot.index_count = geometry.index_count;
+                    slot.index_first = geometry.index_first;
+                    slot.base_vertex = geometry.first;
                 }
             }
         }
@@ -245,6 +249,9 @@ impl Batches {
             let held = BatchRecord {
                 index_count: slot.index_count,
                 base: slot.base,
+                first_index: slot.index_first,
+                base_vertex: slot.base_vertex,
+                position: at as u32,
             };
             if self.records.len() <= id as usize {
                 self.records.resize(
@@ -252,6 +259,9 @@ impl Batches {
                     BatchRecord {
                         index_count: 0,
                         base: 0,
+                        first_index: 0,
+                        base_vertex: 0,
+                        position: 0,
                     },
                 );
             }
@@ -335,6 +345,8 @@ impl Batches {
             capacity: 0,
             base: 0,
             index_count: 0,
+            index_first: 0,
+            base_vertex: 0,
         });
         id
     }

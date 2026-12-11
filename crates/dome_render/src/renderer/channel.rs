@@ -296,40 +296,34 @@ impl Renderer {
             cell_view_groups[*cell as usize] = Some(self.cell_view_group(*cell));
         }
         let main_view_group = self.lit_view_group(slots);
-        let batch_groups = batches
-            .iter()
-            .map(|batch| self.batch_group(batch.id, batch.mesh))
-            .collect::<Vec<_>>();
-        let batched = |at: usize, batch: &Batch| {
-            [
-                batch_groups[at].clone(),
-                tables[batch.page as usize]
-                    .clone()
-                    .expect("a drawn batch names a page its tables hold"),
-            ]
-        };
+        let pool_group = self.pool_group();
+        let opaque_runs = crate::frame::runs(batches, |at, _| at < depth_batches as usize);
+        let all_runs = crate::frame::runs(batches, |_, _| true);
         submission.render(
             Pass::depth_only("depth", scene_depth).timed(timings.map(|held| held.pass("depth"))),
             |render| {
-                for (at, batch) in batches.iter().enumerate().take(depth_batches as usize) {
-                    let pipeline = if batch.two_sided {
+                for run in &opaque_runs {
+                    let pipeline = if run.two_sided {
                         &self.depth_two_sided
                     } else {
                         &self.depth
                     };
-                    let [batch_group, table] = batched(at, batch);
                     render.draw(Draw::indirect(
                         pipeline,
                         &[
                             geometry_scene.clone(),
-                            table,
+                            tables[run.page as usize]
+                                .clone()
+                                .expect("a drawn run names a page its tables hold"),
                             depth_view_group.clone(),
-                            batch_group,
+                            pool_group.clone(),
                         ],
-                        self.meshes.index_binding(self.meshes.geometry(batch.mesh)),
-                        self.depth_arguments
-                            .buffer()
-                            .binding(u64::from(batch.id) * ARGUMENT_BYTES, ARGUMENT_BYTES),
+                        self.meshes.index_binding(),
+                        self.depth_arguments.buffer().binding(
+                            u64::from(run.start) * ARGUMENT_BYTES,
+                            u64::from(run.count) * ARGUMENT_BYTES,
+                        ),
+                        run.count,
                     ));
                 }
             },
@@ -391,30 +385,32 @@ impl Renderer {
                         }
                         let viewport = cascade_viewport(&cascades[cascade as usize], shadow_atlas);
                         render.draw(clear_draw.viewport(viewport));
-                        for (at, batch) in batches.iter().enumerate().take(depth_batches as usize) {
-                            let pipeline = if batch.two_sided {
+                        for run in &opaque_runs {
+                            let pipeline = if run.two_sided {
                                 &self.shadow_two_sided
                             } else {
                                 &self.shadow
                             };
-                            let [batch_group, table] = batched(at, batch);
                             render.draw(
                                 Draw::indirect(
                                     pipeline,
                                     &[
                                         geometry_scene.clone(),
-                                        table,
+                                        tables[run.page as usize]
+                                            .clone()
+                                            .expect("a drawn run names a page its tables hold"),
                                         occluder_views[cascade as usize]
                                             .clone()
                                             .expect("a planned cascade holds its occluder view"),
-                                        batch_group,
+                                        pool_group.clone(),
                                     ],
-                                    self.meshes.index_binding(self.meshes.geometry(batch.mesh)),
+                                    self.meshes.index_binding(),
                                     self.shadow_arguments.buffer().binding(
                                         u64::from(cascade) * self.shadow_span
-                                            + u64::from(batch.id) * ARGUMENT_BYTES,
-                                        ARGUMENT_BYTES,
+                                            + u64::from(run.start) * ARGUMENT_BYTES,
+                                        u64::from(run.count) * ARGUMENT_BYTES,
                                     ),
+                                    run.count,
                                 )
                                 .viewport(viewport),
                             );
@@ -475,30 +471,32 @@ impl Renderer {
                             continue;
                         }
                         let viewport = cascade_viewport(&cascades[cascade as usize], shadow_atlas);
-                        for (at, batch) in batches.iter().enumerate().take(depth_batches as usize) {
-                            let pipeline = if batch.two_sided {
+                        for run in &opaque_runs {
+                            let pipeline = if run.two_sided {
                                 &self.shadow_two_sided
                             } else {
                                 &self.shadow
                             };
-                            let [batch_group, table] = batched(at, batch);
                             render.draw(
                                 Draw::indirect(
                                     pipeline,
                                     &[
                                         geometry_scene.clone(),
-                                        table,
+                                        tables[run.page as usize]
+                                            .clone()
+                                            .expect("a drawn run names a page its tables hold"),
                                         remainder_views[cascade as usize]
                                             .clone()
                                             .expect("a planned cascade holds its remainder view"),
-                                        batch_group,
+                                        pool_group.clone(),
                                     ],
-                                    self.meshes.index_binding(self.meshes.geometry(batch.mesh)),
+                                    self.meshes.index_binding(),
                                     self.shadow_rest_arguments.buffer().binding(
                                         u64::from(cascade) * self.shadow_span
-                                            + u64::from(batch.id) * ARGUMENT_BYTES,
-                                        ARGUMENT_BYTES,
+                                            + u64::from(run.start) * ARGUMENT_BYTES,
+                                        u64::from(run.count) * ARGUMENT_BYTES,
                                     ),
+                                    run.count,
                                 )
                                 .viewport(viewport),
                             );
@@ -509,7 +507,6 @@ impl Renderer {
         }
         if plan.any_cell() {
             let clear_draw = Draw::new(&self.shadow_clear, &[], CLEAR_VERTICES);
-            let opaque = depth_batches as usize;
             submission.render(
                 Pass::depth_keep("point-shadow", self.point_shadows.atlas())
                     .timed(timings.map(|held| held.pass("point-shadow"))),
@@ -518,26 +515,28 @@ impl Renderer {
                         let cell = *cell;
                         let viewport = self.point_shadows.viewport(cell);
                         render.draw(clear_draw.viewport(viewport));
-                        for (slot, batch) in batches.iter().enumerate().take(opaque) {
-                            let pipeline = if batch.two_sided {
+                        for run in &opaque_runs {
+                            let pipeline = if run.two_sided {
                                 &self.shadow_two_sided
                             } else {
                                 &self.shadow
                             };
-                            let [batch_group, table] = batched(slot, batch);
                             render.draw(
                                 Draw::indirect(
                                     pipeline,
                                     &[
                                         geometry_scene.clone(),
-                                        table,
+                                        tables[run.page as usize]
+                                            .clone()
+                                            .expect("a drawn run names a page its tables hold"),
                                         cell_view_groups[cell as usize]
                                             .clone()
                                             .expect("a planned cell holds its view group"),
-                                        batch_group,
+                                        pool_group.clone(),
                                     ],
-                                    self.meshes.index_binding(self.meshes.geometry(batch.mesh)),
-                                    self.point_shadows.arguments(cell, batch.id),
+                                    self.meshes.index_binding(),
+                                    self.point_shadows.arguments(cell, run.start, run.count),
+                                    run.count,
                                 )
                                 .viewport(viewport),
                             );
@@ -559,26 +558,29 @@ impl Renderer {
             .depth(scene_depth, DepthOps::KEEP)
             .timed(timings.map(|held| held.pass("forward"))),
             |render| {
-                for (at, batch) in batches.iter().enumerate() {
-                    let pipeline = match (batch.blended, batch.two_sided) {
+                for run in &all_runs {
+                    let pipeline = match (run.blended, run.two_sided) {
                         (false, false) => &self.draw,
                         (false, true) => &self.draw_two_sided,
                         (true, false) => &self.transparent_draw,
                         (true, true) => &self.transparent_draw_two_sided,
                     };
-                    let [batch_group, table] = batched(at, batch);
                     render.draw(Draw::indirect(
                         pipeline,
                         &[
                             draw_scene.clone(),
-                            table,
+                            tables[run.page as usize]
+                                .clone()
+                                .expect("a drawn run names a page its tables hold"),
                             main_view_group.clone(),
-                            batch_group,
+                            pool_group.clone(),
                         ],
-                        self.meshes.index_binding(self.meshes.geometry(batch.mesh)),
-                        self.main_arguments
-                            .buffer()
-                            .binding(u64::from(batch.id) * ARGUMENT_BYTES, ARGUMENT_BYTES),
+                        self.meshes.index_binding(),
+                        self.main_arguments.buffer().binding(
+                            u64::from(run.start) * ARGUMENT_BYTES,
+                            u64::from(run.count) * ARGUMENT_BYTES,
+                        ),
+                        run.count,
                     ));
                 }
                 if sky {

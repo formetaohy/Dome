@@ -25,15 +25,19 @@ fn occluder_radius(held: View) -> f32 {
 }
 
 fn emit(batch: u32, index: u32) {
-    let slot = atomicAdd(&arguments[batch * ARGUMENT_WORDS + 1u], 1u);
+    let held = batches[batch];
+    let at = held.position * ARGUMENT_WORDS;
+    let slot = atomicAdd(&arguments[at + 1u], 1u);
     if slot == 0u {
-        atomicStore(&arguments[batch * ARGUMENT_WORDS], batches[batch].index_count);
-        atomicStore(&arguments[batch * ARGUMENT_WORDS + 4u], batches[batch].base);
+        atomicStore(&arguments[at], held.index_count);
+        atomicStore(&arguments[at + 2u], held.first_index);
+        atomicStore(&arguments[at + 3u], held.base_vertex);
+        atomicStore(&arguments[at + 4u], held.base);
         atomicAdd(&counted[0], 1u);
     }
     atomicAdd(&counted[1], 1u);
-    atomicAdd(&counted[2], batches[batch].index_count / 3u);
-    visible[batches[batch].base + slot] = index;
+    atomicAdd(&counted[2], held.index_count / 3u);
+    visible[held.base + slot] = index;
 }
 
 fn occluded(held: View, center: vec3<f32>, radius: f32) -> bool {

@@ -156,7 +156,7 @@ impl Renderer {
                 *blended,
                 *two_sided,
                 materials.page(instance.material),
-                meshes.geometry(instance.mesh).index_count,
+                meshes.geometry(instance.mesh),
             );
         }
         batches.settle(blocks);
@@ -175,14 +175,17 @@ impl Renderer {
                 source.two_sided,
                 materials.page(source.material),
             );
+            let geometry = meshes.geometry(source.mesh);
             let placement = Placement {
                 batch,
                 skinning: slot.skinning,
                 blended: source.blended,
+                vertex: geometry.first,
+                skin: geometry.skin_first,
             };
             let bounds = slot
                 .bounds
-                .unwrap_or_else(|| static_bounds(meshes.geometry(source.mesh), source.transform));
+                .unwrap_or_else(|| static_bounds(geometry, source.transform));
             if material_shadow
                 .binary_search(&source.material.index())
                 .is_ok()
@@ -194,6 +197,8 @@ impl Renderer {
                 bounds,
                 batch: placement.batch,
                 skinning: placement.skinning,
+                vertex: placement.vertex,
+                skin: placement.skin,
             };
             let model = source.transform.matrix();
             let previous = slot.previous.unwrap_or(model);

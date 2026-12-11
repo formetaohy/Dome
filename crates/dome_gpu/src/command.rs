@@ -247,6 +247,7 @@ pub enum Count<'a> {
     Indexed {
         indices: BufferBinding<'a>,
         arguments: BufferBinding<'a>,
+        draws: u32,
     },
 }
 
@@ -305,11 +306,16 @@ impl<'a> Draw<'a> {
         groups: &'a [BindGroup],
         indices: BufferBinding<'a>,
         arguments: BufferBinding<'a>,
+        draws: u32,
     ) -> Self {
         Self {
             pipeline,
             groups,
-            count: Count::Indexed { indices, arguments },
+            count: Count::Indexed {
+                indices,
+                arguments,
+                draws,
+            },
             viewport: None,
             scissor: None,
         }
@@ -406,7 +412,18 @@ impl Render<'_> {
                 vertices > 0 && instances > 0,
                 "a draw of no vertex or instance renders nothing"
             ),
-            Count::Indexed { indices, arguments } => {
+            Count::Indexed {
+                indices,
+                arguments,
+                draws,
+            } => {
+                assert!(draws > 0, "an indirect draw of no draw renders nothing");
+                assert!(
+                    arguments.size >= u64::from(draws) * 20,
+                    "an indexed indirect draw of {draws} draws reads {} bytes at least where its arguments span {}",
+                    arguments.size,
+                    u64::from(draws) * 20,
+                );
                 assert!(
                     indices.buffer.device().same(&self.device)
                         && arguments.buffer.device().same(&self.device),
@@ -460,12 +477,20 @@ impl Render<'_> {
                 .set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
             self.scissor = scissor;
         }
+        let issued = match count {
+            Count::Direct { .. } => 1,
+            Count::Indexed { draws, .. } => draws,
+        };
         match count {
             Count::Direct {
                 vertices,
                 instances,
             } => self.native.draw(0..vertices, 0..instances),
-            Count::Indexed { indices, arguments } => {
+            Count::Indexed {
+                indices,
+                arguments,
+                draws,
+            } => {
                 self.native.set_index_buffer(
                     indices
                         .buffer
@@ -473,11 +498,14 @@ impl Render<'_> {
                         .slice(indices.offset..indices.offset + indices.size),
                     wgpu::IndexFormat::Uint32,
                 );
-                self.native
-                    .draw_indexed_indirect(arguments.buffer.native(), arguments.offset);
+                self.native.multi_draw_indexed_indirect(
+                    arguments.buffer.native(),
+                    arguments.offset,
+                    draws,
+                );
             }
         }
-        self.draws += 1;
+        self.draws += issued;
     }
 }
 

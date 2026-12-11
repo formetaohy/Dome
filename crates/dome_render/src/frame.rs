@@ -238,6 +238,44 @@ pub(crate) struct Placement {
     pub(crate) batch: u32,
     pub(crate) skinning: Skinning,
     pub(crate) blended: bool,
+    pub(crate) vertex: u32,
+    pub(crate) skin: u32,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Run {
+    pub(crate) start: u32,
+    pub(crate) count: u32,
+    pub(crate) page: u32,
+    pub(crate) blended: bool,
+    pub(crate) two_sided: bool,
+}
+
+pub(crate) fn runs(batches: &[Batch], included: impl Fn(usize, &Batch) -> bool) -> Vec<Run> {
+    let mut held: Vec<Run> = Vec::new();
+    for (at, batch) in batches.iter().enumerate() {
+        if !included(at, batch) {
+            continue;
+        }
+        match held.last_mut() {
+            Some(run)
+                if run.start + run.count == at as u32
+                    && run.page == batch.page
+                    && run.blended == batch.blended
+                    && run.two_sided == batch.two_sided =>
+            {
+                run.count += 1;
+            }
+            _ => held.push(Run {
+                start: at as u32,
+                count: 1,
+                page: batch.page,
+                blended: batch.blended,
+                two_sided: batch.two_sided,
+            }),
+        }
+    }
+    held
 }
 
 pub(crate) fn record_of(
@@ -295,9 +333,13 @@ pub(crate) fn record_of(
         material: instance.material.index(),
         palette: placement.skinning.palette,
         joints: placement.skinning.joints,
+        vertex: placement.vertex,
+        skin: placement.skin,
         mirrored: u32::from(mirrored),
         blended: u32::from(placement.blended),
         pad0: 0,
+        pad1: 0,
+        pad2: 0,
     }
 }
 

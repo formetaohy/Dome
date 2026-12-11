@@ -86,14 +86,10 @@ pub(crate) fn view_entries<'a>(
     ]
 }
 
-pub(crate) fn batch_entries<'a>(
-    meshes: &'a MeshLibrary,
-    mesh: crate::mesh::Mesh,
-) -> [Binding<'a>; 2] {
-    let geometry = meshes.geometry(mesh);
+pub(crate) fn batch_entries<'a>(meshes: &'a MeshLibrary) -> [Binding<'a>; 2] {
     [
-        Binding::buffer(program::BATCH_VERTICES, meshes.vertex_binding(geometry)),
-        Binding::buffer(program::BATCH_SKINS, meshes.skin_binding(geometry)),
+        Binding::buffer(program::BATCH_VERTICES, meshes.vertex_binding()),
+        Binding::buffer(program::BATCH_SKINS, meshes.skin_binding()),
     ]
 }
 

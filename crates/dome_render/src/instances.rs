@@ -22,6 +22,8 @@ pub(crate) struct Key {
     pub(crate) bounds: (Vec3, f32),
     pub(crate) batch: u32,
     pub(crate) skinning: Skinning,
+    pub(crate) vertex: u32,
+    pub(crate) skin: u32,
 }
 
 pub(crate) struct Slot {

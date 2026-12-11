@@ -48,9 +48,10 @@ struct Instance {
     material: u32,
     palette: u32,
     joints: u32,
+    vertex: u32,
+    skin: u32,
     mirrored: u32,
     blended: u32,
-    pad0: u32,
 };
 
 struct PackedVertex {
@@ -93,6 +94,9 @@ struct MaterialTexture {
 struct Batch {
     index_count: u32,
     base: u32,
+    first_index: u32,
+    base_vertex: u32,
+    position: u32,
 };
 
 struct HzbSource {

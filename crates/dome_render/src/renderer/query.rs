@@ -29,6 +29,7 @@ impl Renderer {
                 tables[at] = Some(self.page_group(page));
             }
         }
+        let pool = self.pool_group();
         let resources = PickResources {
             visible: self.main_visible.buffer(),
             instances: self.instance_buffer.buffer(),
@@ -37,6 +38,7 @@ impl Renderer {
             palette: self.palettes.binding(),
             materials: self.material_records.buffer().binding(0, materials),
             tables: &tables,
+            pool,
             depth: &self.depth,
             depth_two_sided: &self.depth_two_sided,
         };

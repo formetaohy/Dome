@@ -316,10 +316,10 @@ impl PointShadows {
         )
     }
 
-    pub(crate) fn arguments(&self, cell: u32, batch: u32) -> BufferBinding<'_> {
+    pub(crate) fn arguments(&self, cell: u32, position: u32, draws: u32) -> BufferBinding<'_> {
         self.arguments.buffer().binding(
-            u64::from(cell) * self.argument_span + u64::from(batch) * ARGUMENT_BYTES,
-            ARGUMENT_BYTES,
+            u64::from(cell) * self.argument_span + u64::from(position) * ARGUMENT_BYTES,
+            u64::from(draws) * ARGUMENT_BYTES,
         )
     }
 

@@ -1,6 +1,5 @@
 use crate::abi::{PackedSkinRecord, PackedVertexRecord, SkinVertexRecord, Vertex};
 use crate::packing;
-use crate::span;
 use crate::stats::Footprint;
 use crate::watermark::Watermark;
 use dome_gpu::{BufferUsages, Device, GpuBuffer, Queue, Submission};
@@ -15,17 +14,12 @@ const INDEX_BYTES: u64 = size_of::<u32>() as u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GeometryError {
-    Slice { bytes: u64, limit: u64 },
     Arena { bytes: u64, limit: u64 },
 }
 
 impl Display for GeometryError {
     fn fmt(&self, out: &mut Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Slice { bytes, limit } => write!(
-                out,
-                "a mesh spans {bytes} bytes of geometry where the device binds {limit}"
-            ),
             Self::Arena { bytes, limit } => write!(
                 out,
                 "the geometry of a scene spans {bytes} bytes where the device holds {limit}"
@@ -64,75 +58,71 @@ pub(crate) struct Geometry {
 #[derive(Clone, Copy, Debug)]
 struct Block {
     first: u32,
-    blocks: u32,
+    count: u32,
 }
 
 #[derive(Clone)]
 struct Arena {
-    blocks: u32,
+    end: u32,
     free: Vec<Block>,
 }
 
 impl Arena {
-    fn new(blocks: u32) -> Self {
+    fn new() -> Self {
         Self {
-            blocks,
+            end: 0,
             free: Vec::new(),
         }
     }
 
-    fn claim(&mut self, blocks: u32) -> Block {
-        assert!(blocks > 0, "a claimed span holds no record");
-        if let Some(at) = self.free.iter().position(|held| held.blocks >= blocks) {
+    fn claim(&mut self, count: u32) -> Block {
+        assert!(count > 0, "a claimed span holds no record");
+        if let Some(at) = self.free.iter().position(|held| held.count >= count) {
             let held = self.free.swap_remove(at);
-            if held.blocks == blocks {
+            if held.count == count {
                 return held;
             }
             self.free.push(Block {
-                first: held.first + blocks,
-                blocks: held.blocks - blocks,
+                first: held.first + count,
+                count: held.count - count,
             });
             return Block {
                 first: held.first,
-                blocks,
+                count,
             };
         }
         let claimed = Block {
-            first: self.blocks,
-            blocks,
+            first: self.end,
+            count,
         };
-        self.blocks += blocks;
+        self.end += count;
         claimed
     }
 
-    fn head(&self, blocks: u64) -> Option<u64> {
-        if self
-            .free
-            .iter()
-            .any(|held| u64::from(held.blocks) >= blocks)
-        {
+    fn head(&self, count: u64) -> Option<u64> {
+        if self.free.iter().any(|held| u64::from(held.count) >= count) {
             return None;
         }
-        Some(u64::from(self.blocks) + blocks)
+        Some(u64::from(self.end) + count)
     }
 
     fn live(&self) -> u32 {
-        self.blocks - self.free.iter().map(|held| held.blocks).sum::<u32>()
+        self.end - self.free.iter().map(|held| held.count).sum::<u32>()
     }
 
     fn tail(&self) -> u32 {
         match self.free.last() {
-            Some(held) if held.first + held.blocks == self.blocks => held.blocks,
+            Some(held) if held.first + held.count == self.end => held.count,
             _ => 0,
         }
     }
 
     fn trim(&mut self) -> u32 {
         if self.tail() > 0 {
-            self.blocks -= self.tail();
+            self.end -= self.tail();
             self.free.pop();
         }
-        self.blocks
+        self.end
     }
 
     fn release(&mut self, block: Block) {
@@ -141,7 +131,7 @@ impl Arena {
         let mut merged: Vec<Block> = Vec::with_capacity(self.free.len());
         for held in self.free.drain(..) {
             match merged.last_mut() {
-                Some(last) if last.first + last.blocks == held.first => last.blocks += held.blocks,
+                Some(last) if last.first + last.count == held.first => last.count += held.count,
                 _ => merged.push(held),
             }
         }
@@ -180,7 +170,6 @@ struct Pool {
     buffer: GpuBuffer,
     capacity: u32,
     arena: Arena,
-    block: u32,
     record: u64,
     label: &'static str,
     usage: BufferUsages,
@@ -192,18 +181,15 @@ impl Pool {
     fn new(
         device: &Device,
         label: &'static str,
-        block: u32,
         record: u64,
         usage: BufferUsages,
         max: u32,
     ) -> Self {
         let usage = usage | BufferUsages::COPY_SRC | BufferUsages::COPY_DST;
-        let capacity = block;
         Self {
-            buffer: GpuBuffer::new(device, label, u64::from(capacity) * record, usage),
-            capacity,
-            arena: Arena::new(0),
-            block,
+            buffer: GpuBuffer::new(device, label, record, usage),
+            capacity: 1,
+            arena: Arena::new(),
             record,
             label,
             usage,
@@ -216,8 +202,12 @@ impl Pool {
         &self.buffer
     }
 
+    fn whole(&self) -> dome_gpu::BufferBinding<'_> {
+        self.buffer.binding(0, self.buffer.size())
+    }
+
     fn claim(&mut self, records: u32) -> Block {
-        self.arena.claim(records.div_ceil(self.block))
+        self.arena.claim(records)
     }
 
     fn release(&mut self, block: Block) {
@@ -225,10 +215,9 @@ impl Pool {
     }
 
     fn check(&self, records: u64) -> Result<(), GeometryError> {
-        let Some(head) = self.arena.head(records.div_ceil(u64::from(self.block))) else {
+        let Some(held) = self.arena.head(records) else {
             return Ok(());
         };
-        let held = head * u64::from(self.block);
         if held <= u64::from(self.max) {
             return Ok(());
         }
@@ -239,11 +228,11 @@ impl Pool {
     }
 
     fn fit(&mut self, device: &Device, queue: &Queue) {
-        let needed = u64::from(self.arena.blocks) * u64::from(self.block);
-        if needed <= u64::from(self.capacity) {
+        let needed = self.arena.end;
+        if needed <= self.capacity {
             return;
         }
-        let capacity = grown(needed.min(u64::from(u32::MAX)) as u32, self.max);
+        let capacity = grown(needed, self.max);
         if capacity > self.capacity {
             self.resize(device, queue, capacity);
         }
@@ -253,7 +242,7 @@ impl Pool {
         if !self.watermark.due(self.resident(), self.used()) {
             return;
         }
-        let capacity = self.arena.trim().max(1) * self.block;
+        let capacity = self.arena.trim().max(1);
         if capacity < self.capacity {
             self.resize(device, queue, capacity);
         }
@@ -264,7 +253,7 @@ impl Pool {
     }
 
     fn used(&self) -> u64 {
-        u64::from(self.arena.live()) * u64::from(self.block) * self.record
+        u64::from(self.arena.live()) * self.record
     }
 
     fn resize(&mut self, device: &Device, queue: &Queue, capacity: u32) {
@@ -298,7 +287,6 @@ pub(crate) struct MeshLibrary {
     vertices: Pool,
     skins: Pool,
     indices: Pool,
-    slice_bytes: u64,
     slots: Vec<Slot>,
     free: Vec<u32>,
     pending: VecDeque<Pending>,
@@ -306,37 +294,31 @@ pub(crate) struct MeshLibrary {
 
 impl MeshLibrary {
     pub(crate) fn new(device: &Device) -> Self {
-        let stride = Self::stride(device);
-        let skin_stride = Self::skin_stride(device);
         let buffer_bytes = device.limits().max_buffer_size;
-        let slice_bytes = buffer_bytes.min(device.limits().max_storage_buffer_binding_size);
+        let binding_bytes = buffer_bytes.min(device.limits().max_storage_buffer_binding_size);
         Self {
             device: device.clone(),
             vertices: Pool::new(
                 device,
                 "dome mesh vertices",
-                stride,
                 VERTEX_BYTES,
                 BufferUsages::STORAGE,
-                records_of(buffer_bytes, VERTEX_BYTES),
+                records_of(binding_bytes, VERTEX_BYTES),
             ),
             skins: Pool::new(
                 device,
                 "dome skin vertices",
-                skin_stride,
                 SKIN_BYTES,
                 BufferUsages::STORAGE,
-                records_of(buffer_bytes, SKIN_BYTES),
+                records_of(binding_bytes, SKIN_BYTES),
             ),
             indices: Pool::new(
                 device,
                 "dome mesh indices",
-                1,
                 INDEX_BYTES,
                 BufferUsages::INDEX,
                 records_of(buffer_bytes, INDEX_BYTES),
             ),
-            slice_bytes,
             slots: Vec::new(),
             free: Vec::new(),
             pending: VecDeque::new(),
@@ -452,16 +434,11 @@ impl MeshLibrary {
         indices: &[u32],
         skin: Option<&[SkinVertexRecord]>,
     ) {
-        let vertex_block = self.vertices.claim(vertices.len() as u32);
-        let first = vertex_block.first * self.vertices.block;
-        let index_block = self.indices.claim(indices.len() as u32);
-        let index_first = index_block.first;
+        let first = self.vertices.claim(vertices.len() as u32).first;
+        let index_first = self.indices.claim(indices.len() as u32).first;
         let (skin_first, skin_count) = match skin {
             None => (0, 0),
-            Some(skin) => {
-                let skin_block = self.skins.claim(skin.len() as u32);
-                (skin_block.first * self.skins.block, skin.len() as u32)
-            }
+            Some(skin) => (self.skins.claim(skin.len() as u32).first, skin.len() as u32),
         };
         let (center, radius) = Self::bounds(vertices);
         self.pending.push_back(Pending {
@@ -616,21 +593,7 @@ impl MeshLibrary {
         indices: &[u32],
         skin: Option<&[SkinVertexRecord]>,
     ) -> Result<(), GeometryError> {
-        let vertex_bytes = vertices.len() as u64 * VERTEX_BYTES;
-        if vertex_bytes > self.slice_bytes {
-            return Err(GeometryError::Slice {
-                bytes: vertex_bytes,
-                limit: self.slice_bytes,
-            });
-        }
         if let Some(skin) = skin {
-            let skin_bytes = skin.len() as u64 * SKIN_BYTES;
-            if skin_bytes > self.slice_bytes {
-                return Err(GeometryError::Slice {
-                    bytes: skin_bytes,
-                    limit: self.slice_bytes,
-                });
-            }
             self.skins.check(skin.len() as u64)?;
         }
         self.vertices.check(vertices.len() as u64)?;
@@ -639,20 +602,18 @@ impl MeshLibrary {
     }
 
     fn return_spans(&mut self, geometry: Geometry) {
-        let vertex_block = self.vertices.block;
         self.vertices.release(Block {
-            first: geometry.first / vertex_block,
-            blocks: geometry.count.div_ceil(vertex_block),
+            first: geometry.first,
+            count: geometry.count,
         });
         self.indices.release(Block {
             first: geometry.index_first,
-            blocks: geometry.index_count,
+            count: geometry.index_count,
         });
         if geometry.skin_count > 0 {
-            let skin_block = self.skins.block;
             self.skins.release(Block {
-                first: geometry.skin_first / skin_block,
-                blocks: geometry.skin_count.div_ceil(skin_block),
+                first: geometry.skin_first,
+                count: geometry.skin_count,
             });
         }
     }
@@ -670,39 +631,16 @@ impl MeshLibrary {
             .unwrap_or_else(|| panic!("mesh {} holds no geometry", mesh.index))
     }
 
-    pub(crate) fn vertex_binding(&self, geometry: &Geometry) -> dome_gpu::BufferBinding<'_> {
-        self.vertices.buffer().binding(
-            u64::from(geometry.first) * VERTEX_BYTES,
-            u64::from(geometry.count) * VERTEX_BYTES,
-        )
+    pub(crate) fn vertex_binding(&self) -> dome_gpu::BufferBinding<'_> {
+        self.vertices.whole()
     }
 
-    pub(crate) fn index_binding(&self, geometry: &Geometry) -> dome_gpu::BufferBinding<'_> {
-        self.indices.buffer().binding(
-            u64::from(geometry.index_first) * INDEX_BYTES,
-            u64::from(geometry.index_count) * INDEX_BYTES,
-        )
+    pub(crate) fn index_binding(&self) -> dome_gpu::BufferBinding<'_> {
+        self.indices.whole()
     }
 
-    pub(crate) fn skin_binding(&self, geometry: &Geometry) -> dome_gpu::BufferBinding<'_> {
-        if geometry.skin_count == 0 {
-            self.skins.buffer().binding(0, SKIN_BYTES)
-        } else {
-            self.skins.buffer().binding(
-                u64::from(geometry.skin_first) * SKIN_BYTES,
-                u64::from(geometry.skin_count) * SKIN_BYTES,
-            )
-        }
-    }
-
-    fn stride(device: &Device) -> u32 {
-        let alignment = device.binding_alignment().max(4);
-        span::blocks(alignment, VERTEX_BYTES)
-    }
-
-    fn skin_stride(device: &Device) -> u32 {
-        let alignment = device.binding_alignment().max(4);
-        span::blocks(alignment, SKIN_BYTES)
+    pub(crate) fn skin_binding(&self) -> dome_gpu::BufferBinding<'_> {
+        self.skins.whole()
     }
 
     fn bounds(vertices: &[Vertex]) -> (Vec3, f32) {

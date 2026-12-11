@@ -42,7 +42,7 @@ pub(super) struct Groups {
     cascade_views: Slots,
     cell_views: Slots,
     capture_views: Slots,
-    batches: Slots,
+    pool: Resident,
     conversion: Resident,
     atlas: Resident,
     resolve_data: Resident,
@@ -64,7 +64,7 @@ impl Groups {
             cascade_views: Slots::new(),
             cell_views: Slots::new(),
             capture_views: Slots::new(),
-            batches: Slots::new(),
+            pool: Resident::default(),
             conversion: Resident::default(),
             atlas: Resident::default(),
             resolve_data: Resident::default(),
@@ -241,11 +241,12 @@ impl Renderer {
         })
     }
 
-    pub(super) fn batch_group(&mut self, id: u32, mesh: crate::mesh::Mesh) -> BindGroup {
-        let entries = crate::batch::batch_entries(&self.meshes, mesh);
+    pub(super) fn pool_group(&mut self) -> BindGroup {
+        let entries = crate::batch::batch_entries(&self.meshes);
         let layout = self.depth.group_layout(3);
-        let resident = self.groups.batches.at(id);
-        resident.resolve(layout, &entries, || self.depth.bind_group(3, &entries))
+        self.groups
+            .pool
+            .resolve(layout, &entries, || self.depth.bind_group(3, &entries))
     }
 
     pub(super) fn conversion_group(&mut self) -> BindGroup {

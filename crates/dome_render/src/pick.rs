@@ -26,15 +26,6 @@ pub enum Pick {
     Stale,
 }
 
-struct PickBatch<'a> {
-    id: u32,
-    blended: bool,
-    two_sided: bool,
-    indices: dome_gpu::BufferBinding<'a>,
-    batch_group: BindGroup,
-    table: BindGroup,
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct PickFrame {
     pub(crate) clip: Mat4,
@@ -51,6 +42,7 @@ pub(crate) struct PickResources<'a> {
     pub(crate) palette: dome_gpu::BufferBinding<'a>,
     pub(crate) materials: dome_gpu::BufferBinding<'a>,
     pub(crate) tables: &'a [Option<BindGroup>],
+    pub(crate) pool: BindGroup,
     pub(crate) depth: &'a GraphicsPipeline,
     pub(crate) depth_two_sided: &'a GraphicsPipeline,
 }
@@ -183,35 +175,16 @@ impl Picker {
                 resources.visible.binding(0, resources.visible.size()),
             ),
         );
-        let batches = self
-            .batches
-            .iter()
-            .filter(|batch| resources.meshes.published(batch.mesh))
-            .map(|batch| {
-                let geometry = resources.meshes.geometry(batch.mesh);
-                PickBatch {
-                    id: batch.id,
-                    blended: batch.blended,
-                    two_sided: batch.two_sided,
-                    indices: resources.meshes.index_binding(geometry),
-                    batch_group: crate::batch::group(
-                        resources.depth,
-                        3,
-                        &crate::batch::batch_entries(resources.meshes, batch.mesh),
-                    ),
-                    table: resources.tables[batch.page as usize]
-                        .clone()
-                        .expect("a picked batch names a page its tables hold"),
-                }
-            })
-            .collect::<Vec<_>>();
+        let depth_runs = crate::frame::runs(&self.batches, |_, batch| {
+            !batch.blended && resources.meshes.published(batch.mesh)
+        });
+        let color_runs = crate::frame::runs(&self.batches, |_, batch| {
+            resources.meshes.published(batch.mesh)
+        });
         let mut submission = Submission::new(device, "dome pick");
         submission.render(Pass::depth_only("pick depth", &self.depth), |render| {
-            for batch in batches.iter() {
-                if batch.blended {
-                    continue;
-                }
-                let pipeline = if batch.two_sided {
+            for run in &depth_runs {
+                let pipeline = if run.two_sided {
                     resources.depth_two_sided
                 } else {
                     resources.depth
@@ -220,22 +193,26 @@ impl Picker {
                     pipeline,
                     &[
                         scene.clone(),
-                        batch.table.clone(),
+                        resources.tables[run.page as usize]
+                            .clone()
+                            .expect("a picked run names a page its tables hold"),
                         view.clone(),
-                        batch.batch_group.clone(),
+                        resources.pool.clone(),
                     ],
-                    batch.indices,
-                    resources
-                        .arguments
-                        .binding(u64::from(batch.id) * ARGUMENT_BYTES, ARGUMENT_BYTES),
+                    resources.meshes.index_binding(),
+                    resources.arguments.binding(
+                        u64::from(run.start) * ARGUMENT_BYTES,
+                        u64::from(run.count) * ARGUMENT_BYTES,
+                    ),
+                    run.count,
                 ));
             }
         });
         submission.render(
             Pass::new("pick", &self.target, CLEAR).depth(&self.depth, DepthOps::KEEP),
             |render| {
-                for batch in batches.iter() {
-                    let pipeline = if batch.two_sided {
+                for run in &color_runs {
+                    let pipeline = if run.two_sided {
                         &self.pipeline_two_sided
                     } else {
                         &self.pipeline
@@ -244,14 +221,18 @@ impl Picker {
                         pipeline,
                         &[
                             scene.clone(),
-                            batch.table.clone(),
+                            resources.tables[run.page as usize]
+                                .clone()
+                                .expect("a picked run names a page its tables hold"),
                             view.clone(),
-                            batch.batch_group.clone(),
+                            resources.pool.clone(),
                         ],
-                        batch.indices,
-                        resources
-                            .arguments
-                            .binding(u64::from(batch.id) * ARGUMENT_BYTES, ARGUMENT_BYTES),
+                        resources.meshes.index_binding(),
+                        resources.arguments.binding(
+                            u64::from(run.start) * ARGUMENT_BYTES,
+                            u64::from(run.count) * ARGUMENT_BYTES,
+                        ),
+                        run.count,
                     ));
                 }
             },
