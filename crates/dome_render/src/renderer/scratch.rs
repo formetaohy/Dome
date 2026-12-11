@@ -25,6 +25,5 @@ pub(super) struct Scratch {
     pub(super) adopted: Vec<u32>,
     pub(super) dirty: Vec<u32>,
     pub(super) erased: Vec<Entity>,
-    pub(super) palette: Vec<Mat4>,
     pub(super) joints: Vec<(Transform, Mat4)>,
 }

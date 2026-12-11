@@ -2,7 +2,7 @@ use crate::abi::JointRecord;
 use dome_ecs::Entity;
 use dome_gpu::{BufferBinding, BufferUsages, Device, GpuBuffer, Queue, Submission};
 use dome_math::{Mat4, Transform, Vec3};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 const JOINT_BYTES: u64 = std::mem::size_of::<Mat4>() as u64;
 const POOL_BYTES: u64 = 4096;
@@ -73,6 +73,7 @@ impl Stamp {
 pub(crate) struct Posed {
     pub(crate) skinning: Skinning,
     pub(crate) bounds: (Vec3, f32),
+    pub(crate) stamp: Stamp,
 }
 
 #[derive(Clone, Copy)]
@@ -84,17 +85,22 @@ struct Range {
 struct Held {
     range: Range,
     matrices: Vec<Mat4>,
+    joints: Vec<(Transform, Mat4)>,
+    center: Vec3,
+    radius: f32,
+    bind_base: Stamp,
     stamp: Option<Stamp>,
     bounds: (Vec3, f32),
     halves: [Option<Stamp>; HALVES],
     fresh: bool,
+    epoch: u64,
 }
 
 pub(crate) struct Palettes {
     held: HashMap<Entity, Held>,
     free: Vec<Range>,
     staged: Vec<Entity>,
-    posed_entities: HashSet<Entity>,
+    epoch: u64,
     pool: Option<GpuBuffer>,
     joints: u32,
     used: u32,
@@ -114,7 +120,7 @@ impl Palettes {
             held: HashMap::new(),
             free: Vec::new(),
             staged: Vec::new(),
-            posed_entities: HashSet::new(),
+            epoch: 0,
             pool: None,
             joints: 0,
             used: 0,
@@ -130,23 +136,32 @@ impl Palettes {
     }
 
     pub(crate) fn begin(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
         self.staged.clear();
-        self.posed_entities.clear();
     }
 
-    pub(crate) fn try_reuse(&mut self, entity: Entity, joints: u32, stamp: Stamp) -> Option<Posed> {
-        let held = self.held.get(&entity)?;
-        if held.range.joints != joints || held.stamp != Some(stamp) {
+    pub(crate) fn try_reuse(
+        &mut self,
+        entity: Entity,
+        joints: &[(Transform, Mat4)],
+        center: Vec3,
+        radius: f32,
+    ) -> Option<Posed> {
+        let epoch = self.epoch;
+        let held = self.held.get_mut(&entity)?;
+        if held.joints.as_slice() != joints || held.center != center || held.radius != radius {
             return None;
         }
+        let stamp = held.stamp?;
         let posed = Posed {
             skinning: Skinning {
                 palette: held.range.palette,
                 joints: held.range.joints,
             },
             bounds: held.bounds,
+            stamp,
         };
-        self.posed_entities.insert(entity);
+        held.epoch = epoch;
         self.staged.push(entity);
         Some(posed)
     }
@@ -154,15 +169,15 @@ impl Palettes {
     pub(crate) fn store(
         &mut self,
         entity: Entity,
-        matrices: &[Mat4],
-        stamp: Stamp,
-        bounds: (Vec3, f32),
-    ) -> Skinning {
+        joints: &[(Transform, Mat4)],
+        center: Vec3,
+        radius: f32,
+    ) -> Posed {
         assert!(
-            !matrices.is_empty(),
+            !joints.is_empty(),
             "a skinned instance poses at least one joint",
         );
-        let wanted = matrices.len() as u32;
+        let wanted = joints.len() as u32;
         match self.held.get(&entity) {
             Some(held) if held.range.joints == wanted => {}
             Some(held) => {
@@ -172,25 +187,56 @@ impl Palettes {
             }
             None => self.claim(entity, wanted),
         }
-        let held = self
-            .held
-            .get_mut(&entity)
-            .expect("a claimed pose holds the range it claimed");
-        held.matrices.clear();
-        held.matrices.extend_from_slice(matrices);
-        held.stamp = Some(stamp);
-        held.bounds = bounds;
-        let skinning = Skinning {
-            palette: held.range.palette,
-            joints: held.range.joints,
+        let epoch = self.epoch;
+        let (skinning, stamp, bounds) = {
+            let held = self
+                .held
+                .get_mut(&entity)
+                .expect("a claimed pose holds the range it claimed");
+            let binds_changed = held.center != center
+                || held.radius != radius
+                || held.joints.len() != joints.len()
+                || held
+                    .joints
+                    .iter()
+                    .zip(joints.iter())
+                    .any(|(held, next)| held.1 != next.1);
+            if binds_changed {
+                held.bind_base = bind_stamp(center, radius, joints);
+            }
+            held.center = center;
+            held.radius = radius;
+            held.joints.clear();
+            held.joints.extend_from_slice(joints);
+            held.matrices.clear();
+            held.matrices.extend(
+                joints
+                    .iter()
+                    .map(|(transform, bind)| transform.matrix() * *bind),
+            );
+            let bounds = skinned_bounds(center, radius, &held.matrices);
+            held.bounds = bounds;
+            let stamp = pose_stamp(held.bind_base, joints);
+            held.stamp = Some(stamp);
+            held.epoch = epoch;
+            (
+                Skinning {
+                    palette: held.range.palette,
+                    joints: held.range.joints,
+                },
+                stamp,
+                bounds,
+            )
         };
-        self.posed_entities.insert(entity);
         self.staged.push(entity);
-        skinning
+        Posed {
+            skinning,
+            bounds,
+            stamp,
+        }
     }
 
     pub(crate) fn commit(&mut self, device: &Device, queue: &Queue) {
-        self.release_stale();
         self.fit(device, queue, self.used);
         self.posed = self.base();
         let at = self.at;
@@ -280,11 +326,11 @@ impl Palettes {
         }
     }
 
-    fn release_stale(&mut self) {
+    fn sweep_stale(&mut self, except: Entity) {
         let mut stale = std::mem::take(&mut self.stale);
         stale.clear();
-        for entity in self.held.keys() {
-            if !self.posed_entities.contains(entity) {
+        for (entity, held) in &self.held {
+            if *entity != except && held.epoch != self.epoch {
                 stale.push(*entity);
             }
         }
@@ -353,23 +399,35 @@ impl Palettes {
         let range = match self.take(joints) {
             Some(range) => range,
             None => {
-                let range = Range {
-                    palette: self.used,
-                    joints,
-                };
-                self.used += joints;
-                range
+                self.sweep_stale(entity);
+                match self.take(joints) {
+                    Some(range) => range,
+                    None => {
+                        let range = Range {
+                            palette: self.used,
+                            joints,
+                        };
+                        self.used += joints;
+                        range
+                    }
+                }
             }
         };
+        let epoch = self.epoch;
         self.held.insert(
             entity,
             Held {
                 range,
                 matrices: Vec::new(),
+                joints: Vec::new(),
+                center: Vec3::ZERO,
+                radius: 0.0,
+                bind_base: Stamp::new(),
                 stamp: None,
                 bounds: (Vec3::ZERO, 0.0),
                 halves: [None; HALVES],
                 fresh: true,
+                epoch,
             },
         );
     }
@@ -425,6 +483,45 @@ impl Palettes {
 
 fn storage() -> BufferUsages {
     BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC
+}
+
+fn bind_stamp(center: Vec3, radius: f32, joints: &[(Transform, Mat4)]) -> Stamp {
+    joints.iter().fold(
+        Stamp::new().point(center).reach(radius),
+        |stamp, (_, bind)| stamp.matrix(*bind),
+    )
+}
+
+fn pose_stamp(base: Stamp, joints: &[(Transform, Mat4)]) -> Stamp {
+    joints
+        .iter()
+        .fold(base, |stamp, (transform, _)| stamp.transform(*transform))
+}
+
+fn skinned_bounds(center: Vec3, radius: f32, palette: &[Mat4]) -> (Vec3, f32) {
+    let mut low = Vec3::splat(f32::INFINITY);
+    let mut high = Vec3::splat(f32::NEG_INFINITY);
+    for matrix in palette {
+        let reached = matrix.transform_point(center);
+        let reach = radius * matrix_reach(*matrix);
+        low = low.min(reached - Vec3::splat(reach));
+        high = high.max(reached + Vec3::splat(reach));
+    }
+    let middle = (low + high) * 0.5;
+    let reach = palette.iter().fold(0.0_f32, |held, matrix| {
+        let at = matrix.transform_point(center);
+        let extent = radius * matrix_reach(*matrix);
+        held.max(at.distance(middle) + extent)
+    });
+    (middle, reach)
+}
+
+fn matrix_reach(matrix: Mat4) -> f32 {
+    let matrix = matrix.to_mat3();
+    (matrix.col(0).length_squared()
+        + matrix.col(1).length_squared()
+        + matrix.col(2).length_squared())
+    .sqrt()
 }
 
 fn joint_record(matrix: Mat4) -> JointRecord {

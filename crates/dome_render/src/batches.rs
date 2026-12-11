@@ -22,14 +22,14 @@ impl Identity {
 
 #[derive(Default)]
 struct PageBatches {
-    stamps: Vec<u32>,
+    stamps: Vec<u64>,
     counts: Vec<u32>,
 }
 
 #[derive(Clone, Copy)]
 struct Slot {
     identity: Identity,
-    epoch: u32,
+    epoch: u64,
     count: u32,
     capacity: u32,
     base: u32,
@@ -45,7 +45,7 @@ const SPAN_BYTES: u64 = size_of::<(u32, u32)>() as u64;
 const PAGE_BYTES: u64 = size_of::<PageBatches>() as u64;
 
 pub(crate) struct Batches {
-    epoch: u32,
+    epoch: u64,
     pages: Vec<PageBatches>,
     touched: Vec<Identity>,
     slots: Vec<Option<Slot>>,
@@ -59,7 +59,7 @@ pub(crate) struct Batches {
     record_dirty: Vec<u32>,
     record_runs: Vec<std::ops::Range<u32>>,
     claimed: Vec<(Mesh, Geometry)>,
-    mesh_stamps: Vec<u32>,
+    mesh_stamps: Vec<u64>,
     mesh_slots: HashMap<Mesh, Vec<u32>>,
     depth: u32,
     watermark: Watermark,
@@ -104,7 +104,7 @@ impl Batches {
             + self.records.capacity() as u64 * RECORD_BYTES
             + self.table.capacity() as u64 * ROW_BYTES
             + self.spans.capacity() as u64 * SPAN_BYTES
-            + self.mesh_stamps.capacity() as u64 * size_of::<u32>() as u64
+            + self.mesh_stamps.capacity() as u64 * size_of::<u64>() as u64
             + self.pages.capacity() as u64 * PAGE_BYTES;
         let used = self.slots.len() as u64 * SLOT_BYTES + self.records.len() as u64 * RECORD_BYTES;
         Footprint::of(resident, used)
@@ -328,7 +328,7 @@ impl Batches {
         })
     }
 
-    fn spawn(&mut self, identity: Identity, epoch: u32) -> u32 {
+    fn spawn(&mut self, identity: Identity, epoch: u64) -> u32 {
         let id = match self.free.pop() {
             Some(id) => id,
             None => {
@@ -380,7 +380,7 @@ impl Batches {
             .count = count;
     }
 
-    fn retire(&mut self, epoch: u32) {
+    fn retire(&mut self, epoch: u64) {
         let Batches {
             slots,
             ids,

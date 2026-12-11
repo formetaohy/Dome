@@ -1,11 +1,23 @@
 use super::*;
+use dome_ecs::{Column, PreviousTransform};
 
-pub(super) fn joint_transform(world: &World, entity: Entity, phase: f32) -> Transform {
-    dome_ecs::pose(world, entity, phase).unwrap_or_else(|| {
-        panic!(
-            "a skin joint names entity {}, which holds no world transform",
-            entity.index(),
-        )
+pub(super) fn posed_transform(
+    transforms: Option<&Column<Transform>>,
+    previous: Option<&Column<PreviousTransform>>,
+    entity: Entity,
+    phase: f32,
+) -> Option<Transform> {
+    assert!(
+        phase.is_finite() && (0.0..=1.0).contains(&phase),
+        "an entity poses at {phase} outside the span of its fixed step",
+    );
+    let current = *transforms?.get(entity)?;
+    if phase >= 1.0 {
+        return Some(current);
+    }
+    Some(match previous.and_then(|column| column.get(entity)) {
+        Some(previous) => Transform::interpolate(previous.0, current, phase),
+        None => current,
     })
 }
 
@@ -20,30 +32,4 @@ pub(super) fn static_bounds(geometry: &crate::mesh::Geometry, transform: Transfo
         transform.transform_point(geometry.center),
         geometry.radius * reach,
     )
-}
-
-pub(super) fn skinned_bounds(geometry: &crate::mesh::Geometry, palette: &[Mat4]) -> (Vec3, f32) {
-    let mut low = Vec3::splat(f32::INFINITY);
-    let mut high = Vec3::splat(f32::NEG_INFINITY);
-    for matrix in palette {
-        let center = matrix.transform_point(geometry.center);
-        let radius = geometry.radius * matrix_reach(*matrix);
-        low = low.min(center - Vec3::splat(radius));
-        high = high.max(center + Vec3::splat(radius));
-    }
-    let center = (low + high) * 0.5;
-    let radius = palette.iter().fold(0.0_f32, |held, matrix| {
-        let at = matrix.transform_point(geometry.center);
-        let reach = geometry.radius * matrix_reach(*matrix);
-        held.max(at.distance(center) + reach)
-    });
-    (center, radius)
-}
-
-pub(super) fn matrix_reach(matrix: Mat4) -> f32 {
-    let matrix = matrix.to_mat3();
-    (matrix.col(0).length_squared()
-        + matrix.col(1).length_squared()
-        + matrix.col(2).length_squared())
-    .sqrt()
 }

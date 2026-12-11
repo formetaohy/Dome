@@ -13,7 +13,7 @@ const AUDIT: usize = 16;
 
 #[derive(Clone, Copy)]
 struct Slot {
-    generation: u32,
+    generation: u64,
     body: u32,
 }
 

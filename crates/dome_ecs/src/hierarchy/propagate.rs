@@ -9,9 +9,9 @@ pub(crate) struct Propagation {
     dirty: Vec<Entity>,
     pending: Vec<Entity>,
     roots: Vec<(u32, Entity)>,
-    marked: Vec<Option<(Entity, u32)>>,
-    stamped: Vec<Option<(Entity, u32)>>,
-    epoch: u32,
+    marked: Vec<Option<(Entity, u64)>>,
+    stamped: Vec<Option<(Entity, u64)>>,
+    epoch: u64,
     all: bool,
     snap: bool,
     spread: Vec<(Entity, Transform)>,
@@ -132,7 +132,7 @@ impl Propagation {
         depth
     }
 
-    fn root_of(&self, world: &World, entity: Entity, epoch: u32) -> Entity {
+    fn root_of(&self, world: &World, entity: Entity, epoch: u64) -> Entity {
         let mut root = entity;
         let mut steps = 0;
         while let Some(parent) = world.get::<Parent>(root) {
@@ -182,13 +182,13 @@ impl Propagation {
         }
     }
 
-    fn marked(&self, entity: Entity, epoch: u32) -> bool {
+    fn marked(&self, entity: Entity, epoch: u64) -> bool {
         self.marked
             .get(entity.index() as usize)
             .is_some_and(|held| *held == Some((entity, epoch)))
     }
 
-    fn set_mark(&mut self, entity: Entity, epoch: u32) {
+    fn set_mark(&mut self, entity: Entity, epoch: u64) {
         let index = entity.index() as usize;
         if self.marked.len() <= index {
             self.marked.resize(index + 1, None);
@@ -196,13 +196,13 @@ impl Propagation {
         self.marked[index] = Some((entity, epoch));
     }
 
-    fn stamped(&self, entity: Entity, epoch: u32) -> bool {
+    fn stamped(&self, entity: Entity, epoch: u64) -> bool {
         self.stamped
             .get(entity.index() as usize)
             .is_some_and(|held| *held == Some((entity, epoch)))
     }
 
-    fn stamp(&mut self, entity: Entity, epoch: u32) {
+    fn stamp(&mut self, entity: Entity, epoch: u64) {
         let index = entity.index() as usize;
         if self.stamped.len() <= index {
             self.stamped.resize(index + 1, None);

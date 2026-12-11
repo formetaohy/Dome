@@ -394,6 +394,6 @@ pub(crate) fn pose(world: &World, entity: Entity, collider: &Collider) -> (Vec3,
     )
 }
 
-fn key(entity: Entity) -> (u32, u32) {
+fn key(entity: Entity) -> (u32, u64) {
     (entity.index(), entity.generation())
 }

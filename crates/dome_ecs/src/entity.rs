@@ -1,7 +1,7 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Entity {
     index: u32,
-    generation: u32,
+    generation: u64,
 }
 
 impl Entity {
@@ -9,14 +9,14 @@ impl Entity {
         self.index
     }
 
-    pub const fn generation(self) -> u32 {
+    pub const fn generation(self) -> u64 {
         self.generation
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 struct Slot {
-    generation: u32,
+    generation: u64,
     alive: bool,
 }
 
@@ -57,7 +57,10 @@ impl EntityAllocator {
             return false;
         }
         slot.alive = false;
-        slot.generation = slot.generation.wrapping_add(1);
+        slot.generation = slot
+            .generation
+            .checked_add(1)
+            .unwrap_or_else(|| panic!("entity {} exhausts its generations", entity.index));
         self.free.push(entity.index);
         self.len -= 1;
         true

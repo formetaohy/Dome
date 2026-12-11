@@ -99,7 +99,7 @@ pub fn raycast(
     best
 }
 
-fn key(entity: Entity) -> (u32, u32) {
+fn key(entity: Entity) -> (u32, u64) {
     (entity.index(), entity.generation())
 }
 

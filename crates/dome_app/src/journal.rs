@@ -472,7 +472,7 @@ pub fn state_digest(world: &World) -> u64 {
 
 fn feed_entity(hash: &mut u64, entity: Entity) {
     feed_u32(hash, entity.index());
-    feed_u32(hash, entity.generation());
+    feed_u64(hash, entity.generation());
 }
 
 fn feed_transform(hash: &mut u64, transform: &Transform) {
@@ -497,6 +497,10 @@ fn feed_f32(hash: &mut u64, value: f32) {
 }
 
 fn feed_u32(hash: &mut u64, value: u32) {
+    feed(hash, &value.to_le_bytes());
+}
+
+fn feed_u64(hash: &mut u64, value: u64) {
     feed(hash, &value.to_le_bytes());
 }
 

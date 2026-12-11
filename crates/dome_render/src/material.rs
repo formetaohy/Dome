@@ -101,7 +101,7 @@ impl TextureTransform {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Material {
     index: u32,
-    generation: u32,
+    generation: u64,
 }
 
 impl Material {
@@ -608,7 +608,7 @@ struct Held {
 }
 
 struct Slot {
-    generation: u32,
+    generation: u64,
     held: Option<Held>,
 }
 
@@ -734,12 +734,16 @@ impl MaterialLibrary {
         let index = match self.free.pop() {
             Some(index) => {
                 let at = index as usize;
+                let generation = self.slots[at]
+                    .generation
+                    .checked_add(1)
+                    .unwrap_or_else(|| panic!("material {index} exhausts its generations"));
                 if held.shadow.mask {
                     self.shadow_dirty.push(index);
                 }
                 self.records[at] = record;
                 self.slots[at] = Slot {
-                    generation: self.slots[at].generation.wrapping_add(1),
+                    generation,
                     held: Some(held),
                 };
                 index

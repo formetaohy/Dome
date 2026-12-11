@@ -66,7 +66,7 @@ struct ProbeSite {
 
 #[derive(Default, Clone, Copy)]
 struct SphereSlot {
-    generation: u32,
+    generation: u64,
     epoch: u64,
     center: Vec3,
     radius: f32,

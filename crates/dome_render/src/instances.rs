@@ -31,7 +31,7 @@ pub(crate) struct Key {
 
 pub(crate) struct Slot {
     pub(crate) entity: Entity,
-    pub(crate) epoch: u32,
+    pub(crate) epoch: u64,
     pub(crate) staged: Option<Source>,
     pub(crate) skinning: Skinning,
     pub(crate) pose: Option<Stamp>,
@@ -52,7 +52,7 @@ impl Slot {
 pub(crate) struct Instances {
     slots: Vec<Slot>,
     lookup: HashMap<Entity, u32>,
-    epoch: u32,
+    epoch: u64,
     dirty: Vec<u32>,
     moved: Vec<u32>,
     removed: Vec<Entity>,

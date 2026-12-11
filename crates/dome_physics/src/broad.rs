@@ -7,7 +7,7 @@ const VACANT: u32 = u32::MAX;
 
 #[derive(Clone, Copy)]
 struct Slot {
-    generation: u32,
+    generation: u64,
     handle: u32,
 }
 
@@ -24,7 +24,7 @@ pub(crate) struct Broad {
     tree: Tree,
     drained: Vec<Entity>,
     shared: Vec<Entity>,
-    stamps: Vec<Option<(u32, u64)>>,
+    stamps: Vec<Option<(u64, u64)>>,
     epoch: u64,
     found: Vec<u32>,
     hits: Vec<(u32, f32)>,

@@ -33,7 +33,7 @@ impl std::error::Error for GeometryError {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Mesh {
     index: u32,
-    generation: u32,
+    generation: u64,
 }
 
 impl Mesh {
@@ -140,7 +140,7 @@ impl Arena {
 }
 
 struct Slot {
-    generation: u32,
+    generation: u64,
     geometry: Option<Geometry>,
 }
 
@@ -423,7 +423,10 @@ impl MeshLibrary {
 
     fn retire(&mut self, index: u32) {
         let slot = &mut self.slots[index as usize];
-        slot.generation = slot.generation.wrapping_add(1);
+        slot.generation = slot
+            .generation
+            .checked_add(1)
+            .unwrap_or_else(|| panic!("mesh {index} exhausts its generations"));
         self.free.push(index);
     }
 

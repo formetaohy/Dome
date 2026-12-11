@@ -50,7 +50,7 @@ pub struct World {
     pub(crate) propagation: Propagation,
     pub(crate) tree: Tree,
     journal: Vec<Entity>,
-    journal_slots: Vec<Option<(u32, u64)>>,
+    journal_slots: Vec<Option<(u64, u64)>>,
     journal_epoch: u64,
     written: Vec<Entity>,
     written_transforms: Vec<Entity>,

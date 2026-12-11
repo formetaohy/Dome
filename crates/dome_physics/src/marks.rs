@@ -2,7 +2,7 @@ use dome_ecs::Entity;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Stamp {
-    generation: u32,
+    generation: u64,
     epoch: u64,
 }
 

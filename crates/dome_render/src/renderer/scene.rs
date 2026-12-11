@@ -1,7 +1,6 @@
-use super::bounds::{joint_transform, skinned_bounds, static_bounds};
+use super::bounds::{posed_transform, static_bounds};
 use super::*;
 use crate::instances::{Key, Source};
-use crate::palette::Stamp;
 use crate::point_shadow::POINT_SHADOW_NONE;
 use crate::point_slot::PointSlot;
 use std::ops::Range;
@@ -67,18 +66,21 @@ impl Renderer {
             adopted,
             dirty,
             erased,
-            palette,
             joints,
         } = scratch;
+        let transforms = world.column::<Transform>();
+        let previous_transforms = world.column::<dome_ecs::PreviousTransform>();
+        let hidden = world.column::<Hidden>();
         gathered.clear();
         world.for_each_pair::<Transform, MeshInstance>(|entity, transform, instance| {
-            if world.contains::<Hidden>(entity) {
+            if hidden.is_some_and(|column| column.contains(entity)) {
                 return;
             }
             if !meshes.published(instance.mesh) {
                 return;
             }
-            let transform = dome_ecs::pose(world, entity, phase).unwrap_or(*transform);
+            let transform = posed_transform(transforms, previous_transforms, entity, phase)
+                .unwrap_or(*transform);
             let blended = materials.mode(instance.material) == AlphaMode::Blend;
             let model = transform.matrix();
             let mirrored = model.determinant() < 0.0;
@@ -108,6 +110,7 @@ impl Renderer {
             });
         }
         palettes.begin();
+        let skins = world.column::<Skin>();
         for index in 0..instances.len() {
             let slot = instances.at_mut(index);
             let entity = slot.entity;
@@ -115,7 +118,7 @@ impl Renderer {
             slot.skinning = crate::palette::NONE;
             slot.pose = None;
             slot.bounds = None;
-            let Some(skin) = world.get::<Skin>(entity) else {
+            let Some(skin) = skins.and_then(|column| column.get(entity)) else {
                 continue;
             };
             let geometry = meshes.geometry(source.mesh);
@@ -131,27 +134,25 @@ impl Renderer {
                 skin.joints().len(),
             );
             joints.clear();
-            let mut stamp = Stamp::new().point(geometry.center).reach(geometry.radius);
             for joint in skin.joints() {
-                let held = joint_transform(world, joint.entity(), phase);
-                stamp = stamp.transform(held).matrix(joint.inverse_bind());
+                let held = posed_transform(transforms, previous_transforms, joint.entity(), phase)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "a skin joint names entity {}, which holds no world transform",
+                            joint.entity().index(),
+                        )
+                    });
                 joints.push((held, joint.inverse_bind()));
             }
-            let (skinning, bounds) = match palettes.try_reuse(entity, joints.len() as u32, stamp) {
-                Some(posed) => (posed.skinning, posed.bounds),
-                None => {
-                    palette.clear();
-                    for (held, bind) in joints.iter() {
-                        palette.push(held.matrix() * *bind);
-                    }
-                    let bounds = skinned_bounds(geometry, palette);
-                    (palettes.store(entity, palette, stamp, bounds), bounds)
-                }
-            };
+            let posed = palettes
+                .try_reuse(entity, joints, geometry.center, geometry.radius)
+                .unwrap_or_else(|| {
+                    palettes.store(entity, joints, geometry.center, geometry.radius)
+                });
             let slot = instances.at_mut(index);
-            slot.skinning = skinning;
-            slot.pose = Some(stamp);
-            slot.bounds = Some(bounds);
+            slot.skinning = posed.skinning;
+            slot.pose = Some(posed.stamp);
+            slot.bounds = Some(posed.bounds);
         }
         palettes.commit(&self.device, &self.queue);
         let alignment = self.device.binding_alignment().max(WORD_BYTES);
