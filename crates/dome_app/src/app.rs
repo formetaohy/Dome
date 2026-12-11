@@ -846,7 +846,8 @@ impl App {
             {
                 screenshot = Some(png);
             }
-            dome_render::install_captures(&mut self.world, session.renderer.take_captures());
+            let captures = session.renderer.take_captures(&self.world);
+            dome_render::install_captures(&mut self.world, captures);
             self.print_stats(&mut session);
             if last && !(config.screenshot && session.pending_shot()) {
                 session.renderer.wait();
@@ -1392,7 +1393,8 @@ impl App {
             return Ok(Flow::Wait(RECOVERY_POLL));
         }
         let drawn = session.draw_window(&mut self.world, clear, width, height)?;
-        dome_render::install_captures(&mut self.world, session.renderer.take_captures());
+        let captures = session.renderer.take_captures(&self.world);
+        dome_render::install_captures(&mut self.world, captures);
         self.print_stats(session);
         Ok(if exit {
             Flow::Exit

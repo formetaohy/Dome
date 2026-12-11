@@ -2,6 +2,7 @@ mod assets;
 mod bounds;
 mod capture;
 mod channel;
+mod graph;
 mod groups;
 mod pass;
 mod present;
@@ -13,6 +14,7 @@ mod setup;
 mod record;
 
 use channel::ChannelFrame;
+use graph::Graph;
 use groups::Groups;
 use present::Queued;
 use record::{FrameRecord, FrameShared};
@@ -231,6 +233,7 @@ pub struct Renderer {
     material_runs: Vec<std::ops::Range<u32>>,
     probes: Probes,
     interpolation: f32,
+    graph: Graph,
     frames: VecDeque<(u64, SubmissionIndex)>,
     retired: Vec<(u64, Retired)>,
     timestamps: Option<Timestamps>,
@@ -262,7 +265,7 @@ impl Renderer {
         self.progress_mesh_uploads(MESH_UPLOAD_BYTES);
         self.settle_memory();
         self.flush_materials();
-        self.settle_captures();
+        self.settle_captures(world);
         let drawn = self.frame.wrapping_add(1);
         let clock = self.timestamps.take();
         let timings = if self.profiling { clock.as_ref() } else { None };
@@ -370,96 +373,11 @@ impl Renderer {
         }
         let depth = self.scene_depth(width, height);
         let mut submission = Submission::new(&self.device, "dome frame");
-        self.statistics.reset(&mut submission);
-        self.captures.pool.reset(&mut submission);
         if collection.total == 0 {
-            self.cluster_view = None;
-            self.cluster_lights.clear();
-            submission.clear(&self.cluster_reserved, 0, RESERVED_BYTES);
-            submission.clear(&self.cluster_tally, 0, crate::statistics::REGION_BYTES);
-            self.main_ids.clear();
             self.picker.stage(&[], &[]);
-            self.pick_frame = Some(PickFrame {
-                clip: view.clip,
-                palette_base: self.palettes.base(),
-                width: texture.width(),
-                height: texture.height(),
-            });
-            let sky_groups = self.sky_groups();
-            let line = self.line_group.clone();
-            self.transparency.prepare(&mut submission);
-            submission.render(
-                Pass::new("sky", self.post.hdr(), [clear[0], clear[1], clear[2], 0.0])
-                    .cleared(self.temporality.target(), [0.0, 0.0, 0.0, 0.0])
-                    .depth(&depth, DepthOps::CLEAR)
-                    .timed(timings.map(|held| held.pass("sky"))),
-                |render| {
-                    if sky {
-                        render.draw(Draw::new(&self.sky, &sky_groups, SKY_VERTICES));
-                    }
-                    if let Some(line_group) = &line {
-                        render.draw(Draw::new(
-                            &self.line_pipeline,
-                            std::slice::from_ref(line_group),
-                            self.line_vertices,
-                        ));
-                    }
-                },
-            );
-            self.temporality.resolve(
-                &self.queue,
-                &mut submission,
-                Frame {
-                    source: self.post.hdr(),
-                    pose,
-                    near: camera.near,
-                    far: camera.far,
-                    vertical,
-                },
-                timings,
-            );
-            let resolved = self.temporality.resolved().clone();
-            self.post.resolve(&mut submission, &resolved, timings);
-            let cover = self.post.hdr().clone();
-            self.post
-                .tonemap(&mut submission, &texture, &resolved, &cover, timings);
-            self.transparency.feedback(&mut submission);
-            let queued = Queued {
-                frame: drawn,
-                width,
-                height,
-                batches: 0,
-            };
-            let bake = self.record_capture(
-                &mut submission,
-                probe,
-                &CaptureInputs {
-                    batches: &[],
-                    records: &[],
-                    points: collection.lights,
-                    instances: 0,
-                    slots: 0,
-                    opaque: 0,
-                    probe_count,
-                },
-                &travel,
-                capture_rotation,
-                capture_intensity,
-            );
-            self.sample_clusters(&mut submission);
-            self.sample_transparency(&mut submission);
-            self.sample_capture_overflow(&mut submission);
-            self.commit(submission, timings, surface, queued, drawn);
-            if let Some(bake) = bake {
-                self.bake_capture(bake);
-            }
-            self.timestamps = clock;
-            self.palettes.finish();
-            self.temporality.finish(pose);
-            self.scratch = scratch;
-            return;
+        } else {
+            self.picker.stage(collection.batches, collection.entities);
         }
-        self.picker.stage(collection.batches, collection.entities);
         self.pick_frame = Some(PickFrame {
             clip: view.clip,
             palette_base: self.palettes.base(),
@@ -467,82 +385,63 @@ impl Renderer {
             height: texture.height(),
         });
         let blended = collection.depth_batches < collection.batches.len() as u32;
-        self.channels(
-            &mut submission,
-            ChannelFrame {
-                clear,
-                frame: drawn,
-                collection: &collection,
-                cluster_bytes,
-                cluster_x,
-                cluster_y,
-                sky,
-                probe_count,
-                depth: depth.clone(),
-                cluster_view,
-                cascades,
-                shadow_atlas: shadow_atlas.side(),
-            },
-            timings,
-        );
-        let lit = if blended {
-            self.transparency.resolve(
-                &mut submission,
-                self.post.hdr(),
-                self.post.lit(),
-                self.temporality.target(),
-                &depth,
-                timings,
-            );
-            self.post.lit()
-        } else {
-            self.post.hdr()
+        let empty = collection.total == 0;
+        let mut frame = ChannelFrame {
+            clear,
+            frame: drawn,
+            collection: &collection,
+            cluster_bytes,
+            cluster_x,
+            cluster_y,
+            cluster_view,
+            sky,
+            probe_count,
+            depth,
+            cascades,
+            shadow_atlas: shadow_atlas.side(),
+            pose,
+            near: camera.near,
+            far: camera.far,
+            vertical,
+            texture,
+            blended,
+            probe,
+            travel,
+            capture_rotation,
+            capture_intensity,
+            plan: ShadowPlan::new(),
+            lighting: false,
+            base_bytes: 0,
+            argument_bytes: 0,
+            workgroups: [0, 0, 0],
+            resolved: None,
+            bake: None,
+            geometry: None,
+            draw: None,
+            depth_view: None,
+            main_view: None,
+            pool: None,
+            occluder_views: std::array::from_fn(|_| None),
+            remainder_views: std::array::from_fn(|_| None),
         };
-        self.temporality.resolve(
-            &self.queue,
-            &mut submission,
-            Frame {
-                source: lit,
-                pose,
-                near: camera.near,
-                far: camera.far,
-                vertical,
-            },
-            timings,
-        );
-        let resolved = self.temporality.resolved().clone();
-        self.post.resolve(&mut submission, &resolved, timings);
-        let cover = self.post.hdr().clone();
-        self.post
-            .tonemap(&mut submission, &texture, &resolved, &cover, timings);
-        self.transparency.feedback(&mut submission);
+        self.graph.build(empty, blended);
+        self.graph.compile();
+        for at in 0..self.graph.len() {
+            let kind = self.graph.kind(at);
+            self.run(kind, &mut submission, &mut frame, timings);
+        }
         let queued = Queued {
             frame: drawn,
             width,
             height,
-            batches: collection.batches.len() as u32,
-        };
-        self.sample_clusters(&mut submission);
-        self.sample_transparency(&mut submission);
-        let bake = self.record_capture(
-            &mut submission,
-            probe,
-            &CaptureInputs {
-                batches: collection.batches,
-                records: collection.batch_records,
-                points: collection.lights,
-                instances: collection.total,
-                slots: collection.slots,
-                opaque: collection.depth_batches,
-                probe_count,
+            batches: if empty {
+                0
+            } else {
+                collection.batches.len() as u32
             },
-            &travel,
-            capture_rotation,
-            capture_intensity,
-        );
-        self.sample_capture_overflow(&mut submission);
+        };
         self.commit(submission, timings, surface, queued, drawn);
-        if let Some(bake) = bake {
+        if let Some(bake) = frame.bake {
             self.bake_capture(bake);
         }
         self.timestamps = clock;

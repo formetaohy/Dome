@@ -1,8 +1,8 @@
 use super::*;
 
 impl Renderer {
-    pub fn take_captures(&mut self) -> Vec<Capture> {
-        self.settle_captures();
+    pub fn take_captures(&mut self, world: &World) -> Vec<Capture> {
+        self.settle_captures(world);
         self.captures.take()
     }
 

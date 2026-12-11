@@ -2,7 +2,7 @@ use crate::capture::CaptureProbe;
 use crate::environment::Environment;
 use crate::hidden::Hidden;
 use dome_ecs::{Entity, World};
-use dome_math::{Transform, Vec3};
+use dome_math::{Quat, Transform, Vec3};
 use std::collections::{HashMap, HashSet};
 
 pub struct SceneDamage {
@@ -50,9 +50,26 @@ impl SceneDamage {
 pub(crate) struct Damage {
     pending: HashMap<Entity, Pending>,
     serial: u64,
-    probes: Vec<(Entity, Transform, f32)>,
-    current: HashMap<Entity, (Vec3, f32)>,
-    previous: HashMap<Entity, (Vec3, f32)>,
+    probes: Vec<ProbeSite>,
+    current: Vec<SphereSlot>,
+    previous: Vec<SphereSlot>,
+}
+
+struct ProbeSite {
+    entity: Entity,
+    translation: Vec3,
+    inverse: Quat,
+    extent: Vec3,
+    reach: f32,
+    blend: f32,
+}
+
+#[derive(Default, Clone, Copy)]
+struct SphereSlot {
+    generation: u32,
+    epoch: u64,
+    center: Vec3,
+    radius: f32,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -85,13 +102,21 @@ impl Damage {
                 .filter_map(|(entity, _)| {
                     let transform = *world.get::<Transform>(entity)?;
                     let blend = world.get::<Environment>(entity)?.blend;
-                    Some((entity, transform, blend))
+                    let extent = transform.scale.abs();
+                    Some(ProbeSite {
+                        entity,
+                        translation: transform.translation,
+                        inverse: transform.rotation.normalize().inverse(),
+                        reach: extent.length(),
+                        extent,
+                        blend,
+                    })
                 }),
         );
         let sky = damage.as_ref().is_some_and(SceneDamage::sky);
         if sky {
-            for (probe, _, _) in &self.probes {
-                let held = self.pending.entry(*probe).or_default();
+            for site in &self.probes {
+                let held = self.pending.entry(site.entity).or_default();
                 held.all = true;
                 held.absorbed = serial;
             }
@@ -101,24 +126,28 @@ impl Damage {
         if self.probes.is_empty() || (changed.is_empty() && nodes.is_empty()) {
             return;
         }
-        let (entities, spheres) = current;
-        self.current.clear();
-        self.current
-            .extend(entities.iter().copied().zip(spheres.iter().copied()));
-        self.previous.clear();
-        self.previous.extend(previous.iter().copied());
+        for (entity, sphere) in previous {
+            store(&mut self.previous, serial, *entity, *sphere);
+        }
         for (entity, sphere) in changed {
             if let Some((center, radius)) = sphere {
                 mark(&mut self.pending, &self.probes, serial, *center, *radius);
             }
-            if let Some((center, radius)) = self.previous.get(entity) {
-                mark(&mut self.pending, &self.probes, serial, *center, *radius);
+            if let Some((center, radius)) = read(&self.previous, serial, entity) {
+                mark(&mut self.pending, &self.probes, serial, center, radius);
             }
+        }
+        if nodes.is_empty() {
+            return;
+        }
+        let (entities, spheres) = current;
+        for (entity, sphere) in entities.iter().copied().zip(spheres.iter().copied()) {
+            store(&mut self.current, serial, entity, sphere);
         }
         for node in nodes {
             for (center, radius) in [
-                self.current.get(node).copied(),
-                self.previous.get(node).copied(),
+                read(&self.current, serial, node),
+                read(&self.previous, serial, node),
             ]
             .into_iter()
             .flatten()
@@ -143,30 +172,51 @@ impl Damage {
     }
 }
 
+fn store(table: &mut Vec<SphereSlot>, epoch: u64, entity: Entity, sphere: (Vec3, f32)) {
+    let at = entity.index() as usize;
+    if table.len() <= at {
+        table.resize(at + 1, SphereSlot::default());
+    }
+    table[at] = SphereSlot {
+        generation: entity.generation(),
+        epoch,
+        center: sphere.0,
+        radius: sphere.1,
+    };
+}
+
+fn read(table: &[SphereSlot], epoch: u64, entity: &Entity) -> Option<(Vec3, f32)> {
+    let held = table.get(entity.index() as usize)?;
+    if held.epoch == epoch && held.generation == entity.generation() {
+        Some((held.center, held.radius))
+    } else {
+        None
+    }
+}
+
 fn mark(
     pending: &mut HashMap<Entity, Pending>,
-    probes: &[(Entity, Transform, f32)],
+    probes: &[ProbeSite],
     serial: u64,
     center: Vec3,
     radius: f32,
 ) {
-    for (probe, transform, blend) in probes {
-        if reaches(*transform, *blend, center, radius) {
-            let held = pending.entry(*probe).or_default();
+    for site in probes {
+        let delta = center - site.translation;
+        let bound = site.reach + 1.7320509 * (radius + site.blend);
+        if delta.length_squared() > bound * bound {
+            continue;
+        }
+        if reaches(site, delta, radius) {
+            let held = pending.entry(site.entity).or_default();
             held.changed = true;
             held.absorbed = serial;
         }
     }
 }
 
-fn reaches(probe: Transform, blend: f32, center: Vec3, radius: f32) -> bool {
-    let extent = probe.scale.abs();
-    let local = probe
-        .rotation
-        .normalize()
-        .inverse()
-        .rotate_vec3(center - probe.translation)
-        .abs();
-    let outside = (local - extent).max(Vec3::ZERO);
-    outside.x.max(outside.y).max(outside.z) <= radius + blend
+fn reaches(site: &ProbeSite, delta: Vec3, radius: f32) -> bool {
+    let local = site.inverse.rotate_vec3(delta).abs();
+    let outside = (local - site.extent).max(Vec3::ZERO);
+    outside.x.max(outside.y).max(outside.z) <= radius + site.blend
 }

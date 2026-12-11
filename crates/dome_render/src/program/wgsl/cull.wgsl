@@ -24,6 +24,20 @@ fn occluder_radius(held: View) -> f32 {
     return held.occluder;
 }
 
+var<workgroup> emitted_instances: atomic<u32>;
+var<workgroup> emitted_triangles: atomic<u32>;
+
+fn flush(local: u32) {
+    workgroupBarrier();
+    if local == 0u {
+        let instances = atomicLoad(&emitted_instances);
+        if instances > 0u {
+            atomicAdd(&counted[1], instances);
+            atomicAdd(&counted[2], atomicLoad(&emitted_triangles));
+        }
+    }
+}
+
 fn emit(batch: u32, index: u32) {
     let held = batches[batch];
     let at = held.position * ARGUMENT_WORDS;
@@ -35,8 +49,8 @@ fn emit(batch: u32, index: u32) {
         atomicStore(&arguments[at + 4u], held.base);
         atomicAdd(&counted[0], 1u);
     }
-    atomicAdd(&counted[1], 1u);
-    atomicAdd(&counted[2], held.index_count / 3u);
+    atomicAdd(&emitted_instances, 1u);
+    atomicAdd(&emitted_triangles, held.index_count / 3u);
     visible[held.base + slot] = index;
 }
 
@@ -114,102 +128,78 @@ fn occluded(held: View, center: vec3<f32>, radius: f32) -> bool {
 }
 
 @compute @workgroup_size(WORKGROUP)
-fn cube(@builtin(global_invocation_id) global: vec3<u32>) {
+fn cube(@builtin(global_invocation_id) global: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
     let index = global.x;
     let held = view[0u];
-    if index >= held.instances {
-        return;
+    if index < held.instances {
+        let instance = instances[index];
+        if instance.blended == 0u && framed(held, instance.bounds) {
+            emit(instance.batch, index);
+        }
     }
-    let instance = instances[index];
-    if instance.blended != 0u {
-        return;
-    }
-    if !framed(held, instance.bounds) {
-        return;
-    }
-    emit(instance.batch, index);
+    flush(local.x);
 }
 
 @compute @workgroup_size(WORKGROUP)
-fn compute(@builtin(global_invocation_id) global: vec3<u32>) {
+fn compute(@builtin(global_invocation_id) global: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
     let index = global.x;
     let held = view[0u];
-    if index >= held.instances {
-        return;
+    if index < held.instances {
+        let instance = instances[index];
+        let bounds = instance.bounds;
+        if framed(held, bounds) && !occluded(held, bounds.xyz, bounds.w) {
+            emit(instance.batch, index);
+        }
     }
-    let instance = instances[index];
-    let bounds = instance.bounds;
-    if !framed(held, bounds) {
-        return;
-    }
-    if occluded(held, bounds.xyz, bounds.w) {
-        return;
-    }
-    emit(instance.batch, index);
+    flush(local.x);
 }
 
 @compute @workgroup_size(WORKGROUP)
-fn depth(@builtin(global_invocation_id) global: vec3<u32>) {
+fn depth(@builtin(global_invocation_id) global: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
     let index = global.x;
     let held = view[0u];
-    if index >= held.instances {
-        return;
+    if index < held.instances {
+        let instance = instances[index];
+        if instance.blended == 0u {
+            let bounds = instance.bounds;
+            if framed(held, bounds) && !occluded(held, bounds.xyz, bounds.w) {
+                emit(instance.batch, index);
+            }
+        }
     }
-    let instance = instances[index];
-    if instance.blended != 0u {
-        return;
-    }
-    let bounds = instance.bounds;
-    if !framed(held, bounds) {
-        return;
-    }
-    if occluded(held, bounds.xyz, bounds.w) {
-        return;
-    }
-    emit(instance.batch, index);
+    flush(local.x);
 }
 
 @compute @workgroup_size(WORKGROUP)
-fn shadow_occluder(@builtin(global_invocation_id) global: vec3<u32>) {
+fn shadow_occluder(@builtin(global_invocation_id) global: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
     let index = global.x;
     let held = view[0u];
-    if index >= held.instances {
-        return;
+    if index < held.instances {
+        let instance = instances[index];
+        if instance.blended == 0u {
+            let bounds = instance.bounds;
+            if bounds.w >= occluder_radius(held) && framed(held, bounds) {
+                emit(instance.batch, index);
+            }
+        }
     }
-    let instance = instances[index];
-    if instance.blended != 0u {
-        return;
-    }
-    let bounds = instance.bounds;
-    if bounds.w < occluder_radius(held) {
-        return;
-    }
-    if !framed(held, bounds) {
-        return;
-    }
-    emit(instance.batch, index);
+    flush(local.x);
 }
 
 @compute @workgroup_size(WORKGROUP)
-fn shadow_remainder(@builtin(global_invocation_id) global: vec3<u32>) {
+fn shadow_remainder(@builtin(global_invocation_id) global: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
     let index = global.x;
     let held = view[0u];
-    if index >= held.instances {
-        return;
+    if index < held.instances {
+        let instance = instances[index];
+        if instance.blended == 0u {
+            let bounds = instance.bounds;
+            if bounds.w < occluder_radius(held)
+                && framed(held, bounds)
+                && !occluded(held, bounds.xyz, bounds.w) {
+                emit(instance.batch, index);
+            }
+        }
     }
-    let instance = instances[index];
-    if instance.blended != 0u {
-        return;
-    }
-    let bounds = instance.bounds;
-    if bounds.w >= occluder_radius(held) {
-        return;
-    }
-    if !framed(held, bounds) {
-        return;
-    }
-    if occluded(held, bounds.xyz, bounds.w) {
-        return;
-    }
-    emit(instance.batch, index);
+    flush(local.x);
 }

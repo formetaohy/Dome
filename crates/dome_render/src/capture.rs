@@ -524,6 +524,37 @@ impl Captures {
         pending.request = Some(request);
     }
 
+    pub(crate) fn matches(&self, slot: usize, world: &World) -> bool {
+        let Some(pending) = self.slots[slot].pending.as_ref() else {
+            return false;
+        };
+        let held = &pending.probe.environment;
+        world
+            .get::<Transform>(pending.entity)
+            .is_some_and(|transform| *transform == pending.probe.transform)
+            && world.get::<CaptureProbe>(pending.entity).is_some()
+            && world
+                .get::<Environment>(pending.entity)
+                .is_some_and(|environment| {
+                    environment.identity() == held.identity()
+                        && environment.intensity == held.intensity
+                        && environment.background == held.background
+                        && environment.blend == held.blend
+                })
+    }
+
+    pub(crate) fn discard(&mut self, slot: usize) {
+        let pending = self.slots[slot]
+            .pending
+            .take()
+            .expect("a discarded capture answers the bake it submitted");
+        if self.claims.get(&pending.entity) == Some(&pending.probe.transform) {
+            self.claims.remove(&pending.entity);
+        }
+        self.slots[slot].panorama = panorama(&self.device);
+        self.slots[slot].reach = reach(&self.device);
+    }
+
     pub(crate) fn settle(&mut self, slot: usize, baked: Baked, sampler: &Sampler) {
         let pending = self.slots[slot]
             .pending

@@ -375,6 +375,7 @@ impl Renderer {
             captures,
             queue,
             device,
+            graph: Graph::default(),
             frames: VecDeque::new(),
             retired: Vec::new(),
             timestamps,

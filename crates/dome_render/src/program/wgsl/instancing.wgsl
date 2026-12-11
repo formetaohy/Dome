@@ -492,6 +492,9 @@ fn point_term(
     let direction = delta * (1.0 / max(distance, 0.0001));
     let n_dot_l = max(dot3(normal, direction), 0.0);
     let falloff = max(0.0, 1.0 - pow(distance / point.w, 4.0));
+    if n_dot_l <= 0.0 || falloff <= 0.0 {
+        return vec4<f32>(0.0);
+    }
     let attenuation = falloff * falloff / max(distance2, 0.0001);
     let slope = sqrt(max(0.0, 1.0 - n_dot_l * n_dot_l)) / max(n_dot_l, 0.2);
     let visible = point_visible(
@@ -595,21 +598,24 @@ fn shaded(input: FragmentIn) -> Shaded {
     let travel = lamp.direction;
     let sun_direction = vec4<f32>(-travel.x, -travel.y, -travel.z, 0.0);
     let incidence = max(dot3(normal, sun_direction), 0.0);
-    let visibility = sun_visibility(position, unit, incidence, reach);
-    let direct = pbr(
-        normal,
-        eye_direction,
-        sun_direction,
-        base,
-        metallic,
-        roughness,
-    );
-    let sun = vec4<f32>(
-        direct.x * lamp.radiance.x * incidence * visibility,
-        direct.y * lamp.radiance.y * incidence * visibility,
-        direct.z * lamp.radiance.z * incidence * visibility,
-        0.0,
-    );
+    var sun = vec4<f32>(0.0);
+    if incidence > 0.0 {
+        let visibility = sun_visibility(position, unit, incidence, reach);
+        let direct = pbr(
+            normal,
+            eye_direction,
+            sun_direction,
+            base,
+            metallic,
+            roughness,
+        );
+        sun = vec4<f32>(
+            direct.x * lamp.radiance.x * incidence * visibility,
+            direct.y * lamp.radiance.y * incidence * visibility,
+            direct.z * lamp.radiance.z * incidence * visibility,
+            0.0,
+        );
+    }
     let occlusion = sampled_texture(entry.occlusion_texture, first, second);
     let openness = 1.0 + entry.occlusion_strength * (occlusion.x - 1.0);
     let view_dot = dot3(normal, eye_direction);

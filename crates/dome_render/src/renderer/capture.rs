@@ -310,7 +310,7 @@ impl Renderer {
         })
     }
 
-    pub(super) fn settle_captures(&mut self) {
+    pub(super) fn settle_captures(&mut self, world: &World) {
         for slot in 0..self.captures.slot_count() {
             let baked = {
                 let Some(pending) = self.captures.pending(slot) else {
@@ -331,7 +331,11 @@ impl Renderer {
             let Some(baked) = baked else {
                 continue;
             };
-            self.captures.settle(slot, baked, self.shading.sampler());
+            if self.captures.matches(slot, world) {
+                self.captures.settle(slot, baked, self.shading.sampler());
+            } else {
+                self.captures.discard(slot);
+            }
         }
     }
 }
