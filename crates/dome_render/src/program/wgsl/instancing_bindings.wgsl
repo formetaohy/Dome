@@ -26,5 +26,5 @@
 @group(1) @binding(TABLE_SAMPLERS) var samplers: binding_array<sampler, SAMPLER_TABLE_EXTENT>;
 @group(2) @binding(VIEW_VIEW) var<storage, read> view: array<View>;
 @group(2) @binding(VIEW_VISIBLE) var<storage, read> visible: array<u32>;
-@group(3) @binding(BATCH_VERTICES) var<storage, read> vertices: array<f32>;
-@group(3) @binding(BATCH_SKINS) var<storage, read> skins: array<SkinVertex>;
+@group(3) @binding(BATCH_VERTICES) var<storage, read> vertices: array<PackedVertex>;
+@group(3) @binding(BATCH_SKINS) var<storage, read> skins: array<PackedSkin>;

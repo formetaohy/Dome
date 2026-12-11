@@ -18,7 +18,7 @@ fn posed(held: Instance, vertex: u32, base: u32, rest: vec4<f32>, normal: vec4<f
     if held.joints == 0u {
         return Placed(rest, normal);
     }
-    let skin = skins[vertex];
+    let skin = unpack_skin(skins[vertex]);
     let at = held.palette + base;
     let first = palette[at + skin.joints.x];
     let second = palette[at + skin.joints.y];

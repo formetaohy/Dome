@@ -384,19 +384,9 @@ fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance:
     let held = instances[index];
     let camera = view[0u];
     let travel = motion[0u];
-    let base = vertex * VERTEX_FLOATS;
-    let rest = vec4<f32>(
-        vertices[base],
-        vertices[base + 1u],
-        vertices[base + 2u],
-        1.0,
-    );
-    let resting = vec4<f32>(
-        vertices[base + 3u],
-        vertices[base + 4u],
-        vertices[base + 5u],
-        0.0,
-    );
+    let source = unpack_vertex(vertices[vertex]);
+    let rest = source.position;
+    let resting = source.normal;
     let material = f32(held.material);
     var out: VertexOut;
     out.tinted = vec4<f32>(
@@ -412,9 +402,9 @@ fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance:
         + camera.clip1 * moved.y
         + camera.clip2 * moved.z
         + camera.clip3;
-    out.placed = vec4<f32>(moved.x, moved.y, moved.z, vertices[base + VERTEX_UV0_OFFSET]);
-    out.oriented = vec4<f32>(oriented.x, oriented.y, oriented.z, vertices[base + VERTEX_UV0_OFFSET + 1u]);
-    out.second = vec2<f32>(vertices[base + VERTEX_UV1_OFFSET], vertices[base + VERTEX_UV1_OFFSET + 1u]);
+    out.placed = vec4<f32>(moved.x, moved.y, moved.z, source.uv.x);
+    out.oriented = vec4<f32>(oriented.x, oriented.y, oriented.z, source.uv.y);
+    out.second = source.uv1;
     out.mirrored = held.mirrored;
     let earlier_world = placed_previous(held, vertex, travel.previous, rest);
     let earlier_clip = travel.previous0 * earlier_world.x

@@ -53,9 +53,19 @@ struct Instance {
     pad0: u32,
 };
 
-struct SkinVertex {
-    joints: vec4<u32>,
-    weights: vec4<f32>,
+struct PackedVertex {
+    position_x: f32,
+    position_y: f32,
+    position_z: f32,
+    normal: u32,
+    uv: u32,
+    uv1: u32,
+};
+
+struct PackedSkin {
+    joints_lo: u32,
+    joints_hi: u32,
+    weights: u32,
 };
 
 struct Joint {

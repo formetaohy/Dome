@@ -1,4 +1,5 @@
-use crate::abi::{SkinVertexRecord, VERTEX_FLOATS, Vertex};
+use crate::abi::{PackedSkinRecord, PackedVertexRecord, SkinVertexRecord, Vertex};
+use crate::packing;
 use crate::span;
 use crate::stats::Footprint;
 use crate::watermark::Watermark;
@@ -8,8 +9,8 @@ use std::collections::VecDeque;
 use std::fmt::{self, Display, Formatter};
 use std::mem::size_of;
 
-const VERTEX_BYTES: u64 = VERTEX_FLOATS as u64 * 4;
-const SKIN_BYTES: u64 = size_of::<SkinVertexRecord>() as u64;
+const VERTEX_BYTES: u64 = size_of::<PackedVertexRecord>() as u64;
+const SKIN_BYTES: u64 = size_of::<PackedSkinRecord>() as u64;
 const INDEX_BYTES: u64 = size_of::<u32>() as u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,9 +157,9 @@ struct Slot {
 struct Pending {
     index: u32,
     geometry: Geometry,
-    vertices: Vec<Vertex>,
+    vertices: Vec<PackedVertexRecord>,
     indices: Vec<u32>,
-    skin: Option<Vec<SkinVertexRecord>>,
+    skin: Option<Vec<PackedSkinRecord>>,
     written_vertices: u32,
     written_indices: u32,
     written_skins: u32,
@@ -476,9 +477,9 @@ impl MeshLibrary {
                 center,
                 radius,
             },
-            vertices: vertices.to_vec(),
+            vertices: packing::pack_vertices(vertices),
             indices: indices.to_vec(),
-            skin: skin.map(<[SkinVertexRecord]>::to_vec),
+            skin: skin.map(packing::pack_skins),
             written_vertices: 0,
             written_indices: 0,
             written_skins: 0,
@@ -772,6 +773,6 @@ fn joint_bound(skin: &[SkinVertexRecord]) -> u32 {
 }
 
 const _: () = assert!(
-    SKIN_BYTES == size_of::<SkinVertexRecord>() as u64,
-    "the skin vertex record keeps the layout its shader reads",
+    size_of::<PackedVertexRecord>() == 24 && size_of::<PackedSkinRecord>() == 12,
+    "the packed geometry records keep the spans their shaders read",
 );

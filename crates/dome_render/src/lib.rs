@@ -15,6 +15,7 @@ mod light;
 mod line;
 mod material;
 mod mesh;
+mod packing;
 mod palette;
 mod pick;
 mod point_shadow;

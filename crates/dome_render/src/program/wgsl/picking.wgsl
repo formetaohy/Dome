@@ -10,13 +10,8 @@ fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance:
     let index = visible[instance];
     let held = instances[index];
     let camera = view[0u];
-    let base = vertex * VERTEX_FLOATS;
-    let rest = vec4<f32>(
-        vertices[base],
-        vertices[base + 1u],
-        vertices[base + 2u],
-        1.0,
-    );
+    let source = unpack_vertex(vertices[vertex]);
+    let rest = source.position;
     let moved = placed_position(held, vertex, camera.palette_base, rest);
     var out: VertexOut;
     out.picked = vec4<f32>(
@@ -30,12 +25,7 @@ fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance:
         + camera.clip1 * moved.y
         + camera.clip2 * moved.z
         + camera.clip3;
-    out.surface = vec4<f32>(
-        vertices[base + VERTEX_UV0_OFFSET],
-        vertices[base + VERTEX_UV0_OFFSET + 1u],
-        vertices[base + VERTEX_UV1_OFFSET],
-        vertices[base + VERTEX_UV1_OFFSET + 1u],
-    );
+    out.surface = vec4<f32>(source.uv.x, source.uv.y, source.uv1.x, source.uv1.y);
     out.entry = held.material;
     return out;
 }

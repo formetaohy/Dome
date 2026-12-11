@@ -43,8 +43,15 @@ pub struct Vertex {
     pub uv1: [f32; 2],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct SkinVertexRecord {
+    pub joints: Uvec4,
+    pub weights: Fvec4,
+}
+
 mod records {
-    use super::{Fvec4, Uvec4};
+    use super::Fvec4;
     use std::mem::size_of;
 
     include!(concat!(env!("OUT_DIR"), "/records.rs"));
