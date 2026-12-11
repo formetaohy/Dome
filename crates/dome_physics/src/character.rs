@@ -19,7 +19,6 @@ pub struct Character {
     max_slope: f32,
     snap_distance: f32,
     velocity: Vec3,
-    vertical: f32,
     grounded: bool,
     ground_normal: Vec3,
 }
@@ -33,7 +32,6 @@ impl Character {
             max_slope: 50f32.to_radians(),
             snap_distance: 0.3,
             velocity: Vec3::ZERO,
-            vertical: 0.0,
             grounded: false,
             ground_normal: Vec3::ZERO,
         };
@@ -228,14 +226,13 @@ fn walk(
     subtree(world, entity, buffers);
     let mut probe = Probe::new(&shape, filter, &buffers.skip, tree, scratch);
     let start = probe.depart(world, local.translation, rotation);
-    let rise = character.velocity.dot(up);
-    let mut vertical = if character.grounded {
-        if rise > 0.0 { rise } else { 0.0 }
-    } else {
-        character.vertical - fall.magnitude * fall.delta
-    };
+    let mut velocity = character.velocity;
+    if !character.grounded {
+        velocity -= up * (fall.magnitude * fall.delta);
+    }
+    let rise = velocity.dot(up);
     let mut position = start;
-    let mut motion = (character.velocity - up * rise + up * vertical) * fall.delta;
+    let mut motion = velocity * fall.delta;
     let mut slides = SLIDES;
     while motion.length_squared() > STILL * STILL && slides > 0 {
         slides -= 1;
@@ -252,11 +249,13 @@ fn walk(
         {
             let used = climbed - position;
             if used.length_squared() <= STILL * STILL {
+                velocity -= up * velocity.dot(up);
                 break;
             }
             position = climbed;
             motion -= used;
             motion -= up * motion.dot(up);
+            velocity -= up * velocity.dot(up);
             continue;
         }
         let used = (hit.distance / reach).clamp(0.0, 1.0);
@@ -272,25 +271,35 @@ fn walk(
             rest -= up * rest.dot(up).min(0.0);
         }
         motion = rest;
+        let into = velocity.dot(hit.normal);
+        if into < 0.0 {
+            velocity -= hit.normal * into;
+        }
+        if blocked {
+            velocity -= up * velocity.dot(up).min(0.0);
+        }
     }
     let mut landed = false;
-    if vertical <= 0.0 {
-        let reach = character.snap_distance + SKIN * 2.0;
-        if let Some(hit) = probe.cast(world, position, rotation, -up, reach)
-            && hit.distance <= character.snap_distance
-            && hit.normal.dot(up) >= character.walkable()
-        {
-            position -= up * hit.distance;
-            vertical = 0.0;
-            character.ground_normal = hit.normal;
-            landed = true;
-        }
+    let limit = if rise <= 0.0 {
+        character.snap_distance
+    } else {
+        SKIN * 4.0
+    };
+    let reach = limit + SKIN * 2.0;
+    if let Some(hit) = probe.cast(world, position, rotation, -up, reach)
+        && hit.distance <= limit
+        && hit.normal.dot(up) >= character.walkable()
+    {
+        position -= up * hit.distance;
+        velocity -= up * velocity.dot(up).min(0.0);
+        character.ground_normal = hit.normal;
+        landed = true;
     }
     if !landed {
         character.ground_normal = Vec3::ZERO;
     }
     character.grounded = landed;
-    character.vertical = vertical;
+    character.velocity = velocity;
     let placed = Transform {
         translation: position,
         rotation,
