@@ -24,8 +24,8 @@ use crate::abi::{
     ARGUMENT_WORDS, BatchRecord, CLUSTER_ADDS_LIGHTS, CLUSTER_ARENA_WORDS, CLUSTER_DROPPED_LIGHTS,
     CLUSTER_RANGE_WORDS, CLUSTER_TILES, CascadeRecord, DebugLineRecord, InstanceRecord,
     JointRecord, LIGHT_SLICES, LIGHT_TILE, LightRecord, MaterialRecord, NO_HIGHLIGHT,
-    POINT_LIGHT_WORDS, PointLightRecord, SHADOW_CASCADES, SkinVertexRecord, SkyRecord, ViewRecord,
-    WORKGROUP,
+    POINT_LIGHT_WORDS, PointLightRecord, RENDER_SCALE, SHADOW_CASCADES, SkinVertexRecord,
+    SkyRecord, ViewRecord, WORKGROUP,
 };
 use crate::camera::Sight;
 use crate::capture::{Capture, CaptureFrame, CaptureProbe, Captures, Probe};
@@ -208,6 +208,7 @@ pub struct Renderer {
     picker: Picker,
     pick_frame: Option<PickFrame>,
     pick_result: Option<Pick>,
+    pick_queued: Option<Vec2>,
     point_shadows: PointShadows,
     point_slot: PointSlot,
     transparency: Transparency,
@@ -288,12 +289,15 @@ impl Renderer {
         self.refresh_ambient(environment);
         let width = texture.width();
         let height = texture.height();
+        let render_width = ((width as f32 * RENDER_SCALE).round() as u32).max(1);
+        let render_height = ((height as f32 * RENDER_SCALE).round() as u32).max(1);
         let vertical = crate::frame::vertical();
         self.temporality
-            .prepare(&self.device, &self.queue, width, height);
+            .prepare(&self.device, &self.queue, render_width, render_height);
         let jitter = self.temporality.jitter();
-        let aspect = width as f32 / height as f32;
-        let view = camera.view_jittered(transform, aspect, jitter, width, height);
+        let aspect = render_width as f32 / render_height as f32;
+        let tan_vertical = (camera.vertical_fov * 0.5).tan();
+        let view = camera.view_jittered(transform, aspect, jitter, render_width, render_height);
         let cluster_view = camera.view(transform, aspect);
         let pose = Pose {
             clip: view.clip,
@@ -314,6 +318,8 @@ impl Renderer {
         };
         let recorded = self.record(FrameRecord {
             texture: &texture,
+            render_width,
+            render_height,
             clear,
             view: &view,
             cluster: &cluster_view,
@@ -359,7 +365,7 @@ impl Renderer {
             self.shadow_atlas = shadow_atlas;
             self.shadow_stale = true;
         }
-        let depth = self.scene_depth(texture.width(), texture.height());
+        let depth = self.scene_depth(render_width, render_height);
         let mut submission = Submission::new(&self.device, "dome frame");
         self.statistics.reset(&mut submission);
         self.captures.pool.reset(&mut submission);
@@ -410,13 +416,23 @@ impl Renderer {
             );
             let resolved = self.temporality.resolved().clone();
             self.post.resolve(&mut submission, &resolved, timings);
-            self.post.tonemap(
+            self.post.upsample(
+                &self.queue,
                 &mut submission,
-                &texture,
-                &resolved,
-                self.post.hdr(),
+                crate::post::UpsampleFrame {
+                    source: &resolved,
+                    cover: self.post.hdr(),
+                    depth: &depth,
+                    near: camera.near,
+                    far: camera.far,
+                    tan_vertical,
+                    aspect,
+                },
                 timings,
             );
+            let upscaled = self.post.upscaled().clone();
+            self.post
+                .tonemap(&mut submission, &texture, &upscaled, &upscaled, timings);
             self.transparency.feedback(&mut submission);
             let queued = Queued {
                 frame: drawn,
@@ -507,13 +523,23 @@ impl Renderer {
         );
         let resolved = self.temporality.resolved().clone();
         self.post.resolve(&mut submission, &resolved, timings);
-        self.post.tonemap(
+        self.post.upsample(
+            &self.queue,
             &mut submission,
-            &texture,
-            &resolved,
-            self.post.hdr(),
+            crate::post::UpsampleFrame {
+                source: &resolved,
+                cover: self.post.hdr(),
+                depth: &depth,
+                near: camera.near,
+                far: camera.far,
+                tan_vertical,
+                aspect,
+            },
             timings,
         );
+        let upscaled = self.post.upscaled().clone();
+        self.post
+            .tonemap(&mut submission, &texture, &upscaled, &upscaled, timings);
         self.transparency.feedback(&mut submission);
         let queued = Queued {
             frame: drawn,

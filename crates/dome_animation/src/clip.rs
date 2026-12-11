@@ -176,6 +176,10 @@ impl Track {
         &self.target
     }
 
+    pub fn bytes(&self) -> u64 {
+        (self.target.len() + (self.times.len() + self.values.len()) * 4) as u64
+    }
+
     pub fn property(&self) -> Property {
         self.property
     }
@@ -329,6 +333,10 @@ impl Clip {
 
     pub fn tracks(&self) -> &[Track] {
         &self.tracks
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.tracks.iter().map(Track::bytes).sum()
     }
 
     pub fn duration(&self) -> f32 {

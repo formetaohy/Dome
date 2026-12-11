@@ -353,6 +353,7 @@ impl Renderer {
             picker,
             pick_frame: None,
             pick_result: None,
+            pick_queued: None,
             point_shadows,
             point_slot: PointSlot::new(point_rows),
             transparency: Transparency::new(&device),

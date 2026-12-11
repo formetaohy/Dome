@@ -35,6 +35,10 @@ impl Sources {
         Self::default()
     }
 
+    pub(crate) fn paths(&self) -> Vec<PathBuf> {
+        self.files.keys().cloned().collect()
+    }
+
     pub fn digest(&mut self, path: &Path) -> Result<Digest, String> {
         if let Some(held) = self.content.get(path) {
             return held.clone();

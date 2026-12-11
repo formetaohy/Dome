@@ -362,6 +362,7 @@ pub(super) fn texture_bytes(item: &PreparedTexture) -> u64 {
 pub(super) fn mesh_bytes(data: &super::prepare::MeshData) -> u64 {
     (data.vertices.len() * std::mem::size_of::<dome_render::Vertex>()
         + data.indices.len() * std::mem::size_of::<u32>()
+        + data.positions.len() * std::mem::size_of::<[f32; 3]>()
         + data.skin.as_ref().map_or(0, |skin| {
             skin.len() * std::mem::size_of::<dome_render::SkinVertexRecord>()
         })) as u64
@@ -371,7 +372,15 @@ pub(super) fn measure(item: &Item) -> u64 {
     match item {
         Item::Texture(texture) => texture_bytes(texture),
         Item::Mesh(mesh) => mesh_bytes(&mesh.data),
-        Item::Skin(_) | Item::Animation(_) => 0,
+        Item::Skin(skin) => skin
+            .data
+            .joints()
+            .iter()
+            .map(|joint| {
+                (joint.node().as_str().len() + std::mem::size_of::<dome_math::Mat4>()) as u64
+            })
+            .sum(),
+        Item::Animation(animation) => animation.clip.bytes(),
         Item::Sound(sound) => sound
             .source
             .frame_count()

@@ -1,4 +1,4 @@
-use crate::abi::{BloomRecord, BloomUpRecord, TonemapRecord};
+use crate::abi::{BloomRecord, BloomUpRecord, TonemapRecord, UpsampleRecord};
 use crate::program;
 use dome_gpu::{
     AddressMode, Binding, BufferUsages, ColorTarget, Device, Draw, FilterMode, GpuBuffer,
@@ -16,6 +16,7 @@ const HDR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 const BLOOM_BYTES: u64 = size_of::<BloomRecord>() as u64;
 const BLOOM_UP_BYTES: u64 = size_of::<BloomUpRecord>() as u64;
 const TONEMAP_BYTES: u64 = size_of::<TonemapRecord>() as u64;
+const UPSAMPLE_BYTES: u64 = size_of::<UpsampleRecord>() as u64;
 const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 const _: () = assert!(
@@ -34,6 +35,7 @@ struct Settings {
 struct Screen {
     hdr: Texture,
     lit: Texture,
+    upscaled: Texture,
     down: Vec<Texture>,
     up: Vec<Texture>,
     settings: Settings,
@@ -53,12 +55,24 @@ impl Layout {
     }
 }
 
+pub(crate) struct UpsampleFrame<'a> {
+    pub(crate) source: &'a Texture,
+    pub(crate) cover: &'a Texture,
+    pub(crate) depth: &'a Texture,
+    pub(crate) near: f32,
+    pub(crate) far: f32,
+    pub(crate) tan_vertical: f32,
+    pub(crate) aspect: f32,
+}
+
 pub(crate) struct Post {
     extract: GraphicsPipeline,
     down: GraphicsPipeline,
     up: GraphicsPipeline,
+    upsample: GraphicsPipeline,
     tonemap: GraphicsPipeline,
     filter: Sampler,
+    up_record: GpuBuffer,
     vertical: f32,
     screen: Option<Screen>,
 }
@@ -84,6 +98,12 @@ impl Post {
                 &[ColorTarget::opaque(HDR_FORMAT)],
                 PipelineState::SCREEN,
             ),
+            upsample: GraphicsPipeline::new(
+                device,
+                program::upsample(),
+                &[ColorTarget::opaque(HDR_FORMAT)],
+                PipelineState::SCREEN,
+            ),
             tonemap: GraphicsPipeline::new(
                 device,
                 program::tonemap(),
@@ -101,22 +121,46 @@ impl Post {
                     compare: None,
                 },
             ),
+            up_record: GpuBuffer::new(
+                device,
+                "dome upsample",
+                UPSAMPLE_BYTES,
+                BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            ),
             vertical: crate::frame::vertical(),
             screen: None,
         }
     }
 
-    pub(crate) fn ensure(&mut self, device: &Device, queue: &Queue, width: u32, height: u32) {
-        if self
-            .screen
-            .as_ref()
-            .is_some_and(|screen| screen.hdr.width() == width && screen.hdr.height() == height)
-        {
+    pub(crate) fn ensure(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        width: u32,
+        height: u32,
+        display_width: u32,
+        display_height: u32,
+    ) {
+        if self.screen.as_ref().is_some_and(|screen| {
+            screen.hdr.width() == width
+                && screen.hdr.height() == height
+                && screen.upscaled.width() == display_width
+                && screen.upscaled.height() == display_height
+        }) {
             return;
         }
         let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
         let hdr = Texture::new(device, "dome hdr", width, height, 1, HDR_FORMAT, usage);
         let lit = Texture::new(device, "dome lit", width, height, 1, HDR_FORMAT, usage);
+        let upscaled = Texture::new(
+            device,
+            "dome upscaled",
+            display_width,
+            display_height,
+            1,
+            HDR_FORMAT,
+            usage,
+        );
         let dimensions = dimensions_of(width, height);
         let levels = dimensions
             .iter()
@@ -182,8 +226,8 @@ impl Post {
         let tonemap = layout.push(bytemuck::bytes_of(&TonemapRecord {
             vertical: self.vertical,
             intensity: BLOOM_INTENSITY,
-            source_width: width as f32,
-            source_height: height as f32,
+            source_width: display_width as f32,
+            source_height: display_height as f32,
         }));
         let buffer = GpuBuffer::new(
             device,
@@ -195,6 +239,7 @@ impl Post {
         self.screen = Some(Screen {
             hdr,
             lit,
+            upscaled,
             down: levels,
             up: ups,
             settings: Settings {
@@ -221,6 +266,66 @@ impl Post {
             .as_ref()
             .expect("a post pipeline holds the frame it renders")
             .lit
+    }
+
+    pub(crate) fn upscaled(&self) -> &Texture {
+        &self
+            .screen
+            .as_ref()
+            .expect("a post pipeline holds the frame it renders")
+            .upscaled
+    }
+
+    pub(crate) fn upsample(
+        &self,
+        queue: &Queue,
+        submission: &mut Submission,
+        frame: UpsampleFrame<'_>,
+        timings: Option<&Timestamps>,
+    ) {
+        let (source, cover, depth) = (frame.source, frame.cover, frame.depth);
+        let screen = self
+            .screen
+            .as_ref()
+            .expect("a post pipeline holds the frame it renders");
+        self.up_record.write(
+            queue,
+            bytemuck::bytes_of(&UpsampleRecord {
+                source_width: source.width() as f32,
+                source_height: source.height() as f32,
+                near: frame.near,
+                far: frame.far,
+                tan_vertical: frame.tan_vertical,
+                aspect: frame.aspect,
+                vertical: self.vertical,
+            }),
+        );
+        let frame = self.upsample.bind_group(
+            0,
+            &[Binding::buffer(
+                program::UPSAMPLE_SETTINGS,
+                self.up_record.binding(0, UPSAMPLE_BYTES),
+            )],
+        );
+        let image = self.upsample.bind_group(
+            1,
+            &[
+                Binding::texture(program::UPSAMPLE_SOURCE, source),
+                Binding::texture(program::UPSAMPLE_COVER, cover),
+                Binding::texture(program::UPSAMPLE_DEPTH, depth),
+            ],
+        );
+        submission.render(
+            Pass::new("upsample", &screen.upscaled, CLEAR)
+                .timed(timings.map(|held| held.pass("upsample"))),
+            |render| {
+                render.draw(Draw::new(
+                    &self.upsample,
+                    &[frame, image],
+                    FULLSCREEN_VERTICES,
+                ));
+            },
+        );
     }
 
     pub(crate) fn resolve(
@@ -379,4 +484,8 @@ const _: () = assert!(
 const _: () = assert!(
     TONEMAP_BYTES == size_of::<TonemapRecord>() as u64,
     "the tonemap record keeps the layout its shader reads",
+);
+const _: () = assert!(
+    UPSAMPLE_BYTES == size_of::<UpsampleRecord>() as u64,
+    "the upsample record keeps the layout its shader reads",
 );

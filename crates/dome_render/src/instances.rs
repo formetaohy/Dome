@@ -1,7 +1,7 @@
 use crate::abi::InstanceRecord;
 use crate::material::Material;
 use crate::mesh::Mesh;
-use crate::palette::Skinning;
+use crate::palette::{Skinning, Stamp};
 use dome_ecs::Entity;
 use dome_math::{Mat4, Transform, Vec3};
 use std::collections::HashMap;
@@ -22,6 +22,7 @@ pub(crate) struct Key {
     pub(crate) bounds: (Vec3, f32),
     pub(crate) batch: u32,
     pub(crate) skinning: Skinning,
+    pub(crate) pose: Option<Stamp>,
     pub(crate) vertex: u32,
     pub(crate) skin: u32,
 }
@@ -31,6 +32,7 @@ pub(crate) struct Slot {
     pub(crate) epoch: u32,
     pub(crate) staged: Option<Source>,
     pub(crate) skinning: Skinning,
+    pub(crate) pose: Option<Stamp>,
     pub(crate) bounds: Option<(Vec3, f32)>,
     pub(crate) key: Option<Key>,
     pub(crate) previous: Option<Mat4>,
@@ -90,6 +92,7 @@ impl Instances {
                     epoch,
                     staged: None,
                     skinning: crate::palette::NONE,
+                    pose: None,
                     bounds: None,
                     key: None,
                     previous: None,

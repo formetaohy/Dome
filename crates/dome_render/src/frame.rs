@@ -96,14 +96,15 @@ pub(crate) fn ambient_of(world: &World, phase: f32) -> Ambient<'_> {
             world.get::<Environment>(entity).map(|environment| {
                 (
                     environment,
-                    pose(world, entity, phase).unwrap_or(Transform::IDENTITY),
+                    pose(world, entity, phase).expect("a rendered environment holds a transform"),
                 )
             })
         }),
         local: ArrayVec::new(),
     };
     for (entity, environment) in found {
-        let transform = pose(world, entity, phase).unwrap_or(Transform::IDENTITY);
+        let transform =
+            pose(world, entity, phase).expect("a rendered environment holds a transform");
         ambient
             .local
             .try_push((environment, transform))

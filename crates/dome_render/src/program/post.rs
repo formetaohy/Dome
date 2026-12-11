@@ -93,6 +93,21 @@ const TONEMAP: GraphicsShader = GraphicsShader {
     tables: None,
 };
 
+const UPSAMPLE: GraphicsShader = GraphicsShader {
+    label: "upsample",
+    source: shader!(upsample),
+    vertex: "vertex",
+    fragment: "fragment",
+    bindings: &[
+        BindingSpec::storage(0, UPSAMPLE_SETTINGS),
+        BindingSpec::sampled_texture(1, UPSAMPLE_SOURCE),
+        BindingSpec::sampled_texture(1, UPSAMPLE_COVER),
+        BindingSpec::depth_texture(1, UPSAMPLE_DEPTH),
+    ],
+    targets: 1,
+    tables: None,
+};
+
 const SKY: GraphicsShader = GraphicsShader {
     label: "sky",
     source: shader!(sky),
@@ -143,6 +158,10 @@ pub(crate) fn bloom_up() -> &'static GraphicsShader {
 pub(crate) fn tonemap() -> &'static GraphicsShader {
     &TONEMAP
 }
+pub(crate) fn upsample() -> &'static GraphicsShader {
+    &UPSAMPLE
+}
+
 pub(crate) fn sky_program() -> &'static GraphicsShader {
     &SKY
 }

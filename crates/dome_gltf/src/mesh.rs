@@ -17,6 +17,7 @@ pub(crate) fn build(
     store: &Store<'_>,
     coordinates: [bool; 2],
     what: &str,
+    budget: &mut u64,
 ) -> Result<Geometry, String> {
     if primitive.mode.unwrap_or(4) != 4 {
         return Err(format!(
@@ -123,6 +124,19 @@ pub(crate) fn build(
     } else {
         positions.count()
     };
+    let charge = (count as u64) * (std::mem::size_of::<Vertex>() as u64 + 12)
+        + (triangle_indices.len() as u64) * 4
+        + if influences.is_empty() {
+            0
+        } else {
+            (count as u64) * std::mem::size_of::<SkinVertex>() as u64
+        };
+    if charge > *budget {
+        return Err(format!(
+            "{what} spans {charge} bytes where a decode holds at most {budget}"
+        ));
+    }
+    *budget -= charge;
     let order: Vec<usize> = if expand {
         triangle_indices
             .iter()

@@ -45,8 +45,9 @@ fn compute(@builtin(local_invocation_index) lid: u32) {
         let base = carried + tally[lid] - value;
         if at < clusters {
             atomicStore(&counts[at], 0u);
+            let room = CLUSTER_ARENA_WORDS - min(base, CLUSTER_ARENA_WORDS);
             ranges[at * CLUSTER_RANGE_WORDS] = base;
-            ranges[at * CLUSTER_RANGE_WORDS + 1u] = value;
+            ranges[at * CLUSTER_RANGE_WORDS + 1u] = min(value, room);
         }
         workgroupBarrier();
         if lid == WORKGROUP - 1u {

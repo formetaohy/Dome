@@ -89,7 +89,7 @@ impl Voice {
             looping: settings.looping,
             gain: finite(settings.gain, MIN_GAIN, MAX_GAIN, 0.0),
             pan: finite(settings.pan, -1.0, 1.0, 0.0),
-            cut: Slew::new(settings.cutoff, GAIN_RAMP_FRAMES),
+            cut: Slew::new(cutoff_of(settings.cutoff, rate), GAIN_RAMP_FRAMES),
             alpha: 1.0,
             states: [0.0; 2],
             left: Slew::new(0.0, fade),
@@ -141,7 +141,7 @@ impl Voice {
     pub(crate) fn update(&mut self, gain: f32, pan: f32, cutoff: f32, pitch: f32) {
         self.gain = finite(gain, MIN_GAIN, MAX_GAIN, 0.0);
         self.pan = finite(pan, -1.0, 1.0, 0.0);
-        self.cut.set(cutoff);
+        self.cut.set(cutoff_of(cutoff, self.rate));
         self.pitch = pitch_of(pitch);
         let step = self.step_of(f64::from(self.input.sample_rate()));
         self.step.set(step as f32);
@@ -289,6 +289,14 @@ fn pitch_of(pitch: f32) -> f32 {
         pitch.clamp(MIN_PITCH, MAX_PITCH)
     } else {
         1.0
+    }
+}
+
+fn cutoff_of(cutoff: f32, rate: u32) -> f32 {
+    if cutoff.is_finite() {
+        cutoff.clamp(0.0, 4.0 * rate as f32)
+    } else {
+        4.0 * rate as f32
     }
 }
 

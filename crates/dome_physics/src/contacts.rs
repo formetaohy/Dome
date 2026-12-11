@@ -184,7 +184,12 @@ impl Contacts {
                         ],
                         normal,
                     );
-                    return Some((normal, tangent, point.normal_impulse, point.tangent_impulse));
+                    let tangent_impulse = if flipped {
+                        Vec2::new(-point.tangent_impulse.x, point.tangent_impulse.y)
+                    } else {
+                        point.tangent_impulse
+                    };
+                    return Some((normal, tangent, point.normal_impulse, tangent_impulse));
                 }
             }
         }
@@ -327,7 +332,11 @@ pub(crate) fn revive(
                         ],
                         normal,
                     ),
-                    point.tangent_impulse,
+                    if flipped {
+                        Vec2::new(-point.tangent_impulse.x, point.tangent_impulse.y)
+                    } else {
+                        point.tangent_impulse
+                    },
                 ),
                 normal_mass: 0.0,
                 normal_impulse: point.normal_impulse,

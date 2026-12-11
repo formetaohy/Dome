@@ -108,7 +108,15 @@ impl BroadPhase {
     }
 
     pub(crate) fn wake(&mut self, at: usize) {
-        self.table.bodies_mut()[at].wake();
+        self.table.wake(at);
+    }
+
+    pub(crate) fn relink(&mut self, at: usize, tree: &mut Broad) {
+        self.table.relink(at, tree);
+    }
+
+    pub(crate) fn partners(&self, at: usize) -> impl Iterator<Item = u32> + '_ {
+        self.table.partners(at)
     }
 
     pub(crate) fn store(&mut self, world: &mut World) {

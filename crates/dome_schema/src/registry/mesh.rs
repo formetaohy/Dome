@@ -4,7 +4,6 @@ use crate::node::MeshRef;
 use dome_ecs::{Entity, World};
 use dome_math::Vec3;
 use dome_render::MeshInstance;
-use dome_scene::Changed;
 use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::field::{Axis, non_negative, vector_toml, with_axis};
@@ -159,10 +158,6 @@ impl SceneComponent for MeshRef {
     fn references(&self, kind: ReferenceKind, id: &str) -> bool {
         (kind == ReferenceKind::Mesh && self.mesh.as_str() == id)
             || (kind == ReferenceKind::Material && self.material.as_str() == id)
-    }
-
-    fn stale(&self, _changed: &Changed) -> bool {
-        false
     }
 
     fn write_world(

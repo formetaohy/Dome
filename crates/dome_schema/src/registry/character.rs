@@ -216,6 +216,11 @@ impl SceneComponent for CharacterRef {
     }
 
     fn remove(world: &mut World, entity: Entity) {
+        if let Some(character) = world.get::<Character>(entity).copied()
+            && world.get::<Collider>(entity) == Some(&Collider::new(character.shape()))
+        {
+            world.remove::<Collider>(entity);
+        }
         world.remove::<Character>(entity);
     }
 

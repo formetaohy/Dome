@@ -40,7 +40,14 @@ impl DecodeLimit {
     }
 
     pub(crate) fn span(self, width: u32, height: u32, what: &str) -> Result<(), String> {
-        Self::count(width, height, what).map(|_| ())
+        let texels = Self::count(width, height, what)?;
+        let budget = budget_texels();
+        if texels > budget {
+            return Err(format!(
+                "{what} spans {texels} texels where a decode holds at most {budget}",
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn plane(
@@ -51,7 +58,7 @@ impl DecodeLimit {
         what: &str,
     ) -> Result<(), String> {
         let texels = Self::count(width, height, what)?;
-        let held = (texels as u64).saturating_mul(bytes);
+        let held = texels.saturating_mul(bytes);
         let budget = budget();
         if held > budget {
             return Err(format!(
@@ -72,16 +79,20 @@ impl DecodeLimit {
         Ok(())
     }
 
-    fn count(width: u32, height: u32, what: &str) -> Result<usize, String> {
+    fn count(width: u32, height: u32, what: &str) -> Result<u64, String> {
         if width == 0 || height == 0 {
             return Err(format!(
                 "{what} spans no texel of its {width} by {height} picture",
             ));
         }
-        Ok((u64::from(width) * u64::from(height)) as usize)
+        Ok(u64::from(width) * u64::from(height))
     }
 }
 
 fn budget() -> u64 {
+    budget_texels()
+}
+
+fn budget_texels() -> u64 {
     (RESIDENT_TEXELS * DECODE_MULTIPLE) as u64
 }

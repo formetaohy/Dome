@@ -30,11 +30,17 @@ pub(crate) fn layout(header: &Header, what: &str) -> Result<Layout, String> {
     let channels = header.color.channels();
     let bpp = channels * usize::from(header.depth) / 8;
     let bpp = bpp.max(1);
-    let pass = |x0, y0, dx, dy| {
+    let pass = |x0, y0, dx, dy| -> Result<Pass, String> {
         let width = extent(header.width, x0, dx);
         let height = extent(header.height, y0, dy);
-        let row_bytes = (width * channels * usize::from(header.depth)).div_ceil(8);
-        Pass {
+        let bits = u64::try_from(width)
+            .map_err(|_| format!("{what} holds a scanline no row can span"))?
+            * u64::try_from(channels)
+                .map_err(|_| format!("{what} holds a scanline no row can span"))?
+            * u64::from(header.depth);
+        let row_bytes = usize::try_from(bits.div_ceil(8))
+            .map_err(|_| format!("{what} holds a scanline no row can span"))?;
+        Ok(Pass {
             x0,
             y0,
             dx,
@@ -42,16 +48,18 @@ pub(crate) fn layout(header: &Header, what: &str) -> Result<Layout, String> {
             width,
             height,
             row_bytes,
-        }
+        })
     };
     let passes = if header.interlaced {
-        ADAM7
+        let all = ADAM7
             .iter()
             .map(|(x0, y0, dx, dy)| pass(*x0, *y0, *dx, *dy))
+            .collect::<Result<Vec<_>, _>>()?;
+        all.into_iter()
             .filter(|pass| pass.width > 0 && pass.height > 0)
             .collect()
     } else {
-        vec![pass(0, 0, 1, 1)]
+        vec![pass(0, 0, 1, 1)?]
     };
     let mut raw_bytes: u64 = 0;
     for pass in &passes {

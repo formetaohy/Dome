@@ -11,6 +11,34 @@ impl Renderer {
     }
 
     pub fn pick(&mut self, point: Vec2) {
+        if self.pick_frame.is_none() {
+            self.pick_result = Some(Pick::Stale);
+            return;
+        }
+        if self.main_ids.is_empty() {
+            self.pick_result = Some(Pick::Miss);
+            return;
+        }
+        if self.picker.busy() {
+            self.pick_queued = Some(point);
+            self.pick_result = None;
+            return;
+        }
+        self.launch_pick(point);
+    }
+
+    pub fn take_pick(&mut self) -> Option<Pick> {
+        if let Some(result) = self.pick_result.take() {
+            return Some(result);
+        }
+        let result = self.picker.take()?;
+        if let Some(point) = self.pick_queued.take() {
+            self.launch_pick(point);
+        }
+        Some(result)
+    }
+
+    fn launch_pick(&mut self, point: Vec2) {
         let Some(frame) = self.pick_frame else {
             self.pick_result = Some(Pick::Stale);
             return;
@@ -44,12 +72,5 @@ impl Renderer {
         };
         self.picker
             .pick(&self.device, &self.queue, &frame, &resources, point);
-    }
-
-    pub fn take_pick(&mut self) -> Option<Pick> {
-        if let Some(result) = self.pick_result.take() {
-            return Some(result);
-        }
-        self.picker.take()
     }
 }

@@ -93,10 +93,9 @@ pub struct Capture {
 
 pub fn install_captures(world: &mut World, captures: impl IntoIterator<Item = Capture>) {
     for capture in captures {
-        assert!(
-            world.is_alive(capture.entity),
-            "a capture names the live probe it renders",
-        );
+        if !world.is_alive(capture.entity) {
+            continue;
+        }
         world.insert(capture.entity, capture.probe);
         world.insert(capture.entity, capture.environment);
     }
@@ -394,6 +393,15 @@ impl Captures {
                 .get::<CaptureProbe>(*entity)
                 .is_some_and(|probe| probe.stale(*transform))
         });
+        for slot in &mut self.slots {
+            if slot
+                .pending
+                .as_ref()
+                .is_some_and(|pending| world.get::<CaptureProbe>(pending.entity).is_none())
+            {
+                slot.pending = None;
+            }
+        }
     }
 
     pub(crate) fn free(&self) -> Option<usize> {

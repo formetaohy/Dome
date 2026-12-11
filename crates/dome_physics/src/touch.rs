@@ -83,6 +83,14 @@ impl Touch {
         })
     }
 
+    pub(crate) fn struck(couple: (Entity, Entity)) -> Self {
+        Self {
+            first: couple.0,
+            second: couple.1,
+            sensor: false,
+        }
+    }
+
     pub(crate) fn revived(
         couple: (Entity, Entity),
         contacts: &[Contact],

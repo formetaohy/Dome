@@ -64,8 +64,36 @@ impl Simulation {
         self.broad.advance(gravity, delta, &mut tree);
         self.narrow
             .gather(&self.broad, gravity, delta, &mut self.scratch);
-        for at in self.narrow.wakes() {
-            self.broad.wake(*at);
+        if !self.narrow.wakes().is_empty() {
+            let mut asleep: Vec<bool> = self
+                .broad
+                .bodies()
+                .iter()
+                .map(|body| body.sleeping())
+                .collect();
+            loop {
+                let woken = self.narrow.wakes().to_vec();
+                if woken.is_empty() {
+                    break;
+                }
+                for at in &woken {
+                    self.broad.wake(*at);
+                }
+                for at in &woken {
+                    self.broad.relink(*at, &mut tree);
+                }
+                self.narrow.gather_woken(
+                    &self.broad,
+                    &woken,
+                    &asleep,
+                    gravity,
+                    delta,
+                    &mut self.scratch,
+                );
+                for at in &woken {
+                    asleep[*at] = false;
+                }
+            }
         }
         self.narrow.renewed(
             self.broad.bodies(),
@@ -97,7 +125,7 @@ impl Simulation {
             .bounce(self.broad.bodies_mut(), self.narrow.contacts());
         for body in self.broad.bodies_mut() {
             body.settle_accumulators();
-            body.settle_displacement();
+            body.settle_motion();
         }
         self.link.gather(
             self.broad.joints(),

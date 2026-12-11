@@ -124,6 +124,10 @@ impl Picker {
         self.entities.extend_from_slice(entities);
     }
 
+    pub(crate) fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub(crate) fn pick(
         &mut self,
         device: &Device,

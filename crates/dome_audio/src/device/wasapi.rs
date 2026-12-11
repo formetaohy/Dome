@@ -181,6 +181,11 @@ impl Session {
                 "an audio endpoint of {device_channels} channels and {block_align} bytes belts no frame",
             )));
         }
+        if rate == 0 {
+            return Err(Unavailable::new(
+                "an audio endpoint of no sample rate plays no frame",
+            ));
+        }
         let frame_bytes = device_channels * storage.bytes();
         if usize::from(block_align) != frame_bytes {
             return Err(Unavailable::new(format!(

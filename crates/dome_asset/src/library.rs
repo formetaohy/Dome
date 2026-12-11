@@ -221,8 +221,9 @@ impl Library {
         deadline: Instant,
         cancelled: impl Fn() -> bool,
     ) -> WaitOutcome {
+        let paths: Vec<PathBuf> = self.sources.paths();
         assert!(
-            self.request(scene, &[]),
+            self.request(scene, &paths),
             "a library refreshes one scene at a time",
         );
         self.wait(renderer, budget, deadline, cancelled)

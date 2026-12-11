@@ -236,7 +236,9 @@ impl Output {
             .name(String::from(THREAD))
             .spawn(move || {
                 let _life = Life(thread_alive);
-                let _ = catch_unwind(AssertUnwindSafe(|| {
+                let format_send_outer = format_send.clone();
+                let ready_send_outer = ready_send.clone();
+                let panicked = catch_unwind(AssertUnwindSafe(|| {
                     let session = match Session::open() {
                         Ok(session) => session,
                         Err(error) => {
@@ -256,7 +258,12 @@ impl Output {
                         playing.store(true, Ordering::Release);
                         let _ = ready_send.send(Ok(()));
                     };
-                    let ending = session.play(&mut render, &thread_stop, &ready);
+                    let ending = match catch_unwind(AssertUnwindSafe(|| {
+                        session.play(&mut render, &thread_stop, &ready)
+                    })) {
+                        Ok(ending) => ending,
+                        Err(payload) => Ending::Callback(crate::panic::describe(payload)),
+                    };
                     *thread_parked
                         .lock()
                         .unwrap_or_else(|poison| poison.into_inner()) = Some(render);
@@ -274,6 +281,14 @@ impl Output {
                         }
                     }
                 }));
+                if let Err(payload) = panicked {
+                    let error = Unavailable::new(format!(
+                        "the audio device thread panics: {}",
+                        crate::panic::describe(payload)
+                    ));
+                    let _ = format_send_outer.send(Err(error.clone()));
+                    let _ = ready_send_outer.send(Err(error));
+                }
             })
             .expect("the audio device thread spawns");
         let format = match format_recv.recv() {

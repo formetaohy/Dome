@@ -118,6 +118,7 @@ impl Session {
         let mut announced = false;
         let mut block = vec![0.0f32; PERIOD_FRAMES as usize * 2];
         let mut ending = Ending::Stopped;
+        let mut recovered = false;
         'playing: while !stop.load(Ordering::Acquire) {
             if !render.mix(&mut block) {
                 ending = Ending::Callback(render.reason());
@@ -125,15 +126,25 @@ impl Session {
             }
             let mut offset = 0usize;
             while offset < PERIOD_FRAMES as usize {
+                if stop.load(Ordering::Acquire) {
+                    break 'playing;
+                }
                 let remaining = PERIOD_FRAMES as c_ulong - offset as c_ulong;
                 let written = unsafe {
                     (self.fns.writei)(self.pcm, block.as_ptr().add(offset * 2).cast(), remaining)
                 };
                 if written < 0 {
-                    let recovered = unsafe { (self.fns.recover)(self.pcm, written as c_int, 1) };
-                    if recovered < 0 {
+                    if recovered {
                         ending = Ending::Device(Unavailable::new(format!(
-                            "the ALSA device writes {remaining} frames: {written} and recovers: {recovered}",
+                            "the ALSA device writes {remaining} frames: {written} and recovers",
+                        )));
+                        break 'playing;
+                    }
+                    recovered = true;
+                    let recovery = unsafe { (self.fns.recover)(self.pcm, written as c_int, 1) };
+                    if recovery < 0 {
+                        ending = Ending::Device(Unavailable::new(format!(
+                            "the ALSA device writes {remaining} frames: {written} and recovers: {recovery}",
                         )));
                         break 'playing;
                     }
@@ -145,6 +156,7 @@ impl Session {
                     ));
                     break 'playing;
                 }
+                recovered = false;
                 if !announced {
                     ready();
                     announced = true;

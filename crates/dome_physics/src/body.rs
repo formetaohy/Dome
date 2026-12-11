@@ -313,7 +313,9 @@ pub(crate) struct Body {
     pub travel: Travel,
     pub swept: Option<Aabb>,
     pub origin: Vec3,
+    pub origin_rotation: Quat,
     pub displacement: f32,
+    pub turned: f32,
     pub inverse_mass: f32,
     pub inverse_inertia: Mat3,
     local_inverse_inertia: Mat3,
@@ -358,7 +360,9 @@ impl Body {
             travel: Travel::STILL,
             swept: None,
             origin: transform.translation,
+            origin_rotation: transform.rotation.normalize(),
             displacement: 0.0,
+            turned: 0.0,
             inverse_mass: 0.0,
             inverse_inertia: Mat3::from_diagonal(Vec3::ZERO),
             local_inverse_inertia: Mat3::from_diagonal(Vec3::ZERO),
@@ -492,7 +496,8 @@ impl Body {
             self.transform = transform;
             self.local = local;
             self.place();
-            self.carried = if rewritten || !self.continuous(held, delta) {
+            let discontinuous = !self.continuous(held, delta);
+            self.carried = if rewritten || discontinuous {
                 Velocity::STILL
             } else {
                 Velocity::between(held, (self.position, self.rotation), delta)
@@ -500,6 +505,9 @@ impl Body {
             if rewritten {
                 self.rigid.linear_velocity = Vec3::ZERO;
                 self.rigid.angular_velocity = Vec3::ZERO;
+                rebuilt = true;
+            }
+            if discontinuous {
                 rebuilt = true;
             }
             self.rigid.wake();
@@ -808,10 +816,15 @@ impl Body {
 
     pub(crate) fn begin_step(&mut self) {
         self.origin = self.position;
+        self.origin_rotation = self.rotation;
     }
 
-    pub(crate) fn settle_displacement(&mut self) {
+    pub(crate) fn settle_motion(&mut self) {
         self.displacement = (self.position - self.origin).length();
+        self.turned = (self.rotation.normalize() * self.origin_rotation.normalize().inverse())
+            .to_axis_angle()
+            .1
+            .abs();
     }
 
     pub(crate) fn integrate_position(&mut self, delta: f32) {
@@ -828,6 +841,7 @@ impl Body {
         velocity.linear.length_squared() <= SLEEP_LINEAR * SLEEP_LINEAR
             && velocity.angular.length_squared() <= SLEEP_ANGULAR * SLEEP_ANGULAR
             && self.displacement <= SLEEP_LINEAR * delta
+            && self.turned <= SLEEP_ANGULAR * delta
     }
 
     pub(crate) fn sleep(&mut self) {

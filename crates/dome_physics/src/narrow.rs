@@ -37,8 +37,50 @@ impl Narrow {
         delta: f32,
         scratch: &mut Scratch,
     ) {
+        self.contacts.clear();
+        self.touched.clear();
+        self.wakes.clear();
+        for (first, second) in broad.pairs() {
+            self.gather_pair(broad, first, second, gravity, delta, scratch);
+        }
+    }
+
+    pub(crate) fn gather_woken(
+        &mut self,
+        broad: &BroadPhase,
+        woken: &[usize],
+        asleep: &[bool],
+        gravity: Vec3,
+        delta: f32,
+        scratch: &mut Scratch,
+    ) {
+        self.wakes.clear();
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        for &at in woken {
+            for other in broad.partners(at) {
+                let other = other as usize;
+                if other != at && asleep[other] {
+                    pairs.push((at.min(other), at.max(other)));
+                }
+            }
+        }
+        pairs.sort_unstable();
+        pairs.dedup();
+        for (first, second) in pairs {
+            self.gather_pair(broad, first, second, gravity, delta, scratch);
+        }
+    }
+
+    fn gather_pair(
+        &mut self,
+        broad: &BroadPhase,
+        first: usize,
+        second: usize,
+        gravity: Vec3,
+        delta: f32,
+        scratch: &mut Scratch,
+    ) {
         let bodies = broad.bodies();
-        let pairs = broad.pairs();
         let jointed = broad.jointed();
         let Narrow {
             contacts,
@@ -48,140 +90,135 @@ impl Narrow {
             wakes,
             ..
         } = self;
-        contacts.clear();
-        touched.clear();
-        wakes.clear();
-        for (first, second) in pairs {
-            let key = contacts::key(bodies[first].entity, bodies[second].entity);
-            if jointed.linked(first, second) {
-                continue;
-            }
-            if !Self::colliding(bodies, first, second) {
-                continue;
-            }
-            let window = Window::of(bodies, first, second, delta);
-            let margin = Vec3::splat(window.gap);
-            let first_motion = bodies[first].motion(gravity, delta);
-            let second_motion = bodies[second].motion(gravity, delta);
-            let start_first = (bodies[first].position, bodies[first].rotation);
-            let start_second = (bodies[second].position, bodies[second].rotation);
-            let held_reaches = bodies[first].reaches();
-            let other_reaches = bodies[second].reaches();
-            let mut near = false;
-            for (first_part, held) in held_reaches.iter().enumerate() {
-                for (second_part, other) in other_reaches.iter().enumerate() {
-                    if !held.filter.accepts(other.filter) || !held.reaches(other, margin) {
-                        continue;
-                    }
-                    if held.sensor || other.sensor {
-                        if let Some(touch) =
-                            Touch::sensor(bodies, first, second, held, other, window, scratch)
-                        {
-                            touched.push(touch);
-                        }
-                        continue;
-                    }
-                    let entity_first = bodies[first].entity;
-                    let entity_second = bodies[second].entity;
-                    let canonical = contacts::pair_key(
-                        entity_first,
-                        entity_second,
-                        bodies[first].parts[first_part].entity,
-                        bodies[second].parts[second_part].entity,
-                    );
-                    revived.clear();
-                    if let Some(record) = cache.get(&canonical) {
-                        let ordered = entity_first <= entity_second;
-                        let first_shape = &bodies[first].parts[first_part].shape;
-                        let second_shape = &bodies[second].parts[second_part].shape;
-                        let shapes_match = if ordered {
-                            record.matches(first_shape, second_shape)
-                        } else {
-                            record.matches(second_shape, first_shape)
-                        };
-                        let (lead, follow) = if ordered {
-                            (&bodies[first], &bodies[second])
-                        } else {
-                            (&bodies[second], &bodies[first])
-                        };
-                        let moved = record.moved(lead, follow);
-                        if shapes_match && !moved {
-                            contacts::revive(
-                                Pair::new(first, second, first_part, second_part),
-                                bodies,
-                                record,
-                                !ordered,
-                                window.gap,
-                                revived,
-                            );
-                        }
-                    }
-                    if !revived.is_empty() {
-                        touched.extend(Touch::revived(key, revived, bodies));
-                        contacts.append(revived);
-                        near = true;
-                        continue;
-                    }
-                    let touch = Touch::solid(held, other, key, window, scratch);
-                    if scratch.manifold.is_empty() {
-                        continue;
-                    }
-                    near = true;
-                    touched.extend(touch);
-                    let mut poses = Poses::new(start_first, start_second);
-                    if touch.is_none()
-                        && let Some(struck) = crate::impact::impact(
-                            &bodies[first],
-                            &bodies[second],
-                            Pair::new(first, second, first_part, second_part),
-                            first_motion,
-                            second_motion,
-                            delta,
-                            scratch,
-                        )
+        let key = contacts::key(bodies[first].entity, bodies[second].entity);
+        if jointed.linked(first, second) {
+            return;
+        }
+        if !Self::colliding(bodies, first, second) {
+            return;
+        }
+        let window = Window::of(bodies, first, second, delta);
+        let margin = Vec3::splat(window.gap);
+        let first_motion = bodies[first].motion(gravity, delta);
+        let second_motion = bodies[second].motion(gravity, delta);
+        let start_first = (bodies[first].position, bodies[first].rotation);
+        let start_second = (bodies[second].position, bodies[second].rotation);
+        let held_reaches = bodies[first].reaches();
+        let other_reaches = bodies[second].reaches();
+        let mut near = false;
+        for (first_part, held) in held_reaches.iter().enumerate() {
+            for (second_part, other) in other_reaches.iter().enumerate() {
+                if !held.filter.accepts(other.filter) || !held.reaches(other, margin) {
+                    continue;
+                }
+                if held.sensor || other.sensor {
+                    if let Some(touch) =
+                        Touch::sensor(bodies, first, second, held, other, window, scratch)
                     {
-                        let first_solid =
-                            bodies[first].parts[first_part].solid(struck.first.0, struck.first.1);
-                        let second_solid = bodies[second].parts[second_part]
-                            .solid(struck.second.0, struck.second.1);
-                        contact::collide(
-                            &first_solid,
-                            &second_solid,
-                            contact::CONTACT_GAP,
-                            scratch,
-                        );
-                        if scratch.manifold.is_empty() {
-                            contact::collide(&held.solid, &other.solid, window.gap, scratch);
-                        } else {
-                            poses = Poses::new(struck.first, struck.second);
-                        }
+                        touched.push(touch);
                     }
-                    if scratch.manifold.is_empty() {
-                        continue;
-                    }
-                    let pair = Pair::new(first, second, first_part, second_part);
-                    for manifold in scratch.manifold.drain(..) {
-                        contacts.push(solver::contact(
-                            Detected {
-                                pair,
-                                poses,
-                                manifold,
-                            },
+                    continue;
+                }
+                let entity_first = bodies[first].entity;
+                let entity_second = bodies[second].entity;
+                let canonical = contacts::pair_key(
+                    entity_first,
+                    entity_second,
+                    bodies[first].parts[first_part].entity,
+                    bodies[second].parts[second_part].entity,
+                );
+                revived.clear();
+                if let Some(record) = cache.get(&canonical) {
+                    let ordered = entity_first <= entity_second;
+                    let first_shape = &bodies[first].parts[first_part].shape;
+                    let second_shape = &bodies[second].parts[second_part].shape;
+                    let shapes_match = if ordered {
+                        record.matches(first_shape, second_shape)
+                    } else {
+                        record.matches(second_shape, first_shape)
+                    };
+                    let (lead, follow) = if ordered {
+                        (&bodies[first], &bodies[second])
+                    } else {
+                        (&bodies[second], &bodies[first])
+                    };
+                    let moved = record.moved(lead, follow);
+                    if shapes_match && !moved {
+                        contacts::revive(
+                            Pair::new(first, second, first_part, second_part),
                             bodies,
-                            cache,
-                        ));
+                            record,
+                            !ordered,
+                            window.gap,
+                            revived,
+                        );
                     }
                 }
+                if !revived.is_empty() {
+                    touched.extend(Touch::revived(key, revived, bodies));
+                    contacts.append(revived);
+                    near = true;
+                    continue;
+                }
+                let touch = Touch::solid(held, other, key, window, scratch);
+                if scratch.manifold.is_empty() {
+                    continue;
+                }
+                near = true;
+                touched.extend(touch);
+                let mut poses = Poses::new(start_first, start_second);
+                let mut struck_hit = false;
+                if touch.is_none()
+                    && let Some(struck) = crate::impact::impact(
+                        &bodies[first],
+                        &bodies[second],
+                        Pair::new(first, second, first_part, second_part),
+                        first_motion,
+                        second_motion,
+                        delta,
+                        scratch,
+                    )
+                {
+                    let first_solid =
+                        bodies[first].parts[first_part].solid(struck.first.0, struck.first.1);
+                    let second_solid =
+                        bodies[second].parts[second_part].solid(struck.second.0, struck.second.1);
+                    contact::collide(&first_solid, &second_solid, contact::CONTACT_GAP, scratch);
+                    if scratch.manifold.is_empty() {
+                        contact::collide(&held.solid, &other.solid, window.gap, scratch);
+                    } else {
+                        poses = Poses::new(struck.first, struck.second);
+                        struck_hit = true;
+                    }
+                }
+                if scratch.manifold.is_empty() {
+                    continue;
+                }
+                if struck_hit {
+                    touched.push(Touch::struck(key));
+                }
+                let pair = Pair::new(first, second, first_part, second_part);
+                for manifold in scratch.manifold.drain(..) {
+                    contacts.push(solver::contact(
+                        Detected {
+                            pair,
+                            poses,
+                            manifold,
+                        },
+                        bodies,
+                        cache,
+                    ));
+                }
             }
-            if !near || (!bodies[first].active() && !bodies[second].active()) {
-                continue;
-            }
-            if bodies[first].sleeping() && bodies[second].active() {
-                wakes.push(first);
-            }
-            if bodies[second].sleeping() && bodies[first].active() {
-                wakes.push(second);
-            }
+        }
+        if !near || (!bodies[first].active() && !bodies[second].active()) {
+            return;
+        }
+        if bodies[first].sleeping() && bodies[second].active() {
+            wakes.push(first);
+        }
+        if bodies[second].sleeping() && bodies[first].active() {
+            wakes.push(second);
         }
     }
 

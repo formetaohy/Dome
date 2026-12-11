@@ -227,6 +227,7 @@ impl Mixer {
         let frames = out.len() / 2;
         let silent = self.paused && self.master.silent();
         if silent {
+            self.retire_ended();
             self.release_ended();
         }
         if silent || frames == 0 {
@@ -290,6 +291,21 @@ impl Mixer {
             .count()
     }
 
+    fn retire_ended(&mut self) {
+        for slot in self.slots.iter_mut() {
+            let ended = match slot {
+                Slot::Sounding(assigned) => assigned.playing.reported() == State::Finished,
+                _ => false,
+            };
+            if ended {
+                let Slot::Sounding(assigned) = std::mem::replace(slot, Slot::Idle) else {
+                    continue;
+                };
+                *slot = Slot::Ending(assigned);
+            }
+        }
+    }
+
     fn release_ended(&mut self) {
         for at in 0..self.slots.len() {
             if !matches!(self.slots[at], Slot::Ending(_)) {
@@ -349,7 +365,9 @@ impl Mixer {
                     .advance(&mut buses[index].buffer[..samples]);
                 let voice = assigned.voice;
                 let position = assigned.playing.position();
-                playback.publish(at, voice.token, stage.reported(), position);
+                if !stage.ended() {
+                    playback.publish(at, voice.token, stage.reported(), position);
+                }
                 playback.starve(at, voice.token, assigned.playing.starved());
                 if stage.ended() {
                     let Slot::Sounding(assigned) = std::mem::replace(slot, Slot::Idle) else {

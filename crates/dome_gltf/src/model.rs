@@ -13,6 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const SUPPORTED_EXTENSIONS: [&str; 1] = ["KHR_texture_transform"];
+const DECODE_BUDGET: u64 = 64 << 20;
 
 #[derive(Clone, Default)]
 pub struct ModelSources {
@@ -114,7 +115,8 @@ impl Model {
         let images = crate::image::sources(&container, bytes, &document, base, &what)?;
         let textures = crate::texture::build(&document, &what)?;
         let materials = material::build(&document, &textures, &what)?;
-        let meshes = meshes(&document, &store, &materials, &what)?;
+        let mut budget = DECODE_BUDGET;
+        let meshes = meshes(&document, &store, &materials, &what, &mut budget)?;
         let skins = skins(&document, &store, &what)?;
         let animations = animations(&document, &store, &what)?;
         let nodes = node::build(&document, &what)?;
@@ -164,12 +166,14 @@ fn meshes(
     store: &Store<'_>,
     materials: &[Material],
     what: &str,
+    budget: &mut u64,
 ) -> Result<Vec<Mesh>, String> {
     document
         .meshes
         .iter()
         .enumerate()
         .map(|(index, mesh)| {
+            let budget = &mut *budget;
             let held = format!("mesh {index} of {what}");
             let primitives = mesh
                 .primitives
@@ -187,7 +191,7 @@ fn meshes(
                     }
                     let coordinates =
                         material.map_or([false; 2], |material| materials[material].coordinates());
-                    let geometry = crate::mesh::build(definition, store, coordinates, &at)?;
+                    let geometry = crate::mesh::build(definition, store, coordinates, &at, budget)?;
                     Ok(Primitive {
                         vertices: geometry.vertices,
                         indices: geometry.indices,

@@ -65,12 +65,17 @@ impl Contact {
         let other = &bodies[pair.second];
         let held_collider = &held.parts[pair.first_part].collider;
         let other_collider = &other.parts[pair.second_part].collider;
-        let (rolling, roll_radius) = rolling_pair(
-            held_collider,
-            other_collider,
-            &held.parts[pair.first_part].shape,
-            &other.parts[pair.second_part].shape,
-        );
+        let rolling = (held_collider.rolling_friction() * other_collider.rolling_friction()).sqrt();
+        let mut roll_radius = f32::INFINITY;
+        for point in &points {
+            roll_radius =
+                roll_radius.min(point.local_first.length().min(point.local_second.length()));
+        }
+        let roll_radius = if roll_radius.is_finite() {
+            roll_radius
+        } else {
+            0.0
+        };
         Self {
             pair,
             part,
@@ -220,18 +225,6 @@ pub(crate) fn fresh(detected: Detected, bodies: &[Body]) -> Contact {
         points,
         Vec3::ZERO,
         bodies,
-    )
-}
-
-pub(crate) fn rolling_pair(
-    first: &crate::Collider,
-    second: &crate::Collider,
-    first_shape: &crate::Shape,
-    second_shape: &crate::Shape,
-) -> (f32, f32) {
-    (
-        (first.rolling_friction() * second.rolling_friction()).sqrt(),
-        first_shape.radius().min(second_shape.radius()),
     )
 }
 

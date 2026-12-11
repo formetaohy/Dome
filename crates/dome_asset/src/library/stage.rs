@@ -201,7 +201,7 @@ impl Staging {
                 .all(|mesh| renderer.mesh_uploaded(*mesh))
     }
 
-    pub(super) fn commit(self, library: &mut Library) -> Refresh {
+    pub(super) fn commit(mut self, library: &mut Library) -> Refresh {
         assert!(
             self.ledger.settled(),
             "a committed batch settles every ledger entry it scanned",
@@ -230,6 +230,65 @@ impl Staging {
         }
         for id in &self.removed.environments {
             library.environments.remove(id);
+        }
+        for asset in [
+            Asset::Material,
+            Asset::Mesh,
+            Asset::Skin,
+            Asset::Animation,
+            Asset::Sound,
+            Asset::Environment,
+            Asset::Image,
+        ] {
+            let kind = match asset {
+                Asset::Image => ReferenceKind::Image,
+                Asset::Material => ReferenceKind::Material,
+                Asset::Mesh => ReferenceKind::Mesh,
+                Asset::Skin => ReferenceKind::Skin,
+                Asset::Animation => ReferenceKind::Animation,
+                Asset::Sound => ReferenceKind::Sound,
+                Asset::Environment => ReferenceKind::Environment,
+            };
+            let failed: Vec<String> = self
+                .ledger
+                .ids(asset)
+                .filter(|id| {
+                    self.ledger
+                        .get(asset, id)
+                        .is_some_and(|entry| entry.outcome == Outcome::Failed)
+                })
+                .cloned()
+                .collect();
+            for id in failed {
+                self.changed.insert(kind, &id);
+                match asset {
+                    Asset::Material => {
+                        if let Some(material) = library.materials.remove(&id) {
+                            retired.push(Retired::Material(material));
+                        }
+                    }
+                    Asset::Mesh => {
+                        if let Some(record) = library.meshes.remove(&id)
+                            && let Some(mesh) = record.mesh
+                        {
+                            retired.push(Retired::Mesh(mesh));
+                        }
+                    }
+                    Asset::Skin => {
+                        library.skins.remove(&id);
+                    }
+                    Asset::Animation => {
+                        library.animations.remove(&id);
+                    }
+                    Asset::Sound => {
+                        library.sounds.remove(&id);
+                    }
+                    Asset::Environment => {
+                        library.environments.remove(&id);
+                    }
+                    Asset::Image => {}
+                }
+            }
         }
         for (id, material) in self.materials {
             if let Some(previous) = library.materials.insert(id, material) {

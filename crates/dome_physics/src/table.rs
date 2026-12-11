@@ -456,6 +456,20 @@ impl Table {
     pub(crate) fn pairs(&self) -> Pairs<'_> {
         self.partners.pairs()
     }
+
+    pub(crate) fn partners(&self, at: usize) -> impl Iterator<Item = u32> + '_ {
+        self.partners.partners(at)
+    }
+
+    pub(crate) fn wake(&mut self, at: usize) {
+        self.bodies[at].wake();
+        self.active[at] = self.bodies[at].swept.is_some()
+            && (self.bodies[at].moving() || self.bodies[at].senses());
+    }
+
+    pub(crate) fn relink(&mut self, at: usize, broad: &mut Broad) {
+        self.refresh_pairs(at, broad);
+    }
 }
 
 fn near(held: Aabb, other: Aabb) -> bool {

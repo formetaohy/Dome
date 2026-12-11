@@ -108,6 +108,7 @@ impl Renderer {
             let entity = slot.entity;
             let source = slot.source();
             slot.skinning = crate::palette::NONE;
+            slot.pose = None;
             slot.bounds = None;
             let Some(skin) = world.get::<Skin>(entity) else {
                 continue;
@@ -144,6 +145,7 @@ impl Renderer {
             };
             let slot = instances.at_mut(index);
             slot.skinning = skinning;
+            slot.pose = Some(stamp);
             slot.bounds = Some(bounds);
         }
         palettes.commit(&self.device, &self.queue);
@@ -197,6 +199,7 @@ impl Renderer {
                 bounds,
                 batch: placement.batch,
                 skinning: placement.skinning,
+                pose: slot.pose,
                 vertex: placement.vertex,
                 skin: placement.skin,
             };
@@ -209,6 +212,7 @@ impl Renderer {
                 held.source != source
                     || held.bounds != bounds
                     || held.skinning != placement.skinning
+                    || held.pose != slot.pose
             });
             if held {
                 if let Some(record) = slot.record {

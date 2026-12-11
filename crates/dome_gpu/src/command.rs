@@ -955,7 +955,9 @@ impl Submission {
         let index = queue.native().submit([encoder.finish()]);
         let mut fault = None;
         Self::close(&label, &mut fault, scope);
-        if let Some(surface) = surface {
+        if let Some(surface) = surface
+            && fault.is_none()
+        {
             queue.native().present(surface);
         }
         device.cache().begin_frame();
