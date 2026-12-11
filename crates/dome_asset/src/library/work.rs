@@ -29,28 +29,132 @@ pub(super) const RESIDENT_BYTES: u64 = 64 << 20;
 
 pub(super) struct Job {
     pub(super) scene: Arc<Scene>,
-    pub(super) fingerprints: Fingerprints,
+    pub(super) ledger: Ledger,
     pub(super) textures: HashSet<TextureKey>,
     pub(super) sources: Sources,
     pub(super) limit: DecodeLimit,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Outcome {
+    #[default]
+    Built,
+    Failed,
+    Pending,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Entry {
+    pub(super) fingerprint: Digest,
+    pub(super) outcome: Outcome,
+}
+
+impl Entry {
+    pub(super) fn built(fingerprint: Digest) -> Self {
+        Self {
+            fingerprint,
+            outcome: Outcome::Built,
+        }
+    }
+
+    pub(super) fn failed(fingerprint: Digest) -> Self {
+        Self {
+            fingerprint,
+            outcome: Outcome::Failed,
+        }
+    }
+
+    pub(super) fn pending(fingerprint: Digest) -> Self {
+        Self {
+            fingerprint,
+            outcome: Outcome::Pending,
+        }
+    }
+
+    pub(super) fn settled(self) -> bool {
+        self.outcome != Outcome::Pending
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Asset {
+    Image,
+    Material,
+    Mesh,
+    Skin,
+    Animation,
+    Sound,
+    Environment,
+}
+
 #[derive(Clone, Default)]
-pub(super) struct Fingerprints {
-    pub(super) images: HashMap<String, Digest>,
-    pub(super) materials: HashMap<String, Digest>,
-    pub(super) meshes: HashMap<String, Digest>,
-    pub(super) skins: HashMap<String, Digest>,
-    pub(super) animations: HashMap<String, Digest>,
-    pub(super) sounds: HashMap<String, Digest>,
-    pub(super) environments: HashMap<String, Digest>,
+pub(super) struct Ledger {
+    images: HashMap<String, Entry>,
+    materials: HashMap<String, Entry>,
+    meshes: HashMap<String, Entry>,
+    skins: HashMap<String, Entry>,
+    animations: HashMap<String, Entry>,
+    sounds: HashMap<String, Entry>,
+    environments: HashMap<String, Entry>,
+}
+
+impl Ledger {
+    pub(super) fn get(&self, asset: Asset, id: &str) -> Option<Entry> {
+        self.map(asset).get(id).copied()
+    }
+
+    pub(super) fn insert(&mut self, asset: Asset, id: String, entry: Entry) {
+        self.map_mut(asset).insert(id, entry);
+    }
+
+    pub(super) fn ids(&self, asset: Asset) -> impl Iterator<Item = &String> {
+        self.map(asset).keys()
+    }
+
+    pub(super) fn settled(&self) -> bool {
+        [
+            Asset::Image,
+            Asset::Material,
+            Asset::Mesh,
+            Asset::Skin,
+            Asset::Animation,
+            Asset::Sound,
+            Asset::Environment,
+        ]
+        .into_iter()
+        .all(|asset| self.map(asset).values().all(|entry| entry.settled()))
+    }
+
+    fn map(&self, asset: Asset) -> &HashMap<String, Entry> {
+        match asset {
+            Asset::Image => &self.images,
+            Asset::Material => &self.materials,
+            Asset::Mesh => &self.meshes,
+            Asset::Skin => &self.skins,
+            Asset::Animation => &self.animations,
+            Asset::Sound => &self.sounds,
+            Asset::Environment => &self.environments,
+        }
+    }
+
+    fn map_mut(&mut self, asset: Asset) -> &mut HashMap<String, Entry> {
+        match asset {
+            Asset::Image => &mut self.images,
+            Asset::Material => &mut self.materials,
+            Asset::Mesh => &mut self.meshes,
+            Asset::Skin => &mut self.skins,
+            Asset::Animation => &mut self.animations,
+            Asset::Sound => &mut self.sounds,
+            Asset::Environment => &mut self.environments,
+        }
+    }
 }
 
 pub(super) type TextureKey = (String, TextureFormat, ColorSpace);
 
 pub(super) struct Manifest {
     pub(super) materials: Vec<PreparedMaterial>,
-    pub(super) images: HashMap<String, Digest>,
+    pub(super) ledger: Ledger,
     pub(super) samplers: HashMap<String, SamplerDesc>,
     pub(super) live: HashSet<TextureKey>,
     pub(super) changed_images: HashSet<String>,
@@ -76,6 +180,7 @@ pub(super) struct PreparedMaterial {
 
 pub(super) struct PreparedTexture {
     pub(super) key: TextureKey,
+    pub(super) fingerprint: Digest,
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) base: Arc<[u8]>,
@@ -190,7 +295,11 @@ impl Drop for Guard {
 
 pub(super) enum Event {
     Manifest(Box<Manifest>),
-    Fault(super::AssetError),
+    Fault {
+        error: super::AssetError,
+        asset: Asset,
+        fingerprint: Digest,
+    },
     Ready(Charged),
     Done {
         sources: Sources,
@@ -198,11 +307,14 @@ pub(super) enum Event {
     },
 }
 
+pub(super) struct ImageWork {
+    pub(super) id: String,
+    pub(super) fingerprint: Digest,
+    pub(super) spaces: Spaces,
+}
+
 pub(super) enum Work {
-    Image {
-        id: String,
-        spaces: Spaces,
-    },
+    Image(ImageWork),
     Mesh {
         entry: MeshEntry,
         fingerprint: Digest,

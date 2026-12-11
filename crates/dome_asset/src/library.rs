@@ -4,7 +4,6 @@ mod prepare;
 mod stage;
 mod work;
 
-use crate::digest::Digest;
 use crate::source::Sources;
 use dome_animation::{Clip, Interpolation, Property, Track};
 use dome_audio::Source;
@@ -28,8 +27,8 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
-use work::Fingerprints;
 use work::Job;
+use work::Ledger;
 use work::Worker;
 
 const WAIT_SLICE: Duration = Duration::from_millis(50);
@@ -37,12 +36,12 @@ const STALL_SLICE: Duration = Duration::from_millis(1);
 
 pub struct Library {
     meshes: HashMap<String, MeshRecord>,
-    materials: HashMap<String, MaterialRecord>,
-    images: HashMap<String, Digest>,
-    sounds: HashMap<String, SoundRecord>,
+    materials: HashMap<String, Material>,
+    sounds: HashMap<String, Source>,
     environments: HashMap<String, EnvironmentRecord>,
-    skins: HashMap<String, SkinRecord>,
-    animations: HashMap<String, AnimationRecord>,
+    skins: HashMap<String, SkinData>,
+    animations: HashMap<String, Arc<Clip>>,
+    ledger: Ledger,
     textures: HashMap<TextureKey, Texture>,
     samplers: HashMap<SamplerDesc, Sampler>,
     sources: Sources,
@@ -102,37 +101,15 @@ impl Refresh {
 type TextureKey = work::TextureKey;
 
 struct MeshRecord {
-    fingerprint: Digest,
     mesh: Option<Mesh>,
     positions: Arc<[[f32; 3]]>,
     indices: Arc<[u32]>,
     shape: OnceLock<Arc<TriangleMesh>>,
 }
 
-struct MaterialRecord {
-    fingerprint: Digest,
-    material: Material,
-}
-
-struct SoundRecord {
-    fingerprint: Digest,
-    source: Source,
-}
-
 struct EnvironmentRecord {
-    fingerprint: Digest,
     capture: bool,
     environment: Environment,
-}
-
-struct SkinRecord {
-    fingerprint: Digest,
-    data: SkinData,
-}
-
-struct AnimationRecord {
-    fingerprint: Digest,
-    clip: Arc<Clip>,
 }
 
 struct Fallback {
@@ -147,11 +124,11 @@ impl Library {
         Self {
             meshes: HashMap::new(),
             materials: HashMap::new(),
-            images: HashMap::new(),
             sounds: HashMap::new(),
             environments: HashMap::new(),
             skins: HashMap::new(),
             animations: HashMap::new(),
+            ledger: Ledger::default(),
             textures: HashMap::new(),
             samplers: HashMap::new(),
             sources: Sources::new(),
@@ -181,7 +158,7 @@ impl Library {
         self.sources.invalidate(dirty);
         self.worker.start(Job {
             scene,
-            fingerprints: self.fingerprints(),
+            ledger: self.ledger.clone(),
             textures: self.textures.keys().cloned().collect(),
             sources: self.sources.clone(),
             limit: self.limit,
@@ -313,7 +290,6 @@ impl Library {
             .skinned_mesh(&data.vertices, &data.indices, &skin)
             .expect("a fallback cube fits any device geometry budget");
         let mesh = MeshRecord {
-            fingerprint: Digest::default(),
             mesh: Some(mesh),
             positions: data.positions,
             indices: data.indices,
@@ -339,42 +315,6 @@ impl Library {
             .mesh
             .mesh
             .expect("a committed library holds its fallback mesh")
-    }
-
-    fn fingerprints(&self) -> Fingerprints {
-        Fingerprints {
-            images: self.images.clone(),
-            materials: self
-                .materials
-                .iter()
-                .map(|(id, held)| (id.clone(), held.fingerprint))
-                .collect(),
-            meshes: self
-                .meshes
-                .iter()
-                .map(|(id, held)| (id.clone(), held.fingerprint))
-                .collect(),
-            skins: self
-                .skins
-                .iter()
-                .map(|(id, held)| (id.clone(), held.fingerprint))
-                .collect(),
-            animations: self
-                .animations
-                .iter()
-                .map(|(id, held)| (id.clone(), held.fingerprint))
-                .collect(),
-            sounds: self
-                .sounds
-                .iter()
-                .map(|(id, held)| (id.clone(), held.fingerprint))
-                .collect(),
-            environments: self
-                .environments
-                .iter()
-                .map(|(id, held)| (id.clone(), held.fingerprint))
-                .collect(),
-        }
     }
 
     fn sampler(&mut self, renderer: &Renderer, desc: SamplerDesc) -> Sampler {
@@ -423,12 +363,13 @@ impl Assets for Library {
     fn material(&self, id: &str) -> Material {
         self.materials
             .get(id)
-            .map_or(self.fallback().material, |held| held.material)
+            .copied()
+            .unwrap_or(self.fallback().material)
     }
 
     fn skin(&self, id: &str, node: &str) -> SkinData {
         if let Some(held) = self.skins.get(id) {
-            return held.data.clone();
+            return held.clone();
         }
         SkinData::new([(NodeId::new(node), Mat4::IDENTITY)])
     }
@@ -449,7 +390,7 @@ impl Assets for Library {
 
     fn animation(&self, id: &str, targets: &[NodeId]) -> Arc<Clip> {
         if let Some(held) = self.animations.get(id) {
-            return Arc::clone(&held.clip);
+            return Arc::clone(held);
         }
         let tracks = targets
             .iter()
@@ -484,7 +425,8 @@ impl Assets for Library {
     fn sound(&self, id: &str) -> Source {
         self.sounds
             .get(id)
-            .map_or_else(|| self.fallback().sound.clone(), |held| held.source.clone())
+            .cloned()
+            .unwrap_or_else(|| self.fallback().sound.clone())
     }
 }
 

@@ -7,6 +7,7 @@ use std::io::Cursor;
 
 const GREY_BYTES: u64 = 1;
 const COLOUR_BYTES: u64 = 3;
+const RESIDENT_BYTES: u64 = 4;
 
 pub(crate) fn decode(
     bytes: &[u8],
@@ -26,29 +27,48 @@ pub(crate) fn decode(
         PixelFormat::RGB24 => COLOUR_BYTES,
         other => return Err(format!("{what} holds a JPEG of the {other:?} layout")),
     };
-    limit.plane(width, height, plane, what)?;
+    let (resident_width, resident_height) =
+        limit.resident(width, height, spaces.count(), RESIDENT_BYTES);
+    let request_width = u16::try_from(resident_width)
+        .expect("a resident width derived from a jpeg width fits its decoder request");
+    let request_height = u16::try_from(resident_height)
+        .expect("a resident height derived from a jpeg height fits its decoder request");
+    let (scaled_width, scaled_height) = decoder
+        .scale(request_width, request_height)
+        .map_err(|error| format!("{what} decodes no JPEG image: {error}"))?;
+    let (scaled_width, scaled_height) = (u32::from(scaled_width), u32::from(scaled_height));
+    limit.plane(scaled_width, scaled_height, plane, what)?;
+    decoder.set_max_decoding_buffer_size(limit.bytes() as usize);
     let pixels = decoder
         .decode()
         .map_err(|error| format!("{what} decodes no JPEG image: {error}"))?;
-    let texels = u64::from(width) * u64::from(height);
+    let texels = u64::from(scaled_width) * u64::from(scaled_height);
     if pixels.len() as u64 != texels * plane {
         return Err(format!("{what} holds a JPEG of another size"));
     }
-    let mut group = Group::new(limit, width, height, spaces, what);
-    let mut row = vec![[0u8; 4]; width as usize];
-    for y in 0..height as usize {
-        let at = y * width as usize;
+    let mut group = Group::new(
+        scaled_width,
+        scaled_height,
+        resident_width,
+        resident_height,
+        spaces,
+        what,
+    );
+    let mut row = vec![[0u8; 4]; scaled_width as usize];
+    for y in 0..scaled_height as usize {
+        let at = y * scaled_width as usize;
         match info.pixel_format {
             PixelFormat::L8 => {
-                for (texel, value) in row.iter_mut().zip(&pixels[at..at + width as usize]) {
+                for (texel, value) in row.iter_mut().zip(&pixels[at..at + scaled_width as usize]) {
                     *texel = [*value, *value, *value, 255];
                 }
             }
             _ => {
-                for (texel, held) in row
-                    .iter_mut()
-                    .zip(pixels[at * 3..(at + width as usize) * 3].as_chunks::<3>().0)
-                {
+                for (texel, held) in row.iter_mut().zip(
+                    pixels[at * 3..(at + scaled_width as usize) * 3]
+                        .as_chunks::<3>()
+                        .0,
+                ) {
                     *texel = [held[0], held[1], held[2], 255];
                 }
             }

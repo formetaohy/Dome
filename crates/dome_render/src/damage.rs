@@ -49,6 +49,7 @@ impl SceneDamage {
 #[derive(Default)]
 pub(crate) struct Damage {
     pending: HashMap<Entity, Pending>,
+    serial: u64,
     probes: Vec<(Entity, Transform, f32)>,
     current: HashMap<Entity, (Vec3, f32)>,
     previous: HashMap<Entity, (Vec3, f32)>,
@@ -58,6 +59,7 @@ pub(crate) struct Damage {
 struct Pending {
     all: bool,
     changed: bool,
+    absorbed: u64,
 }
 
 impl Damage {
@@ -73,6 +75,8 @@ impl Damage {
         if damage.is_none() && changed.is_empty() {
             return;
         }
+        self.serial = self.serial.wrapping_add(1);
+        let serial = self.serial;
         self.probes.clear();
         self.probes.extend(
             world
@@ -87,7 +91,9 @@ impl Damage {
         let sky = damage.as_ref().is_some_and(SceneDamage::sky);
         if sky {
             for (probe, _, _) in &self.probes {
-                self.pending.entry(*probe).or_default().all = true;
+                let held = self.pending.entry(*probe).or_default();
+                held.all = true;
+                held.absorbed = serial;
             }
             return;
         }
@@ -103,10 +109,10 @@ impl Damage {
         self.previous.extend(previous.iter().copied());
         for (entity, sphere) in changed {
             if let Some((center, radius)) = sphere {
-                mark(&mut self.pending, &self.probes, *center, *radius);
+                mark(&mut self.pending, &self.probes, serial, *center, *radius);
             }
             if let Some((center, radius)) = self.previous.get(entity) {
-                mark(&mut self.pending, &self.probes, *center, *radius);
+                mark(&mut self.pending, &self.probes, serial, *center, *radius);
             }
         }
         for node in nodes {
@@ -117,7 +123,7 @@ impl Damage {
             .into_iter()
             .flatten()
             {
-                mark(&mut self.pending, &self.probes, center, radius);
+                mark(&mut self.pending, &self.probes, serial, center, radius);
             }
         }
     }
@@ -131,17 +137,24 @@ impl Damage {
     pub(crate) fn covered(&mut self, probe: Entity) {
         self.pending.remove(&probe);
     }
+
+    pub(crate) fn absorbed(&self, probe: Entity) -> u64 {
+        self.pending.get(&probe).map_or(0, |held| held.absorbed)
+    }
 }
 
 fn mark(
     pending: &mut HashMap<Entity, Pending>,
     probes: &[(Entity, Transform, f32)],
+    serial: u64,
     center: Vec3,
     radius: f32,
 ) {
     for (probe, transform, blend) in probes {
         if reaches(*transform, *blend, center, radius) {
-            pending.entry(*probe).or_default().changed = true;
+            let held = pending.entry(*probe).or_default();
+            held.changed = true;
+            held.absorbed = serial;
         }
     }
 }

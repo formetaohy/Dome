@@ -289,6 +289,7 @@ impl Renderer {
             camera.near,
         );
         self.transparency.adapt(&self.device, &self.queue);
+        self.captures.adapt(&self.device, &self.queue);
         let debug = world.resource::<Lines>().filter(|lines| !lines.is_empty());
         let line_segments = debug.map_or(0, Lines::len);
         self.line_group = None;

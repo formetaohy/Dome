@@ -13,6 +13,7 @@ pub(crate) struct Pass {
 pub(crate) struct Layout {
     pub(crate) passes: Vec<Pass>,
     pub(crate) bpp: usize,
+    pub(crate) raw_bytes: u64,
 }
 
 const ADAM7: [(u32, u32, u32, u32); 7] = [
@@ -25,16 +26,7 @@ const ADAM7: [(u32, u32, u32, u32); 7] = [
     (0, 1, 1, 2),
 ];
 
-impl Layout {
-    pub(crate) fn raw_bytes(&self) -> usize {
-        self.passes
-            .iter()
-            .map(|pass| pass.height * (pass.row_bytes + 1))
-            .sum()
-    }
-}
-
-pub(crate) fn layout(header: &Header) -> Layout {
+pub(crate) fn layout(header: &Header, what: &str) -> Result<Layout, String> {
     let channels = header.color.channels();
     let bpp = channels * usize::from(header.depth) / 8;
     let bpp = bpp.max(1);
@@ -61,7 +53,22 @@ pub(crate) fn layout(header: &Header) -> Layout {
     } else {
         vec![pass(0, 0, 1, 1)]
     };
-    Layout { passes, bpp }
+    let mut raw_bytes: u64 = 0;
+    for pass in &passes {
+        let span = (pass.height as u64).checked_mul(pass.row_bytes as u64 + 1);
+        let span = span.and_then(|span| raw_bytes.checked_add(span));
+        let Some(span) = span else {
+            return Err(format!(
+                "{what} holds more scanline bytes than a picture can span"
+            ));
+        };
+        raw_bytes = span;
+    }
+    Ok(Layout {
+        passes,
+        bpp,
+        raw_bytes,
+    })
 }
 
 fn extent(size: u32, start: u32, step: u32) -> usize {
@@ -69,48 +76,6 @@ fn extent(size: u32, start: u32, step: u32) -> usize {
         return 0;
     }
     ((size - start) as usize).div_ceil(step as usize)
-}
-
-pub(crate) fn unfilter<'a>(
-    raw: &'a mut [u8],
-    layout: &Layout,
-    what: &str,
-) -> Result<Vec<&'a [u8]>, String> {
-    let mut blocks = Vec::with_capacity(layout.passes.len());
-    let mut rest = raw;
-    for pass in &layout.passes {
-        let span = pass.height * (pass.row_bytes + 1);
-        if span > rest.len() {
-            return Err(format!(
-                "{what} holds {} bytes where its scanlines span {span}",
-                rest.len(),
-            ));
-        }
-        let (block, tail) = rest.split_at_mut(span);
-        blocks.push(block);
-        rest = tail;
-    }
-    if !rest.is_empty() {
-        return Err(format!(
-            "{what} holds {} bytes beyond its scanlines",
-            rest.len(),
-        ));
-    }
-    for (pass, block) in layout.passes.iter().zip(blocks.iter_mut()) {
-        for row in 0..pass.height {
-            let start = row * (pass.row_bytes + 1);
-            let filter = block[start];
-            let (before, after) = block.split_at_mut(start + 1);
-            let line = &mut after[..pass.row_bytes];
-            let previous = if row == 0 {
-                None
-            } else {
-                Some(&before[start - pass.row_bytes..start])
-            };
-            unfilter_row(line, previous, filter, layout.bpp, what)?;
-        }
-    }
-    Ok(blocks.into_iter().map(|block| &*block).collect())
 }
 
 pub(crate) fn unfilter_row(

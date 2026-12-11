@@ -54,6 +54,8 @@ impl Renderer {
         if lighting {
             submission.clear(self.cluster_counts.buffer(), 0, cluster_counts_bytes);
             submission.clear(&self.cluster_reserved, 0, RESERVED_BYTES);
+        }
+        if lighting || points.is_empty() {
             submission.clear(&self.cluster_tally, 0, crate::statistics::REGION_BYTES);
         }
         let argument_bytes = (records.len().max(1) as u64) * ARGUMENT_BYTES;

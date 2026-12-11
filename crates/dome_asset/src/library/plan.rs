@@ -5,10 +5,11 @@ use super::prepare::{
     mesh_fingerprint, skin_data, skin_fingerprint, sound_data, sound_fingerprint,
 };
 use super::work::{
-    Decode, Event, Item, Job, Manifest, PreparedAnimation, PreparedEnvironment, PreparedMaterial,
-    PreparedMesh, PreparedSkin, PreparedSound, PreparedTexture, Removed, Window, Work, image_modes,
-    measure, texture_key,
+    Asset, Decode, Entry, Event, ImageWork, Item, Job, Ledger, Manifest, Outcome,
+    PreparedAnimation, PreparedEnvironment, PreparedMaterial, PreparedMesh, PreparedSkin,
+    PreparedSound, PreparedTexture, Removed, Window, Work, image_modes, measure, texture_key,
 };
+use crate::digest::Digest;
 use dome_image::{Spaces, chain};
 use dome_scene::EnvironmentSource;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -37,8 +38,8 @@ pub(super) fn stream(
             return;
         }
         match item {
-            Work::Image { id, spaces } => {
-                if !stream_image(generation, &id, spaces, &mut decode, latest, window, events) {
+            Work::Image(image) => {
+                if !stream_image(generation, image, &mut decode, latest, window, events) {
                     return;
                 }
             }
@@ -49,7 +50,7 @@ pub(super) fn stream(
                     Err(message) => {
                         if !emit(
                             generation,
-                            Event::Fault(fail("mesh", &entry.id, message)),
+                            fault("mesh", &entry.id, message, Asset::Mesh, fingerprint),
                             events,
                         ) {
                             return;
@@ -81,7 +82,7 @@ pub(super) fn stream(
                     Err(message) => {
                         if !emit(
                             generation,
-                            Event::Fault(fail("skin", &entry.id, message)),
+                            fault("skin", &entry.id, message, Asset::Skin, fingerprint),
                             events,
                         ) {
                             return;
@@ -113,7 +114,13 @@ pub(super) fn stream(
                     Err(message) => {
                         if !emit(
                             generation,
-                            Event::Fault(fail("animation", &entry.id, message)),
+                            fault(
+                                "animation",
+                                &entry.id,
+                                message,
+                                Asset::Animation,
+                                fingerprint,
+                            ),
                             events,
                         ) {
                             return;
@@ -142,7 +149,7 @@ pub(super) fn stream(
                     Err(message) => {
                         if !emit(
                             generation,
-                            Event::Fault(fail("sound", &entry.id, message)),
+                            fault("sound", &entry.id, message, Asset::Sound, fingerprint),
                             events,
                         ) {
                             return;
@@ -173,7 +180,13 @@ pub(super) fn stream(
                     Err(message) => {
                         if !emit(
                             generation,
-                            Event::Fault(fail("environment", &entry.id, message)),
+                            fault(
+                                "environment",
+                                &entry.id,
+                                message,
+                                Asset::Environment,
+                                fingerprint,
+                            ),
                             events,
                         ) {
                             return;
@@ -208,13 +221,18 @@ pub(super) fn stream(
 
 fn stream_image(
     generation: u64,
-    id: &str,
-    spaces: Spaces,
+    image: ImageWork,
     decode: &mut Decode<'_>,
     latest: &AtomicU64,
     window: &Arc<Window>,
     events: &Sender<(u64, Event)>,
 ) -> bool {
+    let ImageWork {
+        id,
+        fingerprint,
+        spaces,
+    } = image;
+    let id = id.as_str();
     let scene = decode.scene;
     let limit = decode.limit;
     let entry = scene
@@ -231,13 +249,18 @@ fn stream_image(
     ) {
         Ok(decoded) => decoded,
         Err(message) => {
-            return emit(generation, Event::Fault(fail("image", id, message)), events);
+            return emit(
+                generation,
+                fault("image", id, message, Asset::Image, fingerprint),
+                events,
+            );
         }
     };
     for color in spaces.each() {
         let image = decoded.take(color);
         let texture = PreparedTexture {
             key: texture_key(id, color),
+            fingerprint,
             width: image.width(),
             height: image.height(),
             base: image.shared(),
@@ -286,17 +309,22 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
     let mut models = super::prepare::Models::new(scene);
     let mut faults = Vec::new();
 
-    let mut images = HashMap::new();
+    let mut ledger = Ledger::default();
     let mut samplers = HashMap::new();
-    let mut changed_images = HashSet::new();
+    let mut image_fingerprints = HashMap::new();
+    let mut stale_images = HashSet::new();
     for entry in scene.images() {
         let source = image_source(entry, scene, &mut sources, &mut files, &mut models);
         let fingerprint = image_fingerprint(entry, source.as_ref().ok().copied());
-        if job.fingerprints.images.get(&entry.id).copied() != Some(fingerprint) {
-            changed_images.insert(entry.id.clone());
+        if job
+            .ledger
+            .get(Asset::Image, &entry.id)
+            .is_none_or(|held| held.fingerprint != fingerprint)
+        {
+            stale_images.insert(entry.id.clone());
         }
         samplers.insert(entry.id.clone(), entry.sampler);
-        images.insert(entry.id.clone(), fingerprint);
+        image_fingerprints.insert(entry.id.clone(), fingerprint);
     }
 
     let mut requests: HashMap<String, Spaces> = HashMap::new();
@@ -307,7 +335,7 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
         let mut dependencies = Vec::new();
         let mut missing = None;
         for held in entry.asset.textures().into_iter().flatten() {
-            match images.get(held.image.as_str()) {
+            match image_fingerprints.get(held.image.as_str()) {
                 Some(fingerprint) => dependencies.push(*fingerprint),
                 None => {
                     missing = Some(String::from(held.image.as_str()));
@@ -315,13 +343,22 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
                 }
             }
         }
-        let fingerprint = material_fingerprint(entry, &dependencies);
-        if job.fingerprints.materials.get(&entry.id).copied() == Some(fingerprint) {
+        let fingerprint = if missing.is_some() {
+            material_fingerprint(entry, &[])
+        } else {
+            material_fingerprint(entry, &dependencies)
+        };
+        if let Some(held) = job
+            .ledger
+            .get(Asset::Material, &entry.id)
+            .filter(|held| held.fingerprint == fingerprint)
+        {
             for (id, color) in image_modes(entry) {
                 if let Some(id) = id {
                     live.insert(texture_key(id, color));
                 }
             }
+            ledger.insert(Asset::Material, entry.id.clone(), held);
             continue;
         }
         let rejected = missing.map(|image| {
@@ -334,6 +371,11 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
             Some(message) => {
                 faults.push(fail("material", &entry.id, message));
                 rejected_ids.push(entry.id.clone());
+                ledger.insert(
+                    Asset::Material,
+                    entry.id.clone(),
+                    Entry::failed(fingerprint),
+                );
             }
             None => {
                 for (id, color) in image_modes(entry) {
@@ -341,7 +383,13 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
                         continue;
                     };
                     let key = texture_key(id, color);
-                    if changed_images.contains(id) || !job.textures.contains(&key) {
+                    let stale = stale_images.contains(id);
+                    let failed = !stale
+                        && job
+                            .ledger
+                            .get(Asset::Image, id)
+                            .is_some_and(|held| held.outcome == Outcome::Failed);
+                    if !failed && (stale || !job.textures.contains(&key)) {
                         requests
                             .entry(String::from(id))
                             .and_modify(|held| *held = held.with(color))
@@ -353,19 +401,38 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
                     entry: entry.clone(),
                     fingerprint,
                 });
+                ledger.insert(
+                    Asset::Material,
+                    entry.id.clone(),
+                    Entry::pending(fingerprint),
+                );
             }
         }
     }
 
+    let mut changed_images = HashSet::new();
     let mut work = Vec::new();
     for entry in scene.images() {
-        let Some(spaces) = requests.get(&entry.id).copied() else {
+        let fingerprint = image_fingerprints[&entry.id];
+        let previous = job.ledger.get(Asset::Image, &entry.id);
+        let held = if requests.contains_key(&entry.id) {
+            if stale_images.contains(&entry.id) {
+                changed_images.insert(entry.id.clone());
+            }
+            Entry::pending(fingerprint)
+        } else if let Some(held) = previous {
+            held
+        } else {
             continue;
         };
-        work.push(Work::Image {
-            id: entry.id.clone(),
-            spaces,
-        });
+        ledger.insert(Asset::Image, entry.id.clone(), held);
+        if let Some(spaces) = requests.get(&entry.id).copied() {
+            work.push(Work::Image(ImageWork {
+                id: entry.id.clone(),
+                fingerprint,
+                spaces,
+            }));
+        }
     }
 
     for entry in scene.meshes() {
@@ -381,10 +448,15 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
             }
         };
         let fingerprint = mesh_fingerprint(entry, model.as_ref().ok().copied());
-        let previous = job.fingerprints.meshes.get(&entry.id).copied();
-        if previous == Some(fingerprint) {
+        if let Some(held) = job
+            .ledger
+            .get(Asset::Mesh, &entry.id)
+            .filter(|held| held.fingerprint == fingerprint)
+        {
+            ledger.insert(Asset::Mesh, entry.id.clone(), held);
             continue;
         }
+        ledger.insert(Asset::Mesh, entry.id.clone(), Entry::pending(fingerprint));
         work.push(Work::Mesh {
             entry: entry.clone(),
             fingerprint,
@@ -399,10 +471,15 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
             &mut files,
         );
         let fingerprint = skin_fingerprint(entry, model.as_ref().ok().copied());
-        let previous = job.fingerprints.skins.get(&entry.id).copied();
-        if previous == Some(fingerprint) {
+        if let Some(held) = job
+            .ledger
+            .get(Asset::Skin, &entry.id)
+            .filter(|held| held.fingerprint == fingerprint)
+        {
+            ledger.insert(Asset::Skin, entry.id.clone(), held);
             continue;
         }
+        ledger.insert(Asset::Skin, entry.id.clone(), Entry::pending(fingerprint));
         work.push(Work::Skin {
             entry: entry.clone(),
             fingerprint,
@@ -417,10 +494,19 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
             &mut files,
         );
         let fingerprint = animation_fingerprint(entry, model.as_ref().ok().copied());
-        let previous = job.fingerprints.animations.get(&entry.id).copied();
-        if previous == Some(fingerprint) {
+        if let Some(held) = job
+            .ledger
+            .get(Asset::Animation, &entry.id)
+            .filter(|held| held.fingerprint == fingerprint)
+        {
+            ledger.insert(Asset::Animation, entry.id.clone(), held);
             continue;
         }
+        ledger.insert(
+            Asset::Animation,
+            entry.id.clone(),
+            Entry::pending(fingerprint),
+        );
         work.push(Work::Animation {
             entry: entry.clone(),
             fingerprint,
@@ -432,10 +518,15 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
         files.insert(file.clone());
         let digest = sources.digest(&file);
         let fingerprint = sound_fingerprint(entry, digest.as_ref().ok().copied());
-        let previous = job.fingerprints.sounds.get(&entry.id).copied();
-        if previous == Some(fingerprint) {
+        if let Some(held) = job
+            .ledger
+            .get(Asset::Sound, &entry.id)
+            .filter(|held| held.fingerprint == fingerprint)
+        {
+            ledger.insert(Asset::Sound, entry.id.clone(), held);
             continue;
         }
+        ledger.insert(Asset::Sound, entry.id.clone(), Entry::pending(fingerprint));
         work.push(Work::Sound {
             entry: entry.clone(),
             fingerprint,
@@ -453,10 +544,19 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
             EnvironmentSource::Capture => Ok(crate::digest::Digest::of(entry.id.as_bytes())),
         };
         let fingerprint = environment_fingerprint(entry, digest.as_ref().ok().copied());
-        let previous = job.fingerprints.environments.get(&entry.id).copied();
-        if previous == Some(fingerprint) {
+        if let Some(held) = job
+            .ledger
+            .get(Asset::Environment, &entry.id)
+            .filter(|held| held.fingerprint == fingerprint)
+        {
+            ledger.insert(Asset::Environment, entry.id.clone(), held);
             continue;
         }
+        ledger.insert(
+            Asset::Environment,
+            entry.id.clone(),
+            Entry::pending(fingerprint),
+        );
         work.push(Work::Environment {
             entry: entry.clone(),
             fingerprint,
@@ -465,34 +565,38 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
 
     let manifest = Manifest {
         materials,
-        images,
+        ledger,
         samplers,
         live,
         changed_images,
         removed: Removed {
-            images: absent(&job.fingerprints.images, scene.images(), |entry| {
+            images: absent(job.ledger.ids(Asset::Image), scene.images(), |entry| {
                 entry.id.as_str()
             }),
-            materials: absent(&job.fingerprints.materials, scene.materials(), |entry| {
-                entry.id.as_str()
-            })
+            materials: absent(
+                job.ledger.ids(Asset::Material),
+                scene.materials(),
+                |entry| entry.id.as_str(),
+            )
             .into_iter()
             .chain(rejected_ids)
             .collect(),
-            meshes: absent(&job.fingerprints.meshes, scene.meshes(), |entry| {
+            meshes: absent(job.ledger.ids(Asset::Mesh), scene.meshes(), |entry| {
                 entry.id.as_str()
             }),
-            skins: absent(&job.fingerprints.skins, scene.skins(), |entry| {
+            skins: absent(job.ledger.ids(Asset::Skin), scene.skins(), |entry| {
                 entry.id.as_str()
             }),
-            animations: absent(&job.fingerprints.animations, scene.animations(), |entry| {
-                entry.id.as_str()
-            }),
-            sounds: absent(&job.fingerprints.sounds, scene.sounds(), |entry| {
+            animations: absent(
+                job.ledger.ids(Asset::Animation),
+                scene.animations(),
+                |entry| entry.id.as_str(),
+            ),
+            sounds: absent(job.ledger.ids(Asset::Sound), scene.sounds(), |entry| {
                 entry.id.as_str()
             }),
             environments: absent(
-                &job.fingerprints.environments,
+                job.ledger.ids(Asset::Environment),
                 scene.environments(),
                 |entry| entry.id.as_str(),
             ),
@@ -517,8 +621,22 @@ fn fail(kind: &'static str, id: &str, message: String) -> AssetError {
     }
 }
 
-fn absent<T>(
-    held: &HashMap<String, crate::digest::Digest>,
+fn fault(
+    kind: &'static str,
+    id: &str,
+    message: String,
+    asset: Asset,
+    fingerprint: Digest,
+) -> Event {
+    Event::Fault {
+        error: fail(kind, id, message),
+        asset,
+        fingerprint,
+    }
+}
+
+fn absent<'a, T>(
+    held: impl Iterator<Item = &'a String>,
     entries: &[T],
     id: impl Fn(&T) -> &str,
 ) -> Vec<String> {
@@ -526,8 +644,5 @@ fn absent<T>(
         .iter()
         .map(|entry| String::from(id(entry)))
         .collect::<HashSet<_>>();
-    held.keys()
-        .filter(|id| !present.contains(*id))
-        .cloned()
-        .collect()
+    held.filter(|id| !present.contains(*id)).cloned().collect()
 }

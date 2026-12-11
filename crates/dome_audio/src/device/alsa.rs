@@ -115,7 +115,7 @@ impl Session {
     }
 
     pub fn play(self, render: &mut Render, stop: &AtomicBool, ready: &dyn Fn()) -> Ending {
-        ready();
+        let mut announced = false;
         let mut block = vec![0.0f32; PERIOD_FRAMES as usize * 2];
         let mut ending = Ending::Stopped;
         'playing: while !stop.load(Ordering::Acquire) {
@@ -144,6 +144,10 @@ impl Session {
                         "the ALSA device accepts no frame of its period",
                     ));
                     break 'playing;
+                }
+                if !announced {
+                    ready();
+                    announced = true;
                 }
                 offset += written as usize;
             }

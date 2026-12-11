@@ -17,7 +17,12 @@ impl Radiance {
         let (exposure, layout, body) = header::header(bytes, what)?;
         limit.span(layout.width, layout.height, what)?;
         let scale = 1.0 / exposure as f32;
-        let mut reduce = Rgb::new(Rows::of(limit, layout.width, layout.height), what);
+        let (resident_width, resident_height) =
+            limit.resident(layout.width, layout.height, 1, FLOAT_BYTES);
+        let mut reduce = Rgb::new(
+            Rows::of(layout.width, layout.height, resident_width, resident_height),
+            what,
+        );
         if layout.column_major() {
             limit.plane(layout.width, layout.height, FLOAT_BYTES, what)?;
             let texels = (u64::from(layout.width) * u64::from(layout.height)) as usize;

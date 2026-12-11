@@ -1,19 +1,18 @@
 use super::work::{
-    Charged, EnvironmentData, Event, Item, Kind, Manifest, PreparedEnvironment, PreparedMaterial,
-    PreparedMesh, Removed, TextureKey, image_modes,
+    Asset, Charged, Entry, EnvironmentData, Event, Item, Kind, Ledger, Manifest, Outcome,
+    PreparedEnvironment, PreparedMaterial, PreparedMesh, Removed, TextureKey, image_modes,
 };
-use super::{
-    AnimationRecord, AssetError, EnvironmentRecord, Library, MaterialRecord, MeshRecord, Refresh,
-    Retired, SkinRecord, SoundRecord, Sources,
-};
+use super::{AssetError, EnvironmentRecord, Library, MeshRecord, Refresh, Retired, Sources};
 use crate::digest::Digest;
+use dome_animation::Clip;
+use dome_audio::Source;
 use dome_image::ColorSpace;
 use dome_render::environment::BakeRequest;
 use dome_render::{
-    Environment, MaterialDesc, MaterialImage, Mesh, Renderer, Sampler, SamplerDesc, Texture,
-    TextureUsages,
+    Environment, Material, MaterialDesc, MaterialImage, Mesh, Renderer, Sampler, SamplerDesc,
+    Texture, TextureUsages,
 };
-use dome_scene::{Changed, MaterialEntry, MaterialTexture, ReferenceKind};
+use dome_scene::{Changed, MaterialEntry, MaterialTexture, ReferenceKind, SkinData};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -37,11 +36,11 @@ struct TextureUpload {
 }
 
 pub(super) struct Staging {
-    materials: BTreeMap<String, MaterialRecord>,
+    materials: BTreeMap<String, Material>,
     meshes: BTreeMap<String, MeshRecord>,
-    skins: BTreeMap<String, SkinRecord>,
-    animations: BTreeMap<String, AnimationRecord>,
-    sounds: BTreeMap<String, SoundRecord>,
+    skins: BTreeMap<String, SkinData>,
+    animations: BTreeMap<String, Arc<Clip>>,
+    sounds: BTreeMap<String, Source>,
     environments: BTreeMap<String, EnvironmentRecord>,
     textures: HashMap<TextureKey, Texture>,
     samplers: HashMap<SamplerDesc, Sampler>,
@@ -56,7 +55,7 @@ pub(super) struct Staging {
     upload: Option<TextureUpload>,
     uploading: Vec<Mesh>,
     pending: Vec<PendingEnvironment>,
-    images: HashMap<String, Digest>,
+    ledger: Ledger,
     faulted: BTreeMap<String, String>,
     live: HashSet<TextureKey>,
     removed: Removed,
@@ -91,7 +90,7 @@ impl Staging {
             upload: None,
             uploading: Vec::new(),
             pending: Vec::new(),
-            images: HashMap::new(),
+            ledger: Ledger::default(),
             faulted: BTreeMap::new(),
             live: HashSet::new(),
             removed: Removed::default(),
@@ -108,10 +107,16 @@ impl Staging {
     pub(super) fn apply(&mut self, event: Event) {
         match event {
             Event::Manifest(manifest) => self.manifest(*manifest),
-            Event::Fault(error) => {
+            Event::Fault {
+                error,
+                asset,
+                fingerprint,
+            } => {
                 if error.kind == "image" {
                     self.faulted.insert(error.id.clone(), error.message.clone());
                 }
+                self.ledger
+                    .insert(asset, error.id.clone(), Entry::failed(fingerprint));
                 self.errors.push(error);
             }
             Event::Ready(charged) => match charged.item.kind() {
@@ -135,7 +140,7 @@ impl Staging {
             self.changed.insert(ReferenceKind::Material, &item.entry.id);
             self.queued_materials.push_back(item);
         }
-        self.images = manifest.images;
+        self.ledger = manifest.ledger;
         self.descriptors = manifest.samplers;
         self.live = manifest.live;
         for id in &manifest.changed_images {
@@ -197,10 +202,14 @@ impl Staging {
     }
 
     pub(super) fn commit(self, library: &mut Library) -> Refresh {
+        assert!(
+            self.ledger.settled(),
+            "a committed batch settles every ledger entry it scanned",
+        );
         let mut retired = Vec::new();
         for id in &self.removed.materials {
-            if let Some(record) = library.materials.remove(id) {
-                retired.push(Retired::Material(record.material));
+            if let Some(material) = library.materials.remove(id) {
+                retired.push(Retired::Material(material));
             }
         }
         for id in &self.removed.meshes {
@@ -222,9 +231,9 @@ impl Staging {
         for id in &self.removed.environments {
             library.environments.remove(id);
         }
-        for (id, record) in self.materials {
-            if let Some(previous) = library.materials.insert(id, record) {
-                retired.push(Retired::Material(previous.material));
+        for (id, material) in self.materials {
+            if let Some(previous) = library.materials.insert(id, material) {
+                retired.push(Retired::Material(previous));
             }
         }
         for (id, record) in self.meshes {
@@ -241,7 +250,7 @@ impl Staging {
         library.textures.extend(self.textures);
         library.textures.retain(|key, _| self.live.contains(key));
         library.samplers.extend(self.samplers);
-        library.images = self.images;
+        library.ledger = self.ledger;
         let mut sources = self.sources.unwrap_or_default();
         sources.retain(&self.files);
         library.sources = sources;
@@ -253,8 +262,8 @@ impl Staging {
     }
 
     pub(super) fn abort(self, renderer: &mut Renderer) {
-        for (_, record) in self.materials {
-            renderer.retire_material(record.material);
+        for (_, material) in self.materials {
+            renderer.retire_material(material);
         }
         for (_, record) in self.meshes {
             if let Some(mesh) = record.mesh {
@@ -277,8 +286,9 @@ impl Staging {
         let drained = self.queued_textures.is_empty() && self.upload.is_none();
         let item = if drained {
             let textures = &self.textures;
+            let ledger = &self.ledger;
             self.queued_materials
-                .pop_front_if(|item| ready(textures, library, item))
+                .pop_front_if(|item| ready(textures, library, ledger, item))
         } else {
             None
         };
@@ -292,6 +302,11 @@ impl Staging {
             && let Some(item) = self.queued_materials.pop_front()
         {
             let message = absent_texture(&self.faulted, &item.entry);
+            self.ledger.insert(
+                Asset::Material,
+                item.entry.id.clone(),
+                Entry::failed(item.fingerprint),
+            );
             self.errors.push(AssetError {
                 kind: "material",
                 id: item.entry.id,
@@ -304,13 +319,12 @@ impl Staging {
             let Item::Skin(item) = charged.take() else {
                 unreachable!("the skin queue of a batch holds skins")
             };
-            self.skins.insert(
+            self.ledger.insert(
+                Asset::Skin,
                 item.entry.id.clone(),
-                SkinRecord {
-                    fingerprint: item.fingerprint,
-                    data: item.data,
-                },
+                Entry::built(item.fingerprint),
             );
+            self.skins.insert(item.entry.id.clone(), item.data);
             self.changed.insert(ReferenceKind::Skin, &item.entry.id);
             self.items += 1;
             return true;
@@ -319,13 +333,13 @@ impl Staging {
             let Item::Animation(item) = charged.take() else {
                 unreachable!("the animation queue of a batch holds animations")
             };
-            self.animations.insert(
+            self.ledger.insert(
+                Asset::Animation,
                 item.entry.id.clone(),
-                AnimationRecord {
-                    fingerprint: item.fingerprint,
-                    clip: Arc::clone(&item.clip),
-                },
+                Entry::built(item.fingerprint),
             );
+            self.animations
+                .insert(item.entry.id.clone(), Arc::clone(&item.clip));
             self.changed
                 .insert(ReferenceKind::Animation, &item.entry.id);
             self.items += 1;
@@ -335,13 +349,12 @@ impl Staging {
             let Item::Sound(item) = charged.take() else {
                 unreachable!("the sound queue of a batch holds sounds")
             };
-            self.sounds.insert(
+            self.ledger.insert(
+                Asset::Sound,
                 item.entry.id.clone(),
-                SoundRecord {
-                    fingerprint: item.fingerprint,
-                    source: item.source,
-                },
+                Entry::built(item.fingerprint),
             );
+            self.sounds.insert(item.entry.id.clone(), item.source);
             self.changed.insert(ReferenceKind::Sound, &item.entry.id);
             self.items += 1;
             return true;
@@ -467,6 +480,11 @@ impl Staging {
         let Item::Texture(item) = charged.take() else {
             unreachable!("the texture queue of a batch holds textures")
         };
+        self.ledger.insert(
+            Asset::Image,
+            item.key.0.clone(),
+            Entry::built(item.fingerprint),
+        );
         self.textures.insert(item.key, upload.texture);
         self.items += 1;
         true
@@ -479,10 +497,14 @@ impl Staging {
                 let radiance = super::empty_texture(renderer, &item.entry.id);
                 let panorama =
                     super::empty_texture(renderer, &format!("{}.panorama", item.entry.id));
+                self.ledger.insert(
+                    Asset::Environment,
+                    item.entry.id.clone(),
+                    Entry::built(item.fingerprint),
+                );
                 self.environments.insert(
                     item.entry.id.clone(),
                     EnvironmentRecord {
-                        fingerprint: item.fingerprint,
                         capture: item.entry.capture(),
                         environment: Environment::new(
                             radiance,
@@ -534,10 +556,14 @@ impl Staging {
                     .lit(atmosphere.sun_intensity, true)
                     .air(atmosphere);
             }
+            self.ledger.insert(
+                Asset::Environment,
+                pending.id.clone(),
+                Entry::built(pending.fingerprint),
+            );
             self.environments.insert(
                 pending.id,
                 EnvironmentRecord {
-                    fingerprint: pending.fingerprint,
                     capture: false,
                     environment,
                 },
@@ -567,19 +593,25 @@ impl Staging {
         match self.material_desc(library, renderer, &item.entry) {
             Ok(desc) => {
                 let material = renderer.material(desc);
-                self.materials.insert(
-                    item.entry.id,
-                    MaterialRecord {
-                        fingerprint: item.fingerprint,
-                        material,
-                    },
+                self.ledger.insert(
+                    Asset::Material,
+                    item.entry.id.clone(),
+                    Entry::built(item.fingerprint),
                 );
+                self.materials.insert(item.entry.id, material);
             }
-            Err(message) => self.errors.push(AssetError {
-                kind: "material",
-                id: item.entry.id,
-                message,
-            }),
+            Err(message) => {
+                self.ledger.insert(
+                    Asset::Material,
+                    item.entry.id.clone(),
+                    Entry::failed(item.fingerprint),
+                );
+                self.errors.push(AssetError {
+                    kind: "material",
+                    id: item.entry.id,
+                    message,
+                });
+            }
         }
     }
 
@@ -592,10 +624,11 @@ impl Staging {
         match mesh {
             Ok(mesh) => {
                 self.uploading.push(mesh);
+                self.ledger
+                    .insert(Asset::Mesh, id.clone(), Entry::built(item.fingerprint));
                 self.meshes.insert(
                     id.clone(),
                     MeshRecord {
-                        fingerprint: item.fingerprint,
                         mesh: Some(mesh),
                         positions: Arc::clone(&item.data.positions),
                         indices: Arc::clone(&item.data.indices),
@@ -603,11 +636,15 @@ impl Staging {
                     },
                 );
             }
-            Err(error) => self.errors.push(AssetError {
-                kind: "mesh",
-                id: id.clone(),
-                message: error.to_string(),
-            }),
+            Err(error) => {
+                self.ledger
+                    .insert(Asset::Mesh, id.clone(), Entry::failed(item.fingerprint));
+                self.errors.push(AssetError {
+                    kind: "mesh",
+                    id: id.clone(),
+                    message: error.to_string(),
+                });
+            }
         }
         self.changed.insert(ReferenceKind::Mesh, &id);
     }
@@ -703,11 +740,17 @@ impl Staging {
         let texture = self
             .textures
             .get(&key)
-            .or_else(|| library.textures.get(&key))
+            .or_else(|| {
+                self.ledger
+                    .get(Asset::Image, id)
+                    .is_some_and(|held| held.outcome == Outcome::Built)
+                    .then(|| library.textures.get(&key))
+                    .flatten()
+            })
             .cloned()
             .ok_or_else(|| {
                 format!(
-                    "the material samples the image {}, which the library holds no texture of",
+                    "the material samples the image {}, which the library holds no built texture of",
                     key.0,
                 )
             })?;
@@ -727,12 +770,17 @@ impl Staging {
 fn ready(
     textures: &HashMap<TextureKey, Texture>,
     library: &Library,
+    ledger: &Ledger,
     item: &PreparedMaterial,
 ) -> bool {
     image_modes(&item.entry).into_iter().all(|(id, color)| {
         id.is_none_or(|id| {
             let key = super::work::texture_key(id, color);
-            textures.contains_key(&key) || library.textures.contains_key(&key)
+            textures.contains_key(&key)
+                || (ledger
+                    .get(Asset::Image, id)
+                    .is_some_and(|held| held.outcome == Outcome::Built)
+                    && library.textures.contains_key(&key))
         })
     })
 }

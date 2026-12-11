@@ -113,7 +113,8 @@ impl MeshAsset {
 
     pub fn vertex_count(&self) -> usize {
         match &self.geometry {
-            Geometry::Shape(_) | Geometry::Model { .. } => 0,
+            Geometry::Shape(shape) => shape.vertices().len(),
+            Geometry::Model { .. } => 0,
             Geometry::Vertices(vertices) => vertices.len(),
         }
     }

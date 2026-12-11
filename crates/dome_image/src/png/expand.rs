@@ -1,28 +1,10 @@
 use crate::png::header::{Color, Header};
-use crate::png::pass::{self, Layout, Pass};
 
 pub(crate) struct Key {
     gray: Option<u16>,
     rgb: Option<[u16; 3]>,
     alpha: Vec<u8>,
     colors: Vec<[u8; 3]>,
-}
-
-pub(crate) fn expand(
-    header: &Header,
-    key: &Key,
-    raw: &mut [u8],
-    layout: &Layout,
-    texels: usize,
-    what: &str,
-) -> Result<Vec<u8>, String> {
-    let pixels = pass::unfilter(raw, layout, what)?;
-    let channels = header.color.channels();
-    let mut out = vec![0u8; texels * 4];
-    for (pass, data) in layout.passes.iter().zip(&pixels) {
-        scatter(header, key, pass, data, channels, &mut out, what)?;
-    }
-    Ok(out)
 }
 
 pub(crate) fn key(
@@ -125,29 +107,6 @@ pub(crate) fn row(
     let channels = header.color.channels();
     for (column, texel) in out.iter_mut().enumerate() {
         *texel = sample_texel(header, key, line, channels, column, what)?;
-    }
-    Ok(())
-}
-
-fn scatter(
-    header: &Header,
-    key: &Key,
-    pass: &Pass,
-    data: &[u8],
-    channels: usize,
-    out: &mut [u8],
-    what: &str,
-) -> Result<(), String> {
-    for row in 0..pass.height {
-        let start = row * (pass.row_bytes + 1) + 1;
-        let line = &data[start..start + pass.row_bytes];
-        let y = pass.y0 as usize + row * pass.dy as usize;
-        for column in 0..pass.width {
-            let x = pass.x0 as usize + column * pass.dx as usize;
-            let rgba = sample_texel(header, key, line, channels, column, what)?;
-            let at = (y * header.width as usize + x) * 4;
-            out[at..at + 4].copy_from_slice(&rgba);
-        }
     }
     Ok(())
 }

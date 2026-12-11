@@ -15,17 +15,17 @@ impl DecodeLimit {
         RESIDENT_TEXELS
     }
 
-    pub fn resident(self, width: u32, height: u32) -> u32 {
+    pub fn resident(self, width: u32, height: u32, spaces: usize, texel_bytes: u64) -> (u32, u32) {
         let mut level = 0;
         loop {
             let held_width = (width >> level).max(1);
             let held_height = (height >> level).max(1);
             let texels = u64::from(held_width) * u64::from(held_height);
-            if held_width <= self.extent
-                && held_height <= self.extent
-                && texels <= RESIDENT_TEXELS as u64
-            {
-                return level;
+            let bytes = texels
+                .saturating_mul(texel_bytes)
+                .saturating_mul(spaces as u64);
+            if held_width <= self.extent && held_height <= self.extent && bytes <= budget() {
+                return (held_width, held_height);
             }
             assert!(
                 level < u32::BITS - 1,
@@ -33,6 +33,10 @@ impl DecodeLimit {
             );
             level += 1;
         }
+    }
+
+    pub(crate) fn bytes(self) -> u64 {
+        budget()
     }
 
     pub(crate) fn span(self, width: u32, height: u32, what: &str) -> Result<(), String> {

@@ -364,6 +364,7 @@ impl Renderer {
         if collection.total == 0 {
             self.cluster = None;
             submission.clear(&self.cluster_reserved, 0, RESERVED_BYTES);
+            submission.clear(&self.cluster_tally, 0, crate::statistics::REGION_BYTES);
             self.main_ids.clear();
             self.picker.stage(&[], &[]);
             self.pick_frame = Some(PickFrame {

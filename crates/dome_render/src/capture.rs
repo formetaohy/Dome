@@ -16,9 +16,9 @@ use crate::shadow::Cascade;
 use crate::view::View;
 use dome_ecs::{Entity, World};
 use dome_gpu::{
-    AddressMode, BufferBinding, BufferUsages, ColorTarget, ColorWrites, CompareFunction, Device,
-    FilterMode, Gpu, GpuBuffer, GraphicsPipeline, MipFilter, PipelineState, Queue, Sampler,
-    SamplerDesc, Scissor, Texture, TextureFormat, TextureUsages, Viewport,
+    AddressMode, BufferBinding, BufferUsages, ColorTarget, ColorWrites, Committed, CompareFunction,
+    Device, FilterMode, Gpu, GpuBuffer, GraphicsPipeline, MipFilter, PipelineState, Queue, Sampler,
+    SamplerDesc, Scissor, Submission, Texture, TextureFormat, TextureUsages, Viewport,
 };
 use dome_math::{Mat4, Quat, Transform, Vec3};
 use std::collections::HashMap;
@@ -130,6 +130,7 @@ pub(crate) struct Pending {
     pub(crate) panorama: Texture,
     pub(crate) reach: Texture,
     pub(crate) face: u32,
+    pub(crate) damage: u64,
     pub(crate) request: Option<BakeRequest>,
 }
 
@@ -419,7 +420,7 @@ impl Captures {
         self.slots[slot].pending.as_mut()
     }
 
-    pub(crate) fn begin(&mut self, mut probe: Probe) -> Option<usize> {
+    pub(crate) fn begin(&mut self, mut probe: Probe, damage: u64) -> Option<usize> {
         let slot = self.free()?;
         probe.probe.captured(probe.transform);
         assert!(
@@ -432,9 +433,18 @@ impl Captures {
             panorama: self.slots[slot].panorama.clone(),
             reach: self.slots[slot].reach.clone(),
             face: 0,
+            damage,
             request: None,
         });
         Some(slot)
+    }
+
+    pub(crate) fn damage_stamp(&self, slot: usize) -> u64 {
+        self.slots[slot]
+            .pending
+            .as_ref()
+            .expect("a baked capture holds the damage its faces saw")
+            .damage
     }
 
     pub(crate) fn next_face(&self) -> Option<usize> {
@@ -784,6 +794,18 @@ impl Captures {
 
     pub(crate) fn shadow_arguments(&self, batch: u32) -> BufferBinding<'_> {
         self.arguments(SHADOW_VIEW, batch)
+    }
+
+    pub(crate) fn feedback(&mut self, submission: &mut Submission) {
+        self.pool.feedback(submission);
+    }
+
+    pub(crate) fn committed(&mut self, committed: &Committed) {
+        self.pool.committed(committed);
+    }
+
+    pub(crate) fn adapt(&mut self, device: &Device, queue: &Queue) {
+        self.pool.adapt(device, queue);
     }
 }
 

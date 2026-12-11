@@ -1,8 +1,8 @@
 use crate::image::{Image, Images};
-use crate::limit::DecodeLimit;
 use crate::resample;
 use crate::space::{ColorSpace, Spaces};
 use crate::srgb;
+use std::mem::size_of;
 
 #[derive(Clone, Copy, Default)]
 struct Sum {
@@ -10,8 +10,14 @@ struct Sum {
     weighted: [f64; 3],
 }
 
+pub(crate) const SCATTER_TEXEL_BYTES: u64 = size_of::<Sum>() as u64 + 4;
+
+const _: () = assert!(
+    SCATTER_TEXEL_BYTES == 60,
+    "a scattered texel holds its sums beside its resident bytes",
+);
+
 pub(crate) struct Rows {
-    level: u32,
     source_width: u32,
     source_height: u32,
     width: u32,
@@ -25,10 +31,11 @@ pub(crate) struct Rows {
 }
 
 impl Rows {
-    pub(crate) fn of(limit: DecodeLimit, source_width: u32, source_height: u32) -> Self {
-        let level = limit.resident(source_width, source_height);
-        let width = (source_width >> level).max(1);
-        let height = (source_height >> level).max(1);
+    pub(crate) fn of(source_width: u32, source_height: u32, width: u32, height: u32) -> Self {
+        assert!(
+            width <= source_width && height <= source_height,
+            "a reduction target spans no more texels than its {source_width} by {source_height} source",
+        );
         let columns = spans(source_width, width);
         let mut starts = Vec::with_capacity(height as usize + 1);
         starts.extend(
@@ -38,7 +45,6 @@ impl Rows {
         );
         starts.push(source_height);
         Self {
-            level,
             source_width,
             source_height,
             width,
@@ -53,7 +59,7 @@ impl Rows {
     }
 
     pub(crate) fn reduced(&self) -> bool {
-        self.level > 0
+        self.width != self.source_width || self.height != self.source_height
     }
 
     fn target(&self, source_row: u32, what: &str) -> u32 {
@@ -124,7 +130,8 @@ pub(crate) struct Group {
 
 impl Group {
     pub(crate) fn new(
-        limit: DecodeLimit,
+        source_width: u32,
+        source_height: u32,
         width: u32,
         height: u32,
         spaces: Spaces,
@@ -133,7 +140,13 @@ impl Group {
         Self {
             parts: spaces
                 .each()
-                .map(|color| Accumulator::new(Rows::of(limit, width, height), color, what))
+                .map(|color| {
+                    Accumulator::new(
+                        Rows::of(source_width, source_height, width, height),
+                        color,
+                        what,
+                    )
+                })
                 .collect(),
         }
     }
@@ -201,24 +214,7 @@ impl Accumulator {
             while self.rows.columns[column].1 as usize <= index {
                 column += 1;
             }
-            let sum = &mut self.sums[column];
-            match color {
-                ColorSpace::Linear => {
-                    for (plain, value) in sum.plain.iter_mut().zip(texel) {
-                        *plain += f64::from(*value);
-                    }
-                }
-                ColorSpace::Srgb => {
-                    let alpha = f64::from(texel[3]);
-                    let weighted = sum.plain.iter_mut().zip(sum.weighted.iter_mut());
-                    for ((plain, weighted), value) in weighted.zip(&texel[..3]) {
-                        let value = f64::from(srgb::decode(*value));
-                        *plain += value;
-                        *weighted += value * alpha;
-                    }
-                    sum.plain[3] += alpha;
-                }
-            }
+            self.sums[column].add(color, texel);
         }
     }
 
@@ -245,32 +241,204 @@ impl Accumulator {
         let rows = f64::from(self.rows.block());
         for (index, (sum, span)) in self.sums.iter_mut().zip(&self.rows.columns).enumerate() {
             let count = f64::from(span.1 - span.0) * rows;
-            let mut texel = [0u8; 4];
-            let plain = sum.plain;
-            match self.color {
-                ColorSpace::Linear => {
-                    for (out, held) in texel.iter_mut().zip(plain) {
-                        *out = level(held / count);
-                    }
-                }
-                ColorSpace::Srgb => {
-                    texel[3] = level(plain[3] / count);
-                    let weighted = sum.weighted.into_iter();
-                    for ((out, weighted), held) in texel.iter_mut().zip(weighted).zip(plain) {
-                        let average = if plain[3] > 0.0 {
-                            weighted / plain[3]
-                        } else {
-                            held / count
-                        };
-                        *out = srgb::encode(average as f32);
-                    }
-                }
-            }
+            let texel = texel_out(self.color, sum, count);
             let held = at + index * 4;
             self.rgba[held..held + 4].copy_from_slice(&texel);
             *sum = Sum::default();
         }
     }
+}
+
+impl Sum {
+    fn add(&mut self, color: ColorSpace, texel: &[u8; 4]) {
+        match color {
+            ColorSpace::Linear => {
+                for (plain, value) in self.plain.iter_mut().zip(texel) {
+                    *plain += f64::from(*value);
+                }
+            }
+            ColorSpace::Srgb => {
+                let alpha = f64::from(texel[3]);
+                let weighted = self.plain.iter_mut().zip(self.weighted.iter_mut());
+                for ((plain, weighted), value) in weighted.zip(&texel[..3]) {
+                    let value = f64::from(srgb::decode(*value));
+                    *plain += value;
+                    *weighted += value * alpha;
+                }
+                self.plain[3] += alpha;
+            }
+        }
+    }
+}
+
+fn texel_out(color: ColorSpace, sum: &Sum, count: f64) -> [u8; 4] {
+    let mut texel = [0u8; 4];
+    match color {
+        ColorSpace::Linear => {
+            for (out, held) in texel.iter_mut().zip(sum.plain) {
+                *out = level(held / count);
+            }
+        }
+        ColorSpace::Srgb => {
+            texel[3] = level(sum.plain[3] / count);
+            let weighted = texel[..3]
+                .iter_mut()
+                .zip(sum.weighted.iter())
+                .zip(sum.plain.iter());
+            for ((out, weighted), held) in weighted {
+                let average = if sum.plain[3] > 0.0 {
+                    *weighted / sum.plain[3]
+                } else {
+                    *held / count
+                };
+                *out = srgb::encode(average as f32);
+            }
+        }
+    }
+    texel
+}
+
+pub(crate) struct Scatter {
+    parts: Vec<ScatterPart>,
+}
+
+impl Scatter {
+    pub(crate) fn new(
+        source_width: u32,
+        source_height: u32,
+        width: u32,
+        height: u32,
+        spaces: Spaces,
+        what: &str,
+    ) -> Self {
+        assert!(
+            width <= source_width && height <= source_height,
+            "a reduction target spans no more texels than its {source_width} by {source_height} source",
+        );
+        Self {
+            parts: spaces
+                .each()
+                .map(|color| {
+                    ScatterPart::new(source_width, source_height, width, height, color, what)
+                })
+                .collect(),
+        }
+    }
+
+    pub(crate) fn texel(&mut self, x: u32, y: u32, value: [u8; 4]) {
+        for part in &mut self.parts {
+            part.texel(x, y, value);
+        }
+    }
+
+    pub(crate) fn finish(self) -> Images {
+        let mut images = Images::new();
+        for part in self.parts {
+            let (color, image) = part.finish();
+            images.insert(color, image);
+        }
+        images
+    }
+}
+
+struct ScatterPart {
+    color: ColorSpace,
+    source_width: u32,
+    source_height: u32,
+    width: u32,
+    height: u32,
+    columns: Vec<(u32, u32)>,
+    rows: Vec<(u32, u32)>,
+    starts: Vec<u32>,
+    rgba: Vec<u8>,
+    sums: Vec<Sum>,
+    reduced: bool,
+    what: String,
+}
+
+impl ScatterPart {
+    fn new(
+        source_width: u32,
+        source_height: u32,
+        width: u32,
+        height: u32,
+        color: ColorSpace,
+        what: &str,
+    ) -> Self {
+        let reduced = width != source_width || height != source_height;
+        let rows = spans(source_height, height);
+        let mut starts = Vec::with_capacity(height as usize + 1);
+        starts.extend(rows.iter().map(|(first, _)| *first));
+        starts.push(source_height);
+        Self {
+            color,
+            source_width,
+            source_height,
+            width,
+            height,
+            columns: spans(source_width, width),
+            rows,
+            starts,
+            rgba: vec![0u8; width as usize * height as usize * 4],
+            sums: if reduced {
+                vec![Sum::default(); width as usize * height as usize]
+            } else {
+                Vec::new()
+            },
+            reduced,
+            what: String::from(what),
+        }
+    }
+
+    fn texel(&mut self, x: u32, y: u32, value: [u8; 4]) {
+        assert!(
+            x < self.source_width && y < self.source_height,
+            "the texel {x} by {y} of {} escapes its {} by {} picture",
+            self.what,
+            self.source_width,
+            self.source_height,
+        );
+        if !self.reduced {
+            let at = (y as usize * self.width as usize + x as usize) * 4;
+            self.rgba[at..at + 4].copy_from_slice(&value);
+            return;
+        }
+        let column = span_of(&self.columns, x);
+        let row = self.row_of(y);
+        let at = row as usize * self.width as usize + column as usize;
+        self.sums[at].add(self.color, &value);
+    }
+
+    fn row_of(&self, y: u32) -> u32 {
+        self.starts.partition_point(|start| *start <= y) as u32 - 1
+    }
+
+    fn finish(mut self) -> (ColorSpace, Image) {
+        if self.reduced {
+            for (row_at, row_span) in self.rows.iter().enumerate() {
+                let row_count = f64::from(row_span.1 - row_span.0);
+                for (column_at, column_span) in self.columns.iter().enumerate() {
+                    let count = f64::from(column_span.1 - column_span.0) * row_count;
+                    let at = row_at * self.width as usize + column_at;
+                    let texel = texel_out(self.color, &self.sums[at], count);
+                    let held = at * 4;
+                    self.rgba[held..held + 4].copy_from_slice(&texel);
+                }
+            }
+        }
+        let Self {
+            color,
+            width,
+            height,
+            rgba,
+            ..
+        } = self;
+        (color, Image::from_rgba(width, height, rgba))
+    }
+}
+
+fn span_of(spans: &[(u32, u32)], at: u32) -> u32 {
+    spans.partition_point(|&(_, last)| last <= at) as u32
 }
 
 pub(crate) struct Rgb {

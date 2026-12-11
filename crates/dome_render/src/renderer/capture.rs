@@ -78,17 +78,21 @@ impl Renderer {
         intensity: f32,
     ) -> Option<CaptureBake> {
         if let Some(probe) = probe {
-            self.captures.begin(probe);
+            let absorbed = self.damage.absorbed(probe.entity);
+            self.captures.begin(probe, absorbed);
         }
         let slot = self.captures.next_face()?;
         self.capture_face(submission, slot, inputs, travel, rotation, intensity)
     }
 
     pub(super) fn bake_capture(&mut self, bake: CaptureBake) {
+        let settled = self.captures.damage_stamp(bake.slot) == self.damage.absorbed(bake.entity);
         let sampler = self.shading.sampler().clone();
         let request = self.bake(&bake.panorama, &sampler);
         self.captures.baked(bake.slot, request);
-        self.damage.covered(bake.entity);
+        if settled {
+            self.damage.covered(bake.entity);
+        }
         self.captures.stamp(bake.entity);
     }
 
@@ -217,7 +221,7 @@ impl Renderer {
             .map(|batch| self.batch_group(batch.id, batch.mesh))
             .collect::<Vec<_>>();
         let opaque = inputs.batches.len().min(inputs.opaque as usize);
-        if shadowed && opaque > 0 {
+        if shadowed {
             submission.render(
                 Pass::depth_only("capture shadow", &self.captures.shadow),
                 |render| {
@@ -316,6 +320,7 @@ impl Renderer {
                 );
             },
         );
+        self.captures.feedback(submission);
         self.captures.drawn_face(slot);
         if self.captures.face(slot) < crate::capture::CUBE_FACES {
             return None;

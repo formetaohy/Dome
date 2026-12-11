@@ -9,14 +9,9 @@ mod stream;
 
 use crate::image::{Images, PNG_MAGIC};
 use crate::limit::DecodeLimit;
-use crate::reduce::Group;
 use crate::space::Spaces;
 
 pub use encode::encode;
-
-use chain::Chained;
-
-const RESIDENT_BYTES: u64 = 4;
 
 pub(crate) fn read(
     bytes: &[u8],
@@ -104,27 +99,7 @@ pub(crate) fn read(
     }
     let header = header.ok_or_else(|| format!("{what} holds no header"))?;
     limit.span(header.width, header.height, what)?;
-    let layout = pass::layout(&header);
+    let layout = pass::layout(&header, what)?;
     let key = expand::key(&header, palette, transparency, what)?;
-    let mut group = Group::new(limit, header.width, header.height, spaces, what);
-    if header.interlaced {
-        limit.plane(
-            header.width,
-            header.height,
-            RESIDENT_BYTES + layout.bpp as u64,
-            what,
-        )?;
-        let texels = (u64::from(header.width) * u64::from(header.height)) as usize;
-        inflate::reachable(Chained::len(&data), layout.raw_bytes(), what)?;
-        let mut raw = inflate::inflate(Chained::of(&data), layout.raw_bytes(), what)?;
-        let rgba = expand::expand(&header, &key, &mut raw, &layout, texels, what)?;
-        let width = header.width as usize;
-        for row in 0..header.height {
-            let at = row as usize * width * 4;
-            group.push(row, rgba[at..at + width * 4].as_chunks::<4>().0);
-        }
-    } else {
-        stream::rows(&header, &key, &layout, &data, &mut group, limit, what)?;
-    }
-    Ok(group.finish())
+    stream::decode(&header, &key, &layout, &data, limit, spaces, what)
 }

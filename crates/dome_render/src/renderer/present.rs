@@ -160,6 +160,7 @@ impl Renderer {
             .submit(&self.queue)
             .unwrap_or_else(|failure| panic!("{failure}"));
         self.transparency.committed(&committed);
+        self.captures.committed(&committed);
         if let Some(held) = timings {
             held.committed(&committed);
         }
