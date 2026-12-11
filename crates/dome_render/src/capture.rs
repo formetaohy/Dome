@@ -13,6 +13,7 @@ use crate::frame::{
 use crate::growing::Growing;
 use crate::program;
 use crate::shadow::Cascade;
+use crate::upload::Upload;
 use crate::view::View;
 use dome_ecs::{Entity, World};
 use dome_gpu::{
@@ -175,7 +176,6 @@ pub(crate) struct Captures {
     pub(crate) clock: u64,
     pub(crate) point_light: Growing,
     pub(crate) cluster_ranges: Growing,
-    pub(crate) cluster_counts: Growing,
     pub(crate) cluster_ids: GpuBuffer,
     pub(crate) cluster_reserved: GpuBuffer,
     pub(crate) convert: GraphicsPipeline,
@@ -187,7 +187,13 @@ pub(crate) struct Captures {
     point_bytes: u64,
     sky_span: u64,
     cluster_span: u64,
-    count_span: u64,
+    view_records: Vec<ViewRecord>,
+    sky_records: Vec<SkyRecord>,
+    sky_bytes: Vec<u8>,
+    sky_written: Vec<u8>,
+    uploaded_views: Upload<ViewRecord>,
+    uploaded_cascades: Upload<CascadeRecord>,
+    uploaded_motion: Upload<MotionRecord>,
     visible_span: u64,
     argument_span: u64,
     results: Vec<Capture>,
@@ -326,7 +332,6 @@ impl Captures {
             clock: 0,
             point_light: Growing::new(device, "dome capture point lights", storage),
             cluster_ranges: Growing::new(device, "dome capture cluster ranges", storage),
-            cluster_counts: Growing::new(device, "dome capture cluster counts", storage),
             cluster_ids: GpuBuffer::new(
                 device,
                 "dome capture cluster ids",
@@ -360,7 +365,13 @@ impl Captures {
             point_bytes: 0,
             sky_span,
             cluster_span: FACE_CLUSTER_BYTES,
-            count_span: u64::from(FACE_CLUSTERS) * WORD_BYTES,
+            view_records: Vec::new(),
+            sky_records: Vec::new(),
+            sky_bytes: Vec::new(),
+            sky_written: Vec::new(),
+            uploaded_views: Upload::default(),
+            uploaded_cascades: Upload::default(),
+            uploaded_motion: Upload::default(),
             visible_span: INDEX_BYTES,
             argument_span: ARGUMENT_BYTES,
             sampler: Sampler::new(
@@ -632,24 +643,14 @@ impl Captures {
             .binding(0, self.point_bytes.max(POINT_LIGHT_BYTES))
     }
 
-    pub(crate) fn counts(&self, face: u32) -> BufferBinding<'_> {
-        self.cluster_counts.buffer().binding(
-            u64::from(face) * self.count_span,
-            u64::from(FACE_CLUSTERS) * WORD_BYTES,
-        )
-    }
-
     pub(crate) fn face_ranges(&self, face: u32) -> BufferBinding<'_> {
         self.cluster_ranges
             .buffer()
             .binding(u64::from(face) * self.cluster_span, FACE_CLUSTER_BYTES)
     }
 
-    pub(crate) fn count_face(&self, face: u32) -> (u64, u64) {
-        (
-            u64::from(face) * self.count_span,
-            u64::from(FACE_CLUSTERS) * WORD_BYTES,
-        )
+    pub(crate) fn face_clear(&self, face: u32) -> (u64, u64) {
+        (u64::from(face) * self.cluster_span, FACE_CLUSTER_BYTES)
     }
 
     pub(crate) fn ranges(&self) -> BufferBinding<'_> {
@@ -679,7 +680,6 @@ impl Captures {
         self.pool.ensure(&frame.device, &frame.queue, PIXELS);
         self.sky_span = crate::span::padded(alignment, SKY_BYTES);
         self.cluster_span = crate::span::padded(alignment, FACE_CLUSTER_BYTES);
-        self.count_span = crate::span::padded(alignment, u64::from(FACE_CLUSTERS) * WORD_BYTES);
         self.point_bytes = (frame.points.len() as u64 * POINT_LIGHT_BYTES).max(POINT_LIGHT_BYTES);
         self.slots_span = frame.slots.max(1);
         self.ids = frame.records.len() as u32;
@@ -704,11 +704,6 @@ impl Captures {
             &frame.queue,
             u64::from(CUBE_FACES) * self.cluster_span,
         );
-        self.cluster_counts.fit(
-            &frame.device,
-            &frame.queue,
-            u64::from(CUBE_FACES) * self.count_span,
-        );
         if !frame.points.is_empty() {
             self.point_light
                 .buffer()
@@ -723,7 +718,7 @@ impl Captures {
             )
         });
         let views = axes.map(|(forward, up)| face_view(frame, forward, up));
-        let mut records = Vec::with_capacity(VIEWS as usize);
+        self.view_records.clear();
         for (face, view) in views.iter().enumerate() {
             let screen = Screen {
                 width: PROBE_RESOLUTION,
@@ -736,7 +731,7 @@ impl Captures {
                 cluster_offset: face as u32 * (self.cluster_span / WORD_BYTES) as u32,
                 highlight: NO_HIGHLIGHT,
             };
-            records.push(record_of_main_view(
+            self.view_records.push(record_of_main_view(
                 view,
                 instances,
                 frame.eye,
@@ -747,48 +742,54 @@ impl Captures {
             ));
         }
         let shadow = View::of(frame.shadow.clip);
-        records.push(record_of_view(
+        self.view_records.push(record_of_view(
             &shadow,
             instances,
             Vec3::ZERO,
             Vec3::Z,
             frame.palette_base,
         ));
-        self.motion.write(
+        self.uploaded_motion.write(
             &frame.queue,
-            bytemuck::bytes_of(&MotionRecord {
-                previous0: records[0].clip0,
-                previous1: records[0].clip1,
-                previous2: records[0].clip2,
-                previous3: records[0].clip3,
-                clip0: records[0].clip0,
-                clip1: records[0].clip1,
-                clip2: records[0].clip2,
-                clip3: records[0].clip3,
-                eye: records[0].eye,
-                forward: records[0].forward,
+            &self.motion,
+            &[MotionRecord {
+                previous0: self.view_records[0].clip0,
+                previous1: self.view_records[0].clip1,
+                previous2: self.view_records[0].clip2,
+                previous3: self.view_records[0].clip3,
+                clip0: self.view_records[0].clip0,
+                clip1: self.view_records[0].clip1,
+                clip2: self.view_records[0].clip2,
+                clip3: self.view_records[0].clip3,
+                eye: self.view_records[0].eye,
+                forward: self.view_records[0].forward,
                 vertical: crate::frame::vertical(),
                 base: frame.palette_base,
                 previous: frame.palette_base,
                 pad0: 0,
-            }),
+            }],
         );
-        self.views
-            .write(&frame.queue, bytemuck::cast_slice(records.as_slice()));
-        let skies = views
-            .iter()
-            .map(|view| sky_record(view, frame))
-            .collect::<Vec<_>>();
-        let mut sky_bytes = vec![0u8; (u64::from(CUBE_FACES) * self.sky_span) as usize];
-        for (face, record) in skies.iter().enumerate() {
+        self.uploaded_views
+            .write(&frame.queue, &self.views, &self.view_records);
+        self.sky_records.clear();
+        self.sky_records
+            .extend(views.iter().map(|view| sky_record(view, frame)));
+        self.sky_bytes.clear();
+        self.sky_bytes
+            .resize((u64::from(CUBE_FACES) * self.sky_span) as usize, 0);
+        for (face, record) in self.sky_records.iter().enumerate() {
             let start = face * self.sky_span as usize;
-            sky_bytes[start..start + SKY_BYTES as usize]
+            self.sky_bytes[start..start + SKY_BYTES as usize]
                 .copy_from_slice(bytemuck::bytes_of(record));
         }
-        self.skies.write(&frame.queue, &sky_bytes);
-        self.cascades.write(
+        if self.sky_bytes != self.sky_written {
+            self.skies.write(&frame.queue, &self.sky_bytes);
+            std::mem::swap(&mut self.sky_bytes, &mut self.sky_written);
+        }
+        self.uploaded_cascades.write(
             &frame.queue,
-            bytemuck::cast_slice(&[record_of_cascade(&frame.shadow); SHADOW_CASCADES as usize]),
+            &self.cascades,
+            &[record_of_cascade(&frame.shadow); SHADOW_CASCADES as usize],
         );
         self.arguments.fit(
             &frame.device,

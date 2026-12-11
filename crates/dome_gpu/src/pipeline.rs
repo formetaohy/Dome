@@ -286,14 +286,7 @@ impl GraphicsPipeline {
                 self.layout.groups.len(),
             )
         });
-        bind_group(
-            &self.device,
-            self.device.cache(),
-            layout,
-            group,
-            entries,
-            self.shader.label,
-        )
+        bind_group(&self.device, layout, group, entries, self.shader.label)
     }
 
     pub(crate) fn native(&self) -> &wgpu::RenderPipeline {
@@ -367,14 +360,7 @@ impl ComputePipeline {
                 self.layout.groups.len(),
             )
         });
-        bind_group(
-            &self.device,
-            self.device.cache(),
-            layout,
-            group,
-            entries,
-            self.shader.label,
-        )
+        bind_group(&self.device, layout, group, entries, self.shader.label)
     }
 
     pub(crate) fn native(&self) -> &wgpu::ComputePipeline {

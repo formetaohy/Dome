@@ -7,7 +7,7 @@ use std::ops::Range;
 
 #[derive(Default)]
 pub(super) struct Scratch {
-    pub(super) gathered: Vec<(Entity, Transform, MeshInstance, bool, bool)>,
+    pub(super) gathered: Vec<(Entity, Transform, MeshInstance, bool, bool, Mat4, bool)>,
     pub(super) entities: Vec<Entity>,
     pub(super) spheres: Vec<(Vec3, f32)>,
     pub(super) swept: Vec<(Vec3, f32)>,

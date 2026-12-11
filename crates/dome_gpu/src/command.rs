@@ -938,11 +938,10 @@ impl Submission {
                 .fault
                 .take()
                 .expect("a submission reports the fault its commands raised");
-            self.device.cache().begin_frame();
             return Err(fault);
         }
         let Self {
-            device,
+            device: _,
             label,
             encoder,
             surface,
@@ -960,7 +959,6 @@ impl Submission {
         {
             queue.native().present(surface);
         }
-        device.cache().begin_frame();
         let id = ticket.id();
         ticket.disarm();
         match fault {

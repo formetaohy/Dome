@@ -2,8 +2,8 @@ use crate::abi::{BloomRecord, BloomUpRecord, TonemapRecord};
 use crate::program;
 use dome_gpu::{
     AddressMode, Binding, BufferUsages, ColorTarget, Device, Draw, FilterMode, GpuBuffer,
-    GraphicsPipeline, MipFilter, Pass, PipelineState, Queue, Sampler, SamplerDesc, Submission,
-    Texture, TextureFormat, TextureUsages, Timestamps, Timing,
+    GraphicsPipeline, MipFilter, Pass, PipelineState, Queue, Resident, Sampler, SamplerDesc,
+    Submission, Texture, TextureFormat, TextureUsages, Timestamps, Timing,
 };
 use std::mem::size_of;
 
@@ -61,6 +61,14 @@ pub(crate) struct Post {
     filter: Sampler,
     vertical: f32,
     screen: Option<Screen>,
+    extract_settings: Resident,
+    extract_source: Resident,
+    down_settings: Vec<Resident>,
+    down_sources: Vec<Resident>,
+    up_settings: Vec<Resident>,
+    up_sources: Vec<Resident>,
+    tonemap_settings: Resident,
+    tonemap_source: Resident,
 }
 
 impl Post {
@@ -103,6 +111,14 @@ impl Post {
             ),
             vertical: crate::frame::vertical(),
             screen: None,
+            extract_settings: Resident::default(),
+            extract_source: Resident::default(),
+            down_settings: (0..BLOOM_LEVELS).map(|_| Resident::default()).collect(),
+            down_sources: (0..BLOOM_LEVELS).map(|_| Resident::default()).collect(),
+            up_settings: (0..BLOOM_LEVELS).map(|_| Resident::default()).collect(),
+            up_sources: (0..BLOOM_LEVELS).map(|_| Resident::default()).collect(),
+            tonemap_settings: Resident::default(),
+            tonemap_source: Resident::default(),
         }
     }
 
@@ -224,7 +240,7 @@ impl Post {
     }
 
     pub(crate) fn resolve(
-        &self,
+        &mut self,
         submission: &mut Submission,
         source: &Texture,
         timings: Option<&Timestamps>,
@@ -235,20 +251,24 @@ impl Post {
             .expect("a post pipeline holds the frame it renders");
         let settings = &screen.settings;
         let used = |offset: u64, bytes: u64| settings.buffer.binding(offset, bytes);
-        let extract = self.extract.bind_group(
-            0,
-            &[Binding::buffer(
-                program::BLOOM_SETTINGS,
-                used(settings.extract, BLOOM_BYTES),
-            )],
-        );
-        let source = self.extract.bind_group(
-            1,
-            &[
-                Binding::texture(program::EXTRACT_SOURCE, source),
-                Binding::sampler(program::EXTRACT_FILTER, &self.filter),
-            ],
-        );
+        let extract_entries = [Binding::buffer(
+            program::BLOOM_SETTINGS,
+            used(settings.extract, BLOOM_BYTES),
+        )];
+        let layout = self.extract.group_layout(0);
+        let resident = &mut self.extract_settings;
+        let extract = resident.resolve(layout, &extract_entries, || {
+            self.extract.bind_group(0, &extract_entries)
+        });
+        let source_entries = [
+            Binding::texture(program::EXTRACT_SOURCE, source),
+            Binding::sampler(program::EXTRACT_FILTER, &self.filter),
+        ];
+        let layout = self.extract.group_layout(1);
+        let resident = &mut self.extract_source;
+        let source = resident.resolve(layout, &source_entries, || {
+            self.extract.bind_group(1, &source_entries)
+        });
         let span = timings.map(|held| held.open("bloom"));
         let begin = span.as_ref().map(Timing::begin);
         submission.render(
@@ -262,20 +282,24 @@ impl Post {
             },
         );
         for index in 1..screen.down.len() {
-            let frame = self.down.bind_group(
-                0,
-                &[Binding::buffer(
-                    program::BLOOM_SETTINGS,
-                    used(settings.down[index - 1], BLOOM_BYTES),
-                )],
-            );
-            let source = self.down.bind_group(
-                1,
-                &[
-                    Binding::texture(program::DOWN_SOURCE, &screen.down[index - 1]),
-                    Binding::sampler(program::DOWN_FILTER, &self.filter),
-                ],
-            );
+            let frame_entries = [Binding::buffer(
+                program::BLOOM_SETTINGS,
+                used(settings.down[index - 1], BLOOM_BYTES),
+            )];
+            let layout = self.down.group_layout(0);
+            let resident = &mut self.down_settings[index - 1];
+            let frame = resident.resolve(layout, &frame_entries, || {
+                self.down.bind_group(0, &frame_entries)
+            });
+            let source_entries = [
+                Binding::texture(program::DOWN_SOURCE, &screen.down[index - 1]),
+                Binding::sampler(program::DOWN_FILTER, &self.filter),
+            ];
+            let layout = self.down.group_layout(1);
+            let resident = &mut self.down_sources[index - 1];
+            let source = resident.resolve(layout, &source_entries, || {
+                self.down.bind_group(1, &source_entries)
+            });
             submission.render(
                 Pass::new("bloom down", &screen.down[index], CLEAR),
                 |render| {
@@ -288,21 +312,25 @@ impl Post {
                 .up
                 .get(index + 1)
                 .unwrap_or(&screen.down[screen.down.len() - 1]);
-            let frame = self.up.bind_group(
-                0,
-                &[Binding::buffer(
-                    program::BLOOM_SETTINGS,
-                    used(settings.up[index], BLOOM_UP_BYTES),
-                )],
-            );
-            let source = self.up.bind_group(
-                1,
-                &[
-                    Binding::texture(program::UP_LOW, low),
-                    Binding::texture(program::UP_HIGH, &screen.down[index]),
-                    Binding::sampler(program::UP_FILTER, &self.filter),
-                ],
-            );
+            let frame_entries = [Binding::buffer(
+                program::BLOOM_SETTINGS,
+                used(settings.up[index], BLOOM_UP_BYTES),
+            )];
+            let layout = self.up.group_layout(0);
+            let resident = &mut self.up_settings[index];
+            let frame = resident.resolve(layout, &frame_entries, || {
+                self.up.bind_group(0, &frame_entries)
+            });
+            let source_entries = [
+                Binding::texture(program::UP_LOW, low),
+                Binding::texture(program::UP_HIGH, &screen.down[index]),
+                Binding::sampler(program::UP_FILTER, &self.filter),
+            ];
+            let layout = self.up.group_layout(1);
+            let resident = &mut self.up_sources[index];
+            let source = resident.resolve(layout, &source_entries, || {
+                self.up.bind_group(1, &source_entries)
+            });
             let end = match (&span, index == 0) {
                 (Some(held), true) => Some(held.end()),
                 _ => None,
@@ -317,7 +345,7 @@ impl Post {
     }
 
     pub(crate) fn tonemap(
-        &self,
+        &mut self,
         submission: &mut Submission,
         target: &Texture,
         source: &Texture,
@@ -329,22 +357,26 @@ impl Post {
             .as_ref()
             .expect("a post pipeline holds the frame it renders");
         let settings = &screen.settings;
-        let frame = self.tonemap.bind_group(
-            0,
-            &[Binding::buffer(
-                program::TONEMAP_SETTINGS,
-                settings.buffer.binding(settings.tonemap, TONEMAP_BYTES),
-            )],
-        );
-        let source = self.tonemap.bind_group(
-            1,
-            &[
-                Binding::texture(program::TONEMAP_LIT, source),
-                Binding::texture(program::TONEMAP_BLOOM, &screen.up[0]),
-                Binding::sampler(program::TONEMAP_FILTER, &self.filter),
-                Binding::texture(program::TONEMAP_COVER, cover),
-            ],
-        );
+        let frame_entries = [Binding::buffer(
+            program::TONEMAP_SETTINGS,
+            settings.buffer.binding(settings.tonemap, TONEMAP_BYTES),
+        )];
+        let layout = self.tonemap.group_layout(0);
+        let resident = &mut self.tonemap_settings;
+        let frame = resident.resolve(layout, &frame_entries, || {
+            self.tonemap.bind_group(0, &frame_entries)
+        });
+        let source_entries = [
+            Binding::texture(program::TONEMAP_LIT, source),
+            Binding::texture(program::TONEMAP_BLOOM, &screen.up[0]),
+            Binding::sampler(program::TONEMAP_FILTER, &self.filter),
+            Binding::texture(program::TONEMAP_COVER, cover),
+        ];
+        let layout = self.tonemap.group_layout(1);
+        let resident = &mut self.tonemap_source;
+        let source = resident.resolve(layout, &source_entries, || {
+            self.tonemap.bind_group(1, &source_entries)
+        });
         submission.render(
             Pass::new("tonemap", target, CLEAR).timed(timings.map(|held| held.pass("tonemap"))),
             |render| {

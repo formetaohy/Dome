@@ -69,7 +69,7 @@ impl Sampler {
             device: device.clone(),
             native,
             desc,
-            liveness: Liveness::new(device.retirements()),
+            liveness: Liveness::new(),
         }
     }
 

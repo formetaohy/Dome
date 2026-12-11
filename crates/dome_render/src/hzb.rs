@@ -2,8 +2,8 @@ use crate::abi::{Fvec4, HzbSourceRecord};
 use crate::program;
 use dome_gpu::{
     BindGroup, Binding, BufferBinding, BufferUsages, ComputePipeline, Device, Draw, GpuBuffer,
-    GraphicsPipeline, Pass, Queue, Sampler, Submission, Texture, TextureFormat, TextureUsages,
-    Timestamps, Timing,
+    GraphicsPipeline, Pass, Queue, Resident, Sampler, Submission, Texture, TextureFormat,
+    TextureUsages, Timestamps, Timing,
 };
 use std::mem::size_of;
 
@@ -49,6 +49,10 @@ pub(crate) struct Pyramid {
     reductions: Vec<BindGroup>,
     source: GpuBuffer,
     area: DepthArea,
+    base_source: Resident,
+    base_image: Resident,
+    reduce_source: Resident,
+    cull_group: Resident,
 }
 
 impl Pyramid {
@@ -115,6 +119,10 @@ impl Pyramid {
             reductions,
             source,
             area,
+            base_source: Resident::default(),
+            base_image: Resident::default(),
+            reduce_source: Resident::default(),
+            cull_group: Resident::default(),
         }
     }
 
@@ -126,54 +134,54 @@ impl Pyramid {
         self.levels.len() as u32
     }
 
-    fn source_binding(&self) -> Binding<'_> {
-        Binding::buffer(
-            program::HZB_ORIENTATION_BINDING,
-            self.source.binding(0, SOURCE_BYTES),
-        )
-    }
-
     pub(crate) fn cull(
-        &self,
+        &mut self,
         pipeline: &ComputePipeline,
         sampler: &Sampler,
         instances: BufferBinding<'_>,
         bases: BufferBinding<'_>,
         target: CullTarget<'_>,
     ) -> BindGroup {
-        pipeline.bind_group(
-            0,
-            &[
-                Binding::buffer(program::CULL_VIEW, target.view),
-                Binding::buffer(program::CULL_INSTANCES, instances),
-                Binding::buffer(program::CULL_VISIBLE, target.visible),
-                Binding::buffer(program::CULL_ARGUMENTS, target.arguments),
-                Binding::buffer(program::CULL_BASES, bases),
-                Binding::buffer(program::CULL_STATS, target.statistics),
-                Binding::texture(program::CULL_HZB, &self.texture),
-                Binding::sampler(program::CULL_FILTER, sampler),
-            ],
-        )
+        let entries = [
+            Binding::buffer(program::CULL_VIEW, target.view),
+            Binding::buffer(program::CULL_INSTANCES, instances),
+            Binding::buffer(program::CULL_VISIBLE, target.visible),
+            Binding::buffer(program::CULL_ARGUMENTS, target.arguments),
+            Binding::buffer(program::CULL_BASES, bases),
+            Binding::buffer(program::CULL_STATS, target.statistics),
+            Binding::texture(program::CULL_HZB, &self.texture),
+            Binding::sampler(program::CULL_FILTER, sampler),
+        ];
+        let layout = pipeline.group_layout(0);
+        self.cull_group
+            .resolve(layout, &entries, || pipeline.bind_group(0, &entries))
     }
 
     pub(crate) fn build(
-        &self,
+        &mut self,
         submission: &mut Submission,
         pipelines: HzbPipelines<'_>,
         depth: &Texture,
         sampler: &Sampler,
         timing: Option<Timing<'_>>,
     ) {
-        let group = [
-            pipelines.base.bind_group(0, &[self.source_binding()]),
-            pipelines.base.bind_group(
-                1,
-                &[
-                    Binding::texture(program::HZB_SOURCE_BINDING, depth),
-                    Binding::sampler(program::HZB_SAMPLER_BINDING, sampler),
-                ],
-            ),
+        let source = [Binding::buffer(
+            program::HZB_ORIENTATION_BINDING,
+            self.source.binding(0, SOURCE_BYTES),
+        )];
+        let layout = pipelines.base.group_layout(0);
+        let base_source = self
+            .base_source
+            .resolve(layout, &source, || pipelines.base.bind_group(0, &source));
+        let image = [
+            Binding::texture(program::HZB_SOURCE_BINDING, depth),
+            Binding::sampler(program::HZB_SAMPLER_BINDING, sampler),
         ];
+        let layout = pipelines.base.group_layout(1);
+        let base_image = self
+            .base_image
+            .resolve(layout, &image, || pipelines.base.bind_group(1, &image));
+        let group = [base_source, base_image];
         let held = timing.as_ref().map(|span| {
             if self.reductions.is_empty() {
                 span.whole()
@@ -187,7 +195,10 @@ impl Pyramid {
                 render.draw(Draw::new(pipelines.base, &group, FULLSCREEN_VERTICES));
             },
         );
-        let shared = pipelines.reduce.bind_group(0, &[self.source_binding()]);
+        let layout = pipelines.reduce.group_layout(0);
+        let shared = self
+            .reduce_source
+            .resolve(layout, &source, || pipelines.reduce.bind_group(0, &source));
         for (level, group) in self.reductions.iter().enumerate() {
             let end = match (&timing, level + 1 == self.reductions.len()) {
                 (Some(span), true) => Some(span.end()),
@@ -250,9 +261,9 @@ impl Hzb {
         self.pyramids[0].levels()
     }
 
-    fn current(&self) -> &Pyramid {
+    fn current(&mut self) -> &mut Pyramid {
         let at = ((self.built + PYRAMIDS as u64 - 1) % PYRAMIDS as u64) as usize;
-        &self.pyramids[at]
+        &mut self.pyramids[at]
     }
 
     pub(crate) fn ready(&self) -> bool {
@@ -260,7 +271,7 @@ impl Hzb {
     }
 
     pub(crate) fn current_cull(
-        &self,
+        &mut self,
         pipeline: &ComputePipeline,
         sampler: &Sampler,
         instances: BufferBinding<'_>,

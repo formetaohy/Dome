@@ -36,6 +36,7 @@ mod statistics;
 mod stats;
 mod temporality;
 mod transparency;
+mod upload;
 mod view;
 mod watermark;
 

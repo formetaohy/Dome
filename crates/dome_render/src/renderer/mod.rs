@@ -34,7 +34,7 @@ use crate::environment::{
     Atmosphere, AtmosphereBaker, AtmospherePanorama, BakeRequest, Baked, Baker, Environment,
 };
 use crate::frame::{
-    Batch, Placement, Screen, ambient_of, camera_of, direction_record, light_of, record_of,
+    Batch, Placement, Run, Screen, ambient_of, camera_of, direction_record, light_of, record_of,
     record_of_cascade, record_of_depth_view, record_of_main_view, record_of_view, vector,
 };
 use crate::growing::Growing;
@@ -63,11 +63,12 @@ use crate::statistics::Statistics;
 use crate::stats::{Footprint, FrameStats, LightWorkload, Memory, Workload};
 use crate::temporality::{Frame, Pose, Temporality};
 use crate::transparency::Transparency;
+use crate::upload::Upload;
 use crate::view::View;
 use dome_ecs::{Entity, World};
 use dome_gpu::{
-    AddressMode, BindGroup, Binding, BufferUsages, ColorTarget, CompareFunction, ComputePipeline,
-    Culling, DepthOps, Device, Draw, FilterMode, Gpu, GpuBuffer, GraphicsPipeline, MipFilter, Pass,
+    AddressMode, BindGroup, BufferUsages, ColorTarget, CompareFunction, ComputePipeline, Culling,
+    DepthOps, Device, Draw, FilterMode, Gpu, GpuBuffer, GraphicsPipeline, MipFilter, Pass,
     PipelineState, Queue, Sampler, SamplerDesc, Submission, SubmissionIndex, SurfaceFrame, Texture,
     TextureFormat, TextureUsages, Timestamps, Viewport,
 };
@@ -130,9 +131,7 @@ pub struct Renderer {
     cube_cull: ComputePipeline,
     shadow_occluder: ComputePipeline,
     shadow_remainder: ComputePipeline,
-    cluster_count: ComputePipeline,
-    cluster_scan: ComputePipeline,
-    cluster_scatter: ComputePipeline,
+    cluster_append: ComputePipeline,
     draw: GraphicsPipeline,
     draw_two_sided: GraphicsPipeline,
     capture_draw: GraphicsPipeline,
@@ -194,12 +193,22 @@ pub struct Renderer {
     shadow_span: u64,
     point_light: Growing,
     cluster_ranges: Growing,
-    cluster_counts: Growing,
     cluster_ids: GpuBuffer,
     cluster_reserved: GpuBuffer,
     cluster_tally: GpuBuffer,
     cluster_range_capacity: u64,
-    cluster: Option<(ViewRecord, Vec<PointLightRecord>)>,
+    cluster_view: Option<ViewRecord>,
+    cluster_lights: Vec<PointLightRecord>,
+    views_up: Upload<ViewRecord>,
+    shadow_views_up: Upload<ViewRecord>,
+    cascades_up: Upload<CascadeRecord>,
+    light_up: Upload<LightRecord>,
+    sky_up: Upload<SkyRecord>,
+    points_up: Upload<PointLightRecord>,
+    page_tables: Vec<Option<BindGroup>>,
+    cell_views: Vec<Option<BindGroup>>,
+    opaque_runs: Vec<Run>,
+    all_runs: Vec<Run>,
     palettes: Palettes,
     line_records: Growing,
     line_staging: Vec<DebugLineRecord>,
@@ -338,7 +347,6 @@ impl Renderer {
             travel,
             sky,
             cluster_bytes,
-            cluster_counts_bytes,
             cluster_x,
             cluster_y,
             cluster_view,
@@ -365,7 +373,8 @@ impl Renderer {
         self.statistics.reset(&mut submission);
         self.captures.pool.reset(&mut submission);
         if collection.total == 0 {
-            self.cluster = None;
+            self.cluster_view = None;
+            self.cluster_lights.clear();
             submission.clear(&self.cluster_reserved, 0, RESERVED_BYTES);
             submission.clear(&self.cluster_tally, 0, crate::statistics::REGION_BYTES);
             self.main_ids.clear();
@@ -411,13 +420,9 @@ impl Renderer {
             );
             let resolved = self.temporality.resolved().clone();
             self.post.resolve(&mut submission, &resolved, timings);
-            self.post.tonemap(
-                &mut submission,
-                &texture,
-                &resolved,
-                self.post.hdr(),
-                timings,
-            );
+            let cover = self.post.hdr().clone();
+            self.post
+                .tonemap(&mut submission, &texture, &resolved, &cover, timings);
             self.transparency.feedback(&mut submission);
             let queued = Queued {
                 frame: drawn,
@@ -469,7 +474,6 @@ impl Renderer {
                 frame: drawn,
                 collection: &collection,
                 cluster_bytes,
-                cluster_counts_bytes,
                 cluster_x,
                 cluster_y,
                 sky,
@@ -508,13 +512,9 @@ impl Renderer {
         );
         let resolved = self.temporality.resolved().clone();
         self.post.resolve(&mut submission, &resolved, timings);
-        self.post.tonemap(
-            &mut submission,
-            &texture,
-            &resolved,
-            self.post.hdr(),
-            timings,
-        );
+        let cover = self.post.hdr().clone();
+        self.post
+            .tonemap(&mut submission, &texture, &resolved, &cover, timings);
         self.transparency.feedback(&mut submission);
         let queued = Queued {
             frame: drawn,

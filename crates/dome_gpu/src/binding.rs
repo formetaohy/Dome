@@ -1,7 +1,6 @@
 use crate::buffer::{BufferBinding, BufferRange, BufferUsages};
-use crate::cache::Cache;
 use crate::context::Device;
-use crate::identity::{ResourceId, Retired};
+use crate::identity::ResourceId;
 use crate::pipeline::PipelineLayout;
 use crate::sampler::Sampler;
 use crate::shader::{BindingKind, BindingSpec};
@@ -84,37 +83,6 @@ pub enum ResourceKey {
     Sampler(ResourceId),
     TextureTable(ResourceId, u64),
     SamplerTable(ResourceId, u64),
-}
-
-impl ResourceKey {
-    fn retired(&self, retired: &[Retired]) -> bool {
-        retired.iter().any(|held| match (self, held) {
-            (Self::Buffer(range), Retired::Resource(id)) => range.identity == *id,
-            (Self::Texture(range), Retired::Resource(dead)) => range.identity == *dead,
-            (Self::Sampler(id), Retired::Resource(dead)) => id == dead,
-            (Self::TextureTable(id, _) | Self::SamplerTable(id, _), Retired::Resource(dead)) => {
-                id == dead
-            }
-            (
-                Self::TextureTable(id, generation) | Self::SamplerTable(id, generation),
-                Retired::Generation(dead, superseded),
-            ) => id == dead && generation <= superseded,
-            (_, Retired::Generation(..)) => false,
-        })
-    }
-}
-
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub(crate) struct GroupKey {
-    layout: ResourceId,
-    group: u32,
-    entries: Vec<ResourceKey>,
-}
-
-impl GroupKey {
-    pub(crate) fn retired(&self, retired: &[Retired]) -> bool {
-        self.entries.iter().any(|entry| entry.retired(retired))
-    }
 }
 
 pub struct BindGroupLayout {
@@ -270,7 +238,6 @@ fn table_count(
 
 pub(crate) fn bind_group(
     device: &Device,
-    cache: &Cache,
     layout: &BindGroupLayout,
     group: u32,
     entries: &[Binding<'_>],
@@ -281,63 +248,54 @@ pub(crate) fn bind_group(
         layout.specs.len(),
         "{label} must bind exactly the resources of group {group}"
     );
-    let mut keys = Vec::with_capacity(entries.len());
     for (entry, spec) in entries.iter().zip(&layout.specs) {
         assert_eq!(
             entry.index, spec.binding,
             "a binding of {label} occupies the wrong slot in group {group}"
         );
-        keys.push(entry.key());
     }
-    let key = GroupKey {
-        layout: layout.id,
-        group,
-        entries: keys,
-    };
-    cache.group(key, || {
-        let mut texture_arrays = Vec::new();
-        let mut sampler_arrays = Vec::new();
-        for (entry, spec) in entries.iter().zip(&layout.specs) {
-            match (spec.kind, entry.resource) {
-                (BindingKind::TextureTable, Resource::TextureTable(table)) => {
-                    assert_table_device(device, table.device());
-                    texture_arrays.push((entry.index, table.views()));
-                }
-                (BindingKind::SamplerTable, Resource::SamplerTable(table)) => {
-                    assert_table_device(device, table.device());
-                    sampler_arrays.push((entry.index, table.samplers()));
-                }
-                _ => {}
+    let mut texture_arrays = Vec::new();
+    let mut sampler_arrays = Vec::new();
+    for (entry, spec) in entries.iter().zip(&layout.specs) {
+        match (spec.kind, entry.resource) {
+            (BindingKind::TextureTable, Resource::TextureTable(table)) => {
+                assert_table_device(device, table.device());
+                texture_arrays.push((entry.index, table.views()));
             }
+            (BindingKind::SamplerTable, Resource::SamplerTable(table)) => {
+                assert_table_device(device, table.device());
+                sampler_arrays.push((entry.index, table.samplers()));
+            }
+            _ => {}
         }
-        let native_entries = entries
-            .iter()
-            .zip(&layout.specs)
-            .map(|(entry, spec)| wgpu::BindGroupEntry {
-                binding: entry.index,
-                resource: resource(
-                    device,
-                    *spec,
-                    entry,
-                    &texture_arrays,
-                    &sampler_arrays,
-                    label,
-                ),
-            })
-            .collect::<Vec<_>>();
-        let native = device
-            .native()
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(label),
-                layout: &layout.native,
-                entries: &native_entries,
-            });
-        BindGroup {
-            native,
-            group,
-            layout: layout.id,
-        }
-    })
+    }
+    let native_entries = entries
+        .iter()
+        .zip(&layout.specs)
+        .map(|(entry, spec)| wgpu::BindGroupEntry {
+            binding: entry.index,
+            resource: resource(
+                device,
+                *spec,
+                entry,
+                &texture_arrays,
+                &sampler_arrays,
+                label,
+            ),
+        })
+        .collect::<Vec<_>>();
+    let native = device
+        .native()
+        .create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: &layout.native,
+            entries: &native_entries,
+        });
+    BindGroup {
+        native,
+        group,
+        layout: layout.id,
+    }
 }
 
 fn assert_table_device(device: &Device, table: &Device) {

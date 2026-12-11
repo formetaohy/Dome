@@ -28,7 +28,6 @@ pub(super) struct FrameShared {
     pub(super) travel: Travel,
     pub(super) sky: bool,
     pub(super) cluster_bytes: u64,
-    pub(super) cluster_counts_bytes: u64,
     pub(super) cluster_x: u32,
     pub(super) cluster_y: u32,
     pub(super) cluster_view: ViewRecord,
@@ -92,7 +91,6 @@ impl Renderer {
         let cluster_y = texture.height().div_ceil(LIGHT_TILE);
         let cluster_count = cluster_x * cluster_y * LIGHT_SLICES;
         let cluster_bytes = u64::from(cluster_count) * CLUSTER_BYTES;
-        let cluster_counts_bytes = u64::from(cluster_count) * WORD_BYTES;
         assert!(
             cluster_bytes <= self.device.limits().max_storage_buffer_binding_size,
             "a {} by {} frame of {cluster_bytes} cluster bytes outruns the device storage binding",
@@ -109,20 +107,13 @@ impl Renderer {
         let point_bytes =
             (u64::from(point_lights.len() as u32) * POINT_LIGHT_BYTES).max(POINT_LIGHT_BYTES);
         self.point_light.fit(&self.device, &self.queue, point_bytes);
-        self.point_light
-            .buffer()
-            .write(&self.queue, bytemuck::cast_slice(point_lights));
-        if self
-            .cluster_counts
-            .fit(&self.device, &self.queue, cluster_counts_bytes)
-        {
-            self.cluster = None;
-        }
+        self.points_up
+            .write(&self.queue, self.point_light.buffer(), point_lights);
         if self
             .cluster_ranges
             .fit(&self.device, &self.queue, cluster_bytes)
         {
-            self.cluster = None;
+            self.cluster_view = None;
         }
         let palette_base = self.palettes.base();
         let main_view = record_of_main_view(
@@ -181,9 +172,10 @@ impl Renderer {
                 },
             )
         };
-        self.views.write(
+        self.views_up.write(
             &self.queue,
-            bytemuck::cast_slice(&[main_view, depth_view, cluster_view]),
+            &self.views,
+            &[main_view, depth_view, cluster_view],
         );
         let shadow_views: [ViewRecord; (PHASES * CASCADE_COUNT) as usize] =
             std::array::from_fn(|at| {
@@ -211,12 +203,12 @@ impl Renderer {
                     },
                 }
             });
-        self.shadow_views
-            .write(&self.queue, bytemuck::cast_slice(&shadow_views));
+        self.shadow_views_up
+            .write(&self.queue, &self.shadow_views, &shadow_views);
         let cascade_records: [CascadeRecord; CASCADE_COUNT as usize] =
             std::array::from_fn(|at| record_of_cascade(&cascades[at]));
-        self.cascades
-            .write(&self.queue, bytemuck::cast_slice(&cascade_records));
+        self.cascades_up
+            .write(&self.queue, &self.cascades, &cascade_records);
         let irradiance = environment.map_or([Vec3::ZERO; 9], |held| held.irradiance);
         let intensity = environment.map_or(0.0, |held| held.intensity);
         let levels = environment.map_or(0.0, |held| (held.levels - 1) as f32);
@@ -227,9 +219,10 @@ impl Renderer {
             });
         let environment_rotation =
             Mat4::from_quat(environment_transform.rotation.normalize().inverse());
-        self.light.write(
+        self.light_up.write(
             &self.queue,
-            bytemuck::bytes_of(&LightRecord {
+            &self.light,
+            &[LightRecord {
                 direction: direction_record(direction),
                 radiance: vector(radiance.extend(0.0)),
                 irradiance0: vector(irradiance[0].extend(0.0)),
@@ -255,14 +248,15 @@ impl Renderer {
                 pad1: 0,
                 pad2: 0,
                 pad3: 0,
-            }),
+            }],
         );
         let sky = environment.filter(|held| held.background);
         if let Some(held) = sky {
             let inverse = view.clip.inverse();
-            self.sky_record.write(
+            self.sky_up.write(
                 &self.queue,
-                bytemuck::bytes_of(&SkyRecord {
+                &self.sky_record,
+                &[SkyRecord {
                     inverse0: vector(inverse.col(0)),
                     inverse1: vector(inverse.col(1)),
                     inverse2: vector(inverse.col(2)),
@@ -275,7 +269,7 @@ impl Renderer {
                     pad0: 0,
                     pad1: 0,
                     pad2: 0,
-                }),
+                }],
             );
         }
         self.post
@@ -313,7 +307,6 @@ impl Renderer {
             travel,
             sky: sky.is_some(),
             cluster_bytes,
-            cluster_counts_bytes,
             cluster_x,
             cluster_y,
             cluster_view,

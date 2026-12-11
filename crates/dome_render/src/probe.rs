@@ -1,6 +1,7 @@
 use crate::abi::ProbeRecord;
 use crate::environment::{Environment, ProbeIdentity};
 use crate::growing::Growing;
+use crate::upload::Upload;
 use dome_gpu::{
     BufferBinding, BufferUsages, Device, Queue, Sampler, SamplerTable, TableCapacity, Texture,
     TextureFormat, TextureTable, TextureUsages,
@@ -41,7 +42,9 @@ pub(crate) struct Probes {
     records: Growing,
     identities: Vec<ProbeIdentity>,
     images: Vec<Images>,
+    placed: Vec<(ProbeIdentity, Transform)>,
     staging: Vec<ProbeRecord>,
+    uploaded: Upload<ProbeRecord>,
     fallback_texture: Texture,
     fallback_sampler: Sampler,
     fallback_reach: Texture,
@@ -85,7 +88,9 @@ impl Probes {
             ),
             identities: Vec::new(),
             images: Vec::new(),
+            placed: Vec::new(),
             staging: Vec::new(),
+            uploaded: Upload::default(),
             fallback_texture: texture.clone(),
             fallback_sampler: sampler.clone(),
             fallback_reach,
@@ -126,18 +131,28 @@ impl Probes {
             }
         }
         let bytes = locals.len() as u64 * PROBE_BYTES;
-        self.records.fit(device, queue, bytes);
-        self.staging.clear();
-        self.staging.extend(
-            locals
-                .iter()
-                .zip(&self.images)
-                .map(|((environment, transform), images)| record(environment, *transform, *images)),
-        );
+        let resized = self.records.fit(device, queue, bytes);
+        let placed = self.placed.len() == locals.len()
+            && locals.iter().zip(&self.placed).all(
+                |((environment, transform), (identity, held))| {
+                    environment.identity() == *identity && *transform == *held
+                },
+            );
+        if !placed || resized {
+            self.placed.clear();
+            self.placed.extend(
+                locals
+                    .iter()
+                    .map(|(environment, transform)| (environment.identity(), *transform)),
+            );
+            self.staging.clear();
+            self.staging.extend(locals.iter().zip(&self.images).map(
+                |((environment, transform), images)| record(environment, *transform, *images),
+            ));
+        }
         if !self.staging.is_empty() {
-            self.records
-                .buffer()
-                .write(queue, bytemuck::cast_slice(&self.staging));
+            self.uploaded
+                .write(queue, self.records.buffer(), &self.staging);
         }
         (locals.len() as u32, changed)
     }

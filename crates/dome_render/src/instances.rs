@@ -9,6 +9,8 @@ use std::collections::HashMap;
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Source {
     pub(crate) transform: Transform,
+    pub(crate) model: Mat4,
+    pub(crate) mirrored: bool,
     pub(crate) mesh: Mesh,
     pub(crate) material: Material,
     pub(crate) tint: Vec3,

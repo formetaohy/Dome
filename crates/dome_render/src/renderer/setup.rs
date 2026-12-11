@@ -196,9 +196,7 @@ impl Renderer {
         let shadow_occluder = ComputePipeline::new(&device, program::shadow_occluding());
         let shadow_remainder = ComputePipeline::new(&device, program::shadow_remaining());
         let cube_cull = ComputePipeline::new(&device, program::cube_culling());
-        let cluster_count = ComputePipeline::new(&device, program::cluster_counting());
-        let cluster_scan = ComputePipeline::new(&device, program::cluster_scanning());
-        let cluster_scatter = ComputePipeline::new(&device, program::cluster_scattering());
+        let cluster_append = ComputePipeline::new(&device, program::cluster_appending());
         let post = Post::new(&device, format);
         let meshes = MeshLibrary::new(&device);
         let materials = MaterialLibrary::new(&device, &queue, tables);
@@ -244,7 +242,6 @@ impl Renderer {
         );
         let point_light = Growing::new(&device, "dome point lights", storage);
         let cluster_ranges = Growing::new(&device, "dome cluster ranges", storage);
-        let cluster_counts = Growing::new(&device, "dome cluster counts", storage);
         assert!(
             CLUSTER_ARENA_BYTES <= device.limits().max_storage_buffer_binding_size,
             "the {CLUSTER_ARENA_BYTES} byte cluster arena outruns the device storage binding",
@@ -271,9 +268,7 @@ impl Renderer {
             shadow_occluder,
             shadow_remainder,
             cube_cull,
-            cluster_count,
-            cluster_scan,
-            cluster_scatter,
+            cluster_append,
             draw,
             draw_two_sided,
             capture_draw,
@@ -339,12 +334,22 @@ impl Renderer {
             shadow_span: 0,
             point_light,
             cluster_ranges,
-            cluster_counts,
             cluster_ids,
             cluster_reserved,
             cluster_tally,
             cluster_range_capacity: 0,
-            cluster: None,
+            cluster_view: None,
+            cluster_lights: Vec::new(),
+            views_up: Upload::default(),
+            shadow_views_up: Upload::default(),
+            cascades_up: Upload::default(),
+            light_up: Upload::default(),
+            sky_up: Upload::default(),
+            points_up: Upload::default(),
+            page_tables: Vec::new(),
+            cell_views: Vec::new(),
+            opaque_runs: Vec::new(),
+            all_runs: Vec::new(),
             palettes: Palettes::new(),
             line_records: Growing::new(&device, "dome debug lines", storage),
             line_staging: Vec::new(),

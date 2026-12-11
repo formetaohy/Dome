@@ -1,13 +1,13 @@
 use crate::abi::{ARGUMENT_WORDS, ViewRecord};
-use crate::frame::{Batch, record_of_view};
+use crate::frame::{Batch, Run, record_of_view};
 use crate::mesh::MeshLibrary;
 use crate::program;
 use crate::view::View;
 use dome_ecs::Entity;
 use dome_gpu::{
     BindGroup, BufferUsages, ColorTarget, Culling, DepthOps, Device, Draw, GpuBuffer,
-    GraphicsPipeline, Pass, PipelineState, Queue, Readback, Submission, TableCapacity, Texture,
-    TextureFormat, TextureUsages,
+    GraphicsPipeline, Pass, PipelineState, Queue, Readback, Resident, Submission, TableCapacity,
+    Texture, TextureFormat, TextureUsages,
 };
 use dome_math::{Mat4, Vec2, Vec3, Vec4};
 use std::mem::size_of;
@@ -57,6 +57,10 @@ pub(crate) struct Picker {
     entities: Vec<Entity>,
     pending: Option<PickPending>,
     spare: Option<Readback>,
+    scene_group: Resident,
+    view_group: Resident,
+    depth_runs: Vec<Run>,
+    color_runs: Vec<Run>,
 }
 
 struct PickPending {
@@ -107,6 +111,10 @@ impl Picker {
             entities: Vec::new(),
             pending: None,
             spare: None,
+            scene_group: Resident::default(),
+            view_group: Resident::default(),
+            depth_runs: Vec::new(),
+            color_runs: Vec::new(),
         }
     }
 
@@ -170,24 +178,32 @@ impl Picker {
             materials: resources.materials,
             instances,
         };
-        let scene = crate::batch::group(resources.depth, 0, &scene.entries());
-        let view = crate::batch::group(
-            resources.depth,
-            2,
-            &crate::batch::view_entries(
-                self.view.binding(0, VIEW_BYTES),
-                resources.visible.binding(0, resources.visible.size()),
-            ),
+        let scene_entries = scene.entries();
+        let layout = resources.depth.group_layout(0);
+        let scene = self.scene_group.resolve(layout, &scene_entries, || {
+            crate::batch::group(resources.depth, 0, &scene_entries)
+        });
+        let view_entries = crate::batch::view_entries(
+            self.view.binding(0, VIEW_BYTES),
+            resources.visible.binding(0, resources.visible.size()),
         );
-        let depth_runs = crate::frame::runs(&self.batches, |_, batch| {
-            !batch.blended && resources.meshes.published(batch.mesh)
+        let layout = resources.depth.group_layout(2);
+        let view = self.view_group.resolve(layout, &view_entries, || {
+            crate::batch::group(resources.depth, 2, &view_entries)
         });
-        let color_runs = crate::frame::runs(&self.batches, |_, batch| {
-            resources.meshes.published(batch.mesh)
-        });
+        crate::frame::runs(
+            &self.batches,
+            |_, batch| !batch.blended && resources.meshes.published(batch.mesh),
+            &mut self.depth_runs,
+        );
+        crate::frame::runs(
+            &self.batches,
+            |_, batch| resources.meshes.published(batch.mesh),
+            &mut self.color_runs,
+        );
         let mut submission = Submission::new(device, "dome pick");
         submission.render(Pass::depth_only("pick depth", &self.depth), |render| {
-            for run in &depth_runs {
+            for run in &self.depth_runs {
                 let pipeline = if run.two_sided {
                     resources.depth_two_sided
                 } else {
@@ -215,7 +231,7 @@ impl Picker {
         submission.render(
             Pass::new("pick", &self.target, CLEAR).depth(&self.depth, DepthOps::KEEP),
             |render| {
-                for run in &color_runs {
+                for run in &self.color_runs {
                     let pipeline = if run.two_sided {
                         &self.pipeline_two_sided
                     } else {

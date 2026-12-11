@@ -55,7 +55,7 @@ impl GpuBuffer {
             native,
             size,
             usage,
-            liveness: Liveness::new(device.retirements()),
+            liveness: Liveness::new(),
         }
     }
 

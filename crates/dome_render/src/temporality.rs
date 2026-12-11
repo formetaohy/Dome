@@ -6,8 +6,8 @@ use crate::abi::{
 use crate::program;
 use dome_gpu::{
     AddressMode, Binding, BufferBinding, BufferUsages, ColorTarget, Device, Draw, FilterMode,
-    GpuBuffer, GraphicsPipeline, MipFilter, Pass, PipelineState, Queue, Sampler, SamplerDesc,
-    Submission, Texture, TextureFormat, TextureUsages, Timestamps,
+    GpuBuffer, GraphicsPipeline, MipFilter, Pass, PipelineState, Queue, Resident, Sampler,
+    SamplerDesc, Submission, Texture, TextureFormat, TextureUsages, Timestamps,
 };
 use dome_math::{Mat4, Vec2, Vec3};
 use std::mem::size_of;
@@ -53,6 +53,9 @@ pub(crate) struct Temporality {
     screen: Option<Screen>,
     frame: u32,
     previous: Option<Pose>,
+    record_group: Resident,
+    image_group: Resident,
+    gaze_group: Resident,
 }
 
 impl Temporality {
@@ -101,6 +104,9 @@ impl Temporality {
             screen: None,
             frame: 0,
             previous: None,
+            record_group: Resident::default(),
+            image_group: Resident::default(),
+            gaze_group: Resident::default(),
         }
     }
 
@@ -182,7 +188,7 @@ impl Temporality {
     }
 
     pub(crate) fn resolve(
-        &self,
+        &mut self,
         queue: &Queue,
         submission: &mut Submission,
         frame: Frame<'_>,
@@ -228,35 +234,39 @@ impl Temporality {
                 pad4: 0,
             }),
         );
-        let record = self.temporal_pipeline.bind_group(
-            0,
-            &[Binding::buffer(
-                program::TEMPORAL_FRAME,
-                self.temporal_record.binding(0, TEMPORAL_BYTES),
-            )],
-        );
-        let image = self.temporal_pipeline.bind_group(
-            1,
-            &[
-                Binding::texture(program::TEMPORAL_SOURCE, frame.source),
-                Binding::texture(
-                    program::TEMPORAL_HISTORY,
-                    &screen.history[screen.history_at],
-                ),
-                Binding::sampler(program::TEMPORAL_FILTER, &self.filter),
-            ],
-        );
-        let gaze = self.temporal_pipeline.bind_group(
-            2,
-            &[
-                Binding::texture(program::TEMPORAL_MOTION, &screen.motion[screen.motion_at]),
-                Binding::texture(
-                    program::TEMPORAL_PREVIOUS,
-                    &screen.motion[1 - screen.motion_at],
-                ),
-                Binding::sampler(program::TEMPORAL_NEAREST, &self.nearest),
-            ],
-        );
+        let pipeline = &self.temporal_pipeline;
+        let record_entries = [Binding::buffer(
+            program::TEMPORAL_FRAME,
+            self.temporal_record.binding(0, TEMPORAL_BYTES),
+        )];
+        let layout = pipeline.group_layout(0);
+        let record = self.record_group.resolve(layout, &record_entries, || {
+            pipeline.bind_group(0, &record_entries)
+        });
+        let image_entries = [
+            Binding::texture(program::TEMPORAL_SOURCE, frame.source),
+            Binding::texture(
+                program::TEMPORAL_HISTORY,
+                &screen.history[screen.history_at],
+            ),
+            Binding::sampler(program::TEMPORAL_FILTER, &self.filter),
+        ];
+        let layout = pipeline.group_layout(1);
+        let image = self.image_group.resolve(layout, &image_entries, || {
+            pipeline.bind_group(1, &image_entries)
+        });
+        let gaze_entries = [
+            Binding::texture(program::TEMPORAL_MOTION, &screen.motion[screen.motion_at]),
+            Binding::texture(
+                program::TEMPORAL_PREVIOUS,
+                &screen.motion[1 - screen.motion_at],
+            ),
+            Binding::sampler(program::TEMPORAL_NEAREST, &self.nearest),
+        ];
+        let layout = pipeline.group_layout(2);
+        let gaze = self.gaze_group.resolve(layout, &gaze_entries, || {
+            pipeline.bind_group(2, &gaze_entries)
+        });
         submission.render(
             Pass::keep("temporal", &screen.history[1 - screen.history_at])
                 .timed(timings.map(|held| held.pass("temporal"))),

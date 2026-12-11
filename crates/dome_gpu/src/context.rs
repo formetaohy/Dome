@@ -323,14 +323,6 @@ impl Device {
             .open_ticket(id)
     }
 
-    pub fn cached_bind_groups(&self) -> usize {
-        self.state.cache.len()
-    }
-
-    pub fn begin_frame(&self) {
-        self.state.cache.begin_frame();
-    }
-
     pub fn features(&self) -> wgpu::Features {
         self.state.features
     }
@@ -381,10 +373,6 @@ impl Device {
 
     pub(crate) fn cache(&self) -> &Cache {
         &self.state.cache
-    }
-
-    pub(crate) fn retirements(&self) -> &Arc<crate::identity::Retirements> {
-        self.state.cache.retirements()
     }
 
     pub(crate) fn same(&self, other: &Self) -> bool {

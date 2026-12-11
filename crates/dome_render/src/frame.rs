@@ -3,7 +3,6 @@ use crate::abi::{CascadeRecord, InstanceRecord, NO_HIGHLIGHT, ViewRecord};
 use crate::camera::Camera;
 use crate::environment::Environment;
 use crate::hidden::Hidden;
-use crate::instance::MeshInstance;
 use crate::light::DirectionalLight;
 use crate::mesh::Mesh;
 use crate::palette::Skinning;
@@ -252,8 +251,12 @@ pub(crate) struct Run {
     pub(crate) two_sided: bool,
 }
 
-pub(crate) fn runs(batches: &[Batch], included: impl Fn(usize, &Batch) -> bool) -> Vec<Run> {
-    let mut held: Vec<Run> = Vec::new();
+pub(crate) fn runs(
+    batches: &[Batch],
+    included: impl Fn(usize, &Batch) -> bool,
+    held: &mut Vec<Run>,
+) {
+    held.clear();
     for (at, batch) in batches.iter().enumerate() {
         if !included(at, batch) {
             continue;
@@ -276,17 +279,16 @@ pub(crate) fn runs(batches: &[Batch], included: impl Fn(usize, &Batch) -> bool) 
             }),
         }
     }
-    held
 }
 
 pub(crate) fn record_of(
     entity: Entity,
-    transform: Transform,
+    source: &crate::instances::Source,
     previous: Mat4,
-    instance: &MeshInstance,
     bounds: (Vec3, f32),
     placement: Placement,
 ) -> InstanceRecord {
+    let transform = source.transform;
     assert!(
         transform.translation.x.is_finite()
             && transform.translation.y.is_finite()
@@ -304,12 +306,11 @@ pub(crate) fn record_of(
         transform.scale.x != 0.0 && transform.scale.y != 0.0 && transform.scale.z != 0.0,
         "a rendered instance scales a normal by zero"
     );
-    let model = transform.matrix();
-    let mirrored = model.determinant() < 0.0;
     let rotation = transform.rotation;
     let normal = |axis, scale| rotation.rotate_vec3(axis) / scale;
     let scale = transform.scale;
     let center = bounds.0;
+    let model = source.model;
     InstanceRecord {
         model0: vector(model.col(0)),
         model1: vector(model.col(1)),
@@ -322,7 +323,7 @@ pub(crate) fn record_of(
         normal0: direction_record(normal(Vec3::X, scale.x)),
         normal1: direction_record(normal(Vec3::Y, scale.y)),
         normal2: direction_record(normal(Vec3::Z, scale.z)),
-        tint: vector(instance.tint.extend(0.0)),
+        tint: vector(source.tint.extend(0.0)),
         bounds: Fvec4 {
             x: center.x,
             y: center.y,
@@ -331,12 +332,12 @@ pub(crate) fn record_of(
         },
         batch: placement.batch,
         entity: entity.index(),
-        material: instance.material.index(),
+        material: source.material.index(),
         palette: placement.skinning.palette,
         joints: placement.skinning.joints,
         vertex: placement.vertex,
         skin: placement.skin,
-        mirrored: u32::from(mirrored),
+        mirrored: u32::from(source.mirrored),
         blended: u32::from(placement.blended),
         pad0: 0,
         pad1: 0,

@@ -45,7 +45,7 @@ impl CascadeHzb {
     }
 
     pub(crate) fn cull(
-        &self,
+        &mut self,
         cascade: u32,
         pipeline: &ComputePipeline,
         sampler: &Sampler,
@@ -57,7 +57,7 @@ impl CascadeHzb {
     }
 
     pub(crate) fn build(
-        &self,
+        &mut self,
         submission: &mut Submission,
         cascade: u32,
         pipelines: HzbPipelines<'_>,

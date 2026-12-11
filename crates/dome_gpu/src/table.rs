@@ -68,7 +68,7 @@ impl TextureTable {
             filled: 0,
             state: Arc::new(TextureTableState {
                 generation: AtomicU64::new(1),
-                liveness: Liveness::new(device.retirements()),
+                liveness: Liveness::new(),
             }),
         }
     }
@@ -198,9 +198,6 @@ impl TextureTable {
     }
 
     fn retire(&mut self) {
-        self.state
-            .liveness
-            .supersede(self.state.generation.load(Ordering::Relaxed));
         self.state.generation.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -253,7 +250,7 @@ impl SamplerTable {
             filled: 0,
             state: Arc::new(SamplerTableState {
                 generation: AtomicU64::new(1),
-                liveness: Liveness::new(device.retirements()),
+                liveness: Liveness::new(),
             }),
         }
     }
@@ -382,9 +379,6 @@ impl SamplerTable {
     }
 
     fn retire(&mut self) {
-        self.state
-            .liveness
-            .supersede(self.state.generation.load(Ordering::Relaxed));
         self.state.generation.fetch_add(1, Ordering::Relaxed);
     }
 

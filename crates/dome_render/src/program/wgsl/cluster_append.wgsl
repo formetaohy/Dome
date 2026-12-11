@@ -1,6 +1,8 @@
 @group(0) @binding(CLUSTER_VIEW) var<storage, read> view: array<View>;
 @group(0) @binding(CLUSTER_POINTS) var<storage, read> points: array<u32>;
-@group(0) @binding(CLUSTER_COUNTS) var<storage, read_write> counts: array<atomic<u32>>;
+@group(0) @binding(CLUSTER_RANGES) var<storage, read_write> heads: array<atomic<u32>>;
+@group(0) @binding(CLUSTER_IDS) var<storage, read_write> ids: array<u32>;
+@group(0) @binding(CLUSTER_RESERVED) var<storage, read_write> reserved: array<atomic<u32>>;
 @group(0) @binding(CLUSTER_STATS) var<storage, read_write> counted: array<atomic<u32>>;
 
 @compute @workgroup_size(WORKGROUP)
@@ -73,8 +75,20 @@ fn compute(
                 }
             }
             if covers {
-                atomicAdd(&counts[index], 1u);
+                place(index, light);
             }
         }
     }
+}
+
+fn place(cluster: u32, light: u32) {
+    let slot = atomicAdd(&reserved[0], 1u);
+    if slot >= CLUSTER_ARENA_WORDS / 2u {
+        atomicAdd(&counted[CLUSTER_DROPPED_LIGHTS], 1u);
+        return;
+    }
+    let at = slot * 2u;
+    ids[at] = light;
+    ids[at + 1u] = atomicExchange(&heads[cluster], slot + 1u);
+    atomicAdd(&counted[CLUSTER_ADDS_LIGHTS], 1u);
 }

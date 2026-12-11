@@ -4,6 +4,7 @@ pub(crate) use crate::abi::{POINT_SHADOW_CASTERS, POINT_SHADOW_FACES};
 use crate::frame::record_of_view;
 use crate::growing::Growing;
 use crate::shadow_view::{Due, ShadowPlan, ShadowViews};
+use crate::upload::Upload;
 use crate::view::View;
 use dome_gpu::{
     AddressMode, BufferBinding, BufferUsages, CompareFunction, Device, FilterMode, GpuBuffer,
@@ -47,6 +48,7 @@ pub(crate) struct PointShadows {
     visible: Growing,
     arguments: Growing,
     view_records: Vec<ViewRecord>,
+    uploaded: Upload<ViewRecord>,
     rows: u32,
     slots: u32,
     ids: u32,
@@ -97,6 +99,7 @@ impl PointShadows {
                 BufferUsages::STORAGE | BufferUsages::INDIRECT | BufferUsages::COPY_DST,
             ),
             view_records: Vec::new(),
+            uploaded: Upload::default(),
             rows,
             slots: 0,
             ids: 0,
@@ -196,8 +199,7 @@ impl PointShadows {
                 self.due[cell as usize] = self.cache.plan(cell as usize, clip, clip, &self.reach);
             }
         }
-        self.views
-            .write(queue, bytemuck::cast_slice(&self.view_records));
+        self.uploaded.write(queue, &self.views, &self.view_records);
     }
 
     pub(crate) fn schedule(&mut self, plan: &mut ShadowPlan, budget: u32) {

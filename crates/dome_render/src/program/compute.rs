@@ -44,43 +44,17 @@ const SHADOW_REMAINDER: ComputeShader = ComputeShader {
     workgroup: WORKGROUP,
 };
 
-const CLUSTER_COUNT: ComputeShader = ComputeShader {
-    label: "cluster count",
-    source: shader!(cluster),
+const CLUSTER_APPEND: ComputeShader = ComputeShader {
+    label: "cluster append",
+    source: shader!(cluster_append),
     entry: "compute",
     bindings: &[
         BindingSpec::storage(0, CLUSTER_VIEW),
         BindingSpec::storage(0, CLUSTER_POINTS),
-        BindingSpec::writable_storage(0, CLUSTER_COUNTS),
+        BindingSpec::writable_storage(0, CLUSTER_RANGES),
+        BindingSpec::writable_storage(0, CLUSTER_IDS),
+        BindingSpec::writable_storage(0, CLUSTER_RESERVED),
         BindingSpec::writable_storage(0, CLUSTER_STATS),
-    ],
-    workgroup: WORKGROUP,
-};
-
-const CLUSTER_SCAN: ComputeShader = ComputeShader {
-    label: "cluster scan",
-    source: shader!(cluster_scan),
-    entry: "compute",
-    bindings: &[
-        BindingSpec::storage(0, SCAN_VIEW),
-        BindingSpec::writable_storage(0, SCAN_COUNTS),
-        BindingSpec::writable_storage(0, SCAN_RANGES),
-        BindingSpec::writable_storage(0, SCAN_RESERVED),
-    ],
-    workgroup: WORKGROUP,
-};
-
-const CLUSTER_SCATTER: ComputeShader = ComputeShader {
-    label: "cluster scatter",
-    source: shader!(cluster_scatter),
-    entry: "compute",
-    bindings: &[
-        BindingSpec::storage(0, SCATTER_VIEW),
-        BindingSpec::storage(0, SCATTER_POINTS),
-        BindingSpec::writable_storage(0, SCATTER_COUNTS),
-        BindingSpec::storage(0, SCATTER_RANGES),
-        BindingSpec::writable_storage(0, SCATTER_IDS),
-        BindingSpec::writable_storage(0, SCATTER_STATS),
     ],
     workgroup: WORKGROUP,
 };
@@ -112,14 +86,8 @@ pub(crate) fn shadow_occluding() -> &'static ComputeShader {
 pub(crate) fn shadow_remaining() -> &'static ComputeShader {
     &SHADOW_REMAINDER
 }
-pub(crate) fn cluster_counting() -> &'static ComputeShader {
-    &CLUSTER_COUNT
-}
-pub(crate) fn cluster_scanning() -> &'static ComputeShader {
-    &CLUSTER_SCAN
-}
-pub(crate) fn cluster_scattering() -> &'static ComputeShader {
-    &CLUSTER_SCATTER
+pub(crate) fn cluster_appending() -> &'static ComputeShader {
+    &CLUSTER_APPEND
 }
 pub(crate) fn cube_culling() -> &'static ComputeShader {
     &CUBE_CULL

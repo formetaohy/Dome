@@ -794,9 +794,12 @@ fn shaded(input: FragmentIn) -> Shaded {
         }
         let clustered = (slice * camera.cluster_y + tile_y) * camera.cluster_x + tile_x;
         let cluster_base = camera.cluster_offset + clustered * CLUSTER_RANGE_WORDS;
-        let first = ranges[cluster_base];
-        let count = ranges[cluster_base + 1u];
-        for (var slot = 0u; slot < count; slot = slot + 1u) {
+        var link = ranges[cluster_base];
+        loop {
+            if link == 0u {
+                break;
+            }
+            let entry = link - 1u;
             emitted += point_term(
                 position,
                 normal,
@@ -804,8 +807,9 @@ fn shaded(input: FragmentIn) -> Shaded {
                 base,
                 metallic,
                 roughness,
-                light_ids[first + slot],
+                light_ids[entry * 2u],
             );
+            link = light_ids[entry * 2u + 1u];
         }
     }
     let lit = vec4<f32>(

@@ -50,11 +50,14 @@ impl Renderer {
         self.pick_result = None;
         let materials = self.material_bytes();
         let used = self.picker.pages(&self.meshes).collect::<Vec<_>>();
-        let mut tables = vec![None; self.materials.page_count() as usize];
+        self.page_tables.clear();
+        self.page_tables
+            .resize(self.materials.page_count() as usize, None);
         for page in used {
             let at = page as usize;
-            if tables[at].is_none() {
-                tables[at] = Some(self.page_group(page));
+            if self.page_tables[at].is_none() {
+                let group = self.page_group(page);
+                self.page_tables[at] = Some(group);
             }
         }
         let pool = self.pool_group();
@@ -65,7 +68,7 @@ impl Renderer {
             meshes: &self.meshes,
             palette: self.palettes.binding(),
             materials: self.material_records.buffer().binding(0, materials),
-            tables: &tables,
+            tables: &self.page_tables,
             pool,
             depth: &self.depth,
             depth_two_sided: &self.depth_two_sided,

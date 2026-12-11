@@ -42,6 +42,9 @@ pub(super) struct Groups {
     cascade_views: Slots,
     cell_views: Slots,
     capture_views: Slots,
+    cube_cull: Slots,
+    cluster: Resident,
+    capture_cluster: Slots,
     pool: Resident,
     conversion: Resident,
     atlas: Resident,
@@ -64,6 +67,9 @@ impl Groups {
             cascade_views: Slots::new(),
             cell_views: Slots::new(),
             capture_views: Slots::new(),
+            cube_cull: Slots::new(),
+            cluster: Resident::default(),
+            capture_cluster: Slots::new(),
             pool: Resident::default(),
             conversion: Resident::default(),
             atlas: Resident::default(),
@@ -239,6 +245,85 @@ impl Renderer {
         resident.resolve(layout, &entries, || {
             self.capture_draw.bind_group(2, &entries)
         })
+    }
+
+    pub(super) fn cluster_group(&mut self, point_bytes: u64, cluster_bytes: u64) -> BindGroup {
+        let entries = [
+            Binding::buffer(
+                program::CLUSTER_VIEW,
+                self.views.binding(2 * VIEW_BYTES, VIEW_BYTES),
+            ),
+            Binding::buffer(
+                program::CLUSTER_POINTS,
+                self.point_light.buffer().binding(0, point_bytes),
+            ),
+            Binding::buffer(
+                program::CLUSTER_RANGES,
+                self.cluster_ranges.buffer().binding(0, cluster_bytes),
+            ),
+            Binding::buffer(
+                program::CLUSTER_IDS,
+                self.cluster_ids.binding(0, CLUSTER_ARENA_BYTES),
+            ),
+            Binding::buffer(
+                program::CLUSTER_RESERVED,
+                self.cluster_reserved.binding(0, RESERVED_BYTES),
+            ),
+            Binding::buffer(
+                program::CLUSTER_STATS,
+                self.cluster_tally
+                    .binding(0, crate::statistics::REGION_BYTES),
+            ),
+        ];
+        let layout = self.cluster_append.group_layout(0);
+        self.groups.cluster.resolve(layout, &entries, || {
+            self.cluster_append.bind_group(0, &entries)
+        })
+    }
+
+    pub(super) fn capture_cluster_group(&mut self, face: u32) -> BindGroup {
+        let entries = [
+            Binding::buffer(program::CLUSTER_VIEW, self.captures.view(face)),
+            Binding::buffer(program::CLUSTER_POINTS, self.captures.point_lights()),
+            Binding::buffer(program::CLUSTER_RANGES, self.captures.face_ranges(face)),
+            Binding::buffer(program::CLUSTER_IDS, self.captures.light_ids()),
+            Binding::buffer(program::CLUSTER_RESERVED, self.captures.reservation()),
+            Binding::buffer(
+                program::CLUSTER_STATS,
+                self.statistics.region(self.capture_cluster_statistics),
+            ),
+        ];
+        let layout = self.cluster_append.group_layout(0);
+        let resident = self.groups.capture_cluster.at(face);
+        resident.resolve(layout, &entries, || {
+            self.cluster_append.bind_group(0, &entries)
+        })
+    }
+
+    pub(super) fn cube_cull_group(
+        &mut self,
+        cell: u32,
+        instances: BufferBinding<'_>,
+        base_bytes: u64,
+        stats: u32,
+    ) -> BindGroup {
+        let entries = [
+            Binding::buffer(program::CULL_VIEW, self.point_shadows.view(cell)),
+            Binding::buffer(program::CULL_INSTANCES, instances),
+            Binding::buffer(program::CULL_VISIBLE, self.point_shadows.visible_view(cell)),
+            Binding::buffer(
+                program::CULL_ARGUMENTS,
+                self.point_shadows.arguments_view(cell),
+            ),
+            Binding::buffer(
+                program::CULL_BASES,
+                bases_binding(&self.batch_bases, base_bytes),
+            ),
+            Binding::buffer(program::CULL_STATS, self.statistics.region(stats)),
+        ];
+        let layout = self.cube_cull.group_layout(0);
+        let resident = self.groups.cube_cull.at(cell);
+        resident.resolve(layout, &entries, || self.cube_cull.bind_group(0, &entries))
     }
 
     pub(super) fn pool_group(&mut self) -> BindGroup {

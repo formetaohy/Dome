@@ -80,21 +80,26 @@ impl Renderer {
             }
             let transform = dome_ecs::pose(world, entity, phase).unwrap_or(*transform);
             let blended = materials.mode(instance.material) == AlphaMode::Blend;
-            let two_sided =
-                materials.double_sided(instance.material) || transform.matrix().determinant() < 0.0;
-            gathered.push((entity, transform, *instance, blended, two_sided));
+            let model = transform.matrix();
+            let mirrored = model.determinant() < 0.0;
+            let two_sided = materials.double_sided(instance.material) || mirrored;
+            gathered.push((
+                entity, transform, *instance, blended, two_sided, model, mirrored,
+            ));
         });
         instances.begin();
         for (entity, ..) in gathered.iter() {
             instances.claim(*entity);
         }
         instances.settle();
-        for (entity, transform, instance, blended, two_sided) in gathered.iter() {
+        for (entity, transform, instance, blended, two_sided, model, mirrored) in gathered.iter() {
             let index = instances
                 .slot_of(*entity)
                 .expect("a claimed slot answers the entity that claimed it");
             instances.at_mut(index as usize).staged = Some(Source {
                 transform: *transform,
+                model: *model,
+                mirrored: *mirrored,
                 mesh: instance.mesh,
                 material: instance.material,
                 tint: instance.tint,
@@ -152,7 +157,7 @@ impl Renderer {
         let alignment = self.device.binding_alignment().max(WORD_BYTES);
         let blocks = span::blocks(alignment, INDEX_BYTES);
         batches.begin();
-        for (_, _, instance, blended, two_sided) in gathered.iter() {
+        for (_, _, instance, blended, two_sided, ..) in gathered.iter() {
             batches.claim(
                 instance.mesh,
                 *blended,
@@ -203,7 +208,7 @@ impl Renderer {
                 vertex: placement.vertex,
                 skin: placement.skin,
             };
-            let model = source.transform.matrix();
+            let model = source.model;
             let previous = slot.previous.unwrap_or(model);
             if slot.key == Some(key) && slot.sampled == Some(previous) {
                 continue;
@@ -224,18 +229,7 @@ impl Renderer {
                 swept.push(bounds);
                 damaged.push(index as u32);
             }
-            let record = record_of(
-                slot.entity,
-                source.transform,
-                previous,
-                &MeshInstance {
-                    mesh: source.mesh,
-                    material: source.material,
-                    tint: source.tint,
-                },
-                bounds,
-                placement,
-            );
+            let record = record_of(slot.entity, &source, previous, bounds, placement);
             let slot = instances.at_mut(index);
             slot.record = Some(record);
             slot.key = Some(key);

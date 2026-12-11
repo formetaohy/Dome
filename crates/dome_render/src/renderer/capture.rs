@@ -133,7 +133,7 @@ impl Renderer {
             let culled = inputs.instances.div_ceil(WORKGROUP);
             let hzb = self
                 .hzb
-                .as_ref()
+                .as_mut()
                 .expect("a captured scene culls against the depth pyramid of its frame");
             for view in [face, crate::capture::SHADOW_VIEW] {
                 if view == crate::capture::SHADOW_VIEW && !shadowed {
@@ -160,56 +160,27 @@ impl Renderer {
             }
         }
         if inputs.instances > 0 && !inputs.points.is_empty() {
-            let (offset, bytes) = self.captures.count_face(face);
-            submission.clear(self.captures.cluster_counts.buffer(), offset, bytes);
+            let (offset, bytes) = self.captures.face_clear(face);
+            submission.clear(self.captures.cluster_ranges.buffer(), offset, bytes);
             submission.clear(&self.captures.cluster_reserved, 0, RESERVED_BYTES);
-            let points = self.captures.point_lights();
-            let tally = self.statistics.region(self.capture_cluster_statistics);
-            let group = self.cluster_count.bind_group(
-                0,
-                &[
-                    Binding::buffer(program::CLUSTER_VIEW, self.captures.view(face)),
-                    Binding::buffer(program::CLUSTER_POINTS, points),
-                    Binding::buffer(program::CLUSTER_COUNTS, self.captures.counts(face)),
-                    Binding::buffer(program::CLUSTER_STATS, tally),
-                ],
-            );
+            let group = self.capture_cluster_group(face);
             let workgroups = [
                 self.captures.cluster_columns() * self.captures.cluster_rows(),
                 LIGHT_SLICES,
                 1,
             ];
-            submission.dispatch(&self.cluster_count, &group, workgroups);
-            let group = self.cluster_scan.bind_group(
-                0,
-                &[
-                    Binding::buffer(program::SCAN_VIEW, self.captures.view(face)),
-                    Binding::buffer(program::SCAN_COUNTS, self.captures.counts(face)),
-                    Binding::buffer(program::SCAN_RANGES, self.captures.face_ranges(face)),
-                    Binding::buffer(program::SCAN_RESERVED, self.captures.reservation()),
-                ],
-            );
-            submission.dispatch(&self.cluster_scan, &group, [1, 1, 1]);
-            let group = self.cluster_scatter.bind_group(
-                0,
-                &[
-                    Binding::buffer(program::SCATTER_VIEW, self.captures.view(face)),
-                    Binding::buffer(program::SCATTER_POINTS, points),
-                    Binding::buffer(program::SCATTER_COUNTS, self.captures.counts(face)),
-                    Binding::buffer(program::SCATTER_RANGES, self.captures.face_ranges(face)),
-                    Binding::buffer(program::SCATTER_IDS, self.captures.light_ids()),
-                    Binding::buffer(program::SCATTER_STATS, tally),
-                ],
-            );
-            submission.dispatch(&self.cluster_scatter, &group, workgroups);
+            submission.dispatch(&self.cluster_append, &group, workgroups);
         }
         let geometry_scene = self.geometry_group();
         let capture_scene = self.captured_group(inputs.probe_count);
-        let mut tables = vec![None; self.materials.page_count() as usize];
+        self.page_tables.clear();
+        self.page_tables
+            .resize(self.materials.page_count() as usize, None);
         for batch in inputs.batches {
             let at = batch.page as usize;
-            if tables[at].is_none() {
-                tables[at] = Some(self.page_group(batch.page));
+            if self.page_tables[at].is_none() {
+                let group = self.page_group(batch.page);
+                self.page_tables[at] = Some(group);
             }
         }
         let face_view_group = self.capture_view_group(face);
@@ -217,13 +188,13 @@ impl Renderer {
         let shadow_view_group = self.capture_view_group(crate::capture::SHADOW_VIEW);
         let opaque = inputs.batches.len().min(inputs.opaque as usize);
         let pool_group = self.pool_group();
-        let opaque_runs = crate::frame::runs(inputs.batches, |at, _| at < opaque);
-        let blended_runs = crate::frame::runs(inputs.batches, |at, _| at >= opaque);
+        crate::frame::runs(inputs.batches, |at, _| at < opaque, &mut self.opaque_runs);
+        crate::frame::runs(inputs.batches, |at, _| at >= opaque, &mut self.all_runs);
         if shadowed {
             submission.render(
                 Pass::depth_only("capture shadow", &self.captures.shadow),
                 |render| {
-                    for run in &opaque_runs {
+                    for run in &self.opaque_runs {
                         let pipeline = if run.two_sided {
                             &self.shadow_two_sided
                         } else {
@@ -233,7 +204,7 @@ impl Renderer {
                             pipeline,
                             &[
                                 geometry_scene.clone(),
-                                tables[run.page as usize]
+                                self.page_tables[run.page as usize]
                                     .clone()
                                     .expect("a captured run names a page its tables hold"),
                                 shadow_view_group.clone(),
@@ -257,7 +228,7 @@ impl Renderer {
                 render.draw(Draw::new(&self.capture_clear, &[], CLEAR_VERTICES).scissor(scissor));
                 let sky = [face_sky_group, self.sky_shade.clone()];
                 render.draw(Draw::new(&self.capture_sky, &sky, SKY_VERTICES).viewport(viewport));
-                for run in &opaque_runs {
+                for run in &self.opaque_runs {
                     let pipeline = if run.two_sided {
                         &self.capture_draw_two_sided
                     } else {
@@ -268,7 +239,7 @@ impl Renderer {
                             pipeline,
                             &[
                                 capture_scene.clone(),
-                                tables[run.page as usize]
+                                self.page_tables[run.page as usize]
                                     .clone()
                                     .expect("a captured run names a page its tables hold"),
                                 face_view_group.clone(),
@@ -281,7 +252,7 @@ impl Renderer {
                         .viewport(viewport),
                     );
                 }
-                for run in &blended_runs {
+                for run in &self.all_runs {
                     let pipeline = if run.two_sided {
                         &self.capture_blended_two_sided
                     } else {
@@ -292,7 +263,7 @@ impl Renderer {
                             pipeline,
                             &[
                                 capture_scene.clone(),
-                                tables[run.page as usize]
+                                self.page_tables[run.page as usize]
                                     .clone()
                                     .expect("a captured run names a page its tables hold"),
                                 face_view_group.clone(),

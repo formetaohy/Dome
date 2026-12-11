@@ -3,8 +3,8 @@ use crate::pool::Pool;
 use crate::program;
 use dome_gpu::{
     AddressMode, Binding, BufferBinding, BufferUsages, ColorTarget, Device, Draw, FilterMode,
-    GpuBuffer, GraphicsPipeline, MipFilter, Pass, PipelineState, Queue, Sampler, SamplerDesc,
-    Submission, Texture, TextureFormat, Timestamps,
+    GpuBuffer, GraphicsPipeline, MipFilter, Pass, PipelineState, Queue, Resident, Sampler,
+    SamplerDesc, Submission, Texture, TextureFormat, Timestamps,
 };
 use std::mem::size_of;
 
@@ -28,6 +28,8 @@ pub(crate) struct Transparency {
     pool: Pool,
     nearest: Sampler,
     screen: Option<Screen>,
+    data_group: Resident,
+    image_group: Resident,
 }
 
 impl Transparency {
@@ -55,6 +57,8 @@ impl Transparency {
                 },
             ),
             screen: None,
+            data_group: Resident::default(),
+            image_group: Resident::default(),
         }
     }
 
@@ -147,7 +151,7 @@ impl Transparency {
     }
 
     pub(crate) fn resolve(
-        &self,
+        &mut self,
         submission: &mut Submission,
         source: &Texture,
         lit: &Texture,
@@ -155,29 +159,36 @@ impl Transparency {
         depth: &Texture,
         timings: Option<&Timestamps>,
     ) {
-        let screen = self.screen();
-        let data = self.resolve.bind_group(
-            0,
-            &[
-                Binding::buffer(
-                    program::RESOLVE_SETTINGS,
-                    screen.settings.binding(0, SETTINGS_BYTES),
-                ),
-                Binding::buffer(
-                    program::RESOLVE_HEADS,
-                    screen.heads.binding(0, screen.heads.size()),
-                ),
-                Binding::buffer(program::RESOLVE_NODES, self.pool.nodes()),
-                Binding::texture(program::RESOLVE_DEPTH, depth),
-            ],
-        );
-        let image = self.resolve.bind_group(
-            1,
-            &[
-                Binding::texture(program::RESOLVE_SOURCE, source),
-                Binding::sampler(program::RESOLVE_FILTER, &self.nearest),
-            ],
-        );
+        let screen = self
+            .screen
+            .as_ref()
+            .expect("a transparent frame slots its screen buffers");
+        let data_entries = [
+            Binding::buffer(
+                program::RESOLVE_SETTINGS,
+                screen.settings.binding(0, SETTINGS_BYTES),
+            ),
+            Binding::buffer(
+                program::RESOLVE_HEADS,
+                screen.heads.binding(0, screen.heads.size()),
+            ),
+            Binding::buffer(program::RESOLVE_NODES, self.pool.nodes()),
+            Binding::texture(program::RESOLVE_DEPTH, depth),
+        ];
+        let layout = self.resolve.group_layout(0);
+        let resident = &mut self.data_group;
+        let data = resident.resolve(layout, &data_entries, || {
+            self.resolve.bind_group(0, &data_entries)
+        });
+        let image_entries = [
+            Binding::texture(program::RESOLVE_SOURCE, source),
+            Binding::sampler(program::RESOLVE_FILTER, &self.nearest),
+        ];
+        let layout = self.resolve.group_layout(1);
+        let resident = &mut self.image_group;
+        let image = resident.resolve(layout, &image_entries, || {
+            self.resolve.bind_group(1, &image_entries)
+        });
         submission.render(
             Pass::keep("transparency", lit)
                 .kept(motion)

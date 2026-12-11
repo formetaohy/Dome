@@ -8,6 +8,7 @@ use dome_gpu::{
 };
 use dome_math::{Vec2, Vec3};
 
+const UNWATCHED: u32 = u32::MAX;
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 const FLAT_NORMAL: [u8; 4] = [128, 128, 255, 255];
 
@@ -620,6 +621,8 @@ pub(crate) struct MaterialLibrary {
     slots: Vec<Slot>,
     neutral: Option<MaterialRecord>,
     shadow_dirty: Vec<u32>,
+    shadow_watch: Vec<u32>,
+    watch_at: Vec<u32>,
     free: Vec<u32>,
     dirty: Vec<u32>,
     watermark: Watermark,
@@ -692,6 +695,8 @@ impl MaterialLibrary {
             slots: Vec::new(),
             neutral: None,
             shadow_dirty: Vec::new(),
+            shadow_watch: Vec::new(),
+            watch_at: Vec::new(),
             free: Vec::new(),
             dirty: Vec::new(),
             watermark: Watermark::new(),
@@ -746,9 +751,11 @@ impl MaterialLibrary {
                     generation: 1,
                     held: Some(held),
                 });
+                self.watch_at.push(UNWATCHED);
                 index
             }
         };
+        self.watch(index);
         self.touch(index);
         Material {
             index,
@@ -765,6 +772,7 @@ impl MaterialLibrary {
             .neutral
             .expect("a material table that frees a slot holds its neutral record");
         self.slots[at].held = None;
+        self.watch(material.index);
         self.shadow_dirty.push(material.index);
         self.free.push(material.index);
         self.touch(material.index);
@@ -783,31 +791,55 @@ impl MaterialLibrary {
             self.shadow_dirty.push(material.index);
         }
         self.slots[at].held = Some(held);
+        self.watch(material.index);
         self.touch(material.index);
+    }
+
+    fn watch(&mut self, index: u32) {
+        let watched = self.slots[index as usize]
+            .held
+            .as_ref()
+            .is_some_and(|held| held.shadow.mask && held.shadow_texture.is_some());
+        let at = self.watch_at[index as usize];
+        if watched && at == UNWATCHED {
+            self.watch_at[index as usize] = self.shadow_watch.len() as u32;
+            self.shadow_watch.push(index);
+        } else if !watched && at != UNWATCHED {
+            let last = *self
+                .shadow_watch
+                .last()
+                .expect("a watched slot stands in the shadow watch");
+            self.shadow_watch.pop();
+            if last != index {
+                self.shadow_watch[at as usize] = last;
+                self.watch_at[last as usize] = at;
+            }
+            self.watch_at[index as usize] = UNWATCHED;
+        }
     }
 
     pub(crate) fn take_shadow_dirty(&mut self, out: &mut Vec<u32>) {
         let Self {
             slots,
             shadow_dirty,
+            shadow_watch,
             ..
         } = self;
-        for (at, slot) in slots.iter_mut().enumerate() {
-            let Some(held) = slot.held.as_mut() else {
-                continue;
-            };
-            if !held.shadow.mask {
-                continue;
-            }
-            let Some((texture, snapshot)) = held.shadow_texture.as_mut() else {
-                continue;
-            };
+        for &index in shadow_watch.iter() {
+            let held = slots[index as usize]
+                .held
+                .as_mut()
+                .expect("a watched slot holds its material");
+            let (texture, snapshot) = held
+                .shadow_texture
+                .as_mut()
+                .expect("a watched slot holds its shadow texture");
             let revision = texture.revision();
             if revision == *snapshot {
                 continue;
             }
             *snapshot = revision;
-            shadow_dirty.push(at as u32);
+            shadow_dirty.push(index);
         }
         out.clear();
         out.append(shadow_dirty);
