@@ -435,6 +435,18 @@ fn material_rule(scene: &Scene, material: &MaterialEntry, what: &str) -> Result<
             material.id, material.asset.normal_scale,
         ));
     }
+    if !material.asset.emissive_strength.is_finite() || material.asset.emissive_strength < 0.0 {
+        return Err(format!(
+            "{what} holds the material {} of emissive strength {}",
+            material.id, material.asset.emissive_strength,
+        ));
+    }
+    if !(0.0..=1.0).contains(&material.asset.dielectric) {
+        return Err(format!(
+            "{what} holds the material {} of dielectric reflectance {}",
+            material.id, material.asset.dielectric,
+        ));
+    }
     if !(0.0..=1.0).contains(&material.asset.occlusion_strength) {
         return Err(format!(
             "{what} holds the material {} of occlusion strength {}",

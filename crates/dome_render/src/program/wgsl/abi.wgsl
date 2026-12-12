@@ -124,7 +124,7 @@ struct Material {
     alpha_mode: u32,
     alpha_cutoff: f32,
     double_sided: u32,
-    pad0: u32,
+    dielectric: f32,
 };
 
 fn placed_uv(held: MaterialTexture, first: vec2<f32>, second: vec2<f32>) -> vec2<f32> {

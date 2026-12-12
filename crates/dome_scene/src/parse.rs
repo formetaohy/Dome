@@ -507,6 +507,8 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
             occlusion_strength,
             emissive,
             emissive_image,
+            emissive_strength: 1.0,
+            dielectric: 0.04,
         },
     ))
 }

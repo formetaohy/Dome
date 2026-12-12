@@ -137,6 +137,8 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
                     occlusion_strength: material.occlusion_strength,
                     emissive: material.emissive,
                     emissive_image: material.emissive_texture.map(&texture),
+                    emissive_strength: material.emissive_strength,
+                    dielectric: material.dielectric,
                 },
             )
         })

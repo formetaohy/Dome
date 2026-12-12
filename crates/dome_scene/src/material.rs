@@ -46,6 +46,8 @@ pub struct MaterialAsset {
     pub occlusion_strength: f32,
     pub emissive: Vec3,
     pub emissive_image: Option<MaterialTexture>,
+    pub emissive_strength: f32,
+    pub dielectric: f32,
 }
 
 impl MaterialAsset {
@@ -66,6 +68,8 @@ impl MaterialAsset {
             occlusion_strength: 1.0,
             emissive: Vec3::ZERO,
             emissive_image: None,
+            emissive_strength: 1.0,
+            dielectric: 0.04,
         }
     }
 

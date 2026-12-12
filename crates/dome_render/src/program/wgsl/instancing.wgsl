@@ -46,6 +46,7 @@ fn pbr(
     base: vec4<f32>,
     metallic: f32,
     roughness: f32,
+    dielectric: f32,
 ) -> vec4<f32> {
     let pi = PI;
     let n_dot_v = max(dot3(normal, view), 0.0001);
@@ -57,9 +58,9 @@ fn pbr(
         1.0,
     );
     let f0 = vec4<f32>(
-        0.04 + (base.x - 0.04) * metallic,
-        0.04 + (base.y - 0.04) * metallic,
-        0.04 + (base.z - 0.04) * metallic,
+        dielectric + (base.x - dielectric) * metallic,
+        dielectric + (base.y - dielectric) * metallic,
+        dielectric + (base.z - dielectric) * metallic,
         1.0,
     );
     let half = normalized(vec4<f32>(
@@ -535,6 +536,7 @@ fn point_term(
     base: vec4<f32>,
     metallic: f32,
     roughness: f32,
+    dielectric: f32,
     light: u32,
 ) -> vec4<f32> {
     let at = light * POINT_LIGHT_WORDS;
@@ -578,7 +580,7 @@ fn point_term(
         shadow,
         slope,
     );
-    let term = pbr(normal, eye_direction, direction, base, metallic, roughness);
+    let term = pbr(normal, eye_direction, direction, base, metallic, roughness, dielectric);
     let shaded = n_dot_l * attenuation * visible;
     return vec4<f32>(
         term.x * radiance.x * shaded,
@@ -722,6 +724,7 @@ fn shaded(input: FragmentIn) -> Shaded {
     let properties = sampled_texture(entry.metallic_roughness_texture, first, second);
     let metallic = clamped(entry.metallic * properties.z, 0.0, 1.0);
     let roughness = clamped(entry.roughness * properties.y, 0.045, 1.0);
+    let dielectric = entry.dielectric;
     let position_dx = dpdx(position);
     let position_dy = dpdy(position);
     let uv_dx = dpdx(placed_uv(entry.normal_texture, first, second));
@@ -756,9 +759,9 @@ fn shaded(input: FragmentIn) -> Shaded {
         1.0,
     );
     let f0 = vec4<f32>(
-        0.04 + (base.x - 0.04) * metallic,
-        0.04 + (base.y - 0.04) * metallic,
-        0.04 + (base.z - 0.04) * metallic,
+        entry.dielectric + (base.x - entry.dielectric) * metallic,
+        entry.dielectric + (base.y - entry.dielectric) * metallic,
+        entry.dielectric + (base.z - entry.dielectric) * metallic,
         1.0,
     );
     let travel = lamp.direction;
@@ -774,6 +777,7 @@ fn shaded(input: FragmentIn) -> Shaded {
             base,
             metallic,
             roughness,
+            entry.dielectric,
         );
         sun = vec4<f32>(
             direct.x * lamp.radiance.x * incidence * visibility,
@@ -908,6 +912,7 @@ fn shaded(input: FragmentIn) -> Shaded {
                 base,
                 metallic,
                 roughness,
+                dielectric,
                 light_ids[entry * 2u],
             );
             link = light_ids[entry * 2u + 1u];

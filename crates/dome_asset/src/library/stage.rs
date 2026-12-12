@@ -724,7 +724,8 @@ impl Staging {
             .roughness(asset.roughness)
             .normal_scale(asset.normal_scale)
             .occlusion_strength(asset.occlusion_strength)
-            .emissive(asset.emissive);
+            .dielectric(asset.dielectric)
+            .emissive(asset.emissive * asset.emissive_strength);
         if let Some(image) = self.material_texture(
             library,
             renderer,

@@ -167,6 +167,7 @@ pub struct MaterialDesc {
     occlusion_strength: f32,
     emissive: Vec3,
     emissive_image: Option<MaterialImage>,
+    dielectric: f32,
 }
 
 impl MaterialDesc {
@@ -193,6 +194,7 @@ impl MaterialDesc {
             occlusion_strength: 1.0,
             emissive: Vec3::ZERO,
             emissive_image: None,
+            dielectric: 0.04,
         }
     }
 
@@ -291,6 +293,15 @@ impl MaterialDesc {
 
     pub fn emissive_image(mut self, image: MaterialImage) -> Self {
         self.emissive_image = Some(image);
+        self
+    }
+
+    pub fn dielectric(mut self, dielectric: f32) -> Self {
+        assert!(
+            (0.0..=1.0).contains(&dielectric),
+            "a material dielectric reflectance {dielectric} lies outside the unit cube",
+        );
+        self.dielectric = dielectric;
         self
     }
 
@@ -424,7 +435,7 @@ impl Page {
             alpha_mode: desc.alpha_mode.code(),
             alpha_cutoff: desc.alpha_cutoff,
             double_sided: u32::from(desc.double_sided),
-            pad0: 0,
+            dielectric: desc.dielectric,
         }
     }
 

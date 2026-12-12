@@ -3,6 +3,28 @@ use crate::texture::Texture;
 use dome_math::{Vec2, Vec3};
 
 const TEXTURE_TRANSFORM: &str = "KHR_texture_transform";
+const EMISSIVE_STRENGTH: &str = "KHR_materials_emissive_strength";
+const SPECULAR: &str = "KHR_materials_specular";
+const IOR: &str = "KHR_materials_ior";
+const MATERIAL_EXTENSIONS: [&str; 3] = [EMISSIVE_STRENGTH, SPECULAR, IOR];
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EmissiveStrength {
+    emissive_strength: Option<f32>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Specular {
+    specular_factor: Option<f32>,
+    specular_texture: Option<serde_json::Value>,
+}
+
+#[derive(serde::Deserialize)]
+struct Ior {
+    ior: Option<f32>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlphaMode {
@@ -72,6 +94,8 @@ pub struct Material {
     pub occlusion_strength: f32,
     pub emissive: Vec3,
     pub emissive_texture: Option<TextureSlot>,
+    pub emissive_strength: f32,
+    pub dielectric: f32,
 }
 
 impl Material {
@@ -175,6 +199,7 @@ pub(crate) fn build(
                 .as_ref()
                 .map(|info| slot(info, textures, &held))
                 .transpose()?;
+            let (strength, dielectric) = extensions(material, &held)?;
             Ok(Material {
                 base_color: Vec3::new(base_color[0], base_color[1], base_color[2]),
                 alpha: base_color[3],
@@ -191,9 +216,54 @@ pub(crate) fn build(
                 occlusion_strength,
                 emissive: Vec3::new(emissive[0], emissive[1], emissive[2]),
                 emissive_texture,
+                emissive_strength: strength,
+                dielectric,
             })
         })
         .collect()
+}
+
+fn extensions(material: &crate::document::Material, what: &str) -> Result<(f32, f32), String> {
+    let Some(extensions) = &material.extensions else {
+        return Ok((1.0, 0.04));
+    };
+    if let Some(name) = extensions
+        .names()
+        .find(|name| !MATERIAL_EXTENSIONS.contains(&name.as_str()))
+    {
+        return Err(format!("{what} uses the extension {name}"));
+    }
+    let strength = extensions
+        .parse::<EmissiveStrength>(EMISSIVE_STRENGTH)
+        .map_err(|error| format!("{what} holds the emissive strength {error}"))?
+        .and_then(|held| held.emissive_strength)
+        .unwrap_or(1.0);
+    if !strength.is_finite() || strength < 0.0 {
+        return Err(format!("{what} holds the emissive strength {strength}"));
+    }
+    let specular = extensions
+        .parse::<Specular>(SPECULAR)
+        .map_err(|error| format!("{what} holds the specular extension {error}"))?;
+    let factor = specular
+        .as_ref()
+        .and_then(|held| held.specular_factor)
+        .unwrap_or(1.0);
+    if !factor.is_finite() || !(0.0..=1.0).contains(&factor) {
+        return Err(format!("{what} holds the specular factor {factor}"));
+    }
+    if specular.is_some_and(|held| held.specular_texture.is_some()) {
+        return Err(format!("{what} holds a specular texture of {SPECULAR}"));
+    }
+    let ior = extensions
+        .parse::<Ior>(IOR)
+        .map_err(|error| format!("{what} holds the index of refraction {error}"))?
+        .and_then(|held| held.ior)
+        .unwrap_or(1.5);
+    if !ior.is_finite() || ior < 1.0 {
+        return Err(format!("{what} holds the index of refraction {ior}"));
+    }
+    let ratio = (ior - 1.0) / (ior + 1.0);
+    Ok((strength, ratio * ratio * factor))
 }
 
 fn slot(info: &TextureInfo, textures: &[Texture], what: &str) -> Result<TextureSlot, String> {

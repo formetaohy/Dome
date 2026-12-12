@@ -31,6 +31,8 @@ pub(crate) struct Document {
     #[serde(default)]
     pub(crate) accessors: Vec<Accessor>,
     pub(crate) extensions_required: Option<Vec<String>>,
+    #[serde(default)]
+    pub(crate) extensions_used: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -81,6 +83,7 @@ pub(crate) struct Material {
     pub(crate) alpha_mode: Option<String>,
     pub(crate) alpha_cutoff: Option<f32>,
     pub(crate) double_sided: Option<bool>,
+    pub(crate) extensions: Option<Extensions>,
 }
 
 #[derive(Deserialize)]
@@ -113,6 +116,10 @@ impl Extensions {
             Some(value) => serde_json::from_value(value.clone()).map(Some),
             None => Ok(None),
         }
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = &String> {
+        self.0.keys()
     }
 }
 

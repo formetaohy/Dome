@@ -12,7 +12,12 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const SUPPORTED_EXTENSIONS: [&str; 1] = ["KHR_texture_transform"];
+const SUPPORTED_EXTENSIONS: [&str; 4] = [
+    "KHR_texture_transform",
+    "KHR_materials_emissive_strength",
+    "KHR_materials_specular",
+    "KHR_materials_ior",
+];
 const DECODE_BUDGET: u64 = 64 << 20;
 
 #[derive(Clone, Default)]
@@ -157,6 +162,13 @@ fn check_version(document: &Document, what: &str) -> Result<(), String> {
             .find(|held| !SUPPORTED_EXTENSIONS.contains(&held.as_str()))
     {
         return Err(format!("{what} requires the extension {held}"));
+    }
+    if let Some(held) = document
+        .extensions_used
+        .iter()
+        .find(|held| !SUPPORTED_EXTENSIONS.contains(&held.as_str()))
+    {
+        return Err(format!("{what} uses the extension {held}"));
     }
     Ok(())
 }
