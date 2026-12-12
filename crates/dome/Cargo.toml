@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 dome_app = { workspace = true }
+dome_asset = { workspace = true }
 dome_project = { workspace = true }
 dome_scene = { workspace = true }
 dome_schema = { workspace = true }

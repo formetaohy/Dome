@@ -20,15 +20,17 @@ use dome_scene::Scene;
 use dome_scene::SkinData;
 use dome_schema::Assets;
 use stage::Staging;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::OnceLock;
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
+use work::Event;
 use work::Job;
 use work::Ledger;
+use work::Window;
 use work::Worker;
 
 const WAIT_SLICE: Duration = Duration::from_millis(50);
@@ -99,6 +101,35 @@ impl Refresh {
 }
 
 type TextureKey = work::TextureKey;
+
+const MAX_VALIDATE_SIDE: u32 = 8192;
+
+pub fn validate_assets(scene: Arc<Scene>) -> Result<(), String> {
+    let generation = 1;
+    let latest = AtomicU64::new(generation);
+    let window = Arc::new(Window::new(u64::MAX));
+    let (sender, receiver) = mpsc::channel();
+    let job = Job {
+        scene,
+        ledger: Ledger::default(),
+        textures: HashSet::new(),
+        sources: Sources::new(),
+        limit: DecodeLimit::of(MAX_VALIDATE_SIDE),
+    };
+    plan::stream(generation, job, &latest, &window, &sender);
+    drop(sender);
+    let mut failures = Vec::new();
+    while let Ok((_, event)) = receiver.recv() {
+        if let Event::Fault { error, .. } = event {
+            failures.push(error.to_string());
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
 
 struct MeshRecord {
     mesh: Option<Mesh>,
