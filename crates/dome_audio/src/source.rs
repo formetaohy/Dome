@@ -111,13 +111,6 @@ impl Input {
         }
     }
 
-    pub(crate) fn channels(&self) -> Channels {
-        match self {
-            Self::Decoded(sound) => sound.channels(),
-            Self::Stream(stream) => stream.track.channels(),
-        }
-    }
-
     pub(crate) fn origin(&self, start: u64) -> f64 {
         match self {
             Self::Decoded(_) => start as f64,

@@ -27,12 +27,12 @@ pub(crate) fn place(
     max_distance: f32,
     spatial: bool,
 ) -> (f32, f32, f32) {
-    let (Some(listener), Some(position)) = (listener, position) else {
-        return (gain, 0.0, f32::INFINITY);
-    };
     if !spatial {
         return (gain, 0.0, f32::INFINITY);
     }
+    let (Some(listener), Some(position)) = (listener, position) else {
+        return (0.0, 0.0, f32::INFINITY);
+    };
     let distance = listener.position.distance(position);
     let min_distance = if min_distance > 0.0 {
         min_distance
@@ -67,4 +67,60 @@ pub(crate) fn place(
         NEAR_CUTOFF + (FAR_CUTOFF - NEAR_CUTOFF) * falloff
     };
     (gain * attenuation, pan, cutoff)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_spatial_source_without_a_listener_is_silent() {
+        let placed = place(None, Some(Vec3::X), 2.0, 0.0, 0.0, true);
+        assert_eq!(placed, (0.0, 0.0, f32::INFINITY));
+        let placed = place(
+            Some(&Listener::of(&Mat4::IDENTITY)),
+            None,
+            2.0,
+            0.0,
+            0.0,
+            true,
+        );
+        assert_eq!(placed, (0.0, 0.0, f32::INFINITY));
+    }
+
+    #[test]
+    fn a_non_spatial_source_plays_without_a_listener() {
+        assert_eq!(
+            place(None, None, 2.0, 0.0, 0.0, false),
+            (2.0, 0.0, f32::INFINITY)
+        );
+        let listener = Listener::of(&Mat4::IDENTITY);
+        assert_eq!(
+            place(Some(&listener), None, 2.0, 0.0, 0.0, false),
+            (2.0, 0.0, f32::INFINITY)
+        );
+    }
+
+    #[test]
+    fn a_spatial_source_at_the_listener_plays_at_full_gain() {
+        let listener = Listener::of(&Mat4::IDENTITY);
+        let (gain, pan, _) = place(Some(&listener), Some(Vec3::ZERO), 2.0, 0.0, 0.0, true);
+        assert_eq!(gain, 2.0);
+        assert_eq!(pan, 0.0);
+    }
+
+    #[test]
+    fn a_spatial_source_to_the_right_pans_right_and_attenuates() {
+        let listener = Listener::of(&Mat4::IDENTITY);
+        let (gain, pan, _) = place(
+            Some(&listener),
+            Some(Vec3::new(10.0, 0.0, 0.0)),
+            2.0,
+            0.0,
+            0.0,
+            true,
+        );
+        assert_eq!(pan, 1.0);
+        assert!((gain - 0.19352).abs() < 1e-4, "{gain}");
+    }
 }

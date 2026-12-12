@@ -246,12 +246,23 @@ impl Registry {
         let mut lights = 0;
         let mut globals = 0;
         let mut locals = 0;
+        let mut listeners = 0;
+        let mut spatial_sources = 0;
         for (index, node) in scene.nodes().iter().enumerate() {
             if effectively_hidden(scene, index) {
                 continue;
             }
             if node.component::<Camera>().is_some() {
                 cameras += 1;
+            }
+            if node.component::<AudioListenerRef>().is_some() {
+                listeners += 1;
+            }
+            if node
+                .component::<AudioSourceRef>()
+                .is_some_and(|source| source.spatial)
+            {
+                spatial_sources += 1;
             }
             if node.component::<DirectionalLight>().is_some() {
                 lights += 1;
@@ -283,6 +294,16 @@ impl Registry {
             return Err(format!(
                 "the scene holds {locals} local environments, beyond the {} its probes bind",
                 dome_render::PROBE_LIMIT,
+            ));
+        }
+        if listeners > 1 {
+            return Err(format!(
+                "the scene holds {listeners} visible audio listeners, so only one of them can hear",
+            ));
+        }
+        if spatial_sources > 0 && listeners == 0 {
+            return Err(String::from(
+                "the scene holds spatial audio sources but no visible audio listener, so they cannot be placed",
             ));
         }
         Ok(())
@@ -402,5 +423,43 @@ mod tests {
         );
         let error = parse(&text).expect_err("no camera renders");
         assert!(error.contains("no visible camera"), "{error}");
+    }
+
+    const HEADER: &str = "format = \"dome_scene\"\nmodels = []\nmeshes = []\nmaterials = []\nimages = []\nsounds = [{ id = \"beep\", path = \"assets/beep.wav\" }]\nenvironments = []\nanimations = []\ngraphs = []\n";
+    const SPATIAL: &str = "audio_source = { sound = \"beep\", gain = 1.0, looping = false, spatial = true, min_distance = 1.0, max_distance = 50.0, pitch = 1.0, autoplay = true }\n";
+    const FLAT: &str = "audio_source = { sound = \"beep\", gain = 1.0, looping = false, spatial = false, min_distance = 1.0, max_distance = 50.0, pitch = 1.0, autoplay = true }\n";
+
+    #[test]
+    fn spatial_sources_require_a_visible_listener() {
+        let text = format!(
+            "{HEADER}[[nodes]]\nid = \"main\"\n{CAMERA}[[nodes]]\nid = \"speaker\"\n{SPATIAL}"
+        );
+        let error = parse(&text).expect_err("spatial sources hear nowhere");
+        assert!(error.contains("no visible audio listener"), "{error}");
+    }
+
+    #[test]
+    fn spatial_sources_with_one_listener_validate() {
+        let text = format!(
+            "{HEADER}[[nodes]]\nid = \"main\"\n{CAMERA}audio_listener = {{}}\n[[nodes]]\nid = \"speaker\"\n{SPATIAL}"
+        );
+        parse(&text).expect("one listener places the spatial source");
+    }
+
+    #[test]
+    fn two_visible_listeners_fail_validation() {
+        let text = format!(
+            "{HEADER}[[nodes]]\nid = \"main\"\n{CAMERA}audio_listener = {{}}\n[[nodes]]\nid = \"echo\"\naudio_listener = {{}}\n"
+        );
+        let error = parse(&text).expect_err("only one listener can hear");
+        assert!(error.contains("only one of them can hear"), "{error}");
+    }
+
+    #[test]
+    fn flat_sources_need_no_listener() {
+        let text = format!(
+            "{HEADER}[[nodes]]\nid = \"main\"\n{CAMERA}[[nodes]]\nid = \"speaker\"\n{FLAT}"
+        );
+        parse(&text).expect("a flat source plays without a listener");
     }
 }

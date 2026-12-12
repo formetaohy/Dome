@@ -281,10 +281,6 @@ impl Track {
         self.sample_rate
     }
 
-    pub(crate) fn channels(&self) -> Channels {
-        self.channels
-    }
-
     pub(crate) fn take(&mut self) -> Option<[f32; 2]> {
         self.frames.take()
     }

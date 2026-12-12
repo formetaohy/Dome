@@ -1,7 +1,6 @@
 use crate::denormal;
 use crate::playback::State;
 use crate::slew::{GAIN_RAMP_FRAMES, Slew};
-use crate::sound::Channels;
 use crate::source::Input;
 use crate::stream::Halt;
 use std::f32::consts::{FRAC_PI_4, TAU};
@@ -266,17 +265,13 @@ impl Voice {
     }
 
     fn targets(&self) -> (f32, f32) {
-        match self.input.channels() {
-            Channels::Mono => {
-                let angle = (self.pan + 1.0) * FRAC_PI_4;
-                (self.gain * angle.cos(), self.gain * angle.sin())
-            }
-            Channels::Stereo => (
-                self.gain * (1.0 - self.pan).min(1.0),
-                self.gain * (1.0 + self.pan).min(1.0),
-            ),
-        }
+        pan_gains(self.pan, self.gain)
     }
+}
+
+fn pan_gains(pan: f32, gain: f32) -> (f32, f32) {
+    let angle = (pan + 1.0) * FRAC_PI_4;
+    (gain * angle.cos(), gain * angle.sin())
 }
 
 fn fade_frames(end: Option<f64>, step: f64) -> f64 {
@@ -305,5 +300,35 @@ fn finite(value: f32, low: f32, high: f32, fallback: f32) -> f32 {
         value.clamp(low, high)
     } else {
         fallback
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pan_gains;
+
+    #[test]
+    fn pan_law_holds_constant_power_at_every_position() {
+        for pan in [-1.0, -0.5, 0.0, 0.3, 1.0] {
+            let (left, right) = pan_gains(pan, 2.0);
+            let power = left * left + right * right;
+            assert!((power - 4.0).abs() < 1e-5, "pan {pan} power {power}");
+        }
+    }
+
+    #[test]
+    fn pan_extremes_and_center_match_the_single_law() {
+        let (left, right) = pan_gains(-1.0, 2.0);
+        assert_eq!(left, 2.0);
+        assert_eq!(right, 0.0);
+        let (left, right) = pan_gains(0.0, 2.0);
+        assert!(
+            (left - std::f32::consts::FRAC_1_SQRT_2 * 2.0).abs() < 1e-6,
+            "{left}"
+        );
+        assert_eq!(left, right);
+        let (left, right) = pan_gains(1.0, 2.0);
+        assert!(left.abs() < 1e-6, "{left}");
+        assert_eq!(right, 2.0);
     }
 }
