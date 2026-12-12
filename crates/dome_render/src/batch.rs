@@ -30,7 +30,9 @@ pub(crate) struct DrawScene<'a> {
     pub(crate) heads: BufferBinding<'a>,
     pub(crate) nodes: BufferBinding<'a>,
     pub(crate) settings: BufferBinding<'a>,
-    pub(crate) probes: BufferBinding<'a>,
+    pub(crate) grid: BufferBinding<'a>,
+    pub(crate) slots: BufferBinding<'a>,
+    pub(crate) atlas: &'a Texture,
     pub(crate) ranges: BufferBinding<'a>,
     pub(crate) light_ids: BufferBinding<'a>,
     pub(crate) point_light: BufferBinding<'a>,
@@ -47,7 +49,6 @@ impl<'a> DrawScene<'a> {
         shading: &'a Shading,
         shadow: (&'a Texture, &'a Sampler),
         point_shadow: (&'a Texture, &'a Sampler),
-        probes: (&'a TextureTable, &'a SamplerTable),
     ) -> [Binding<'a>; 26] {
         [
             Binding::buffer(program::DRAW_LIGHT, self.light),
@@ -57,7 +58,7 @@ impl<'a> DrawScene<'a> {
             Binding::buffer(program::DRAW_HEADS, self.heads),
             Binding::buffer(program::DRAW_NODES, self.nodes),
             Binding::buffer(program::DRAW_SETTINGS, self.settings),
-            Binding::buffer(program::DRAW_PROBES, self.probes),
+            Binding::buffer(program::DRAW_PROBE_GRID, self.grid),
             Binding::buffer(program::DRAW_LIGHTS, self.ranges),
             Binding::buffer(program::DRAW_POINT_LIGHTS, self.point_light),
             Binding::buffer(program::DRAW_INSTANCES, self.instances),
@@ -71,11 +72,11 @@ impl<'a> DrawScene<'a> {
             Binding::sampler(program::SHADE_BRDF_SAMPLER, shading.brdf_sampler()),
             Binding::texture(program::POINT_SHADOW_TEXTURE, point_shadow.0),
             Binding::sampler(program::POINT_SHADOW_SAMPLER, point_shadow.1),
-            Binding::texture_table(program::PROBE_TEXTURES, probes.0),
-            Binding::sampler_table(program::PROBE_SAMPLERS, probes.1),
             Binding::buffer(program::DRAW_LIGHT_IDS, self.light_ids),
             Binding::texture(program::DRAW_MOMENTS, self.moments),
             Binding::buffer(program::DRAW_SHADOW_PAGES, self.pages),
+            Binding::buffer(program::DRAW_PROBE_SLOTS, self.slots),
+            Binding::texture(program::DRAW_PROBE_ATLAS, self.atlas),
         ]
     }
 }

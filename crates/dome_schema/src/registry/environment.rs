@@ -90,11 +90,6 @@ impl SceneComponent for EnvironmentRef {
         let environment = assets.environment(self.environment.as_str());
         let intensity = environment.intensity * self.intensity;
         let environment = environment.lit(intensity, self.sky);
-        let environment = if self.local {
-            environment.local(self.blend)
-        } else {
-            environment
-        };
         world.insert(entity, environment);
         if let Some(probe) = assets.capture(self.environment.as_str()) {
             world.insert(entity, probe);
@@ -104,6 +99,11 @@ impl SceneComponent for EnvironmentRef {
     fn validate(&self, scene: &Scene, node: &str) -> Result<(), String> {
         self.environment
             .validate(scene, &format!("the environment of node {node}"))?;
+        if self.local {
+            return Err(format!(
+                "the environment of node {node} is local, but local probes are replaced by the probe grid"
+            ));
+        }
         positive(self.intensity, &format!("the environment of node {node}"))?;
         positive(self.blend, &format!("the environment blend of node {node}"))?;
         Ok(())

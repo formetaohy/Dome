@@ -180,7 +180,7 @@ impl Renderer {
             },
         );
         let shading = Shading::new(&device, &queue);
-        let probes = Probes::new(&device, tables, shading.fallback(), shading.sampler());
+        let probes = Probes::new(&device);
         let baker = Baker::new(context);
         let captures = Captures::new(context);
         let point_shadows = PointShadows::new(&device);

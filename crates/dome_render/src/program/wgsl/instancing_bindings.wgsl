@@ -5,7 +5,9 @@
 @group(0) @binding(DRAW_HEADS) var<storage, read_write> heads: array<atomic<u32>>;
 @group(0) @binding(DRAW_NODES) var<storage, read_write> nodes: array<OitNode>;
 @group(0) @binding(DRAW_SETTINGS) var<storage, read> settings: array<TransparentSetup>;
-@group(0) @binding(DRAW_PROBES) var<storage, read> probes: array<Probe>;
+@group(0) @binding(DRAW_PROBE_GRID) var<storage, read> probe_grid: array<ProbeGrid>;
+@group(0) @binding(DRAW_PROBE_SLOTS) var<storage, read> probe_slots: array<u32, PROBE_GRID_CELLS>;
+@group(0) @binding(DRAW_PROBE_ATLAS) var probe_atlas: texture_2d<f32>;
 @group(0) @binding(DRAW_LIGHTS) var<storage, read> ranges: array<u32>;
 @group(0) @binding(DRAW_LIGHT_IDS) var<storage, read> light_ids: array<u32>;
 @group(0) @binding(DRAW_POINT_LIGHTS) var<storage, read> point_light: array<u32>;
@@ -22,8 +24,6 @@
 @group(0) @binding(SHADE_BRDF_SAMPLER) var brdf_sampler: sampler;
 @group(0) @binding(POINT_SHADOW_TEXTURE) var point_shadows: texture_depth_2d;
 @group(0) @binding(POINT_SHADOW_SAMPLER) var point_shadower: sampler_comparison;
-@group(0) @binding(PROBE_TEXTURES) var probe_textures: binding_array<texture_2d<f32>, TEXTURE_TABLE_EXTENT>;
-@group(0) @binding(PROBE_SAMPLERS) var probe_samplers: binding_array<sampler, SAMPLER_TABLE_EXTENT>;
 @group(1) @binding(TABLE_TEXTURES) var textures: binding_array<texture_2d<f32>, TEXTURE_TABLE_EXTENT>;
 @group(1) @binding(TABLE_SAMPLERS) var samplers: binding_array<sampler, SAMPLER_TABLE_EXTENT>;
 @group(2) @binding(VIEW_VIEW) var<storage, read> view: array<View>;

@@ -202,6 +202,14 @@ fn entry(
             },
             None,
         ),
+        BindingKind::StorageTextureRgba16 => (
+            wgpu::BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: wgpu::TextureFormat::Rgba16Float,
+                view_dimension: wgpu::TextureViewDimension::D2,
+            },
+            None,
+        ),
         BindingKind::FilteringSampler | BindingKind::SamplerTable => (
             wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             table_count(spec.kind, tables, label),
@@ -383,6 +391,18 @@ fn resource<'a>(
             );
             wgpu::BindingResource::TextureView(texture.view())
         }
+        (BindingKind::StorageTextureRgba16, Resource::Texture(texture)) => {
+            assert_texture(device, texture);
+            assert!(
+                texture.usages().contains(TextureUsages::STORAGE_BINDING),
+                "a storage image binding requires a storable texture"
+            );
+            assert!(
+                texture.format() == wgpu::TextureFormat::Rgba16Float,
+                "a storage image binding requires an rgba16float texture"
+            );
+            wgpu::BindingResource::TextureView(texture.view())
+        }
         (BindingKind::StorageTexture, Resource::Texture(texture)) => {
             assert_texture(device, texture);
             assert!(
@@ -440,7 +460,7 @@ fn resource<'a>(
                 BindingKind::SampledTexture => "sampled image",
                 BindingKind::UnfilterableTexture => "unfilterable image",
                 BindingKind::DepthTexture => "depth image",
-                BindingKind::StorageTexture => "storage image",
+                BindingKind::StorageTexture | BindingKind::StorageTextureRgba16 => "storage image",
                 BindingKind::FilteringSampler => "filtering sampler",
                 BindingKind::NonFilteringSampler => "non filtering sampler",
                 BindingKind::ComparisonSampler => "comparison sampler",

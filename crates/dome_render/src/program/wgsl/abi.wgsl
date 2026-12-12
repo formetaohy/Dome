@@ -232,25 +232,9 @@ struct Light {
     pad3: u32,
 };
 
-struct Probe {
-    center: vec4<f32>,
-    inverse0: vec4<f32>,
-    inverse1: vec4<f32>,
-    inverse2: vec4<f32>,
-    extent: vec4<f32>,
-    levels: f32,
-    texture: u32,
-    sampler: u32,
-    reach: u32,
-    irradiance0: vec4<f32>,
-    irradiance1: vec4<f32>,
-    irradiance2: vec4<f32>,
-    irradiance3: vec4<f32>,
-    irradiance4: vec4<f32>,
-    irradiance5: vec4<f32>,
-    irradiance6: vec4<f32>,
-    irradiance7: vec4<f32>,
-    irradiance8: vec4<f32>,
+struct ProbeGrid {
+    origin: vec4<f32>,
+    dims: vec4<f32>,
 };
 
 struct Sky {

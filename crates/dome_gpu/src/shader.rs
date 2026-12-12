@@ -10,6 +10,7 @@ pub enum BindingKind {
     UnfilterableTexture,
     DepthTexture,
     StorageTexture,
+    StorageTextureRgba16,
     FilteringSampler,
     NonFilteringSampler,
     ComparisonSampler,
@@ -29,6 +30,7 @@ impl BindingKind {
                 | Self::UnfilterableTexture
                 | Self::DepthTexture
                 | Self::StorageTexture
+                | Self::StorageTextureRgba16
                 | Self::TextureTable
         )
     }
@@ -97,6 +99,14 @@ impl BindingSpec {
             group,
             binding,
             kind: BindingKind::StorageTexture,
+        }
+    }
+
+    pub const fn storage_texture_rgba16(group: u32, binding: u32) -> Self {
+        Self {
+            group,
+            binding,
+            kind: BindingKind::StorageTextureRgba16,
         }
     }
 

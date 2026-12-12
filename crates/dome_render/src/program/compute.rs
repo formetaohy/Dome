@@ -89,6 +89,23 @@ const VSM_BLUR_VERTICAL: ComputeShader = ComputeShader {
     workgroup: WORKGROUP,
 };
 
+const OCTA_BLEND: ComputeShader = ComputeShader {
+    label: "octa blend",
+    source: shader!(octa_blend),
+    entry: "blend",
+    bindings: &[
+        BindingSpec::unfilterable_texture(0, OCTBLEND_SOURCE),
+        BindingSpec::sampled_texture(0, OCTBLEND_ATLAS),
+        BindingSpec::storage_texture_rgba16(0, OCTBLEND_DEST),
+        BindingSpec::storage(0, OCTBLEND_PARAMS),
+    ],
+    workgroup: WORKGROUP,
+};
+
+pub(crate) fn octa_blending() -> &'static ComputeShader {
+    &OCTA_BLEND
+}
+
 pub(crate) fn vsm_blur_horizontal() -> &'static ComputeShader {
     &VSM_BLUR_HORIZONTAL
 }

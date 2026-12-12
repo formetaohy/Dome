@@ -10,7 +10,7 @@ const DRAW_BINDINGS: &[BindingSpec] = &[
     BindingSpec::writable_storage(0, DRAW_HEADS),
     BindingSpec::writable_storage(0, DRAW_NODES),
     BindingSpec::storage(0, DRAW_SETTINGS),
-    BindingSpec::storage(0, DRAW_PROBES),
+    BindingSpec::storage(0, DRAW_PROBE_GRID),
     BindingSpec::storage(0, DRAW_LIGHTS),
     BindingSpec::storage(0, DRAW_POINT_LIGHTS),
     BindingSpec::storage(0, DRAW_INSTANCES),
@@ -24,11 +24,11 @@ const DRAW_BINDINGS: &[BindingSpec] = &[
     BindingSpec::filtering_sampler(0, SHADE_BRDF_SAMPLER),
     BindingSpec::depth_texture(0, POINT_SHADOW_TEXTURE),
     BindingSpec::comparison_sampler(0, POINT_SHADOW_SAMPLER),
-    BindingSpec::texture_table(0, PROBE_TEXTURES),
-    BindingSpec::sampler_table(0, PROBE_SAMPLERS),
     BindingSpec::storage(0, DRAW_LIGHT_IDS),
     BindingSpec::unfilterable_texture(0, DRAW_MOMENTS),
     BindingSpec::storage(0, DRAW_SHADOW_PAGES),
+    BindingSpec::storage(0, DRAW_PROBE_SLOTS),
+    BindingSpec::sampled_texture(0, DRAW_PROBE_ATLAS),
     BindingSpec::texture_table(1, TABLE_TEXTURES),
     BindingSpec::sampler_table(1, TABLE_SAMPLERS),
     BindingSpec::storage(2, VIEW_VIEW),
@@ -101,6 +101,19 @@ const SHADOW_CLEAR: GraphicsShader = GraphicsShader {
     tables: None,
 };
 
+const OCTA_BAKE: GraphicsShader = GraphicsShader {
+    label: "octa_bake",
+    source: shader!(octa_bake),
+    vertex: "vertex",
+    fragment: "fragment",
+    bindings: &[
+        BindingSpec::sampled_texture(0, OCTA_PANORAMA),
+        BindingSpec::filtering_sampler(0, OCTA_SAMPLER),
+    ],
+    targets: 1,
+    tables: None,
+};
+
 const PICKING: GraphicsShader = GraphicsShader {
     label: "picking",
     source: shader!(picking),
@@ -147,6 +160,9 @@ pub(crate) fn shadowing(tables: TableCapacity) -> &'static GraphicsShader {
 }
 pub(crate) fn shadow_clear() -> &'static GraphicsShader {
     &SHADOW_CLEAR
+}
+pub(crate) fn octa_baking() -> &'static GraphicsShader {
+    &OCTA_BAKE
 }
 pub(crate) fn depth_prepass(tables: TableCapacity) -> &'static GraphicsShader {
     DEPTH_PREPASS.specialized(tables)

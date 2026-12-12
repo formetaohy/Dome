@@ -609,7 +609,6 @@ impl Renderer {
                         instances: 0,
                         slots: 0,
                         opaque: 0,
-                        probe_count: frame.probe_count,
                     }
                 } else {
                     CaptureInputs {
@@ -619,7 +618,6 @@ impl Renderer {
                         instances: collection.total,
                         slots: collection.slots,
                         opaque: collection.depth_batches,
-                        probe_count: frame.probe_count,
                     }
                 };
                 frame.bake = self.record_capture(

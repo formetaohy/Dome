@@ -176,7 +176,7 @@ impl Renderer {
             submission.dispatch(&self.cluster_append, &group, workgroups);
         }
         let geometry_scene = self.geometry_group();
-        let capture_scene = self.captured_group(inputs.probe_count);
+        let capture_scene = self.captured_group();
         self.page_tables.clear();
         self.page_tables
             .resize(self.materials.page_count() as usize, None);

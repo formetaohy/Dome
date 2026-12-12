@@ -113,7 +113,6 @@ struct CaptureInputs<'a> {
     instances: u32,
     slots: u32,
     opaque: u32,
-    probe_count: u32,
 }
 pub enum Target<'a> {
     Texture(&'a Texture),
@@ -287,7 +286,13 @@ impl Renderer {
             &mut scratch,
         );
         self.absorb_damage(world, &collection);
-        let ambient = ambient_of(world, phase, eye, self.probes.limit());
+        let template = ambient_of(world, phase)
+            .global
+            .map(|(held, _)| held.clone());
+        if self.probes.prepare(&self.queue, world, eye, template) {
+            self.ambient = None;
+        }
+        let ambient = ambient_of(world, phase);
         let (environment, environment_transform) = match ambient.global {
             Some((environment, transform)) => (Some(environment), transform),
             None => (None, Mat4::IDENTITY),
@@ -299,12 +304,6 @@ impl Renderer {
             ),
             None => (Mat4::IDENTITY, 0.0),
         };
-        let (probe_count, probe_textures) =
-            self.probes
-                .prepare(&self.device, &self.queue, &ambient.local);
-        if probe_textures {
-            self.ambient = None;
-        }
         self.refresh_ambient(environment);
         let width = texture.width();
         let height = texture.height();
@@ -348,7 +347,6 @@ impl Renderer {
             vertical,
             aspect,
             point_lights: collection.lights,
-            probe_count,
             highlight: collection.highlight,
             total: collection.total,
             world,
@@ -387,7 +385,6 @@ impl Renderer {
             cluster_y,
             cluster_view,
             sky,
-            probe_count,
             depth,
             cascades,
             pose,

@@ -99,7 +99,7 @@ impl Renderer {
             .resolve(layout, &entries, || self.depth.bind_group(0, &entries))
     }
 
-    pub(super) fn lit_group(&mut self, probe_count: u32) -> BindGroup {
+    pub(super) fn lit_group(&mut self) -> BindGroup {
         let material_bytes = self.material_bytes();
         let scene = crate::batch::DrawScene {
             light: self.light.binding(0, LIGHT_BYTES),
@@ -111,7 +111,9 @@ impl Renderer {
             heads: self.transparency.heads(),
             nodes: self.transparency.nodes(),
             settings: self.transparency.settings(),
-            probes: self.probes.record(probe_count),
+            grid: self.probes.grid_binding(),
+            slots: self.probes.slots_binding(),
+            atlas: self.probes.atlas(),
             ranges: self
                 .cluster_ranges
                 .buffer()
@@ -131,7 +133,6 @@ impl Renderer {
             &self.shading,
             (self.vsm.depth(), &self.shadow_sampler),
             (self.point_shadows.atlas(), self.point_shadows.sampler()),
-            (self.probes.textures(), self.probes.samplers()),
         );
         let layout = self.draw.group_layout(0);
         self.groups
@@ -139,7 +140,7 @@ impl Renderer {
             .resolve(layout, &entries, || self.draw.bind_group(0, &entries))
     }
 
-    pub(super) fn captured_group(&mut self, probe_count: u32) -> BindGroup {
+    pub(super) fn captured_group(&mut self) -> BindGroup {
         let material_bytes = self.material_bytes();
         let scene = crate::batch::DrawScene {
             light: self.light.binding(0, LIGHT_BYTES),
@@ -149,7 +150,9 @@ impl Renderer {
             heads: self.captures.heads_view(),
             nodes: self.captures.nodes(),
             settings: self.captures.settings_view(),
-            probes: self.probes.record(probe_count),
+            grid: self.probes.grid_binding(),
+            slots: self.probes.slots_binding(),
+            atlas: self.probes.atlas(),
             ranges: self.captures.ranges(),
             light_ids: self.captures.light_ids(),
             point_light: self.captures.point_lights(),
@@ -163,7 +166,6 @@ impl Renderer {
             &self.shading,
             (&self.captures.shadow, &self.captures.shadow_sampler),
             (self.point_shadows.atlas(), self.point_shadows.sampler()),
-            (self.probes.textures(), self.probes.samplers()),
         );
         let layout = self.capture_draw.group_layout(0);
         self.groups.captured.resolve(layout, &entries, || {

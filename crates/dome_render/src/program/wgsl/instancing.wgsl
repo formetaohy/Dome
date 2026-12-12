@@ -603,6 +603,83 @@ fn point_term(
     );
 }
 
+fn octa_encode(direction: vec3<f32>) -> vec2<f32> {
+    let d = normalize(direction);
+    let n = abs(d.x) + abs(d.y) + abs(d.z);
+    var p = d / max(n, 0.000001);
+    var uv = p.xy;
+    if d.z < 0.0 {
+        let fx = 1.0 - abs(p.y);
+        let fy = 1.0 - abs(p.x);
+        let sx = select(1.0, -1.0, p.x < 0.0);
+        let sy = select(1.0, -1.0, p.y < 0.0);
+        uv = vec2<f32>(fx * sx, fy * sy);
+    }
+    let math_uv = uv * 0.5 + 0.5;
+    return vec2<f32>(math_uv.x, 1.0 - math_uv.y);
+}
+
+fn fetch_probe(slot: u32, direction: vec3<f32>) -> vec3<f32> {
+    let tile = vec2<f32>(f32(slot % 32u), f32(slot / 32u));
+    let uv = octa_encode(direction);
+    let inset = 0.5 / f32(PROBE_TILE);
+    let clamped_uv = clamp(uv, vec2<f32>(inset), vec2<f32>(1.0 - inset));
+    let atlas_uv = (tile + clamped_uv) * vec2<f32>(
+        f32(PROBE_TILE) / f32(PROBE_ATLAS_WIDTH),
+        f32(PROBE_TILE) / f32(PROBE_ATLAS_HEIGHT),
+    );
+    return textureSampleLevel(probe_atlas, radiance_sampler, atlas_uv, 0.0).rgb;
+}
+
+fn grid_irradiance(position: vec4<f32>, normal: vec4<f32>) -> vec4<f32> {
+    let direction = normal.xyz;
+    var sum = vec3<f32>(0.0);
+    var total = 0.0;
+    for (var cascade = 0u; cascade < 3u; cascade = cascade + 1u) {
+        let grid = probe_grid[cascade];
+        let cell = grid.origin.w;
+        let dims = vec3<f32>(f32(grid.dims.x), f32(grid.dims.y), f32(grid.dims.z));
+        let local = (position.xyz - grid.origin.xyz) / cell;
+        let edge = min(local, dims - local);
+        let border = min(min(edge.x, edge.y), edge.z);
+        let weight = smoothstep(0.0, 2.0, border) / f32(cascade + 1u);
+        if weight <= 0.0 {
+            continue;
+        }
+        let base_cell = floor(local);
+        let frac = local - base_cell;
+        var cascade_sum = vec3<f32>(0.0);
+        var cascade_weight = 0.0;
+        for (var corner = 0u; corner < 8u; corner = corner + 1u) {
+            let ox = corner & 1u;
+            let oy = (corner >> 1u) & 1u;
+            let oz = (corner >> 2u) & 1u;
+            let cx = i32(base_cell.x) + i32(ox);
+            let cy = i32(base_cell.y) + i32(oy);
+            let cz = i32(base_cell.z) + i32(oz);
+            if cx < 0 || cy < 0 || cz < 0 || cx >= i32(grid.dims.x) || cy >= i32(grid.dims.y) || cz >= i32(grid.dims.z) {
+                continue;
+            }
+            let fx = select(1.0 - frac.x, frac.x, ox == 1u);
+            let fy = select(1.0 - frac.y, frac.y, oy == 1u);
+            let fz = select(1.0 - frac.z, frac.z, oz == 1u);
+            let flat = u32((cz * i32(grid.dims.y) + cy) * i32(grid.dims.x) + cx);
+            let slot = probe_slots[u32(grid.dims.w) + flat];
+            if slot == 0xFFFFFFFFu {
+                continue;
+            }
+            let cw = fx * fy * fz;
+            cascade_sum += fetch_probe(slot, direction) * cw;
+            cascade_weight += cw;
+        }
+        if cascade_weight > 0.0 {
+            sum += (cascade_sum / cascade_weight) * weight;
+            total += weight;
+        }
+    }
+    return vec4<f32>(sum, total);
+}
+
 fn shaded(input: FragmentIn) -> Shaded {
     let position = input.world;
     let direction = input.surface;
@@ -763,94 +840,12 @@ fn shaded(input: FragmentIn) -> Shaded {
     );
     let global_ambient = environment_diffuse * (lamp.intensity * openness)
         + environment_specular * (lamp.intensity * glint);
-    var local_red = 0.0;
-    var local_green = 0.0;
-    var local_blue = 0.0;
-    var local_weight = 0.0;
-    for (var index = 0u; index < lamp.probes; index = index + 1u) {
-        let held = probes[index];
-        let relative = vec4<f32>(
-            position.x - held.center.x,
-            position.y - held.center.y,
-            position.z - held.center.z,
-            0.0,
-        );
-        let local = turned(held.inverse0, held.inverse1, held.inverse2, relative);
-        let inward = min(
-            held.extent.x - abs(local.x),
-            min(held.extent.y - abs(local.y), held.extent.z - abs(local.z)),
-        );
-        let weight = smoothstep(0.0, 1.0, inward / held.center.w);
-        if weight > 0.0 {
-            let local_normal =
-                normalized(turned(held.inverse0, held.inverse1, held.inverse2, normal));
-            let local_reflected = normalized(turned(
-                held.inverse0,
-                held.inverse1,
-                held.inverse2,
-                reflected,
-            ));
-            let span = length3(relative);
-            let seen_normal = seen_fraction(
-                textureSampleLevel(
-                    probe_textures[held.reach],
-                    probe_samplers[held.sampler],
-                    equirect(local_normal),
-                    0.0,
-                ).x,
-                span,
-            );
-            let seen_reflected = seen_fraction(
-                textureSampleLevel(
-                    probe_textures[held.reach],
-                    probe_samplers[held.sampler],
-                    equirect(local_reflected),
-                    0.0,
-                ).x,
-                span,
-            );
-            let seen = max(seen_normal, seen_reflected);
-            let corrected = box_projected(local, local_reflected, held.extent);
-            let held_radiance = textureSampleLevel(
-                probe_textures[held.texture],
-                probe_samplers[held.sampler],
-                equirect(corrected),
-                roughness * held.levels,
-            );
-            let held_diffuse = max(
-                (irradiance_low(
-                    held.irradiance0,
-                    held.irradiance1,
-                    held.irradiance2,
-                    held.irradiance3,
-                    local_normal,
-                ) + irradiance_high(
-                    held.irradiance4,
-                    held.irradiance5,
-                    held.irradiance6,
-                    held.irradiance7,
-                    held.irradiance8,
-                    local_normal,
-                )) * albedo
-                    * (1.0 / PI),
-                vec4<f32>(0.0),
-            );
-            let held_specular = vec4<f32>(
-                held_radiance.x * split_sum(f0.x, split),
-                held_radiance.y * split_sum(f0.y, split),
-                held_radiance.z * split_sum(f0.z, split),
-                0.0,
-            );
-            let scale = weight * held.extent.w;
-            local_red += (held_diffuse.x * (openness * seen_normal)
-                + held_specular.x * (glint * seen_reflected)) * scale;
-            local_green += (held_diffuse.y * (openness * seen_normal)
-                + held_specular.y * (glint * seen_reflected)) * scale;
-            local_blue += (held_diffuse.z * (openness * seen_normal)
-                + held_specular.z * (glint * seen_reflected)) * scale;
-            local_weight += weight * seen;
-        }
-    }
+    let grid = grid_irradiance(position, normal);
+    let grid_diffuse = vec4<f32>(grid.rgb, 0.0) * albedo * (1.0 / PI);
+    var local_red = grid_diffuse.x * openness;
+    var local_green = grid_diffuse.y * openness;
+    var local_blue = grid_diffuse.z * openness;
+    var local_weight = grid.w;
     let local_coverage = clamped(local_weight, 0.0, 1.0);
     let local_scale = local_coverage / max(local_weight, 0.00001);
     let global_scale = 1.0 - local_coverage;

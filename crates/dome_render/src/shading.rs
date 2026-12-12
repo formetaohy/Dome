@@ -128,10 +128,6 @@ impl Shading {
         )
     }
 
-    pub(crate) fn fallback(&self) -> &Texture {
-        &self.fallback
-    }
-
     pub(crate) fn sampler(&self) -> &Sampler {
         &self.sampler
     }

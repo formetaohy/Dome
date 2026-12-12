@@ -909,6 +909,71 @@ impl Submission {
         );
     }
 
+    pub fn copy_texture_region(
+        &mut self,
+        source: &Texture,
+        region: TextureRegion,
+        target: &Texture,
+        origin_x: u32,
+        origin_y: u32,
+    ) {
+        assert!(
+            source.device().same(&self.device) && target.device().same(&self.device),
+            "a texture copy crosses devices"
+        );
+        assert!(
+            source.usages().contains(TextureUsages::COPY_SRC),
+            "a texture copy requires a copy source texture"
+        );
+        assert!(
+            target.usages().contains(TextureUsages::COPY_DST),
+            "a texture copy requires a copy destination texture"
+        );
+        let (source_width, source_height) = source.level_extent(0);
+        region.assert_within(source_width, source_height);
+        let (target_width, target_height) = target.level_extent(0);
+        assert!(
+            origin_x
+                .checked_add(region.width)
+                .is_some_and(|end| end <= target_width)
+                && origin_y
+                    .checked_add(region.height)
+                    .is_some_and(|end| end <= target_height),
+            "a texture copy of {} by {} at ({origin_x}, {origin_y}) outruns its {} by {} destination",
+            region.width,
+            region.height,
+            target_width,
+            target_height,
+        );
+        self.encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: source.native(),
+                mip_level: source.native_level(0),
+                origin: wgpu::Origin3d {
+                    x: region.x,
+                    y: region.y,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: target.native(),
+                mip_level: target.native_level(0),
+                origin: wgpu::Origin3d {
+                    x: origin_x,
+                    y: origin_y,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: region.width,
+                height: region.height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
     pub fn present(&mut self, mut frame: SurfaceFrame) {
         assert!(
             self.surface.is_none(),

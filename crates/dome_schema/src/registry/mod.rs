@@ -245,7 +245,6 @@ impl Registry {
         let mut cameras = 0;
         let mut lights = 0;
         let mut globals = 0;
-        let mut locals = 0;
         let mut listeners = 0;
         let mut spatial_sources = 0;
         for (index, node) in scene.nodes().iter().enumerate() {
@@ -267,12 +266,10 @@ impl Registry {
             if node.component::<DirectionalLight>().is_some() {
                 lights += 1;
             }
-            if let Some(environment) = node.component::<crate::environment::EnvironmentRef>() {
-                if environment.local {
-                    locals += 1;
-                } else {
-                    globals += 1;
-                }
+            if let Some(environment) = node.component::<crate::environment::EnvironmentRef>()
+                && !environment.local
+            {
+                globals += 1;
             }
         }
         if cameras > 1 {
@@ -288,12 +285,6 @@ impl Registry {
         if globals > 1 {
             return Err(format!(
                 "the scene holds {globals} global environments, so only one of them can light",
-            ));
-        }
-        if locals > dome_render::PROBE_LIMIT as usize {
-            return Err(format!(
-                "the scene holds {locals} local environments, beyond the {} its probes bind",
-                dome_render::PROBE_LIMIT,
             ));
         }
         if listeners > 1 {

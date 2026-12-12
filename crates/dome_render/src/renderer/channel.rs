@@ -11,7 +11,6 @@ pub(super) struct ChannelFrame<'a> {
     pub(super) cluster_y: u32,
     pub(super) cluster_view: ViewRecord,
     pub(super) sky: bool,
-    pub(super) probe_count: u32,
     pub(super) depth: Texture,
     pub(super) cascades: [Cascade; CASCADE_COUNT as usize],
     pub(super) pose: Pose,
@@ -220,10 +219,9 @@ impl Renderer {
         let batches = collection.batches;
         let depth_batches = collection.depth_batches;
         let slots = collection.slots;
-        let probe_count = frame.probe_count;
         let plan = &frame.plan;
         frame.geometry = Some(self.geometry_group());
-        frame.draw = Some(self.lit_group(probe_count));
+        frame.draw = Some(self.lit_group());
         self.page_tables.clear();
         self.page_tables
             .resize(self.materials.page_count() as usize, None);

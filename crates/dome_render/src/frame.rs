@@ -1,5 +1,4 @@
 use crate::abi::Fvec4;
-use crate::abi::PROBE_LIMIT;
 use crate::abi::{CascadeRecord, InstanceRecord, NO_HIGHLIGHT, ViewRecord};
 use crate::camera::Camera;
 use crate::environment::Environment;
@@ -8,7 +7,6 @@ use crate::mesh::Mesh;
 use crate::palette::Skinning;
 use crate::shadow::Cascade;
 use crate::view::View;
-use arrayvec::ArrayVec;
 use dome_ecs::{EffectiveHidden, Entity, World, pose};
 use dome_math::{Mat4, Vec3, Vec4};
 
@@ -72,37 +70,20 @@ pub(crate) fn light_of(world: &World, phase: f32) -> (DirectionalLight, Mat4) {
 
 pub(crate) struct Ambient<'a> {
     pub(crate) global: Option<(&'a Environment, Mat4)>,
-    pub(crate) local: ArrayVec<(&'a Environment, Mat4), { PROBE_LIMIT as usize }>,
 }
 
-pub(crate) fn ambient_of(world: &World, phase: f32, eye: Vec3, limit: usize) -> Ambient<'_> {
+pub(crate) fn ambient_of(world: &World, phase: f32) -> Ambient<'_> {
     let hidden = world.column::<EffectiveHidden>();
-    let mut locals: Vec<(Entity, &Environment, Mat4)> = Vec::new();
     let mut global = None;
     for (entity, environment) in world.iter::<Environment>() {
-        if hidden.is_some_and(|column| column.contains(entity)) {
+        if environment.local || hidden.is_some_and(|column| column.contains(entity)) {
             continue;
         }
-        if environment.local {
-            let transform =
-                pose(world, entity, phase).expect("a rendered environment holds a transform");
-            locals.push((entity, environment, transform));
-        } else if global.is_none_or(|held: Entity| entity < held) {
+        if global.is_none_or(|held: Entity| entity < held) {
             global = Some(entity);
         }
     }
-    if locals.len() > limit {
-        locals.sort_by(|first, second| {
-            let distance =
-                |held: &(Entity, &Environment, Mat4)| held.2.translation().distance_squared(eye);
-            distance(first)
-                .total_cmp(&distance(second))
-                .then_with(|| first.0.cmp(&second.0))
-        });
-        locals.truncate(limit);
-    }
-    locals.sort_unstable_by_key(|(entity, _, _)| *entity);
-    let mut ambient = Ambient {
+    Ambient {
         global: global.and_then(|entity| {
             world.get::<Environment>(entity).map(|environment| {
                 (
@@ -111,15 +92,7 @@ pub(crate) fn ambient_of(world: &World, phase: f32, eye: Vec3, limit: usize) -> 
                 )
             })
         }),
-        local: ArrayVec::new(),
-    };
-    for (_, environment, transform) in locals {
-        ambient
-            .local
-            .try_push((environment, transform))
-            .expect("a frame holds no more local environments than its probes");
     }
-    ambient
 }
 
 pub(crate) fn record_of_view(
