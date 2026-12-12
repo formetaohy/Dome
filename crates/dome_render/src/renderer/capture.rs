@@ -158,6 +158,7 @@ impl Renderer {
                             .lod_state
                             .buffer()
                             .binding(0, u64::from(inputs.slots.max(1)) * 4),
+                        palette: self.palettes.binding(),
                     },
                 );
                 submission.dispatch(&self.cull, &group, [culled, 1, 1]);

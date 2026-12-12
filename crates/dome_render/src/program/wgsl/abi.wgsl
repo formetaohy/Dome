@@ -110,6 +110,9 @@ struct Batch {
     next: u32,
     bounds: vec4<f32>,
     cone: vec4<f32>,
+    skin_joints_lo: vec4<u32>,
+    skin_joints_hi: vec4<u32>,
+    skin_count: u32,
 };
 
 struct HzbSource {

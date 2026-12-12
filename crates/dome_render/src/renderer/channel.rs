@@ -148,6 +148,7 @@ impl Renderer {
                     .lod_state
                     .buffer()
                     .binding(0, u64::from(slots.max(1)) * 4),
+                palette: self.palettes.binding(),
             };
             let depth_cull = hzb.current_cull(
                 &self.depth_cull,
@@ -307,6 +308,7 @@ impl Renderer {
                         .lod_state
                         .buffer()
                         .binding(0, u64::from(slots.max(1)) * 4),
+                    palette: self.palettes.binding(),
                 },
             );
             compute.dispatch(&self.cull, &main_cull, frame.workgroups);
@@ -360,6 +362,7 @@ impl Renderer {
                         .binding(0, frame.argument_bytes),
                     statistics: self.statistics.region(task.statistics),
                     lod: self.vsm.table_binding(),
+                    palette: self.palettes.binding(),
                 };
                 let group = hzb.current_cull(
                     &self.shadow_occluder,

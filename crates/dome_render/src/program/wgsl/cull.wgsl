@@ -7,6 +7,7 @@
 @group(0) @binding(CULL_HZB) var hzb: texture_2d<f32>;
 @group(0) @binding(CULL_FILTER) var hzb_sampler: sampler;
 @group(0) @binding(CULL_LOD) var<storage, read_write> lod_state: array<atomic<u32>>;
+@group(0) @binding(CULL_PALETTE) var<storage, read> palette: array<Joint>;
 
 fn inside(plane: vec4<f32>, sphere: vec4<f32>) -> bool {
     return plane.x * sphere.x + plane.y * sphere.y + plane.z * sphere.z + plane.w > -sphere.w;
@@ -178,9 +179,49 @@ fn cone_visible(held: View, center: vec3<f32>, radius: f32, record: Batch, norma
     return facing > -(record.cone.w + radius / distance);
 }
 
+fn joint_at(record: Batch, at: u32) -> u32 {
+    if at < 4u {
+        return record.skin_joints_lo[at];
+    }
+    return record.skin_joints_hi[at - 4u];
+}
+
+fn joint_scale(joint: Joint) -> f32 {
+    return max(
+        max(length(joint.col0.xyz), length(joint.col1.xyz)),
+        length(joint.col2.xyz),
+    );
+}
+
+fn joint_point(joint: Joint, point: vec4<f32>) -> vec4<f32> {
+    return joint.col0 * point.x + joint.col1 * point.y + joint.col2 * point.z + joint.col3 * point.w;
+}
+
+fn posed_sphere(held: View, instance: Instance, record: Batch) -> vec4<f32> {
+    let at = instance.palette + held.palette_base;
+    let center = record.bounds.xyz;
+    let radius = record.bounds.w;
+    let main = palette[at + joint_at(record, 0u)];
+    let main_center = joint_point(main, vec4<f32>(center, 1.0));
+    let main_scale = joint_scale(main);
+    var deviation = 0.0;
+    for (var k = 1u; k < record.skin_count; k = k + 1u) {
+        let joint = palette[at + joint_at(record, k)];
+        let posed = joint_point(joint, vec4<f32>(center, 1.0));
+        deviation = max(
+            deviation,
+            length(posed.xyz - main_center.xyz) + radius * (joint_scale(joint) + main_scale),
+        );
+    }
+    return vec4<f32>(main_center.xyz, radius * main_scale + deviation);
+}
+
 fn cluster_visible_plain(held: View, instance: Instance, record: Batch, normals: mat3x3<f32>) -> bool {
     if instance.joints != 0u {
-        return framed(held, instance.bounds);
+        if record.skin_count == 0u || record.skin_count > 8u {
+            return framed(held, instance.bounds);
+        }
+        return framed(held, posed_sphere(held, instance, record));
     }
     let center = world_point(instance, record.bounds.xyz);
     let radius = record.bounds.w * max_scale(instance);
@@ -192,7 +233,11 @@ fn cluster_visible_plain(held: View, instance: Instance, record: Batch, normals:
 
 fn cluster_visible_occluded(held: View, instance: Instance, record: Batch, normals: mat3x3<f32>) -> bool {
     if instance.joints != 0u {
-        return framed(held, instance.bounds);
+        if record.skin_count == 0u || record.skin_count > 8u {
+            return framed(held, instance.bounds);
+        }
+        let sphere = posed_sphere(held, instance, record);
+        return framed(held, sphere) && !occluded(held, sphere.xyz, sphere.w);
     }
     let center = world_point(instance, record.bounds.xyz);
     let radius = record.bounds.w * max_scale(instance);

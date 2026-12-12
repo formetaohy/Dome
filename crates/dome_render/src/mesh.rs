@@ -89,6 +89,8 @@ pub(crate) struct Cluster {
     pub radius: f32,
     pub axis: Vec3,
     pub sin: f32,
+    pub joints: [u32; 8],
+    pub joint_count: u32,
 }
 
 pub(crate) const CLUSTER_TRIANGLES: usize = 64;
@@ -534,7 +536,7 @@ impl MeshLibrary {
         let (center, mut radius) = Self::bounds(vertices);
         let span = Self::morph_span(morphs, weights);
         radius += span;
-        let (ordered, mut clusters) = partition(vertices, indices);
+        let (ordered, mut clusters) = partition(vertices, indices, skin);
         for cluster in &mut clusters {
             cluster.radius += span;
         }
@@ -962,7 +964,11 @@ fn morton_key(point: Vec3, low: Vec3, span: Vec3) -> u64 {
     spread(quantized(0)) | (spread(quantized(1)) << 1) | (spread(quantized(2)) << 2)
 }
 
-fn partition(vertices: &[Vertex], indices: &[u32]) -> (Vec<u32>, Vec<Cluster>) {
+fn partition(
+    vertices: &[Vertex],
+    indices: &[u32],
+    skin: Option<&[SkinVertexRecord]>,
+) -> (Vec<u32>, Vec<Cluster>) {
     let triangles = indices.len() / 3;
     if triangles == 0 {
         return (Vec::new(), Vec::new());
@@ -1034,6 +1040,31 @@ fn partition(vertices: &[Vertex], indices: &[u32]) -> (Vec<u32>, Vec<Cluster>) {
             let cos = (normal_sum.length() / normal_total).clamp(0.0, 1.0);
             (normal_sum.normalize(), (1.0 - cos * cos).sqrt())
         };
+        let (joints, joint_count) = match skin {
+            Some(skin) => {
+                let mut set: Vec<u32> = Vec::new();
+                for member in &members {
+                    let held = &skin[*member as usize];
+                    for (joint, weight) in [
+                        (held.joints.x, held.weights.x),
+                        (held.joints.y, held.weights.y),
+                        (held.joints.z, held.weights.z),
+                        (held.joints.w, held.weights.w),
+                    ] {
+                        if weight > 0.0 && !set.contains(&joint) {
+                            set.push(joint);
+                        }
+                    }
+                }
+                set.sort_unstable();
+                let mut stored = [0u32; 8];
+                for (at, joint) in set.iter().take(8).enumerate() {
+                    stored[at] = *joint;
+                }
+                (stored, set.len().min(9) as u32)
+            }
+            None => ([0; 8], 0),
+        };
         clusters.push(Cluster {
             index_first: first_triangle * 3,
             index_count: chunk.len() as u32 * 3,
@@ -1041,6 +1072,8 @@ fn partition(vertices: &[Vertex], indices: &[u32]) -> (Vec<u32>, Vec<Cluster>) {
             radius,
             axis,
             sin,
+            joints,
+            joint_count,
         });
         first_triangle += chunk.len() as u32;
     }
@@ -1148,7 +1181,7 @@ fn simplify(
         }
     }
     let kept: Vec<u32> = kept.iter().map(|slot| renumbered[*slot as usize]).collect();
-    let (ordered, clusters) = partition(&compacted, &kept);
+    let (ordered, clusters) = partition(&compacted, &kept, None);
     Some(Lod {
         vertices: compacted,
         indices: ordered,
@@ -1248,7 +1281,7 @@ mod tests {
     #[test]
     fn partition_covers_every_triangle_once_in_bounded_clusters() {
         let (vertices, indices) = grid(20);
-        let (ordered, clusters) = partition(&vertices, &indices);
+        let (ordered, clusters) = partition(&vertices, &indices, None);
         assert_eq!(ordered.len(), indices.len());
         let mut sorted_ordered = ordered.clone();
         let mut sorted_plain = indices.clone();

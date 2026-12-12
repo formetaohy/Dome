@@ -49,6 +49,8 @@ struct Slot {
     base_vertex: u32,
     bounds: (Vec3, f32),
     cone: (Vec3, f32),
+    joints: [u32; 8],
+    joint_count: u32,
 }
 
 const SLOT_BYTES: u64 = size_of::<Option<Slot>>() as u64;
@@ -151,12 +153,16 @@ impl Batches {
                 || slot.base_vertex != base_vertex
                 || slot.bounds != (cluster.center, cluster.radius)
                 || slot.cone != (cluster.axis, cluster.sin)
+                || slot.joints != cluster.joints
+                || slot.joint_count != cluster.joint_count
             {
                 slot.index_count = cluster.index_count;
                 slot.index_first = index_first;
                 slot.base_vertex = base_vertex;
                 slot.bounds = (cluster.center, cluster.radius);
                 slot.cone = (cluster.axis, cluster.sin);
+                slot.joints = cluster.joints;
+                slot.joint_count = cluster.joint_count;
                 self.dirty = true;
             }
             return id;
@@ -179,6 +185,8 @@ impl Batches {
             base_vertex,
             bounds: (cluster.center, cluster.radius),
             cone: (cluster.axis, cluster.sin),
+            joints: cluster.joints,
+            joint_count: cluster.joint_count,
         });
         self.dirty = true;
         id
@@ -268,6 +276,22 @@ impl Batches {
                         slot.cone.1
                     },
                 },
+                skin_joints_lo: crate::abi::Uvec4 {
+                    x: slot.joints[0],
+                    y: slot.joints[1],
+                    z: slot.joints[2],
+                    w: slot.joints[3],
+                },
+                skin_joints_hi: crate::abi::Uvec4 {
+                    x: slot.joints[4],
+                    y: slot.joints[5],
+                    z: slot.joints[6],
+                    w: slot.joints[7],
+                },
+                skin_count: slot.joint_count,
+                pad2: 0,
+                pad3: 0,
+                pad4: 0,
             };
             if self.records.len() <= *id as usize {
                 self.records.resize(
@@ -293,6 +317,22 @@ impl Batches {
                             z: 0.0,
                             w: 0.0,
                         },
+                        skin_joints_lo: crate::abi::Uvec4 {
+                            x: 0,
+                            y: 0,
+                            z: 0,
+                            w: 0,
+                        },
+                        skin_joints_hi: crate::abi::Uvec4 {
+                            x: 0,
+                            y: 0,
+                            z: 0,
+                            w: 0,
+                        },
+                        skin_count: 0,
+                        pad2: 0,
+                        pad3: 0,
+                        pad4: 0,
                     },
                 );
             }
@@ -472,6 +512,8 @@ mod tests {
             radius: 1.0,
             axis: Vec3::Z,
             sin: 0.5,
+            joints: [0; 8],
+            joint_count: 0,
         }
     }
 

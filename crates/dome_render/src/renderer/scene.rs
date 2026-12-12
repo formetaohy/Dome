@@ -2,7 +2,6 @@ use super::bounds::{posed_transform, static_bounds};
 use super::*;
 use crate::batches::Identity;
 use crate::instances::{Key, Source};
-use crate::mesh::Cluster;
 use crate::point_slot::PointSlot;
 use std::ops::Range;
 
@@ -243,19 +242,7 @@ impl Renderer {
                     if let Some((held, counts)) = old {
                         adjust_group(batches, held, counts, -1);
                     }
-                    if geometry.skin_count > 0 {
-                        let whole = Cluster {
-                            index_first: 0,
-                            index_count: geometry.index_count,
-                            center: geometry.center,
-                            radius: geometry.radius,
-                            axis: Vec3::Z,
-                            sin: 1.0,
-                        };
-                        let id = batches.ensure(template, &whole, geometry);
-                        batches.adjust(template, 1);
-                        (id, [id; 4], [1, 0, 0, 0])
-                    } else {
+                    {
                         let all = meshes.clusters(source.mesh);
                         let mut heads = [0u32; 4];
                         let mut counts = [0u32; 4];
