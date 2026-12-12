@@ -55,7 +55,8 @@ impl Narrow {
         scratch: &mut Scratch,
     ) {
         self.wakes.clear();
-        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        let mut pairs = std::mem::take(&mut scratch.pairs);
+        pairs.clear();
         for &at in woken {
             for other in broad.partners(at) {
                 let other = other as usize;
@@ -66,9 +67,11 @@ impl Narrow {
         }
         pairs.sort_unstable();
         pairs.dedup();
-        for (first, second) in pairs {
+        for &(first, second) in pairs.iter() {
             self.gather_pair(broad, first, second, gravity, delta, scratch);
         }
+        pairs.clear();
+        scratch.pairs = pairs;
     }
 
     fn gather_pair(

@@ -7,4 +7,7 @@ pub struct Scratch {
     pub(crate) triangle: Vec<u32>,
     pub(crate) candidate: Vec<Entity>,
     pub(crate) hit: Vec<(Entity, f32)>,
+    pub(crate) asleep: Vec<bool>,
+    pub(crate) woken: Vec<usize>,
+    pub(crate) pairs: Vec<(usize, usize)>,
 }

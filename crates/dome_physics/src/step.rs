@@ -65,23 +65,26 @@ impl Simulation {
         self.narrow
             .gather(&self.broad, gravity, delta, &mut self.scratch);
         if !self.narrow.wakes().is_empty() {
-            let mut asleep: Vec<bool> = self
-                .broad
-                .bodies()
-                .iter()
-                .map(|body| body.sleeping())
-                .collect();
+            let mut asleep = std::mem::take(&mut self.scratch.asleep);
+            asleep.clear();
+            asleep.extend(self.broad.bodies().iter().map(|body| body.sleeping()));
             loop {
-                let woken = self.narrow.wakes().to_vec();
-                if woken.is_empty() {
+                self.scratch.woken.clear();
+                self.scratch
+                    .woken
+                    .extend(self.narrow.wakes().iter().copied());
+                if self.scratch.woken.is_empty() {
                     break;
                 }
-                for at in &woken {
-                    self.broad.wake(*at);
+                for at in 0..self.scratch.woken.len() {
+                    let at = self.scratch.woken[at];
+                    self.broad.wake(at);
                 }
-                for at in &woken {
-                    self.broad.relink(*at, &mut tree);
+                for at in 0..self.scratch.woken.len() {
+                    let at = self.scratch.woken[at];
+                    self.broad.relink(at, &mut tree);
                 }
+                let woken = std::mem::take(&mut self.scratch.woken);
                 self.narrow.gather_woken(
                     &self.broad,
                     &woken,
@@ -90,10 +93,13 @@ impl Simulation {
                     delta,
                     &mut self.scratch,
                 );
-                for at in &woken {
-                    asleep[*at] = false;
+                self.scratch.woken = woken;
+                for &at in self.scratch.woken.iter() {
+                    asleep[at] = false;
                 }
             }
+            asleep.clear();
+            self.scratch.asleep = asleep;
         }
         self.narrow.renewed(
             self.broad.bodies(),
@@ -127,13 +133,6 @@ impl Simulation {
             body.settle_accumulators();
             body.settle_motion();
         }
-        self.link.gather(
-            self.broad.joints(),
-            self.narrow.touching(self.broad.bodies()),
-        );
-        self.link.connect(self.broad.bodies().len());
-        self.island
-            .build(self.broad.bodies(), self.link.adjacency());
         self.island
             .settle(self.broad.bodies_mut(), self.link.driven(), delta);
         self.narrow.remember(self.broad.bodies());
@@ -212,7 +211,7 @@ impl Simulation {
 #[cfg(test)]
 mod tests {
     use super::step;
-    use crate::{BodyKind, Collider, RigidBody, Shape};
+    use crate::{BodyKind, Collider, Joint, RigidBody, Shape};
     use dome_ecs::{Entity, Hidden, LocalTransform, World, WorldTransform, set_parent};
     use dome_math::{Transform, Vec3};
     use dome_time::Step;
@@ -297,6 +296,56 @@ mod tests {
         world.insert(anchor, Hidden);
         run(&mut world, 30);
         assert_eq!(height(&world, held), frozen);
+    }
+
+    #[test]
+    fn a_joint_added_at_runtime_holds_and_releases_a_ball() {
+        let mut world = World::new();
+        let anchor = placed(&mut world, 5.0);
+        world.insert(anchor, RigidBody::new(BodyKind::Static));
+        world.insert(anchor, Collider::new(Shape::sphere(0.5)));
+        let held = placed(&mut world, 2.0);
+        world.insert(held, RigidBody::new(BodyKind::Dynamic));
+        world.insert(held, Collider::new(Shape::sphere(0.5)));
+        run(&mut world, 10);
+        assert!(
+            height(&world, held) < 2.0,
+            "the ball falls before its joint"
+        );
+        world.insert(
+            held,
+            Joint::distance(
+                anchor,
+                Vec3::new(0.0, 0.5, 0.0),
+                Vec3::new(0.0, -0.5, 0.0),
+                2.0,
+            ),
+        );
+        run(&mut world, 150);
+        let hanging = height(&world, held);
+        assert!(
+            (1.5..=2.5).contains(&hanging),
+            "the joint holds the ball near its rest length: {hanging}"
+        );
+        run(&mut world, 60);
+        assert!(
+            (height(&world, held) - hanging).abs() < 0.05,
+            "the held ball settles"
+        );
+        world.remove::<Joint>(held);
+        world.insert(
+            held,
+            LocalTransform(Transform::from_translation(Vec3::new(
+                0.0,
+                hanging - 0.5,
+                0.0,
+            ))),
+        );
+        run(&mut world, 60);
+        assert!(
+            height(&world, held) < hanging - 1.0,
+            "the released ball falls again"
+        );
     }
 
     #[test]

@@ -23,6 +23,7 @@ pub(crate) struct Table {
     partners: Adjacency,
     active: Vec<bool>,
     dirty: Vec<bool>,
+    dirty_set: Vec<Entity>,
     wandering: Vec<bool>,
     requery: Vec<bool>,
     dead: Vec<u32>,
@@ -32,6 +33,8 @@ pub(crate) struct Table {
     rebuilt: Vec<Entity>,
     joint_ends: Marks,
     touched: Vec<Entity>,
+    stamps: Vec<Option<(u64, u64)>>,
+    epoch: u64,
     scanned: bool,
     #[cfg(debug_assertions)]
     audit: usize,
@@ -51,6 +54,7 @@ impl Table {
             partners: Adjacency::default(),
             active: Vec::new(),
             dirty: Vec::new(),
+            dirty_set: Vec::new(),
             wandering: Vec::new(),
             requery: Vec::new(),
             dead: Vec::new(),
@@ -60,6 +64,8 @@ impl Table {
             rebuilt: Vec::new(),
             joint_ends: Marks::default(),
             touched: Vec::new(),
+            stamps: Vec::new(),
+            epoch: 0,
             scanned: false,
             #[cfg(debug_assertions)]
             audit: 0,
@@ -98,12 +104,13 @@ impl Table {
         world: &World,
         broad: &mut Broad,
         joints: &[(Entity, Joint)],
+        changed_ends: &[Entity],
         delta: f32,
     ) {
         self.rewritten.clear();
         self.rebuilt.clear();
         self.mark_joint_ends(joints);
-        self.collect(world, broad, joints);
+        self.collect(world, broad, changed_ends);
         for index in 0..self.touched.len() {
             let entity = self.touched[index];
             if let Some(at) = self.index(entity)
@@ -116,41 +123,59 @@ impl Table {
             self.discover(world, self.touched[index], broad);
         }
         for index in 0..self.touched.len() {
-            if let Some(at) = self.index(self.touched[index]) {
+            if let Some(at) = self.index(self.touched[index])
+                && !self.dirty[at]
+            {
                 self.dirty[at] = true;
+                let entity = self.bodies[at].entity;
+                self.dirty_set.push(entity);
             }
         }
-        let mut at = 0;
-        while at < self.bodies.len() {
-            if !self.dirty[at] {
-                at += 1;
-                continue;
+        let mut pending = std::mem::take(&mut self.dirty_set);
+        for &entity in pending.iter() {
+            if let Some(at) = self.index(entity)
+                && self.dirty[at]
+            {
+                self.dirty[at] = false;
+                self.refresh(at, world, delta, broad);
             }
-            self.dirty[at] = false;
-            if self.refresh(at, world, delta, broad) {
-                continue;
-            }
-            at += 1;
         }
+        pending.clear();
+        self.dirty_set = pending;
     }
 
-    fn collect(&mut self, world: &World, broad: &mut Broad, joints: &[(Entity, Joint)]) {
+    fn collect(&mut self, world: &World, broad: &mut Broad, changed_ends: &[Entity]) {
         self.touched.clear();
-        self.touched.extend_from_slice(broad.shared());
+        self.epoch = self.epoch.wrapping_add(1);
+        for entity in broad.shared().iter().copied() {
+            self.touch(entity);
+        }
         broad.release();
         if !self.scanned {
             self.scanned = true;
-            self.touched
-                .extend(world.iter::<RigidBody>().map(|(entity, _)| entity));
-            self.touched
-                .extend(world.iter::<Collider>().map(|(entity, _)| entity));
+            for (entity, _) in world.iter::<RigidBody>() {
+                self.touch(entity);
+            }
+            for (entity, _) in world.iter::<Collider>() {
+                self.touch(entity);
+            }
         }
-        for (entity, held) in joints {
-            self.touched.push(*entity);
-            self.touched.push(held.other());
+        for &entity in changed_ends {
+            self.touch(entity);
         }
-        self.touched.sort_unstable();
-        self.touched.dedup();
+    }
+
+    fn touch(&mut self, entity: Entity) {
+        let index = entity.index() as usize;
+        if self.stamps.len() <= index {
+            self.stamps.resize(index + 1, None);
+        }
+        let stamp = Some((entity.generation(), self.epoch));
+        if self.stamps[index] == stamp {
+            return;
+        }
+        self.stamps[index] = stamp;
+        self.touched.push(entity);
     }
 
     fn mark_joint_ends(&mut self, joints: &[(Entity, Joint)]) {
@@ -208,12 +233,14 @@ impl Table {
     }
 
     fn push(&mut self, body: Body) {
+        let entity = body.entity;
         self.bodies.push(body);
         self.partners.push();
         self.active.push(false);
         self.dirty.push(true);
         self.wandering.push(true);
         self.requery.push(false);
+        self.dirty_set.push(entity);
         let at = self.bodies.len() - 1;
         self.link(at);
     }

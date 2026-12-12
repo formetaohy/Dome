@@ -1,28 +1,149 @@
 use crate::Joint;
 use crate::adjacency::{Adjacency, Pairs};
-use crate::assembly;
 use crate::body::Body;
 use crate::broad::Broad;
 use crate::link::JointBodies;
 use crate::table::Table;
-use dome_ecs::{Entity, World};
+use dome_ecs::{EffectiveHidden, Entity, World};
 use dome_math::Vec3;
 
 #[derive(Default)]
 pub(crate) struct BroadPhase {
     table: Table,
-    sources: Vec<(Entity, Joint)>,
+    held: Vec<(Entity, Joint)>,
+    active: Vec<(Entity, Joint)>,
     joints: Vec<JointBodies>,
     jointed: Adjacency,
+    reader: Option<usize>,
+    stream: Vec<Entity>,
+    changed_ends: Vec<Entity>,
 }
 
 impl BroadPhase {
     pub(crate) fn sync(&mut self, world: &mut World, tree: &mut Broad, delta: f32) {
         tree.sync(world);
-        let mut sources = std::mem::take(&mut self.sources);
-        assembly::joints(world, &mut sources);
-        self.table.sync(world, tree, &sources, delta);
-        self.sources = sources;
+        let mut stream = std::mem::take(&mut self.stream);
+        stream.clear();
+        if let Some(reader) = self.reader {
+            world.mutations_since(reader, &mut stream);
+            self.maintain(world, &stream);
+        } else {
+            self.reader = Some(world.journal_reader());
+            self.held.clear();
+            self.held.extend(
+                world
+                    .iter::<Joint>()
+                    .map(|(entity, joint)| (entity, *joint)),
+            );
+            self.held
+                .sort_by_key(|(entity, _)| (entity.index(), entity.generation()));
+            let mut dead: Vec<Entity> = Vec::new();
+            for (entity, joint) in &self.held {
+                assert!(
+                    joint.other() != *entity,
+                    "the joint of entity {} joins itself",
+                    entity.index(),
+                );
+                if !world.is_alive(joint.other()) {
+                    dead.push(*entity);
+                }
+            }
+            for entity in dead {
+                world.remove::<Joint>(entity);
+            }
+            self.held
+                .retain(|(entity, _)| world.contains::<Joint>(*entity));
+            self.changed_ends.clear();
+            self.changed_ends.extend(
+                self.held
+                    .iter()
+                    .flat_map(|(entity, joint)| [*entity, joint.other()]),
+            );
+        }
+        let hidden = world.column::<EffectiveHidden>();
+        self.active.clear();
+        self.active.extend(
+            self.held
+                .iter()
+                .filter(|(entity, joint)| {
+                    !hidden.is_some_and(|column| column.contains(*entity))
+                        && !hidden.is_some_and(|column| column.contains(joint.other()))
+                })
+                .map(|(entity, joint)| (*entity, *joint)),
+        );
+        let changed_ends = std::mem::take(&mut self.changed_ends);
+        self.table
+            .sync(world, tree, &self.active, &changed_ends, delta);
+        self.changed_ends = changed_ends;
+        self.changed_ends.clear();
+        self.stream = stream;
+    }
+
+    fn maintain(&mut self, world: &mut World, stream: &[Entity]) {
+        for &entity in stream {
+            match world.get::<Joint>(entity).copied() {
+                Some(joint) => {
+                    assert!(
+                        joint.other() != entity,
+                        "the joint of entity {} joins itself",
+                        entity.index(),
+                    );
+                    let previous = self.held_remove(entity);
+                    self.changed_ends.push(entity);
+                    self.changed_ends.push(joint.other());
+                    if let Some(previous) = previous {
+                        self.changed_ends.push(previous.other());
+                    }
+                    if !world.is_alive(joint.other()) {
+                        world.remove::<Joint>(entity);
+                    } else {
+                        self.held_insert(entity, joint);
+                    }
+                }
+                None => {
+                    if let Some(previous) = self.held_remove(entity) {
+                        self.changed_ends.push(entity);
+                        self.changed_ends.push(previous.other());
+                    }
+                }
+            }
+            if !world.is_alive(entity) {
+                let orphans: Vec<Entity> = self
+                    .held
+                    .iter()
+                    .filter(|(_, joint)| joint.other() == entity)
+                    .map(|(holder, _)| *holder)
+                    .collect();
+                for holder in orphans {
+                    world.remove::<Joint>(holder);
+                    self.held_remove(holder);
+                    self.changed_ends.push(holder);
+                    self.changed_ends.push(entity);
+                }
+            }
+        }
+    }
+
+    fn held_insert(&mut self, entity: Entity, joint: Joint) {
+        match self
+            .held
+            .binary_search_by_key(&(entity.index(), entity.generation()), |(held, _)| {
+                (held.index(), held.generation())
+            }) {
+            Ok(at) => self.held[at] = (entity, joint),
+            Err(at) => self.held.insert(at, (entity, joint)),
+        }
+    }
+
+    fn held_remove(&mut self, entity: Entity) -> Option<Joint> {
+        match self
+            .held
+            .binary_search_by_key(&(entity.index(), entity.generation()), |(held, _)| {
+                (held.index(), held.generation())
+            }) {
+            Ok(at) => Some(self.held.remove(at).1),
+            Err(_) => None,
+        }
     }
 
     pub(crate) fn empty(&self) -> bool {
@@ -33,7 +154,7 @@ impl BroadPhase {
         if self.table.rewritten().is_empty() {
             return;
         }
-        for (entity, held) in &mut self.sources {
+        for (entity, held) in &mut self.active {
             if !self.table.rewritten_body(*entity) && !self.table.rewritten_body(held.other()) {
                 continue;
             }
@@ -41,6 +162,12 @@ impl BroadPhase {
             joint.set_cache(crate::joint::JointCache::default());
             world.insert(*entity, joint);
             *held = joint;
+        }
+        for (entity, held) in &mut self.held {
+            if !self.table.rewritten_body(*entity) && !self.table.rewritten_body(held.other()) {
+                continue;
+            }
+            held.set_cache(crate::joint::JointCache::default());
         }
     }
 
@@ -53,18 +180,17 @@ impl BroadPhase {
     }
 
     pub(crate) fn resolve(&mut self) {
-        let joints = std::mem::take(&mut self.sources);
         self.joints.clear();
         self.jointed.reset(self.table.bodies().len());
-        for (entity, joint) in &joints {
-            let first = self.locate(*entity);
+        for at in 0..self.active.len() {
+            let (entity, joint) = self.active[at];
+            let first = self.locate(entity);
             let second = self.locate(joint.other());
-            self.joints.push((*entity, *joint, first, second));
+            self.joints.push((entity, joint, first, second));
             if !joint.collide() {
                 self.jointed.link(first, second);
             }
         }
-        self.sources = joints;
     }
 
     pub(crate) fn advance(&mut self, gravity: Vec3, delta: f32, tree: &mut Broad) {
