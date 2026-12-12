@@ -1,7 +1,6 @@
 use crate::abi::{
     SHADOW_ATLAS_COLUMNS, SHADOW_CASCADE_FADE, SHADOW_CASCADES, SHADOW_DENSITY,
-    SHADOW_DIRECTION_STEP, SHADOW_OCCLUDER_FRACTION, SHADOW_REFERENCE_UP_LIMIT,
-    SHADOW_SPLIT_LAMBDA,
+    SHADOW_DIRECTION_STEP, SHADOW_REFERENCE_UP_LIMIT, SHADOW_SPLIT_LAMBDA,
 };
 use crate::camera::Sight;
 use crate::light::DirectionalLight;
@@ -18,8 +17,12 @@ pub(crate) struct Cascade {
     pub(crate) atlas_origin: Vec2,
     pub(crate) atlas_scale: f32,
     pub(crate) atlas_texel: f32,
-    pub(crate) occluder: f32,
+    pub(crate) pages_x: u32,
+    pub(crate) base: u32,
+    pub(crate) generation: u32,
 }
+
+pub(crate) const CASCADE_PAGE_STRIDE: u32 = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CascadeKey {
@@ -92,6 +95,9 @@ struct Fit {
     center_depth: f32,
     radius: f32,
     radius_log2: i32,
+    side: u32,
+    base: u32,
+    pages_x: u32,
 }
 
 pub(crate) fn cascades(
@@ -101,7 +107,7 @@ pub(crate) fn cascades(
     height: u32,
     limit: u32,
     previous: &[Option<CascadeKey>; SHADOW_CASCADES as usize],
-) -> ([Cascade; SHADOW_CASCADES as usize], ShadowAtlas) {
+) -> [Cascade; SHADOW_CASCADES as usize] {
     let Sight {
         camera,
         transform,
@@ -144,28 +150,29 @@ pub(crate) fn cascades(
             center_depth,
             radius,
             radius_log2: radius.log2().ceil() as i32,
+            side: 0,
+            base: 0,
+            pages_x: 0,
         }
     });
     let sides = sides_of(&fits, tan_vertical, height, limit);
-    let atlas = atlas_of(&sides);
-    let shadow_atlas = ShadowAtlas {
-        side: atlas.side,
-        sides,
-    };
+    let mut fits = fits;
+    for (index, fit) in fits.iter_mut().enumerate() {
+        fit.side = sides[index];
+        fit.base = index as u32 * CASCADE_PAGE_STRIDE;
+        fit.pages_x = sides[index].div_ceil(crate::abi::PAGE_TEXELS).max(1);
+    }
     let quantized = travel.quantized();
-    let cascades = std::array::from_fn(|index| {
+    std::array::from_fn(|index| {
         let fit = fits[index];
         volume(
             eye + forward * fit.center_depth,
             fit,
             &quantized,
-            sides[index],
-            atlas.tiles[index],
             previous[index],
             splits[index + 1],
         )
-    });
-    (cascades, shadow_atlas)
+    })
 }
 
 pub(crate) fn probe(center: Vec3, radius: f32, travel: &Travel, split: f32) -> Cascade {
@@ -180,13 +187,11 @@ pub(crate) fn probe(center: Vec3, radius: f32, travel: &Travel, split: f32) -> C
             center_depth: 0.0,
             radius,
             radius_log2: radius.log2().ceil() as i32,
+            side: crate::abi::CAPTURE_SHADOW_SIDE,
+            base: 0,
+            pages_x: 0,
         },
         &quantized,
-        crate::abi::CAPTURE_SHADOW_SIDE,
-        Atlas {
-            origin: Vec2::ZERO,
-            scale: 1.0,
-        },
         None,
         split,
     )
@@ -216,74 +221,16 @@ fn sides_of(
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ShadowAtlas {
-    side: u32,
-    sides: [u32; SHADOW_CASCADES as usize],
-}
-
-impl ShadowAtlas {
-    pub(crate) const PLACEHOLDER: Self = Self {
-        side: 1,
-        sides: [1; SHADOW_CASCADES as usize],
-    };
-
-    pub(crate) fn side(&self) -> u32 {
-        self.side
-    }
-}
-
-struct Layout {
-    side: u32,
-    tiles: [Atlas; SHADOW_CASCADES as usize],
-}
-
-fn atlas_of(sides: &[u32; SHADOW_CASCADES as usize]) -> Layout {
-    let columns = SHADOW_ATLAS_COLUMNS as usize;
-    let rows = sides.len() / columns;
-    let mut origin = [(0u32, 0u32); SHADOW_CASCADES as usize];
-    let mut width = 0u32;
-    let mut height = 0u32;
-    for row in 0..rows {
-        let mut at = 0u32;
-        let mut tall = 0u32;
-        for column in 0..columns {
-            let tile = row * columns + column;
-            origin[tile] = (at, height);
-            at += sides[tile];
-            tall = tall.max(sides[tile]);
-        }
-        width = width.max(at);
-        height += tall;
-    }
-    let side = width.max(height);
-    Layout {
-        side,
-        tiles: std::array::from_fn(|tile| Atlas {
-            origin: Vec2::new(
-                origin[tile].0 as f32 / side as f32,
-                origin[tile].1 as f32 / side as f32,
-            ),
-            scale: sides[tile] as f32 / side as f32,
-        }),
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct Atlas {
-    pub(crate) origin: Vec2,
-    pub(crate) scale: f32,
-}
-
 fn volume(
     center: Vec3,
     fit: Fit,
     framed: &Framed,
-    side: u32,
-    atlas: Atlas,
     previous: Option<CascadeKey>,
     split: f32,
 ) -> Cascade {
+    let side = fit.side;
+    let base = fit.base;
+    let pages_x = fit.pages_x;
     let radius_log2 = fit.radius_log2;
     let direction = framed.direction;
     let travel = &framed.travel;
@@ -342,9 +289,11 @@ fn volume(
         side,
         texel: 2.0 * extent / side as f32,
         depth_span: span,
-        atlas_origin: atlas.origin,
-        atlas_scale: atlas.scale,
-        atlas_texel: atlas.scale / side as f32,
-        occluder: 2.0 * extent * SHADOW_OCCLUDER_FRACTION,
+        atlas_origin: Vec2::ZERO,
+        atlas_scale: 1.0,
+        atlas_texel: 1.0 / side as f32,
+        pages_x,
+        base,
+        generation: 0,
     }
 }

@@ -14,6 +14,8 @@
 @group(0) @binding(DRAW_CONTROL) var<storage, read_write> control: array<atomic<u32>>;
 @group(0) @binding(SHADOW_SHADOW) var shadows: texture_depth_2d;
 @group(0) @binding(SHADOW_SAMPLER) var shadower: sampler_comparison;
+@group(0) @binding(DRAW_MOMENTS) var moments: texture_2d<f32>;
+@group(0) @binding(DRAW_SHADOW_PAGES) var<storage, read> shadow_pages: array<u32, 1024>;
 @group(0) @binding(SHADE_RADIANCE) var radiance: texture_2d<f32>;
 @group(0) @binding(SHADE_RADIANCE_SAMPLER) var radiance_sampler: sampler;
 @group(0) @binding(SHADE_BRDF) var brdf: texture_2d<f32>;

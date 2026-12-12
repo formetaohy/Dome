@@ -27,6 +27,8 @@ const DRAW_BINDINGS: &[BindingSpec] = &[
     BindingSpec::texture_table(0, PROBE_TEXTURES),
     BindingSpec::sampler_table(0, PROBE_SAMPLERS),
     BindingSpec::storage(0, DRAW_LIGHT_IDS),
+    BindingSpec::unfilterable_texture(0, DRAW_MOMENTS),
+    BindingSpec::storage(0, DRAW_SHADOW_PAGES),
     BindingSpec::texture_table(1, TABLE_TEXTURES),
     BindingSpec::sampler_table(1, TABLE_SAMPLERS),
     BindingSpec::storage(2, VIEW_VIEW),

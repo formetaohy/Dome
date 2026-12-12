@@ -1,6 +1,6 @@
 use super::capture::CaptureBake;
 use super::*;
-use dome_gpu::BufferBinding;
+use dome_gpu::Binding;
 
 pub(super) struct ChannelFrame<'a> {
     pub(super) clear: [f32; 4],
@@ -14,7 +14,6 @@ pub(super) struct ChannelFrame<'a> {
     pub(super) probe_count: u32,
     pub(super) depth: Texture,
     pub(super) cascades: [Cascade; CASCADE_COUNT as usize],
-    pub(super) shadow_atlas: u32,
     pub(super) pose: Pose,
     pub(super) near: f32,
     pub(super) far: f32,
@@ -37,8 +36,6 @@ pub(super) struct ChannelFrame<'a> {
     pub(super) depth_view: Option<BindGroup>,
     pub(super) main_view: Option<BindGroup>,
     pub(super) pool: Option<BindGroup>,
-    pub(super) occluder_views: [Option<BindGroup>; CASCADE_COUNT as usize],
-    pub(super) remainder_views: [Option<BindGroup>; CASCADE_COUNT as usize],
 }
 
 impl Renderer {
@@ -97,13 +94,22 @@ impl Renderer {
             self.cascade_shadows.invalidate();
         }
         for (cascade, held) in frame.cascades.iter().enumerate() {
-            if self
-                .cascade_shadows
-                .plan(cascade, held.key, held.clip, collection.swept)
-                != Due::Clean
-            {
-                plan.mark_cascade(cascade);
-            }
+            self.cascade_shadows
+                .plan(cascade, held.key, held.clip, collection.swept);
+        }
+        self.vsm.prepare(
+            &self.queue,
+            ShadowPrepare {
+                cascades: &frame.cascades,
+                instances: &self.instances,
+                swept: collection.swept,
+                palette_base: self.palettes.base(),
+                total,
+                lost,
+            },
+        );
+        for task in self.vsm.tasks() {
+            plan.mark_cascade(task.cascade);
         }
         self.point_shadows.prepare(
             &self.device,
@@ -129,14 +135,6 @@ impl Renderer {
             0,
             records.len().max(1) as u64 * ARGUMENT_BYTES,
         );
-        for cascade in 0..CASCADE_COUNT {
-            if !frame.plan.cascade(cascade as usize) {
-                continue;
-            }
-            let at = u64::from(cascade) * self.shadow_span;
-            submission.clear(self.shadow_arguments.buffer(), at, argument_bytes);
-            submission.clear(self.shadow_rest_arguments.buffer(), at, argument_bytes);
-        }
         for cell in frame.plan.cells() {
             submission.clear(
                 self.point_shadows.arguments_buffer(),
@@ -199,43 +197,6 @@ impl Renderer {
                 depth_target,
             );
             compute.dispatch(&self.depth_cull, &depth_cull, workgroups);
-            for cascade in 0..CASCADE_COUNT {
-                if !plan.cascade(cascade as usize) {
-                    continue;
-                }
-                let target = shadow_target(
-                    ShadowTarget {
-                        views: &self.shadow_views,
-                        visible: &self.shadow_visible,
-                        arguments: &self.shadow_arguments,
-                        rest_visible: &self.shadow_rest_visible,
-                        rest_arguments: &self.shadow_rest_arguments,
-                        span: self.shadow_span,
-                        statistics: &self.statistics,
-                        lod: self
-                            .lod_state
-                            .buffer()
-                            .binding(0, u64::from(slots.max(1)) * 4),
-                    },
-                    Phase::Occluder,
-                    cascade,
-                    slots,
-                    argument_bytes,
-                );
-                let group = self
-                    .cascade_hzb
-                    .as_mut()
-                    .expect("a shadowed frame owns its cascade pyramids")
-                    .cull(
-                        cascade,
-                        &self.shadow_occluder,
-                        &self.hzb_sampler,
-                        instances,
-                        groups::bases_binding(&self.batch_bases, base_bytes),
-                        target,
-                    );
-                compute.dispatch(&self.shadow_occluder, &group, workgroups);
-            }
             for cell in plan.cells() {
                 let cell = *cell;
                 let group = self.cube_cull_group(
@@ -274,15 +235,6 @@ impl Renderer {
             }
         }
         frame.depth_view = Some(self.depth_view_group(slots));
-        for cascade in 0..CASCADE_COUNT {
-            if !plan.cascade(cascade as usize) {
-                continue;
-            }
-            frame.occluder_views[cascade as usize] =
-                Some(self.cascade_view_group(Phase::Occluder, cascade, slots));
-            frame.remainder_views[cascade as usize] =
-                Some(self.cascade_view_group(Phase::Remainder, cascade, slots));
-        }
         self.cell_views.clear();
         self.cell_views.resize(
             (self.point_shadows.rows() * crate::abi::POINT_SHADOW_FACES) as usize,
@@ -428,7 +380,7 @@ impl Renderer {
         frame: &mut ChannelFrame<'_>,
         timings: Option<&Timestamps>,
     ) {
-        if !frame.plan.any_cascade() {
+        if self.vsm.tasks().is_empty() {
             return;
         }
         let geometry = frame
@@ -439,198 +391,113 @@ impl Renderer {
             .pool
             .clone()
             .expect("a bound frame holds its pool group");
-        let plan = &frame.plan;
-        let cascades = &frame.cascades;
-        let shadow_atlas = frame.shadow_atlas;
-        let clear_draw = Draw::new(&self.shadow_clear, &[], CLEAR_VERTICES);
-        submission.render(
-            Pass::depth_keep("shadow", &self.shadow_map)
-                .timed(timings.map(|held| held.pass("shadow"))),
-            |render| {
-                for cascade in 0..CASCADE_COUNT {
-                    if !plan.cascade(cascade as usize) {
-                        continue;
-                    }
-                    let viewport = cascade_viewport(&cascades[cascade as usize], shadow_atlas);
-                    render.draw(clear_draw.viewport(viewport));
-                    for run in &self.opaque_runs {
-                        let pipeline = if run.two_sided {
-                            &self.shadow_two_sided
-                        } else {
-                            &self.shadow
-                        };
-                        render.draw(
-                            Draw::indirect(
-                                pipeline,
-                                &[
-                                    geometry.clone(),
-                                    self.page_tables[run.page as usize]
-                                        .clone()
-                                        .expect("a drawn run names a page its tables hold"),
-                                    frame.occluder_views[cascade as usize]
-                                        .clone()
-                                        .expect("a planned cascade holds its occluder view"),
-                                    pool.clone(),
-                                ],
-                                self.meshes.index_binding(),
-                                self.shadow_arguments.buffer().binding(
-                                    u64::from(cascade) * self.shadow_span
-                                        + u64::from(run.start) * ARGUMENT_BYTES,
-                                    u64::from(run.count) * ARGUMENT_BYTES,
-                                ),
-                                run.count,
-                            )
-                            .viewport(viewport),
-                        );
-                    }
-                }
-            },
-        );
-    }
-
-    pub(super) fn shadow_hzb_stage(
-        &mut self,
-        submission: &mut Submission,
-        frame: &mut ChannelFrame<'_>,
-        timings: Option<&Timestamps>,
-    ) {
-        for cascade in 0..CASCADE_COUNT {
-            if !frame.plan.cascade(cascade as usize) {
-                continue;
-            }
-            self.cascade_hzb
-                .as_mut()
-                .expect("a shadowed frame owns its cascade pyramids")
-                .build(
-                    submission,
-                    cascade,
-                    HzbPipelines {
-                        base: &self.hzb_base,
-                        reduce: &self.hzb_reduce,
-                    },
-                    &self.shadow_map,
-                    &self.hzb_sampler,
-                    timings,
-                );
-        }
-    }
-
-    pub(super) fn shadow_visibility_stage(
-        &mut self,
-        submission: &mut Submission,
-        frame: &mut ChannelFrame<'_>,
-        timings: Option<&Timestamps>,
-    ) {
-        if !frame.plan.any_cascade() {
-            return;
-        }
         let slots = frame.collection.slots;
-        let plan = &frame.plan;
-        let mut compute = submission.timed_compute(
-            "shadow visibility",
-            timings.map(|held| held.pass("shadow visibility")),
-        );
         let instances = groups::instances_binding(&self.instance_buffer);
-        for cascade in 0..CASCADE_COUNT {
-            if !plan.cascade(cascade as usize) {
-                continue;
-            }
-            let target = shadow_target(
-                ShadowTarget {
-                    views: &self.shadow_views,
-                    visible: &self.shadow_visible,
-                    arguments: &self.shadow_arguments,
-                    rest_visible: &self.shadow_rest_visible,
-                    rest_arguments: &self.shadow_rest_arguments,
-                    span: self.shadow_span,
-                    statistics: &self.statistics,
-                    lod: self
-                        .lod_state
-                        .buffer()
-                        .binding(0, u64::from(slots.max(1)) * 4),
-                },
-                Phase::Remainder,
-                cascade,
-                slots,
-                frame.argument_bytes,
+        let clear_draw = Draw::new(&self.shadow_clear, &[], CLEAR_VERTICES);
+        for (at, task) in self.vsm.tasks().iter().enumerate() {
+            let (origin_x, origin_y) = self.vsm.page_viewport(task.phys);
+            let viewport = Viewport::new(
+                origin_x,
+                origin_y,
+                crate::abi::PAGE_TEXELS as f32,
+                crate::abi::PAGE_TEXELS as f32,
             );
-            let group = self
-                .cascade_hzb
-                .as_mut()
-                .expect("a shadowed frame owns its cascade pyramids")
-                .cull(
-                    cascade,
-                    &self.shadow_remainder,
+            submission.clear(self.shadow_arguments.buffer(), 0, frame.argument_bytes);
+            {
+                let mut compute = submission.timed_compute("shadow cull", None);
+                let hzb = self
+                    .hzb
+                    .as_mut()
+                    .expect("a rendered frame owns its depth pyramid");
+                let target = CullTarget {
+                    view: self.vsm.page_view_binding(at),
+                    visible: self
+                        .shadow_visible
+                        .buffer()
+                        .binding(0, u64::from(slots.max(1)) * INDEX_BYTES),
+                    arguments: self
+                        .shadow_arguments
+                        .buffer()
+                        .binding(0, frame.argument_bytes),
+                    statistics: self
+                        .statistics
+                        .region(STATISTICS_CASCADE + task.cascade as u32),
+                    lod: self.vsm.table_binding(),
+                };
+                let group = hzb.current_cull(
+                    &self.shadow_occluder,
                     &self.hzb_sampler,
                     instances,
                     groups::bases_binding(&self.batch_bases, frame.base_bytes),
                     target,
                 );
-            compute.dispatch(&self.shadow_remainder, &group, frame.workgroups);
-        }
-    }
-
-    pub(super) fn shadow_remainder_stage(
-        &mut self,
-        submission: &mut Submission,
-        frame: &mut ChannelFrame<'_>,
-        timings: Option<&Timestamps>,
-    ) {
-        if !frame.plan.any_cascade() {
-            return;
-        }
-        let geometry = frame
-            .geometry
-            .clone()
-            .expect("a bound frame holds its geometry group");
-        let pool = frame
-            .pool
-            .clone()
-            .expect("a bound frame holds its pool group");
-        let plan = &frame.plan;
-        let cascades = &frame.cascades;
-        let shadow_atlas = frame.shadow_atlas;
-        submission.render(
-            Pass::depth_keep("shadow remainder", &self.shadow_map)
-                .timed(timings.map(|held| held.pass("shadow remainder"))),
-            |render| {
-                for cascade in 0..CASCADE_COUNT {
-                    if !plan.cascade(cascade as usize) {
-                        continue;
-                    }
-                    let viewport = cascade_viewport(&cascades[cascade as usize], shadow_atlas);
-                    for run in &self.opaque_runs {
-                        let pipeline = if run.two_sided {
-                            &self.shadow_two_sided
-                        } else {
-                            &self.shadow
-                        };
-                        render.draw(
-                            Draw::indirect(
-                                pipeline,
-                                &[
-                                    geometry.clone(),
-                                    self.page_tables[run.page as usize]
-                                        .clone()
-                                        .expect("a drawn run names a page its tables hold"),
-                                    frame.remainder_views[cascade as usize]
-                                        .clone()
-                                        .expect("a planned cascade holds its remainder view"),
-                                    pool.clone(),
-                                ],
-                                self.meshes.index_binding(),
-                                self.shadow_rest_arguments.buffer().binding(
-                                    u64::from(cascade) * self.shadow_span
-                                        + u64::from(run.start) * ARGUMENT_BYTES,
-                                    u64::from(run.count) * ARGUMENT_BYTES,
-                                ),
-                                run.count,
-                            )
-                            .viewport(viewport),
-                        );
-                    }
+                compute.dispatch(&self.shadow_occluder, &group, frame.workgroups);
+            }
+            let view_group = self.shadow.bind_group(
+                2,
+                &crate::batch::view_entries(
+                    self.vsm.page_view_binding(at),
+                    self.shadow_visible
+                        .buffer()
+                        .binding(0, u64::from(slots.max(1)) * INDEX_BYTES),
+                ),
+            );
+            submission.render(Pass::depth_keep("shadow", self.vsm.depth()), |render| {
+                render.draw(clear_draw.viewport(viewport));
+                for run in &self.opaque_runs {
+                    let pipeline = if run.two_sided {
+                        &self.shadow_two_sided
+                    } else {
+                        &self.shadow
+                    };
+                    render.draw(
+                        Draw::indirect(
+                            pipeline,
+                            &[
+                                geometry.clone(),
+                                self.page_tables[run.page as usize]
+                                    .clone()
+                                    .expect("a drawn run names a page its tables hold"),
+                                view_group.clone(),
+                                pool.clone(),
+                            ],
+                            self.meshes.index_binding(),
+                            self.shadow_arguments.buffer().binding(
+                                u64::from(run.start) * ARGUMENT_BYTES,
+                                u64::from(run.count) * ARGUMENT_BYTES,
+                            ),
+                            run.count,
+                        )
+                        .viewport(viewport),
+                    );
                 }
-            },
+            });
+        }
+        let _ = timings;
+        let mut compute = submission.timed_compute("shadow blur", None);
+        let horizontal = self.blur_horizontal.bind_group(
+            0,
+            &[
+                Binding::texture(program::VSM_SOURCE, self.vsm.depth()),
+                Binding::texture(program::VSM_DEST, self.vsm.moments_a()),
+            ],
+        );
+        compute.dispatch(
+            &self.blur_horizontal,
+            &horizontal,
+            [crate::abi::POOL_SIZE / 16, crate::abi::POOL_SIZE / 16, 1],
+        );
+        let vertical = self.blur_vertical.bind_group(
+            0,
+            &[
+                Binding::texture(program::VSM_SOURCE, self.vsm.moments_a()),
+                Binding::texture(program::VSM_DEST, self.vsm.moments_b()),
+            ],
+        );
+        compute.dispatch(
+            &self.blur_vertical,
+            &vertical,
+            [crate::abi::POOL_SIZE / 16, crate::abi::POOL_SIZE / 16, 1],
         );
     }
 
@@ -805,65 +672,4 @@ impl Renderer {
             },
         );
     }
-}
-
-struct ShadowTarget<'a> {
-    views: &'a GpuBuffer,
-    visible: &'a Growing,
-    arguments: &'a Growing,
-    rest_visible: &'a Growing,
-    rest_arguments: &'a Growing,
-    span: u64,
-    statistics: &'a Statistics,
-    lod: BufferBinding<'a>,
-}
-
-fn shadow_target<'a>(
-    buffers: ShadowTarget<'a>,
-    phase: Phase,
-    cascade: u32,
-    slots: u32,
-    argument_bytes: u64,
-) -> CullTarget<'a> {
-    let ShadowTarget {
-        views,
-        visible,
-        arguments,
-        rest_visible,
-        rest_arguments,
-        span,
-        statistics,
-        lod,
-    } = buffers;
-    let cascade_base = u64::from(cascade) * u64::from(slots) * INDEX_BYTES;
-    let extent = u64::from(slots).max(1) * INDEX_BYTES;
-    let target = CullTarget {
-        view: views.binding(u64::from(phase.record(cascade)) * VIEW_BYTES, VIEW_BYTES),
-        visible: visible.buffer().binding(cascade_base, extent),
-        arguments: arguments
-            .buffer()
-            .binding(u64::from(cascade) * span, argument_bytes),
-        statistics: statistics.region(STATISTICS_CASCADE + cascade),
-        lod,
-    };
-    match phase {
-        Phase::Occluder => target,
-        Phase::Remainder => CullTarget {
-            visible: rest_visible.buffer().binding(cascade_base, extent),
-            arguments: rest_arguments
-                .buffer()
-                .binding(u64::from(cascade) * span, argument_bytes),
-            ..target
-        },
-    }
-}
-
-fn cascade_viewport(cascade: &Cascade, atlas: u32) -> Viewport {
-    let extent = atlas as f32;
-    Viewport::new(
-        cascade.atlas_origin.x * extent,
-        cascade.atlas_origin.y * extent,
-        cascade.atlas_scale * extent,
-        cascade.atlas_scale * extent,
-    )
 }

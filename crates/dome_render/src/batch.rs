@@ -37,6 +37,8 @@ pub(crate) struct DrawScene<'a> {
     pub(crate) instances: BufferBinding<'a>,
     pub(crate) motion: BufferBinding<'a>,
     pub(crate) control: BufferBinding<'a>,
+    pub(crate) moments: &'a Texture,
+    pub(crate) pages: BufferBinding<'a>,
 }
 
 impl<'a> DrawScene<'a> {
@@ -46,7 +48,7 @@ impl<'a> DrawScene<'a> {
         shadow: (&'a Texture, &'a Sampler),
         point_shadow: (&'a Texture, &'a Sampler),
         probes: (&'a TextureTable, &'a SamplerTable),
-    ) -> [Binding<'a>; 24] {
+    ) -> [Binding<'a>; 26] {
         [
             Binding::buffer(program::DRAW_LIGHT, self.light),
             Binding::buffer(program::DRAW_CASCADES, self.cascades),
@@ -72,6 +74,8 @@ impl<'a> DrawScene<'a> {
             Binding::texture_table(program::PROBE_TEXTURES, probes.0),
             Binding::sampler_table(program::PROBE_SAMPLERS, probes.1),
             Binding::buffer(program::DRAW_LIGHT_IDS, self.light_ids),
+            Binding::texture(program::DRAW_MOMENTS, self.moments),
+            Binding::buffer(program::DRAW_SHADOW_PAGES, self.pages),
         ]
     }
 }

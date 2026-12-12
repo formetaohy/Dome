@@ -40,10 +40,6 @@ impl ShadowPlan {
         self.cascades[cascade]
     }
 
-    pub(crate) fn any_cascade(&self) -> bool {
-        self.cascades.iter().any(|held| *held)
-    }
-
     pub(crate) fn cells(&self) -> &[u32] {
         &self.cells
     }
@@ -59,31 +55,6 @@ pub(crate) enum Due {
     Casters,
     Pose,
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Phase {
-    Occluder,
-    Remainder,
-}
-
-impl Phase {
-    pub(crate) fn of(record: u32) -> Self {
-        if record < SHADOW_CASCADES {
-            Self::Occluder
-        } else {
-            Self::Remainder
-        }
-    }
-
-    pub(crate) fn record(self, cascade: u32) -> u32 {
-        match self {
-            Self::Occluder => cascade,
-            Self::Remainder => SHADOW_CASCADES + cascade,
-        }
-    }
-}
-
-pub(crate) const PHASES: u32 = 2;
 
 pub(crate) struct ShadowView<K> {
     key: Option<K>,

@@ -1,0 +1,33 @@
+@group(0) @binding(VSM_SOURCE) var source_depth: texture_depth_2d;
+@group(0) @binding(VSM_DEST) var dest: texture_storage_2d<rg32float, write>;
+
+fn weight(distance: i32) -> f32 {
+    switch abs(distance) {
+        case 0: { return 0.21428571; }
+        case 1: { return 0.17857143; }
+        case 2: { return 0.125; }
+        case 3: { return 0.071428571; }
+        default: { return 0.017857143; }
+    }
+}
+
+fn clamped(coord: vec2<i32>, at: vec2<u32>) -> vec2<i32> {
+    let page = vec2<i32>(i32(at.x / u32(PAGE_TEXELS)) * i32(PAGE_TEXELS), i32(at.y / u32(PAGE_TEXELS)) * i32(PAGE_TEXELS));
+    let last = page + vec2<i32>(i32(PAGE_TEXELS) - 1);
+    return clamp(coord, page, last);
+}
+
+@compute @workgroup_size(16, 16)
+fn blur_horizontal(@builtin(global_invocation_id) global: vec3<u32>) {
+    let at = global.xy;
+    if at.x >= u32(POOL_SIZE) || at.y >= u32(POOL_SIZE) {
+        return;
+    }
+    var sum = vec2<f32>(0.0);
+    for (var step = -4; step <= 4; step = step + 1) {
+        let coord = clamped(vec2<i32>(i32(at.x) + step, i32(at.y)), at);
+        let depth = textureLoad(source_depth, coord, 0);
+        sum += vec2<f32>(depth, depth * depth) * weight(step);
+    }
+    textureStore(dest, vec2<i32>(at), vec4<f32>(sum, 0.0, 0.0));
+}

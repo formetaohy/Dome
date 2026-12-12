@@ -215,7 +215,82 @@ fn cascade_band(index: u32) -> vec2<f32> {
     return vec2<f32>(near, cascades[index].split);
 }
 
-fn cascade_visibility(
+fn fetch_moments(uv: vec2<f32>, page_origin: vec2<u32>) -> vec2<f32> {
+    let size = vec2<f32>(f32(POOL_SIZE), f32(POOL_SIZE));
+    let coord = uv * size - vec2<f32>(0.5);
+    let base = floor(coord);
+    let frac = coord - base;
+    let low_page = vec2<i32>(i32(page_origin.x), i32(page_origin.y));
+    let high_page = low_page + vec2<i32>(i32(PAGE_TEXELS) - 1);
+    let base_i = vec2<i32>(i32(base.x), i32(base.y));
+    let c00 = clamp(base_i, low_page, high_page);
+    let c10 = clamp(base_i + vec2<i32>(1, 0), low_page, high_page);
+    let c01 = clamp(base_i + vec2<i32>(0, 1), low_page, high_page);
+    let c11 = clamp(base_i + vec2<i32>(1, 1), low_page, high_page);
+    let m00 = textureLoad(moments, c00, 0).xy;
+    let m10 = textureLoad(moments, c10, 0).xy;
+    let m01 = textureLoad(moments, c01, 0).xy;
+    let m11 = textureLoad(moments, c11, 0).xy;
+    return mix(mix(m00, m10, frac.x), mix(m01, m11, frac.x), frac.y);
+}
+
+fn chebyshev(moments: vec2<f32>, depth: f32) -> f32 {
+    if depth <= moments.x {
+        return 1.0;
+    }
+    let variance = max(moments.y - moments.x * moments.x, VSM_MIN_VARIANCE);
+    let delta = depth - moments.x;
+    return clamp(variance / (variance + delta * delta), 0.0, 1.0);
+}
+
+fn cascade_visibility_vsm(
+    held: Cascade,
+    position: vec4<f32>,
+    unit: vec4<f32>,
+    incidence: f32,
+    vertical: f32,
+) -> f32 {
+    let offset = held.texel * 2.0;
+    let offset_position = vec4<f32>(
+        position.x + unit.x * offset,
+        position.y + unit.y * offset,
+        position.z + unit.z * offset,
+        1.0,
+    );
+    let placed = held.clip0 * offset_position.x
+        + held.clip1 * offset_position.y
+        + held.clip2 * offset_position.z
+        + held.clip3 * offset_position.w;
+    if placed.w <= 0.0 {
+        return 1.0;
+    }
+    let inverse = 1.0 / placed.w;
+    let local = vec2<f32>(
+        placed.x * inverse * 0.5 + 0.5,
+        placed.y * inverse * vertical + 0.5,
+    );
+    if local.x < 0.0 || local.x > 1.0 || local.y < 0.0 || local.y > 1.0 {
+        return 1.0;
+    }
+    let pages_x = u32(held.atlas.x + 0.5);
+    let base = u32(held.atlas.y + 0.5);
+    let page_coord = vec2<u32>(min(vec2<u32>(local * f32(pages_x)), vec2<u32>(pages_x - 1u)));
+    let entry = shadow_pages[base + page_coord.y * pages_x + page_coord.x];
+    let phys_plus = entry & 0xFFFFu;
+    if phys_plus == 0u || (entry >> 16u) != (held.pad0 & 0xFFFFu) {
+        return 1.0;
+    }
+    let phys = phys_plus - 1u;
+    let pool_pages_x = u32(POOL_SIZE) / u32(PAGE_TEXELS);
+    let page_origin = vec2<u32>(phys % pool_pages_x, phys / pool_pages_x) * u32(PAGE_TEXELS);
+    let in_page = fract(local * f32(pages_x));
+    let phys_uv = (vec2<f32>(page_origin) + in_page * f32(PAGE_TEXELS) + vec2<f32>(0.5)) / f32(POOL_SIZE);
+    let slope = sqrt(max(0.0, 1.0 - incidence * incidence)) / max(incidence, 0.1);
+    let depth = placed.z * inverse - 0.0005 - held.texel / held.depth_span * slope;
+    return chebyshev(fetch_moments(phys_uv, page_origin), depth);
+}
+
+fn cascade_visibility_depth(
     held: Cascade,
     position: vec4<f32>,
     unit: vec4<f32>,
@@ -256,6 +331,19 @@ fn cascade_visibility(
         1.0,
         outside,
     );
+}
+
+fn cascade_visibility(
+    held: Cascade,
+    position: vec4<f32>,
+    unit: vec4<f32>,
+    incidence: f32,
+    vertical: f32,
+) -> f32 {
+    if held.atlas.w > 0.0 {
+        return cascade_visibility_vsm(held, position, unit, incidence, vertical);
+    }
+    return cascade_visibility_depth(held, position, unit, incidence, vertical);
 }
 
 fn sun_visibility(position: vec4<f32>, unit: vec4<f32>, incidence: f32, reach: f32) -> f32 {

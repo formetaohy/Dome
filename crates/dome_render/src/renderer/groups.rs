@@ -39,7 +39,6 @@ pub(super) struct Groups {
     pages: Slots,
     depth_view: Resident,
     lit_view: Resident,
-    cascade_views: Slots,
     cell_views: Slots,
     capture_views: Slots,
     cube_cull: Slots,
@@ -64,7 +63,6 @@ impl Groups {
             pages: Slots::new(),
             depth_view: Resident::default(),
             lit_view: Resident::default(),
-            cascade_views: Slots::new(),
             cell_views: Slots::new(),
             capture_views: Slots::new(),
             cube_cull: Slots::new(),
@@ -126,10 +124,12 @@ impl Renderer {
             instances: instances_binding(&self.instance_buffer),
             motion: self.temporality.record(),
             control: self.transparency.control(),
+            moments: self.vsm.moments_b(),
+            pages: self.vsm.table_binding(),
         };
         let entries = scene.entries(
             &self.shading,
-            (&self.shadow_map, &self.shadow_sampler),
+            (self.vsm.depth(), &self.shadow_sampler),
             (self.point_shadows.atlas(), self.point_shadows.sampler()),
             (self.probes.textures(), self.probes.samplers()),
         );
@@ -156,6 +156,8 @@ impl Renderer {
             instances: instances_binding(&self.instance_buffer),
             motion: self.captures.motion_view(),
             control: self.captures.control(),
+            moments: self.vsm.moments_b(),
+            pages: self.vsm.table_binding(),
         };
         let entries = scene.entries(
             &self.shading,
@@ -201,30 +203,6 @@ impl Renderer {
         self.groups
             .lit_view
             .resolve(layout, &entries, || self.draw.bind_group(2, &entries))
-    }
-
-    pub(super) fn cascade_view_group(
-        &mut self,
-        phase: Phase,
-        cascade: u32,
-        slots: u32,
-    ) -> BindGroup {
-        let bytes = u64::from(slots.max(1)) * INDEX_BYTES;
-        let cascade_base = u64::from(cascade) * u64::from(slots) * INDEX_BYTES;
-        let visible = match phase {
-            Phase::Occluder => self.shadow_visible.buffer().binding(cascade_base, bytes),
-            Phase::Remainder => self
-                .shadow_rest_visible
-                .buffer()
-                .binding(cascade_base, bytes),
-        };
-        let record = u64::from(phase.record(cascade)) * VIEW_BYTES;
-        let entries =
-            crate::batch::view_entries(self.shadow_views.binding(record, VIEW_BYTES), visible);
-        let layout = self.depth.group_layout(2);
-        let at = phase.record(cascade);
-        let resident = self.groups.cascade_views.at(at);
-        resident.resolve(layout, &entries, || self.depth.bind_group(2, &entries))
     }
 
     pub(super) fn cell_view_group(&mut self, cell: u32) -> BindGroup {

@@ -37,14 +37,6 @@ const DEPTH_CULL: ComputeShader = ComputeShader {
     workgroup: WORKGROUP,
 };
 
-const SHADOW_REMAINDER: ComputeShader = ComputeShader {
-    label: "shadow remainder",
-    source: shader!(cull),
-    entry: "shadow_remainder",
-    bindings: CULL_BINDINGS,
-    workgroup: WORKGROUP,
-};
-
 const CLUSTER_APPEND: ComputeShader = ComputeShader {
     label: "cluster append",
     source: shader!(cluster_append),
@@ -75,6 +67,36 @@ const CUBE_CULL: ComputeShader = ComputeShader {
     workgroup: WORKGROUP,
 };
 
+const VSM_BLUR_HORIZONTAL: ComputeShader = ComputeShader {
+    label: "vsm blur horizontal",
+    source: shader!(vsm_blur_h),
+    entry: "blur_horizontal",
+    bindings: &[
+        BindingSpec::depth_texture(0, VSM_SOURCE),
+        BindingSpec::storage_texture(0, VSM_DEST),
+    ],
+    workgroup: WORKGROUP,
+};
+
+const VSM_BLUR_VERTICAL: ComputeShader = ComputeShader {
+    label: "vsm blur vertical",
+    source: shader!(vsm_blur_v),
+    entry: "blur_vertical",
+    bindings: &[
+        BindingSpec::unfilterable_texture(0, VSM_SOURCE),
+        BindingSpec::storage_texture(0, VSM_DEST),
+    ],
+    workgroup: WORKGROUP,
+};
+
+pub(crate) fn vsm_blur_horizontal() -> &'static ComputeShader {
+    &VSM_BLUR_HORIZONTAL
+}
+
+pub(crate) fn vsm_blur_vertical() -> &'static ComputeShader {
+    &VSM_BLUR_VERTICAL
+}
+
 pub(crate) fn culling() -> &'static ComputeShader {
     &CULL
 }
@@ -83,9 +105,6 @@ pub(crate) fn depth_culling() -> &'static ComputeShader {
 }
 pub(crate) fn shadow_occluding() -> &'static ComputeShader {
     &SHADOW_OCCLUDER
-}
-pub(crate) fn shadow_remaining() -> &'static ComputeShader {
-    &SHADOW_REMAINDER
 }
 pub(crate) fn cluster_appending() -> &'static ComputeShader {
     &CLUSTER_APPEND

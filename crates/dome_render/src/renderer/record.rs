@@ -32,7 +32,6 @@ pub(super) struct FrameShared {
     pub(super) cluster_y: u32,
     pub(super) cluster_view: ViewRecord,
     pub(super) cascades: [Cascade; CASCADE_COUNT as usize],
-    pub(super) shadow_atlas: ShadowAtlas,
 }
 
 impl Renderer {
@@ -62,7 +61,7 @@ impl Renderer {
         let travel = Travel::of(light_transform);
         let keys: [Option<CascadeKey>; CASCADE_COUNT as usize] =
             std::array::from_fn(|at| self.cascade_shadows.key(at));
-        let (cascades, shadow_atlas) = shadow::cascades(
+        let mut cascades = shadow::cascades(
             Sight {
                 camera,
                 transform,
@@ -74,7 +73,7 @@ impl Renderer {
             self.device.limits().max_texture_dimension_2d,
             &keys,
         );
-        let cascade_hzb_levels = self.cascade_hzb_levels(&cascades, vertical);
+        self.vsm.note_cascades(&mut cascades);
         let direction = travel.direction();
         let radiance = light.color * light.intensity;
         let hzb_levels = if total == 0 {
@@ -177,34 +176,6 @@ impl Renderer {
             &self.views,
             &[main_view, depth_view, cluster_view],
         );
-        let shadow_views: [ViewRecord; (PHASES * CASCADE_COUNT) as usize] =
-            std::array::from_fn(|at| {
-                let at = at as u32;
-                let cascade = at % CASCADE_COUNT;
-                let held = record_of_view(
-                    &View::of(cascades[cascade as usize].clip),
-                    total,
-                    Vec3::ZERO,
-                    Vec3::Z,
-                    palette_base,
-                );
-                match Phase::of(at) {
-                    Phase::Occluder => ViewRecord {
-                        occluder: cascades[cascade as usize].occluder,
-                        ..held
-                    },
-                    Phase::Remainder => ViewRecord {
-                        hzb_levels: cascade_hzb_levels[cascade as usize],
-                        view_width: cascades[cascade as usize].side as f32,
-                        view_height: cascades[cascade as usize].side as f32,
-                        vertical,
-                        occluder: cascades[cascade as usize].occluder,
-                        ..held
-                    },
-                }
-            });
-        self.shadow_views_up
-            .write(&self.queue, &self.shadow_views, &shadow_views);
         let cascade_records: [CascadeRecord; CASCADE_COUNT as usize] =
             std::array::from_fn(|at| record_of_cascade(&cascades[at]));
         self.cascades_up
@@ -310,7 +281,6 @@ impl Renderer {
             cluster_y,
             cluster_view,
             cascades,
-            shadow_atlas,
         }
     }
 }

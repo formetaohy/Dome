@@ -194,6 +194,14 @@ fn entry(
             },
             None,
         ),
+        BindingKind::StorageTexture => (
+            wgpu::BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: wgpu::TextureFormat::Rg32Float,
+                view_dimension: wgpu::TextureViewDimension::D2,
+            },
+            None,
+        ),
         BindingKind::FilteringSampler | BindingKind::SamplerTable => (
             wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             table_count(spec.kind, tables, label),
@@ -375,6 +383,18 @@ fn resource<'a>(
             );
             wgpu::BindingResource::TextureView(texture.view())
         }
+        (BindingKind::StorageTexture, Resource::Texture(texture)) => {
+            assert_texture(device, texture);
+            assert!(
+                texture.usages().contains(TextureUsages::STORAGE_BINDING),
+                "a storage image binding requires a storable texture"
+            );
+            assert!(
+                texture.format() == wgpu::TextureFormat::Rg32Float,
+                "a storage image binding requires an rg32float texture"
+            );
+            wgpu::BindingResource::TextureView(texture.view())
+        }
         (BindingKind::FilteringSampler, Resource::Sampler(sampler)) => {
             assert_sampler(device, sampler);
             assert!(
@@ -420,6 +440,7 @@ fn resource<'a>(
                 BindingKind::SampledTexture => "sampled image",
                 BindingKind::UnfilterableTexture => "unfilterable image",
                 BindingKind::DepthTexture => "depth image",
+                BindingKind::StorageTexture => "storage image",
                 BindingKind::FilteringSampler => "filtering sampler",
                 BindingKind::NonFilteringSampler => "non filtering sampler",
                 BindingKind::ComparisonSampler => "comparison sampler",

@@ -222,22 +222,32 @@ impl ViewRecord {
 }
 
 pub(crate) fn record_of_cascade(cascade: &Cascade) -> CascadeRecord {
+    let atlas = if cascade.pages_x > 0 {
+        Fvec4 {
+            x: cascade.pages_x as f32,
+            y: cascade.base as f32,
+            z: cascade.side as f32,
+            w: 1.0 / crate::abi::POOL_SIZE as f32,
+        }
+    } else {
+        Fvec4 {
+            x: cascade.atlas_origin.x,
+            y: cascade.atlas_origin.y,
+            z: cascade.atlas_scale,
+            w: 0.0,
+        }
+    };
     CascadeRecord {
         clip0: vector(cascade.clip.col(0)),
         clip1: vector(cascade.clip.col(1)),
         clip2: vector(cascade.clip.col(2)),
         clip3: vector(cascade.clip.col(3)),
-        atlas: Fvec4 {
-            x: cascade.atlas_origin.x,
-            y: cascade.atlas_origin.y,
-            z: cascade.atlas_scale,
-            w: 0.0,
-        },
+        atlas,
         split: cascade.split,
         texel: cascade.texel,
         depth_span: cascade.depth_span,
         atlas_texel: cascade.atlas_texel,
-        pad0: 0,
+        pad0: cascade.generation,
         pad1: 0,
         pad2: 0,
         pad3: 0,

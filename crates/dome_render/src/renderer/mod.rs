@@ -10,6 +10,7 @@ mod query;
 mod scene;
 mod scratch;
 mod setup;
+mod vsm;
 
 mod record;
 
@@ -20,6 +21,7 @@ use present::Queued;
 use record::{FrameRecord, FrameShared};
 use scene::Collection;
 use scratch::Scratch;
+use vsm::{ShadowPrepare, VirtualShadows};
 
 use crate::abi::Fvec4;
 use crate::abi::{
@@ -37,7 +39,7 @@ use crate::environment::{
 };
 use crate::frame::{
     Batch, Placement, Run, Screen, ambient_of, camera_of, direction_record, light_of, record_of,
-    record_of_cascade, record_of_depth_view, record_of_main_view, record_of_view, vector,
+    record_of_cascade, record_of_depth_view, record_of_main_view, vector,
 };
 use crate::growing::Growing;
 use crate::hzb::{CullTarget, Hzb, HzbPipelines};
@@ -55,9 +57,8 @@ use crate::post::Post;
 use crate::probe::Probes;
 use crate::program;
 use crate::shading::Shading;
-use crate::shadow::{self, Cascade, CascadeKey, ShadowAtlas, Travel};
-use crate::shadow_hzb::CascadeHzb;
-use crate::shadow_view::{Due, PHASES, Phase, ShadowPlan, ShadowViews};
+use crate::shadow::{self, Cascade, CascadeKey, Travel};
+use crate::shadow_view::{ShadowPlan, ShadowViews};
 use crate::skin::Skin;
 use crate::span;
 use crate::statistics::Statistics;
@@ -131,7 +132,6 @@ pub struct Renderer {
     depth_cull: ComputePipeline,
     cube_cull: ComputePipeline,
     shadow_occluder: ComputePipeline,
-    shadow_remainder: ComputePipeline,
     cluster_append: ComputePipeline,
     draw: GraphicsPipeline,
     draw_two_sided: GraphicsPipeline,
@@ -153,7 +153,6 @@ pub struct Renderer {
     shadow_two_sided: GraphicsPipeline,
     shadow_clear: GraphicsPipeline,
     cascade_shadows: ShadowViews<CascadeKey>,
-    cascade_hzb: Option<CascadeHzb>,
     shadow_plan: ShadowPlan,
     shadow_stale: bool,
     depth: GraphicsPipeline,
@@ -166,10 +165,10 @@ pub struct Renderer {
     meshes: MeshLibrary,
     materials: MaterialLibrary,
     material_records: Growing,
-    shadow_map: Texture,
-    shadow_atlas: ShadowAtlas,
+    vsm: VirtualShadows,
+    blur_horizontal: ComputePipeline,
+    blur_vertical: ComputePipeline,
     views: GpuBuffer,
-    shadow_views: GpuBuffer,
     light: GpuBuffer,
     shadow_sampler: Sampler,
     shading: Shading,
@@ -190,8 +189,6 @@ pub struct Renderer {
     batches: crate::batches::Batches,
     shadow_visible: Growing,
     shadow_arguments: Growing,
-    shadow_rest_visible: Growing,
-    shadow_rest_arguments: Growing,
     shadow_span: u64,
     point_light: Growing,
     cluster_ranges: Growing,
@@ -202,7 +199,6 @@ pub struct Renderer {
     cluster_view: Option<ViewRecord>,
     cluster_lights: Vec<PointLightRecord>,
     views_up: Upload<ViewRecord>,
-    shadow_views_up: Upload<ViewRecord>,
     cascades_up: Upload<CascadeRecord>,
     light_up: Upload<LightRecord>,
     sky_up: Upload<SkyRecord>,
@@ -365,23 +361,8 @@ impl Renderer {
             cluster_y,
             cluster_view,
             cascades,
-            shadow_atlas,
         } = recorded;
         self.cluster_range_capacity = cluster_bytes;
-        if shadow_atlas != self.shadow_atlas {
-            let side = shadow_atlas.side();
-            self.shadow_map = Texture::new(
-                &self.device,
-                "dome shadow map",
-                side,
-                side,
-                1,
-                TextureFormat::Depth32Float,
-                TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-            );
-            self.shadow_atlas = shadow_atlas;
-            self.shadow_stale = true;
-        }
         let depth = self.scene_depth(width, height);
         let mut submission = Submission::new(&self.device, "dome frame");
         if collection.total == 0 {
@@ -409,7 +390,6 @@ impl Renderer {
             probe_count,
             depth,
             cascades,
-            shadow_atlas: shadow_atlas.side(),
             pose,
             near: camera.near,
             far: camera.far,
@@ -432,8 +412,6 @@ impl Renderer {
             depth_view: None,
             main_view: None,
             pool: None,
-            occluder_views: std::array::from_fn(|_| None),
-            remainder_views: std::array::from_fn(|_| None),
         };
         self.graph.build(empty, blended);
         self.graph.compile();

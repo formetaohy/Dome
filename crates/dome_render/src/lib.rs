@@ -27,7 +27,6 @@ mod renderer;
 mod runs;
 mod shading;
 mod shadow;
-mod shadow_hzb;
 mod shadow_view;
 mod skin;
 mod span;

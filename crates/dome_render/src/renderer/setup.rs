@@ -17,17 +17,18 @@ impl Renderer {
                 "the {CLUSTER_ARENA_BYTES} byte cluster arena outruns the device storage binding"
             )));
         }
+        if device.limits().max_texture_dimension_2d < crate::abi::POOL_SIZE {
+            return Err(GpuUnavailable::NoAdapter(format!(
+                "a shadow pool of {} texels outruns the device texture dimension {}",
+                crate::abi::POOL_SIZE,
+                device.limits().max_texture_dimension_2d
+            )));
+        }
         let queue = Queue::of(&device);
         let storage = BufferUsages::STORAGE | BufferUsages::COPY_DST;
-        let shadow_map = Texture::new(
-            &device,
-            "dome shadow map",
-            1,
-            1,
-            1,
-            TextureFormat::Depth32Float,
-            TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-        );
+        let vsm = VirtualShadows::new(&device);
+        let blur_horizontal = ComputePipeline::new(&device, program::vsm_blur_horizontal());
+        let blur_vertical = ComputePipeline::new(&device, program::vsm_blur_vertical());
         let shadow_sampler = Sampler::new(
             &device,
             SamplerDesc {
@@ -200,19 +201,12 @@ impl Renderer {
         let cull = ComputePipeline::new(&device, program::culling());
         let depth_cull = ComputePipeline::new(&device, program::depth_culling());
         let shadow_occluder = ComputePipeline::new(&device, program::shadow_occluding());
-        let shadow_remainder = ComputePipeline::new(&device, program::shadow_remaining());
         let cube_cull = ComputePipeline::new(&device, program::cube_culling());
         let cluster_append = ComputePipeline::new(&device, program::cluster_appending());
         let post = Post::new(&device, format);
         let meshes = MeshLibrary::new(&device);
         let materials = MaterialLibrary::new(&device, &queue, tables);
         let views = GpuBuffer::new(&device, "dome views", 3 * VIEW_BYTES, storage);
-        let shadow_views = GpuBuffer::new(
-            &device,
-            "dome shadow views",
-            u64::from(PHASES * CASCADE_COUNT) * VIEW_BYTES,
-            storage,
-        );
         let light = GpuBuffer::new(&device, "dome light", LIGHT_BYTES, storage);
         let cascades = GpuBuffer::new(
             &device,
@@ -241,12 +235,6 @@ impl Renderer {
             "dome shadow arguments",
             storage | BufferUsages::INDIRECT,
         );
-        let shadow_rest_visible = Growing::new(&device, "dome shadow rest visible", storage);
-        let shadow_rest_arguments = Growing::new(
-            &device,
-            "dome shadow rest arguments",
-            storage | BufferUsages::INDIRECT,
-        );
         let point_light = Growing::new(&device, "dome point lights", storage);
         let cluster_ranges = Growing::new(&device, "dome cluster ranges", storage);
         let cluster_ids = GpuBuffer::new(
@@ -269,7 +257,6 @@ impl Renderer {
             cull,
             depth_cull,
             shadow_occluder,
-            shadow_remainder,
             cube_cull,
             cluster_append,
             draw,
@@ -292,7 +279,6 @@ impl Renderer {
             shadow_two_sided,
             shadow_clear,
             cascade_shadows: ShadowViews::new(),
-            cascade_hzb: None,
             shadow_plan: ShadowPlan::new(),
             shadow_stale: true,
             depth,
@@ -310,10 +296,10 @@ impl Renderer {
                 storage,
                 MATERIAL_BYTES,
             ),
-            shadow_map,
-            shadow_atlas: ShadowAtlas::PLACEHOLDER,
+            vsm,
+            blur_horizontal,
+            blur_vertical,
             views,
-            shadow_views,
             light,
             shadow_sampler,
             shading,
@@ -333,8 +319,6 @@ impl Renderer {
             batches: crate::batches::Batches::new(),
             shadow_visible,
             shadow_arguments,
-            shadow_rest_visible,
-            shadow_rest_arguments,
             shadow_span: 0,
             point_light,
             cluster_ranges,
@@ -345,7 +329,6 @@ impl Renderer {
             cluster_view: None,
             cluster_lights: Vec::new(),
             views_up: Upload::default(),
-            shadow_views_up: Upload::default(),
             cascades_up: Upload::default(),
             light_up: Upload::default(),
             sky_up: Upload::default(),

@@ -49,7 +49,6 @@ pub(crate) struct Pyramid {
     levels: Vec<Texture>,
     reductions: Vec<BindGroup>,
     source: GpuBuffer,
-    area: DepthArea,
     base_source: Resident,
     base_image: Resident,
     reduce_source: Resident,
@@ -119,16 +118,11 @@ impl Pyramid {
             levels,
             reductions,
             source,
-            area,
             base_source: Resident::default(),
             base_image: Resident::default(),
             reduce_source: Resident::default(),
             cull_group: Resident::default(),
         }
-    }
-
-    pub(crate) fn area(&self) -> DepthArea {
-        self.area
     }
 
     pub(crate) fn levels(&self) -> u32 {
