@@ -3,7 +3,6 @@ use super::*;
 use crate::batches::Identity;
 use crate::instances::{Key, Source};
 use crate::mesh::Cluster;
-use crate::point_shadow::POINT_SHADOW_NONE;
 use crate::point_slot::PointSlot;
 use std::ops::Range;
 
@@ -26,7 +25,6 @@ pub(super) struct Collection<'a> {
     pub(super) highlight: u32,
     pub(super) lights: &'a [PointLightRecord],
     pub(super) casting: &'a [(u32, PointLightRecord)],
-    pub(super) adopted: &'a [u32],
     pub(super) uploads: Uploads<'a>,
 }
 
@@ -69,7 +67,6 @@ impl Renderer {
             gathered_lights,
             light_entities,
             casting,
-            adopted,
             dirty,
             erased,
             joints,
@@ -441,7 +438,6 @@ impl Renderer {
                 entities: light_entities,
                 records: lights,
                 casting,
-                adopted,
             },
         );
         Collection {
@@ -460,7 +456,6 @@ impl Renderer {
                 .unwrap_or(NO_HIGHLIGHT),
             lights,
             casting,
-            adopted,
             uploads: Uploads { records, runs },
         }
     }
@@ -471,7 +466,6 @@ struct Lights<'a> {
     entities: &'a mut Vec<Entity>,
     records: &'a mut Vec<PointLightRecord>,
     casting: &'a mut Vec<(u32, PointLightRecord)>,
-    adopted: &'a mut Vec<u32>,
 }
 
 fn fill_lights(world: &World, phase: f32, eye: Vec3, slot: &mut PointSlot, out: Lights<'_>) {
@@ -480,7 +474,6 @@ fn fill_lights(world: &World, phase: f32, eye: Vec3, slot: &mut PointSlot, out: 
         entities,
         records: lights,
         casting,
-        adopted,
     } = out;
     gathered.clear();
     let (transforms, previous_transforms, light_column, hidden) = world.columns::<(
@@ -536,9 +529,6 @@ fn fill_lights(world: &World, phase: f32, eye: Vec3, slot: &mut PointSlot, out: 
     entities.clear();
     entities.extend(gathered.iter().map(|(entity, _)| *entity));
     let assigned = slot.adopt(entities);
-    adopted.clear();
-    adopted.extend_from_slice(slot.adopted());
-    let span = 1.0 / slot.capacity() as f32;
     lights.clear();
     casting.clear();
     for ((_, record), held) in gathered.iter_mut().zip(assigned) {
@@ -546,8 +536,8 @@ fn fill_lights(world: &World, phase: f32, eye: Vec3, slot: &mut PointSlot, out: 
         record.shadow = match held {
             Some(slot) => {
                 let shadow = Fvec4 {
-                    x: slot as f32 * span,
-                    y: span,
+                    x: point_base(slot) as f32,
+                    y: point_generation(record) as f32,
                     z: near,
                     w: record.position.w,
                 };

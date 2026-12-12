@@ -58,7 +58,7 @@ impl Renderer {
         let _ = clear;
         let travel = Travel::of(light_transform);
         let keys: [Option<CascadeKey>; CASCADE_COUNT as usize] =
-            std::array::from_fn(|at| self.cascade_shadows.key(at));
+            std::array::from_fn(|at| self.vsm.cascade_key(at));
         let mut cascades = shadow::cascades(
             Sight {
                 camera,

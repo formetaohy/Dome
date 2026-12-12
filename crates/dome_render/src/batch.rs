@@ -48,8 +48,7 @@ impl<'a> DrawScene<'a> {
         &self,
         shading: &'a Shading,
         shadow: (&'a Texture, &'a Sampler),
-        point_shadow: (&'a Texture, &'a Sampler),
-    ) -> [Binding<'a>; 26] {
+    ) -> [Binding<'a>; 24] {
         [
             Binding::buffer(program::DRAW_LIGHT, self.light),
             Binding::buffer(program::DRAW_CASCADES, self.cascades),
@@ -70,8 +69,6 @@ impl<'a> DrawScene<'a> {
             Binding::sampler(program::SHADE_RADIANCE_SAMPLER, shading.sampler()),
             Binding::texture(program::SHADE_BRDF, shading.brdf()),
             Binding::sampler(program::SHADE_BRDF_SAMPLER, shading.brdf_sampler()),
-            Binding::texture(program::POINT_SHADOW_TEXTURE, point_shadow.0),
-            Binding::sampler(program::POINT_SHADOW_SAMPLER, point_shadow.1),
             Binding::buffer(program::DRAW_LIGHT_IDS, self.light_ids),
             Binding::texture(program::DRAW_MOMENTS, self.moments),
             Binding::buffer(program::DRAW_SHADOW_PAGES, self.pages),

@@ -368,28 +368,17 @@ fn sun_visibility(position: vec4<f32>, unit: vec4<f32>, incidence: f32, reach: f
     return visibility;
 }
 
-fn point_compared(
-    atlas: texture_depth_2d,
-    atlas_sampler: sampler_comparison,
-    at: vec2<f32>,
-    depth: f32,
-) -> f32 {
-    return textureSampleCompareLevel(atlas, atlas_sampler, at, depth);
-}
-
-fn point_visible(
-    atlas: texture_depth_2d,
-    atlas_sampler: sampler_comparison,
+fn point_visibility(
     fragment: vec4<f32>,
     center: vec4<f32>,
     shadow: vec4<f32>,
     slope: f32,
 ) -> f32 {
-    let origin = shadow.x;
-    let scale = shadow.y;
+    let base = u32(shadow.x + 0.5);
+    let generation = u32(shadow.y + 0.5);
     let near = shadow.z;
     let far = shadow.w;
-    if origin < 0.0 {
+    if shadow.x < 0.0 {
         return 1.0;
     }
     let dx = fragment.x - center.x;
@@ -398,62 +387,52 @@ fn point_visible(
     let across = abs(dx);
     let rising = abs(dy);
     let forward = abs(dz);
-    var index = 0.0;
+    var index = 0u;
     var horizontal = -dz;
     var sideways = -dy;
     var major = across;
     if across >= rising && across >= forward {
         if dx < 0.0 {
-            index = 1.0;
+            index = 1u;
             horizontal = dz;
         }
     } else if rising >= forward {
         major = rising;
-        index = 2.0;
+        index = 2u;
         horizontal = dx;
         sideways = dz;
         if dy < 0.0 {
-            index = 3.0;
+            index = 3u;
             sideways = -dz;
         }
     } else {
         major = forward;
-        index = 4.0;
+        index = 4u;
         horizontal = dx;
         sideways = -dy;
         if dz < 0.0 {
-            index = 5.0;
+            index = 5u;
             horizontal = -dx;
         }
     }
     let span = max(major, 0.000001);
-    let margin = 0.5 / f32(POINT_SHADOW_SIDE);
-    let left = clamped(0.5 + 0.5 * horizontal / span, margin, 1.0 - margin);
-    let top = clamped(0.5 - 0.5 * sideways / span, margin, 1.0 - margin);
-    let at = vec2<f32>((index + left) * (1.0 / f32(CUBE_FACES)), origin + top * scale);
-    let texel = vec2<f32>((1.0 / f32(CUBE_FACES)) / f32(POINT_SHADOW_SIDE), scale / f32(POINT_SHADOW_SIDE));
-    let low = vec2<f32>(index * (1.0 / f32(CUBE_FACES)) + texel.x * 0.5, origin + texel.y * 0.5);
-    let high = vec2<f32>(
-        (index + 1.0) * (1.0 / f32(CUBE_FACES)) - texel.x * 0.5,
-        origin + scale - texel.y * 0.5,
-    );
+    let uv = vec2<f32>(0.5 + 0.5 * horizontal / span, 0.5 - 0.5 * sideways / span);
+    let pages_x = u32(POINT_PAGES_X);
+    let page_coord = min(vec2<u32>(uv * f32(pages_x)), vec2<u32>(pages_x - 1u));
+    let entry = shadow_pages[base + index * pages_x * pages_x + page_coord.y * pages_x + page_coord.x];
+    let phys_plus = entry & 0xFFFFu;
+    if phys_plus == 0u || (entry >> 16u) != (generation & 0xFFFFu) {
+        return 1.0;
+    }
+    let phys = phys_plus - 1u;
+    let pool_pages_x = u32(POOL_SIZE) / u32(PAGE_TEXELS);
+    let page_origin = vec2<u32>(phys % pool_pages_x, phys / pool_pages_x) * u32(PAGE_TEXELS);
+    let in_page = fract(uv * f32(pages_x));
+    let phys_uv = (vec2<f32>(page_origin) + in_page * f32(PAGE_TEXELS) + vec2<f32>(0.5)) / f32(POOL_SIZE);
     let bias = span * (2.0 / f32(POINT_SHADOW_SIDE)) * (1.5 + 2.0 * slope);
     let reach = max(span - bias, near * 0.5);
     let depth = (far * near / reach - far) / (near - far);
-    let left_x = clamped(at.x - texel.x, low.x, high.x);
-    let right_x = clamped(at.x + texel.x, low.x, high.x);
-    let down_y = clamped(at.y - texel.y, low.y, high.y);
-    let up_y = clamped(at.y + texel.y, low.y, high.y);
-    let total = point_compared(atlas, atlas_sampler, vec2<f32>(left_x, down_y), depth)
-        + point_compared(atlas, atlas_sampler, vec2<f32>(at.x, down_y), depth)
-        + point_compared(atlas, atlas_sampler, vec2<f32>(right_x, down_y), depth)
-        + point_compared(atlas, atlas_sampler, vec2<f32>(left_x, at.y), depth)
-        + point_compared(atlas, atlas_sampler, vec2<f32>(at.x, at.y), depth)
-        + point_compared(atlas, atlas_sampler, vec2<f32>(right_x, at.y), depth)
-        + point_compared(atlas, atlas_sampler, vec2<f32>(left_x, up_y), depth)
-        + point_compared(atlas, atlas_sampler, vec2<f32>(at.x, up_y), depth)
-        + point_compared(atlas, atlas_sampler, vec2<f32>(right_x, up_y), depth);
-    return total * (1.0 / 9.0);
+    return chebyshev(fetch_moments(phys_uv, page_origin), depth);
 }
 
 struct VertexOut {
@@ -585,9 +564,7 @@ fn point_term(
     }
     let attenuation = falloff * falloff / max(distance2, 0.0001);
     let slope = sqrt(max(0.0, 1.0 - n_dot_l * n_dot_l)) / max(n_dot_l, 0.2);
-    let visible = point_visible(
-        point_shadows,
-        point_shadower,
+    let visible = point_visibility(
         position,
         vec4<f32>(point.x, point.y, point.z, 0.0),
         shadow,

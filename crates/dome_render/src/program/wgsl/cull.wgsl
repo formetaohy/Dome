@@ -282,19 +282,6 @@ fn emit_clusters_lod(index: u32, instance: Instance, held: View) {
 }
 
 @compute @workgroup_size(WORKGROUP)
-fn cube(@builtin(global_invocation_id) global: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
-    let index = global.x;
-    let held = view[0u];
-    if index < held.instances {
-        let instance = instances[index];
-        if instance.blended == 0u && framed(held, instance.bounds) {
-            emit_clusters(index, instance, held);
-        }
-    }
-    flush(local.x);
-}
-
-@compute @workgroup_size(WORKGROUP)
 fn compute(@builtin(global_invocation_id) global: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
     let index = global.x;
     let held = view[0u];

@@ -17,13 +17,11 @@
 @group(0) @binding(SHADOW_SHADOW) var shadows: texture_depth_2d;
 @group(0) @binding(SHADOW_SAMPLER) var shadower: sampler_comparison;
 @group(0) @binding(DRAW_MOMENTS) var moments: texture_2d<f32>;
-@group(0) @binding(DRAW_SHADOW_PAGES) var<storage, read> shadow_pages: array<u32, 1024>;
+@group(0) @binding(DRAW_SHADOW_PAGES) var<storage, read> shadow_pages: array<u32, POINT_PAGE_BASE + POINT_SLOT_PAGES * POINT_SHADOW_CASTERS>;
 @group(0) @binding(SHADE_RADIANCE) var radiance: texture_2d<f32>;
 @group(0) @binding(SHADE_RADIANCE_SAMPLER) var radiance_sampler: sampler;
 @group(0) @binding(SHADE_BRDF) var brdf: texture_2d<f32>;
 @group(0) @binding(SHADE_BRDF_SAMPLER) var brdf_sampler: sampler;
-@group(0) @binding(POINT_SHADOW_TEXTURE) var point_shadows: texture_depth_2d;
-@group(0) @binding(POINT_SHADOW_SAMPLER) var point_shadower: sampler_comparison;
 @group(1) @binding(TABLE_TEXTURES) var textures: binding_array<texture_2d<f32>, TEXTURE_TABLE_EXTENT>;
 @group(1) @binding(TABLE_SAMPLERS) var samplers: binding_array<sampler, SAMPLER_TABLE_EXTENT>;
 @group(2) @binding(VIEW_VIEW) var<storage, read> view: array<View>;

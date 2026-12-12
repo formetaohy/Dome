@@ -4,7 +4,6 @@ use dome_gpu::Binding;
 
 pub(super) struct ChannelFrame<'a> {
     pub(super) clear: [f32; 4],
-    pub(super) frame: u64,
     pub(super) collection: &'a Collection<'a>,
     pub(super) cluster_bytes: u64,
     pub(super) cluster_x: u32,
@@ -23,7 +22,6 @@ pub(super) struct ChannelFrame<'a> {
     pub(super) travel: Travel,
     pub(super) capture_rotation: Mat4,
     pub(super) capture_intensity: f32,
-    pub(super) plan: ShadowPlan,
     pub(super) lighting: bool,
     pub(super) base_bytes: u64,
     pub(super) argument_bytes: u64,
@@ -86,20 +84,11 @@ impl Renderer {
         self.main_ids.extend(batches.iter().map(|batch| batch.id));
         let lost = reallocated || self.shadow_stale;
         self.shadow_stale = false;
-        let mut plan = std::mem::take(&mut self.shadow_plan);
-        plan.begin();
-        self.cascade_shadows.resize(CASCADE_COUNT as usize);
-        if lost {
-            self.cascade_shadows.invalidate();
-        }
-        for (cascade, held) in frame.cascades.iter().enumerate() {
-            self.cascade_shadows
-                .plan(cascade, held.key, held.clip, collection.swept);
-        }
         self.vsm.prepare(
             &self.queue,
             ShadowPrepare {
                 cascades: &frame.cascades,
+                points: collection.casting,
                 instances: &self.instances,
                 swept: collection.swept,
                 palette_base: self.palettes.base(),
@@ -107,26 +96,6 @@ impl Renderer {
                 lost,
             },
         );
-        for task in self.vsm.tasks() {
-            plan.mark_cascade(task.cascade);
-        }
-        self.point_shadows.prepare(
-            &self.device,
-            &self.queue,
-            &PointShadowFrame {
-                casting: collection.casting,
-                adopted: collection.adopted,
-                instances: total,
-                slots,
-                palette_base: self.palettes.base(),
-                ids: records.len() as u32,
-                swept: collection.swept,
-                lost,
-            },
-        );
-        self.point_shadows
-            .schedule(&mut plan, crate::abi::POINT_SHADOW_REDRAWS);
-        frame.plan = plan;
         frame.base_bytes = (records.len().max(1) as u64) * BATCH_BYTES;
         frame.workgroups = [total.div_ceil(WORKGROUP), 1, 1];
         submission.clear(
@@ -134,13 +103,6 @@ impl Renderer {
             0,
             records.len().max(1) as u64 * ARGUMENT_BYTES,
         );
-        for cell in frame.plan.cells() {
-            submission.clear(
-                self.point_shadows.arguments_buffer(),
-                self.point_shadows.arguments_offset(*cell),
-                self.point_shadows.arguments_bytes(),
-            );
-        }
     }
 
     pub(super) fn cull_stage(
@@ -154,7 +116,6 @@ impl Renderer {
         let slots = collection.slots;
         let point_light_count = points.len() as u32;
         let lighting = frame.lighting;
-        let plan = &frame.plan;
         let base_bytes = frame.base_bytes;
         let argument_bytes = frame.argument_bytes;
         let workgroups = frame.workgroups;
@@ -196,16 +157,6 @@ impl Renderer {
                 depth_target,
             );
             compute.dispatch(&self.depth_cull, &depth_cull, workgroups);
-            for cell in plan.cells() {
-                let cell = *cell;
-                let group = self.cube_cull_group(
-                    cell,
-                    instances,
-                    base_bytes,
-                    STATISTICS_CELL + cell / crate::abi::POINT_SHADOW_FACES,
-                );
-                compute.dispatch(&self.cube_cull, &group, workgroups);
-            }
         }
         if lighting {
             self.cluster_view = Some(frame.cluster_view);
@@ -219,7 +170,6 @@ impl Renderer {
         let batches = collection.batches;
         let depth_batches = collection.depth_batches;
         let slots = collection.slots;
-        let plan = &frame.plan;
         frame.geometry = Some(self.geometry_group());
         frame.draw = Some(self.lit_group());
         self.page_tables.clear();
@@ -233,15 +183,6 @@ impl Renderer {
             }
         }
         frame.depth_view = Some(self.depth_view_group(slots));
-        self.cell_views.clear();
-        self.cell_views.resize(
-            (self.point_shadows.rows() * crate::abi::POINT_SHADOW_FACES) as usize,
-            None,
-        );
-        for cell in plan.cells() {
-            let group = self.cell_view_group(*cell);
-            self.cell_views[*cell as usize] = Some(group);
-        }
         frame.main_view = Some(self.lit_view_group(slots));
         frame.pool = Some(self.pool_group());
         crate::frame::runs(
@@ -417,9 +358,7 @@ impl Renderer {
                         .shadow_arguments
                         .buffer()
                         .binding(0, frame.argument_bytes),
-                    statistics: self
-                        .statistics
-                        .region(STATISTICS_CASCADE + task.cascade as u32),
+                    statistics: self.statistics.region(task.statistics),
                     lod: self.vsm.table_binding(),
                 };
                 let group = hzb.current_cull(
@@ -499,64 +438,6 @@ impl Renderer {
         );
     }
 
-    pub(super) fn point_shadow_stage(
-        &mut self,
-        submission: &mut Submission,
-        frame: &mut ChannelFrame<'_>,
-        timings: Option<&Timestamps>,
-    ) {
-        if !frame.plan.any_cell() {
-            return;
-        }
-        let geometry = frame
-            .geometry
-            .clone()
-            .expect("a bound frame holds its geometry group");
-        let pool = frame
-            .pool
-            .clone()
-            .expect("a bound frame holds its pool group");
-        let plan = &frame.plan;
-        let clear_draw = Draw::new(&self.shadow_clear, &[], CLEAR_VERTICES);
-        submission.render(
-            Pass::depth_keep("point-shadow", self.point_shadows.atlas())
-                .timed(timings.map(|held| held.pass("point-shadow"))),
-            |render| {
-                for cell in plan.cells() {
-                    let cell = *cell;
-                    let viewport = self.point_shadows.viewport(cell);
-                    render.draw(clear_draw.viewport(viewport));
-                    for run in &self.opaque_runs {
-                        let pipeline = if run.two_sided {
-                            &self.shadow_two_sided
-                        } else {
-                            &self.shadow
-                        };
-                        render.draw(
-                            Draw::indirect(
-                                pipeline,
-                                &[
-                                    geometry.clone(),
-                                    self.page_tables[run.page as usize]
-                                        .clone()
-                                        .expect("a drawn run names a page its tables hold"),
-                                    self.cell_views[cell as usize]
-                                        .clone()
-                                        .expect("a planned cell holds its view group"),
-                                    pool.clone(),
-                                ],
-                                self.meshes.index_binding(),
-                                self.point_shadows.arguments(cell, run.start, run.count),
-                                run.count,
-                            )
-                            .viewport(viewport),
-                        );
-                    }
-                }
-            },
-        );
-    }
-
     pub(super) fn forward_stage(
         &mut self,
         submission: &mut Submission,
@@ -580,8 +461,6 @@ impl Renderer {
         let clear = frame.clear;
         let sky = frame.sky;
         let scene_depth = frame.depth.clone();
-        let drawn = frame.frame;
-        let plan = std::mem::take(&mut frame.plan);
         submission.render(
             Pass::new(
                 "forward",
@@ -629,15 +508,6 @@ impl Renderer {
                 }
             },
         );
-        for cascade in 0..CASCADE_COUNT as usize {
-            if plan.cascade(cascade) {
-                self.cascade_shadows.redraw(cascade);
-            }
-        }
-        for cell in plan.cells() {
-            self.point_shadows.redrawn(*cell, drawn);
-        }
-        self.shadow_plan = plan;
     }
 
     pub(super) fn sky_stage(

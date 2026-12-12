@@ -183,8 +183,7 @@ impl Renderer {
         let probes = Probes::new(&device);
         let baker = Baker::new(context);
         let captures = Captures::new(context);
-        let point_shadows = PointShadows::new(&device);
-        let point_rows = point_shadows.rows();
+        let point_rows = crate::abi::POINT_SHADOW_CASTERS;
         let capture_statistics = STATISTICS_CELL + point_rows;
         let cluster_statistics = capture_statistics + crate::capture::view_count();
         let transparency_statistics = cluster_statistics + 1;
@@ -201,7 +200,6 @@ impl Renderer {
         let cull = ComputePipeline::new(&device, program::culling());
         let depth_cull = ComputePipeline::new(&device, program::depth_culling());
         let shadow_occluder = ComputePipeline::new(&device, program::shadow_occluding());
-        let cube_cull = ComputePipeline::new(&device, program::cube_culling());
         let cluster_append = ComputePipeline::new(&device, program::cluster_appending());
         let post = Post::new(&device, format);
         let meshes = MeshLibrary::new(&device);
@@ -257,7 +255,6 @@ impl Renderer {
             cull,
             depth_cull,
             shadow_occluder,
-            cube_cull,
             cluster_append,
             draw,
             draw_two_sided,
@@ -278,8 +275,6 @@ impl Renderer {
             shadow,
             shadow_two_sided,
             shadow_clear,
-            cascade_shadows: ShadowViews::new(),
-            shadow_plan: ShadowPlan::new(),
             shadow_stale: true,
             depth,
             depth_two_sided,
@@ -334,7 +329,6 @@ impl Renderer {
             sky_up: Upload::default(),
             points_up: Upload::default(),
             page_tables: Vec::new(),
-            cell_views: Vec::new(),
             opaque_runs: Vec::new(),
             all_runs: Vec::new(),
             palettes: Palettes::new(),
@@ -346,7 +340,6 @@ impl Renderer {
             pick_frame: None,
             pick_result: None,
             pick_queued: None,
-            point_shadows,
             point_slot: PointSlot::new(point_rows),
             transparency: Transparency::new(&device),
             temporality: Temporality::new(&device),

@@ -21,7 +21,7 @@ use present::Queued;
 use record::{FrameRecord, FrameShared};
 use scene::Collection;
 use scratch::Scratch;
-use vsm::{ShadowPrepare, VirtualShadows};
+use vsm::{POINT_SHADOW_NONE, ShadowPrepare, VirtualShadows, point_base, point_generation};
 
 use crate::abi::Fvec4;
 use crate::abi::{
@@ -51,14 +51,12 @@ use crate::material::{AlphaMode, Material, MaterialDesc, MaterialLibrary};
 use crate::mesh::{GeometryError, Mesh, MeshLibrary};
 use crate::palette::Palettes;
 use crate::pick::{Pick, PickFrame, PickResources, Picker};
-use crate::point_shadow::{PointShadowFrame, PointShadows};
 use crate::point_slot::PointSlot;
 use crate::post::Post;
 use crate::probe::Probes;
 use crate::program;
 use crate::shading::Shading;
 use crate::shadow::{self, Cascade, CascadeKey, Travel};
-use crate::shadow_view::{ShadowPlan, ShadowViews};
 use crate::skin::Skin;
 use crate::span;
 use crate::statistics::Statistics;
@@ -129,7 +127,6 @@ pub struct Renderer {
     queue: Queue,
     cull: ComputePipeline,
     depth_cull: ComputePipeline,
-    cube_cull: ComputePipeline,
     shadow_occluder: ComputePipeline,
     cluster_append: ComputePipeline,
     draw: GraphicsPipeline,
@@ -151,8 +148,6 @@ pub struct Renderer {
     shadow: GraphicsPipeline,
     shadow_two_sided: GraphicsPipeline,
     shadow_clear: GraphicsPipeline,
-    cascade_shadows: ShadowViews<CascadeKey>,
-    shadow_plan: ShadowPlan,
     shadow_stale: bool,
     depth: GraphicsPipeline,
     depth_two_sided: GraphicsPipeline,
@@ -203,7 +198,6 @@ pub struct Renderer {
     sky_up: Upload<SkyRecord>,
     points_up: Upload<PointLightRecord>,
     page_tables: Vec<Option<BindGroup>>,
-    cell_views: Vec<Option<BindGroup>>,
     opaque_runs: Vec<Run>,
     all_runs: Vec<Run>,
     palettes: Palettes,
@@ -215,7 +209,6 @@ pub struct Renderer {
     pick_frame: Option<PickFrame>,
     pick_result: Option<Pick>,
     pick_queued: Option<Vec2>,
-    point_shadows: PointShadows,
     point_slot: PointSlot,
     transparency: Transparency,
     temporality: Temporality,
@@ -378,7 +371,6 @@ impl Renderer {
         let empty = collection.total == 0;
         let mut frame = ChannelFrame {
             clear,
-            frame: drawn,
             collection: &collection,
             cluster_bytes,
             cluster_x,
@@ -397,7 +389,6 @@ impl Renderer {
             travel,
             capture_rotation,
             capture_intensity,
-            plan: ShadowPlan::new(),
             lighting: false,
             base_bytes: 0,
             argument_bytes: 0,

@@ -39,9 +39,7 @@ pub(super) struct Groups {
     pages: Slots,
     depth_view: Resident,
     lit_view: Resident,
-    cell_views: Slots,
     capture_views: Slots,
-    cube_cull: Slots,
     cluster: Resident,
     capture_cluster: Slots,
     pool: Resident,
@@ -63,9 +61,7 @@ impl Groups {
             pages: Slots::new(),
             depth_view: Resident::default(),
             lit_view: Resident::default(),
-            cell_views: Slots::new(),
             capture_views: Slots::new(),
-            cube_cull: Slots::new(),
             cluster: Resident::default(),
             capture_cluster: Slots::new(),
             pool: Resident::default(),
@@ -129,11 +125,7 @@ impl Renderer {
             moments: self.vsm.moments_b(),
             pages: self.vsm.table_binding(),
         };
-        let entries = scene.entries(
-            &self.shading,
-            (self.vsm.depth(), &self.shadow_sampler),
-            (self.point_shadows.atlas(), self.point_shadows.sampler()),
-        );
+        let entries = scene.entries(&self.shading, (self.vsm.depth(), &self.shadow_sampler));
         let layout = self.draw.group_layout(0);
         self.groups
             .lit
@@ -165,7 +157,6 @@ impl Renderer {
         let entries = scene.entries(
             &self.shading,
             (&self.captures.shadow, &self.captures.shadow_sampler),
-            (self.point_shadows.atlas(), self.point_shadows.sampler()),
         );
         let layout = self.capture_draw.group_layout(0);
         self.groups.captured.resolve(layout, &entries, || {
@@ -205,16 +196,6 @@ impl Renderer {
         self.groups
             .lit_view
             .resolve(layout, &entries, || self.draw.bind_group(2, &entries))
-    }
-
-    pub(super) fn cell_view_group(&mut self, cell: u32) -> BindGroup {
-        let entries = crate::batch::view_entries(
-            self.point_shadows.view(cell),
-            self.point_shadows.visible_view(cell),
-        );
-        let layout = self.depth.group_layout(2);
-        let resident = self.groups.cell_views.at(cell);
-        resident.resolve(layout, &entries, || self.depth.bind_group(2, &entries))
     }
 
     pub(super) fn capture_view_group(&mut self, view: u32) -> BindGroup {
@@ -278,32 +259,6 @@ impl Renderer {
         resident.resolve(layout, &entries, || {
             self.cluster_append.bind_group(0, &entries)
         })
-    }
-
-    pub(super) fn cube_cull_group(
-        &mut self,
-        cell: u32,
-        instances: BufferBinding<'_>,
-        base_bytes: u64,
-        stats: u32,
-    ) -> BindGroup {
-        let entries = [
-            Binding::buffer(program::CULL_VIEW, self.point_shadows.view(cell)),
-            Binding::buffer(program::CULL_INSTANCES, instances),
-            Binding::buffer(program::CULL_VISIBLE, self.point_shadows.visible_view(cell)),
-            Binding::buffer(
-                program::CULL_ARGUMENTS,
-                self.point_shadows.arguments_view(cell),
-            ),
-            Binding::buffer(
-                program::CULL_BASES,
-                bases_binding(&self.batch_bases, base_bytes),
-            ),
-            Binding::buffer(program::CULL_STATS, self.statistics.region(stats)),
-        ];
-        let layout = self.cube_cull.group_layout(0);
-        let resident = self.groups.cube_cull.at(cell);
-        resident.resolve(layout, &entries, || self.cube_cull.bind_group(0, &entries))
     }
 
     pub(super) fn pool_group(&mut self) -> BindGroup {

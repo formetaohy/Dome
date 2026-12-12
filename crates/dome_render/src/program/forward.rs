@@ -22,8 +22,6 @@ const DRAW_BINDINGS: &[BindingSpec] = &[
     BindingSpec::filtering_sampler(0, SHADE_RADIANCE_SAMPLER),
     BindingSpec::sampled_texture(0, SHADE_BRDF),
     BindingSpec::filtering_sampler(0, SHADE_BRDF_SAMPLER),
-    BindingSpec::depth_texture(0, POINT_SHADOW_TEXTURE),
-    BindingSpec::comparison_sampler(0, POINT_SHADOW_SAMPLER),
     BindingSpec::storage(0, DRAW_LIGHT_IDS),
     BindingSpec::unfilterable_texture(0, DRAW_MOMENTS),
     BindingSpec::storage(0, DRAW_SHADOW_PAGES),

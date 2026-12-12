@@ -52,21 +52,6 @@ const CLUSTER_APPEND: ComputeShader = ComputeShader {
     workgroup: WORKGROUP,
 };
 
-const CUBE_CULL: ComputeShader = ComputeShader {
-    label: "cube cull",
-    source: shader!(cull),
-    entry: "cube",
-    bindings: &[
-        BindingSpec::storage(0, CULL_VIEW),
-        BindingSpec::storage(0, CULL_INSTANCES),
-        BindingSpec::writable_storage(0, CULL_VISIBLE),
-        BindingSpec::writable_storage(0, CULL_ARGUMENTS),
-        BindingSpec::storage(0, CULL_BASES),
-        BindingSpec::writable_storage(0, CULL_STATS),
-    ],
-    workgroup: WORKGROUP,
-};
-
 const VSM_BLUR_HORIZONTAL: ComputeShader = ComputeShader {
     label: "vsm blur horizontal",
     source: shader!(vsm_blur_h),
@@ -125,7 +110,4 @@ pub(crate) fn shadow_occluding() -> &'static ComputeShader {
 }
 pub(crate) fn cluster_appending() -> &'static ComputeShader {
     &CLUSTER_APPEND
-}
-pub(crate) fn cube_culling() -> &'static ComputeShader {
-    &CUBE_CULL
 }

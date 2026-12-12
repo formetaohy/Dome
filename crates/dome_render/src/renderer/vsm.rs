@@ -1,5 +1,8 @@
 use super::*;
-use crate::abi::{PAGE_TEXELS, POOL_SIZE};
+use crate::abi::{
+    PAGE_TEXELS, POINT_PAGE_BASE, POINT_PAGES_X, POINT_SHADOW_CASTERS, POINT_SHADOW_FACES,
+    POINT_SHADOW_SIDE, POINT_SLOT_PAGES, POOL_SIZE, PointLightRecord,
+};
 use crate::frame::record_of_view;
 use crate::instances::Instances;
 use crate::shadow::{CASCADE_PAGE_STRIDE, Cascade, CascadeKey};
@@ -9,12 +12,51 @@ use dome_gpu::{
 };
 use dome_math::{Mat4, Quat, Vec3, Vec4};
 
+pub(crate) const POINT_SHADOW_NONE: f32 = -1.0;
+pub(crate) const POINT_BASE: usize = POINT_PAGE_BASE as usize;
+pub(crate) const POINT_PAGES_PER_FACE: usize = (POINT_PAGES_X * POINT_PAGES_X) as usize;
+pub(crate) const POINT_SLOT_PAGE_COUNT: usize = POINT_SLOT_PAGES as usize;
+pub(crate) const POINT_SLOTS: usize = POINT_SHADOW_CASTERS as usize;
+
 pub(crate) const POOL_PAGES: u32 = (POOL_SIZE / PAGE_TEXELS) * (POOL_SIZE / PAGE_TEXELS);
-const TOTAL_VPAGES: usize = (CASCADE_PAGE_STRIDE * 4) as usize;
+const TOTAL_VPAGES: usize = POINT_BASE + POINT_SLOTS * POINT_SLOT_PAGE_COUNT;
 const VIEW_BYTES: u64 = std::mem::size_of::<ViewRecord>() as u64;
+const WIDE: f32 = std::f32::consts::FRAC_PI_2;
+
+const FACES: [(Vec3, Vec3); POINT_SHADOW_FACES as usize] = [
+    (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0)),
+    (Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0)),
+    (Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)),
+    (Vec3::new(0.0, -1.0, 0.0), Vec3::new(0.0, 0.0, -1.0)),
+    (Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, -1.0, 0.0)),
+    (Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, -1.0, 0.0)),
+];
+
+pub(crate) fn point_generation(record: &PointLightRecord) -> u32 {
+    let quantize = |held: f32| (held * 64.0).round() as i32 as u32;
+    let mut hash = quantize(record.position.x) ^ quantize(record.position.y).rotate_left(8);
+    hash ^= quantize(record.position.z).rotate_left(16);
+    hash ^= record.position.w.to_bits().rotate_left(24);
+    let folded = (hash ^ (hash >> 16)) & 0xFFFF;
+    if folded == 0 { 1 } else { folded }
+}
+
+pub(crate) fn point_base(slot: u32) -> u32 {
+    POINT_PAGE_BASE + slot * POINT_SLOT_PAGES
+}
+
+const _: () = assert!(
+    POINT_PAGE_BASE == CASCADE_PAGE_STRIDE * 4,
+    "point pages follow the cascade pages in the shared pool",
+);
+const _: () = assert!(
+    POINT_SHADOW_SIDE == POINT_PAGES_X * PAGE_TEXELS,
+    "a point shadow face splits into whole pool pages",
+);
 
 pub(crate) struct ShadowPrepare<'a> {
     pub(crate) cascades: &'a [Cascade; 4],
+    pub(crate) points: &'a [(u32, PointLightRecord)],
     pub(crate) instances: &'a Instances,
     pub(crate) swept: &'a [(Vec3, f32)],
     pub(crate) palette_base: u32,
@@ -23,8 +65,8 @@ pub(crate) struct ShadowPrepare<'a> {
 }
 
 pub(crate) struct PageTask {
-    pub(crate) cascade: usize,
     pub(crate) phys: u32,
+    pub(crate) statistics: u32,
     pub(crate) view: ViewRecord,
 }
 
@@ -103,9 +145,14 @@ impl VirtualShadows {
         }
     }
 
+    pub(crate) fn cascade_key(&self, at: usize) -> Option<CascadeKey> {
+        self.prev_keys.get(at).copied().flatten()
+    }
+
     pub(crate) fn prepare(&mut self, queue: &Queue, frame: ShadowPrepare<'_>) {
         let ShadowPrepare {
             cascades,
+            points,
             instances,
             swept,
             palette_base,
@@ -136,6 +183,44 @@ impl VirtualShadows {
                 }
             }
         }
+        let face_clips: Vec<[Mat4; POINT_SHADOW_FACES as usize]> = points
+            .iter()
+            .map(|(_, record)| {
+                let near = record.shadow.z;
+                let far = record.shadow.w;
+                let eye = Vec3::new(record.position.x, record.position.y, record.position.z);
+                let projection = Mat4::perspective(WIDE, 1.0, near, far);
+                std::array::from_fn(|face| {
+                    let (forward, up) = FACES[face];
+                    projection * Mat4::look_at(eye, eye + forward, up)
+                })
+            })
+            .collect();
+        for (at, (slot, record)) in points.iter().enumerate() {
+            let eye = Vec3::new(record.position.x, record.position.y, record.position.z);
+            let far = record.shadow.w;
+            let face_base = POINT_BASE + *slot as usize * POINT_SLOT_PAGE_COUNT;
+            for (face, (forward, _)) in FACES.iter().enumerate() {
+                let base = face_base + face * POINT_PAGES_PER_FACE;
+                for instance in instances.slots() {
+                    let Some(bounds) = instance.bounds else {
+                        continue;
+                    };
+                    if let Some(rect) =
+                        project_face(face_clips[at][face], eye, *forward, far, bounds)
+                    {
+                        mark_at(&mut self.demanded, base, POINT_PAGES_X, rect);
+                    }
+                }
+                for &(center, radius) in swept {
+                    if let Some(rect) =
+                        project_face(face_clips[at][face], eye, *forward, far, (center, radius))
+                    {
+                        mark_at(&mut self.dirty, base, POINT_PAGES_X, rect);
+                    }
+                }
+            }
+        }
         self.tasks.clear();
         for (at, cascade) in cascades.iter().enumerate() {
             let generation = cascade.generation & 0xFFFF;
@@ -156,6 +241,42 @@ impl VirtualShadows {
                     if !valid || self.dirty[vpage] {
                         self.tasks
                             .push(task(cascade, at, px, py, phys, palette_base, total));
+                    }
+                }
+            }
+        }
+        for (at, (slot, record)) in points.iter().enumerate() {
+            let generation = point_generation(record);
+            let face_base = POINT_BASE + *slot as usize * POINT_SLOT_PAGE_COUNT;
+            for (face, face_clip) in face_clips[at].iter().enumerate() {
+                for py in 0..POINT_PAGES_X {
+                    for px in 0..POINT_PAGES_X {
+                        let vpage = face_base
+                            + face * POINT_PAGES_PER_FACE
+                            + (py * POINT_PAGES_X + px) as usize;
+                        if !self.demanded[vpage] {
+                            continue;
+                        }
+                        let entry = self.table[vpage];
+                        let valid = entry & 0xFFFF != 0 && (entry >> 16) == generation;
+                        let phys = if valid {
+                            (entry & 0xFFFF) - 1
+                        } else {
+                            self.alloc(vpage, generation)
+                        };
+                        if !valid || self.dirty[vpage] {
+                            self.tasks.push(PageTask {
+                                phys,
+                                statistics: STATISTICS_CELL + slot,
+                                view: record_of_view(
+                                    &View::of(squeezed(*face_clip, px, py, POINT_PAGES_X)),
+                                    total,
+                                    Vec3::ZERO,
+                                    Vec3::Z,
+                                    palette_base,
+                                ),
+                            });
+                        }
                     }
                 }
             }
@@ -228,6 +349,10 @@ fn project(cascade: &Cascade, bounds: (Vec3, f32)) -> Option<(f32, f32, f32, f32
 }
 
 fn mark(flags: &mut [bool], cascade: usize, pages_x: u32, rect: (f32, f32, f32, f32)) {
+    mark_at(flags, cascade * CASCADE_PAGE_STRIDE as usize, pages_x, rect);
+}
+
+fn mark_at(flags: &mut [bool], base: usize, pages_x: u32, rect: (f32, f32, f32, f32)) {
     let (min_x, min_y, max_x, max_y) = rect;
     if max_x < 0.0 || max_y < 0.0 || min_x > 1.0 || min_y > 1.0 {
         return;
@@ -238,10 +363,40 @@ fn mark(flags: &mut [bool], cascade: usize, pages_x: u32, rect: (f32, f32, f32, 
     let last_y = ((max_y.min(1.0) * pages_x as f32).floor() as u32).min(pages_x - 1);
     for py in first_y..=last_y {
         for px in first_x..=last_x {
-            let vpage = cascade * CASCADE_PAGE_STRIDE as usize + (py * pages_x + px) as usize;
+            let vpage = base + (py * pages_x + px) as usize;
             flags[vpage] = true;
         }
     }
+}
+
+fn project_face(
+    clip: Mat4,
+    eye: Vec3,
+    forward: Vec3,
+    far: f32,
+    bounds: (Vec3, f32),
+) -> Option<(f32, f32, f32, f32)> {
+    let (center, radius) = bounds;
+    let offset = center - eye;
+    if offset.length() > far + radius {
+        return None;
+    }
+    let depth = offset.dot(forward);
+    if depth + radius <= 0.0 {
+        return None;
+    }
+    if depth <= radius {
+        return Some((0.0, 0.0, 1.0, 1.0));
+    }
+    let placed = clip * Vec4::new(center.x, center.y, center.z, 1.0);
+    if placed.w <= 0.0 {
+        return Some((0.0, 0.0, 1.0, 1.0));
+    }
+    let inverse = 1.0 / placed.w;
+    let uv_x = placed.x * inverse * 0.5 + 0.5;
+    let uv_y = placed.y * inverse * -0.5 + 0.5;
+    let span = radius / (2.0 * depth);
+    Some((uv_x - span, uv_y - span, uv_x + span, uv_y + span))
 }
 
 fn task(
@@ -253,7 +408,21 @@ fn task(
     palette_base: u32,
     total: u32,
 ) -> PageTask {
-    let pages = cascade.pages_x as f32;
+    PageTask {
+        phys,
+        statistics: STATISTICS_CASCADE + at as u32,
+        view: record_of_view(
+            &View::of(squeezed(cascade.clip, px, py, cascade.pages_x)),
+            total,
+            Vec3::ZERO,
+            Vec3::Z,
+            palette_base,
+        ),
+    }
+}
+
+fn squeezed(clip: Mat4, px: u32, py: u32, pages: u32) -> Mat4 {
+    let pages = pages as f32;
     let u0 = px as f32 / pages;
     let u1 = (px + 1) as f32 / pages;
     let v0 = py as f32 / pages;
@@ -275,12 +444,7 @@ fn task(
         Quat::IDENTITY,
         Vec3::new(-cx, -cy, 0.0),
     );
-    let clip = squeeze * cascade.clip;
-    PageTask {
-        cascade: at,
-        phys,
-        view: record_of_view(&View::of(clip), total, Vec3::ZERO, Vec3::Z, palette_base),
-    }
+    squeeze * clip
 }
 
 #[cfg(test)]
@@ -331,5 +495,62 @@ mod tests {
             }
         }
         assert!(flags[..base].iter().all(|held| !held));
+    }
+
+    fn point_record(position: Vec3, range: f32) -> PointLightRecord {
+        PointLightRecord {
+            position: crate::abi::Fvec4 {
+                x: position.x,
+                y: position.y,
+                z: position.z,
+                w: range,
+            },
+            radiance: crate::abi::Fvec4 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 0.0,
+            },
+            shadow: crate::abi::Fvec4 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.1,
+                w: range,
+            },
+        }
+    }
+
+    #[test]
+    fn point_generation_is_stable_and_position_sensitive() {
+        let first = point_generation(&point_record(Vec3::new(1.0, 2.0, 3.0), 10.0));
+        let again = point_generation(&point_record(Vec3::new(1.001, 2.0, 3.0), 10.0));
+        let moved = point_generation(&point_record(Vec3::new(2.0, 2.0, 3.0), 10.0));
+        assert_ne!(first, 0);
+        assert_eq!(first, again);
+        assert_ne!(first, moved);
+    }
+
+    #[test]
+    fn face_projection_rejects_spheres_beyond_the_far_plane() {
+        let clip = Mat4::perspective(WIDE, 1.0, 0.1, 10.0)
+            * Mat4::look_at(Vec3::ZERO, Vec3::X, Vec3::new(0.0, -1.0, 0.0));
+        let beyond = project_face(
+            clip,
+            Vec3::ZERO,
+            Vec3::X,
+            10.0,
+            (Vec3::new(30.0, 0.0, 0.0), 1.0),
+        );
+        assert!(beyond.is_none());
+        let ahead = project_face(
+            clip,
+            Vec3::ZERO,
+            Vec3::X,
+            10.0,
+            (Vec3::new(5.0, 0.0, 0.0), 1.0),
+        )
+        .expect("a sphere ahead projects");
+        assert!((ahead.0 - 0.4).abs() < 1e-6, "{ahead:?}");
+        assert!((ahead.2 - 0.6).abs() < 1e-6, "{ahead:?}");
     }
 }
