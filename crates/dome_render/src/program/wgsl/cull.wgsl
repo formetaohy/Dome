@@ -205,22 +205,35 @@ fn cluster_visible_occluded(held: View, instance: Instance, record: Batch, norma
     return cone_visible(held, center, radius, record, normals);
 }
 
+fn level_pixels(level: u32, instance: Instance, held: View, distance: f32) -> f32 {
+    return instance.lod_errors[level] * max_scale(instance) * held.view_height
+        / (2.0 * distance * held.tan_vertical);
+}
+
 fn select_lod(index: u32, instance: Instance, held: View) -> u32 {
-    if instance.lod_batch == instance.batch || held.tan_vertical <= 0.0 || held.view_height <= 0.0 {
+    if held.tan_vertical <= 0.0 || held.view_height <= 0.0 {
         return 0u;
     }
     let distance = length(held.eye.xyz - instance.bounds.xyz);
     if distance < 0.0001 {
         return 0u;
     }
-    let error = instance.lod_error * max_scale(instance) * held.view_height / (2.0 * distance * held.tan_vertical);
-    let previous = atomicLoad(&lod_state[index]);
-    var next = previous;
-    if previous == 0u && error < LOD_ENTER_PIXELS {
-        next = 1u;
+    var desired = 0u;
+    for (var level = 1u; level < 4u; level = level + 1u) {
+        if instance.lod_batches[level] != 0u
+            && level_pixels(level, instance, held, distance) < LOD_ENTER_PIXELS
+        {
+            desired = level;
+        }
     }
-    if previous != 0u && error >= LOD_EXIT_PIXELS {
-        next = 0u;
+    let current = min(atomicLoad(&lod_state[index]), 3u);
+    var next = current;
+    if desired > current {
+        next = desired;
+    } else if desired < current
+        && level_pixels(current, instance, held, distance) >= LOD_EXIT_PIXELS
+    {
+        next = current - 1u;
     }
     atomicStore(&lod_state[index], next);
     return next;
@@ -263,10 +276,7 @@ fn emit_clusters_occluded(index: u32, instance: Instance, held: View) {
 }
 
 fn emit_clusters_lod(index: u32, instance: Instance, held: View) {
-    var head = instance.batch;
-    if select_lod(index, instance, held) == 1u {
-        head = instance.lod_batch;
-    }
+    var head = instance.lod_batches[select_lod(index, instance, held)];
     let normals = normal_matrix(instance);
     var current = head;
     loop {

@@ -137,14 +137,11 @@ impl Batches {
         cluster: &Cluster,
         geometry: &Geometry,
     ) -> u32 {
-        let (index_first, base_vertex) = if identity.lod == 0 {
-            (geometry.index_first + cluster.index_first, geometry.first)
-        } else {
-            (
-                geometry.lod_index_first + cluster.index_first,
-                geometry.lod_first,
-            )
-        };
+        let level = identity.lod as usize;
+        let (index_first, base_vertex) = (
+            geometry.lod_index_first[level] + cluster.index_first,
+            geometry.lod_first[level],
+        );
         if let Some(id) = self.ids.get(&identity).copied() {
             let slot = self.slots[id as usize]
                 .as_mut()
@@ -444,13 +441,12 @@ mod tests {
             joint_bound: 0,
             center: Vec3::ZERO,
             radius: 1.0,
-            lod_first: 0,
-            lod_count: 0,
-            lod_index_first: 0,
-            lod_index_count: 0,
-            lod_error: 0.0,
-            clusters: 1,
-            lod_clusters: 0,
+            lod_first: [0; 4],
+            lod_count: [0; 4],
+            lod_index_first: [index_first, 0, 0, 0],
+            lod_index_count: [0; 4],
+            lod_error: [0.0; 4],
+            lod_clusters: [1, 0, 0, 0],
             morph_first: 0,
             morph_count: 0,
             morph_weights: [0.0; 4],

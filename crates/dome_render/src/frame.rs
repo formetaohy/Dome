@@ -229,8 +229,8 @@ pub(crate) fn record_of_cascade(cascade: &Cascade) -> CascadeRecord {
 
 pub(crate) struct Placement {
     pub(crate) batch: u32,
-    pub(crate) lod_batch: u32,
-    pub(crate) lod_error: f32,
+    pub(crate) lod_batches: [u32; 4],
+    pub(crate) lod_errors: [f32; 4],
     pub(crate) skinning: Skinning,
     pub(crate) blended: bool,
     pub(crate) vertex: u32,
@@ -328,8 +328,18 @@ pub(crate) fn record_of(
         skin: placement.skin,
         mirrored: u32::from(source.mirrored),
         blended: u32::from(placement.blended),
-        lod_batch: placement.lod_batch,
-        lod_error: placement.lod_error,
+        lod_batches: crate::abi::Uvec4 {
+            x: placement.lod_batches[0],
+            y: placement.lod_batches[1],
+            z: placement.lod_batches[2],
+            w: placement.lod_batches[3],
+        },
+        lod_errors: Fvec4 {
+            x: placement.lod_errors[0],
+            y: placement.lod_errors[1],
+            z: placement.lod_errors[2],
+            w: placement.lod_errors[3],
+        },
         morph: placement.morph,
         morph_count: placement.morph_count,
         morph_weights: Fvec4 {
@@ -341,6 +351,8 @@ pub(crate) fn record_of(
         pad1: 0,
         pad2: 0,
         pad0: 0,
+        pad3: 0,
+        pad4: 0,
     }
 }
 

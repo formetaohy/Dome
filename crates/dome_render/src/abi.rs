@@ -51,7 +51,7 @@ pub struct SkinVertexRecord {
 }
 
 mod records {
-    use super::Fvec4;
+    use super::{Fvec4, Uvec4};
     use std::mem::size_of;
 
     include!(concat!(env!("OUT_DIR"), "/records.rs"));

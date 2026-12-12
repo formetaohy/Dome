@@ -134,7 +134,7 @@ impl Renderer {
                 if let Some(old) = instances.remove(entity) {
                     palettes.forget(entity);
                     if let Some(template) = old.batch_identity {
-                        adjust_group(batches, template, old.lod0_clusters, old.lod1_clusters, -1);
+                        adjust_group(batches, template, old.lod_counts, -1);
                     }
                 }
                 continue;
@@ -145,7 +145,7 @@ impl Renderer {
                 if let Some(old) = instances.remove(entity) {
                     palettes.forget(entity);
                     if let Some(template) = old.batch_identity {
-                        adjust_group(batches, template, old.lod0_clusters, old.lod1_clusters, -1);
+                        adjust_group(batches, template, old.lod_counts, -1);
                     }
                 }
                 continue;
@@ -229,21 +229,19 @@ impl Renderer {
                 let slot = instances.at(index);
                 (slot.batch_identity == Some(template)).then_some((
                     slot.batch,
-                    slot.lod_batch,
-                    slot.lod0_clusters,
-                    slot.lod1_clusters,
+                    slot.lod_batches,
+                    slot.lod_counts,
                 ))
             };
-            let (batch, lod_batch, lod0_clusters, lod1_clusters) = match kept {
+            let (batch, lod_batches, lod_counts) = match kept {
                 Some(kept) => kept,
                 None => {
                     let old = {
                         let slot = instances.at(index);
-                        slot.batch_identity
-                            .map(|held| (held, slot.lod0_clusters, slot.lod1_clusters))
+                        slot.batch_identity.map(|held| (held, slot.lod_counts))
                     };
-                    if let Some((held, lod0, lod1)) = old {
-                        adjust_group(batches, held, lod0, lod1, -1);
+                    if let Some((held, counts)) = old {
+                        adjust_group(batches, held, counts, -1);
                     }
                     if geometry.skin_count > 0 {
                         let whole = Cluster {
@@ -256,44 +254,33 @@ impl Renderer {
                         };
                         let id = batches.ensure(template, &whole, geometry);
                         batches.adjust(template, 1);
-                        (id, id, 1, 0)
+                        (id, [id; 4], [1, 0, 0, 0])
                     } else {
                         let all = meshes.clusters(source.mesh);
-                        let lod0_slice = &all[..geometry.clusters as usize];
-                        let lod1_slice = &all[geometry.clusters as usize
-                            ..geometry.clusters as usize + geometry.lod_clusters as usize];
-                        let mut head0 = 0u32;
-                        for (at, cluster) in lod0_slice.iter().enumerate() {
-                            let identity = Identity {
-                                lod: 0,
-                                cluster: at as u32,
-                                ..template
-                            };
-                            let id = batches.ensure(identity, cluster, geometry);
-                            batches.adjust(identity, 1);
-                            if at == 0 {
-                                head0 = id;
+                        let mut heads = [0u32; 4];
+                        let mut counts = [0u32; 4];
+                        let mut offset = 0usize;
+                        for level in 0..4usize {
+                            let count = geometry.lod_clusters[level] as usize;
+                            counts[level] = count as u32;
+                            let slice = &all[offset..offset + count];
+                            offset += count;
+                            let mut head = if level == 0 { 0 } else { heads[0] };
+                            for (at, cluster) in slice.iter().enumerate() {
+                                let identity = Identity {
+                                    lod: level as u32,
+                                    cluster: at as u32,
+                                    ..template
+                                };
+                                let id = batches.ensure(identity, cluster, geometry);
+                                batches.adjust(identity, 1);
+                                if at == 0 {
+                                    head = id;
+                                }
                             }
+                            heads[level] = head;
                         }
-                        let mut head1 = head0;
-                        for (at, cluster) in lod1_slice.iter().enumerate() {
-                            let identity = Identity {
-                                lod: 1,
-                                cluster: at as u32,
-                                ..template
-                            };
-                            let id = batches.ensure(identity, cluster, geometry);
-                            batches.adjust(identity, 1);
-                            if at == 0 {
-                                head1 = id;
-                            }
-                        }
-                        (
-                            head0,
-                            head1,
-                            lod0_slice.len() as u32,
-                            lod1_slice.len() as u32,
-                        )
+                        (heads[0], heads, counts)
                     }
                 }
             };
@@ -301,10 +288,9 @@ impl Renderer {
             slot.skinning = skinning;
             slot.pose = pose_stamp;
             slot.batch = batch;
-            slot.lod_batch = lod_batch;
+            slot.lod_batches = lod_batches;
             slot.batch_identity = Some(template);
-            slot.lod0_clusters = lod0_clusters;
-            slot.lod1_clusters = lod1_clusters;
+            slot.lod_counts = lod_counts;
             let reusable = !full
                 && slot.bounds.is_some()
                 && slot.key.is_some_and(|held| {
@@ -324,8 +310,8 @@ impl Renderer {
             }
             let placement = Placement {
                 batch,
-                lod_batch,
-                lod_error: geometry.lod_error,
+                lod_batches,
+                lod_errors: geometry.lod_error,
                 skinning,
                 blended: source.blended,
                 vertex: geometry.first,
@@ -338,7 +324,7 @@ impl Renderer {
                 source,
                 bounds,
                 batch: placement.batch,
-                lod_batch: placement.lod_batch,
+                lod_batches: placement.lod_batches,
                 skinning: placement.skinning,
                 pose: pose_stamp,
                 vertex: placement.vertex,
@@ -567,28 +553,19 @@ fn fill_lights(world: &World, phase: f32, eye: Vec3, slot: &mut PointSlot, out: 
 fn adjust_group(
     batches: &mut crate::batches::Batches,
     template: Identity,
-    lod0_clusters: u32,
-    lod1_clusters: u32,
+    lod_counts: [u32; 4],
     delta: i32,
 ) {
-    for cluster in 0..lod0_clusters {
-        batches.adjust(
-            Identity {
-                lod: 0,
-                cluster,
-                ..template
-            },
-            delta,
-        );
-    }
-    for cluster in 0..lod1_clusters {
-        batches.adjust(
-            Identity {
-                lod: 1,
-                cluster,
-                ..template
-            },
-            delta,
-        );
+    for level in 0..4u32 {
+        for cluster in 0..lod_counts[level as usize] {
+            batches.adjust(
+                Identity {
+                    lod: level,
+                    cluster,
+                    ..template
+                },
+                delta,
+            );
+        }
     }
 }

@@ -70,13 +70,12 @@ pub(crate) struct Geometry {
     pub joint_bound: u32,
     pub center: Vec3,
     pub radius: f32,
-    pub lod_first: u32,
-    pub lod_count: u32,
-    pub lod_index_first: u32,
-    pub lod_index_count: u32,
-    pub lod_error: f32,
-    pub clusters: u32,
-    pub lod_clusters: u32,
+    pub lod_first: [u32; 4],
+    pub lod_count: [u32; 4],
+    pub lod_index_first: [u32; 4],
+    pub lod_index_count: [u32; 4],
+    pub lod_error: [f32; 4],
+    pub lod_clusters: [u32; 4],
     pub morph_first: u32,
     pub morph_count: u32,
     pub morph_weights: [f32; 4],
@@ -193,23 +192,29 @@ struct Pending {
     indices: Vec<u32>,
     skin: Option<Vec<PackedSkinRecord>>,
     morphs: Vec<PackedMorphRecord>,
-    lod_vertices: Vec<PackedVertexRecord>,
-    lod_indices: Vec<u32>,
+    lods: Vec<PendingLod>,
     clusters: Vec<Cluster>,
     written_vertices: u32,
     written_indices: u32,
     written_skins: u32,
     written_morphs: u32,
-    written_lod_vertices: u32,
-    written_lod_indices: u32,
+}
+
+struct PendingLod {
+    vertices: Vec<PackedVertexRecord>,
+    indices: Vec<u32>,
+    written_vertices: u32,
+    written_indices: u32,
 }
 
 impl Pending {
     fn finished(&self) -> bool {
         self.written_vertices as usize == self.vertices.len()
             && self.written_indices as usize == self.indices.len()
-            && self.written_lod_vertices as usize == self.lod_vertices.len()
-            && self.written_lod_indices as usize == self.lod_indices.len()
+            && self.lods.iter().all(|held| {
+                held.written_vertices as usize == held.vertices.len()
+                    && held.written_indices as usize == held.indices.len()
+            })
             && self
                 .skin
                 .as_ref()
@@ -533,11 +538,27 @@ impl MeshLibrary {
         for cluster in &mut clusters {
             cluster.radius += span;
         }
-        let lod = if skin.is_none() && morphs.is_empty() && indices.len() / 3 >= LOD_MIN_TRIANGLES {
-            simplify(vertices, indices, center, radius)
-        } else {
-            None
-        };
+        let mut levels: Vec<Lod> = Vec::new();
+        if skin.is_none() && morphs.is_empty() && indices.len() / 3 >= LOD_MIN_TRIANGLES {
+            let mut current: Option<(Vec<Vertex>, Vec<u32>)> = None;
+            let mut error = 0.0f32;
+            for level in 0..3u32 {
+                let (source_vertices, source_indices): (&[Vertex], &[u32]) = match &current {
+                    Some((held_vertices, held_indices)) => (held_vertices, held_indices),
+                    None => (vertices, indices),
+                };
+                let cells = LOD_CELLS / (1u32 << level) as f32;
+                let Some(mut held) =
+                    simplify(source_vertices, source_indices, center, radius, cells)
+                else {
+                    break;
+                };
+                error += held.error;
+                held.error = error;
+                current = Some((held.vertices.clone(), held.indices.clone()));
+                levels.push(held);
+            }
+        }
         let first = self.vertices.claim(vertices.len() as u32).first;
         let index_first = self.indices.claim(indices.len() as u32).first;
         let (skin_first, skin_count) = match skin {
@@ -552,34 +573,28 @@ impl MeshLibrary {
                 morphs.len() as u32,
             )
         };
-        let (
-            lod_first,
-            lod_count,
-            lod_index_first,
-            lod_index_count,
-            lod_error,
-            lod_clusters,
-            lod_vertices,
-            lod_indices,
-        ) = match &lod {
-            Some(held) => {
-                let first = self.vertices.claim(held.vertices.len() as u32).first;
-                let index_first = self.indices.claim(held.indices.len() as u32).first;
-                (
-                    first,
-                    held.vertices.len() as u32,
-                    index_first,
-                    held.indices.len() as u32,
-                    held.error,
-                    held.clusters.len() as u32,
-                    packing::pack_vertices(&held.vertices),
-                    held.indices.clone(),
-                )
-            }
-            None => (0, 0, 0, 0, 0.0, 0, Vec::new(), Vec::new()),
-        };
-        let lod_cluster_count = lod_clusters;
-        if let Some(held) = &lod {
+        let level0_clusters = clusters.len() as u32;
+        let mut lod_first = [first; 4];
+        let mut lod_count = [vertices.len() as u32, 0, 0, 0];
+        let mut lod_index_first = [index_first; 4];
+        let mut lod_index_count = [indices.len() as u32, 0, 0, 0];
+        let mut lod_error = [0.0, f32::MAX, f32::MAX, f32::MAX];
+        let mut lod_clusters = [level0_clusters, 0, 0, 0];
+        let mut pending_lods: Vec<PendingLod> = Vec::new();
+        for (level, held) in levels.iter().enumerate() {
+            let at = level + 1;
+            lod_first[at] = self.vertices.claim(held.vertices.len() as u32).first;
+            lod_index_first[at] = self.indices.claim(held.indices.len() as u32).first;
+            lod_count[at] = held.vertices.len() as u32;
+            lod_index_count[at] = held.indices.len() as u32;
+            lod_error[at] = held.error;
+            lod_clusters[at] = held.clusters.len() as u32;
+            pending_lods.push(PendingLod {
+                vertices: packing::pack_vertices(&held.vertices),
+                indices: held.indices.clone(),
+                written_vertices: 0,
+                written_indices: 0,
+            });
             clusters.extend(held.clusters.iter().copied());
         }
         self.pending.push_back(Pending {
@@ -599,8 +614,7 @@ impl MeshLibrary {
                 lod_index_first,
                 lod_index_count,
                 lod_error,
-                clusters: (clusters.len() - lod_cluster_count as usize) as u32,
-                lod_clusters: lod_cluster_count,
+                lod_clusters,
                 morph_first,
                 morph_count,
                 morph_weights: weights,
@@ -609,15 +623,12 @@ impl MeshLibrary {
             indices: ordered,
             skin: skin.map(packing::pack_skins),
             morphs: packing::pack_morphs(morphs, vertices.len()),
-            lod_vertices,
-            lod_indices,
+            lods: pending_lods,
             clusters,
             written_vertices: 0,
             written_indices: 0,
             written_skins: 0,
             written_morphs: 0,
-            written_lod_vertices: 0,
-            written_lod_indices: 0,
         });
     }
 
@@ -688,24 +699,27 @@ impl MeshLibrary {
                 MORPH_BYTES,
                 &mut budget,
             );
-            pour(
-                self.vertices.buffer(),
-                queue,
-                &front.lod_vertices,
-                &mut front.written_lod_vertices,
-                front.geometry.lod_first,
-                VERTEX_BYTES,
-                &mut budget,
-            );
-            pour(
-                self.indices.buffer(),
-                queue,
-                &front.lod_indices,
-                &mut front.written_lod_indices,
-                front.geometry.lod_index_first,
-                INDEX_BYTES,
-                &mut budget,
-            );
+            for (level, held) in front.lods.iter_mut().enumerate() {
+                let at = level + 1;
+                pour(
+                    self.vertices.buffer(),
+                    queue,
+                    &held.vertices,
+                    &mut held.written_vertices,
+                    front.geometry.lod_first[at],
+                    VERTEX_BYTES,
+                    &mut budget,
+                );
+                pour(
+                    self.indices.buffer(),
+                    queue,
+                    &held.indices,
+                    &mut held.written_indices,
+                    front.geometry.lod_index_first[at],
+                    INDEX_BYTES,
+                    &mut budget,
+                );
+            }
             if !front.finished() {
                 break;
             }
@@ -849,15 +863,17 @@ impl MeshLibrary {
                 count: geometry.count * 4,
             });
         }
-        if geometry.lod_count > 0 {
-            self.vertices.release(Block {
-                first: geometry.lod_first,
-                count: geometry.lod_count,
-            });
-            self.indices.release(Block {
-                first: geometry.lod_index_first,
-                count: geometry.lod_index_count,
-            });
+        for level in 1..4 {
+            if geometry.lod_count[level] > 0 {
+                self.vertices.release(Block {
+                    first: geometry.lod_first[level],
+                    count: geometry.lod_count[level],
+                });
+                self.indices.release(Block {
+                    first: geometry.lod_index_first[level],
+                    count: geometry.lod_index_count[level],
+                });
+            }
         }
     }
 
@@ -1031,11 +1047,17 @@ fn partition(vertices: &[Vertex], indices: &[u32]) -> (Vec<u32>, Vec<Cluster>) {
     (ordered, clusters)
 }
 
-fn simplify(vertices: &[Vertex], indices: &[u32], center: Vec3, radius: f32) -> Option<Lod> {
+fn simplify(
+    vertices: &[Vertex],
+    indices: &[u32],
+    center: Vec3,
+    radius: f32,
+    cells: f32,
+) -> Option<Lod> {
     if radius <= 0.0 || !radius.is_finite() {
         return None;
     }
-    let cell = 2.0 * radius / LOD_CELLS;
+    let cell = 2.0 * radius / cells;
     if cell <= 0.0 || !cell.is_finite() {
         return None;
     }
@@ -1249,7 +1271,8 @@ mod tests {
     fn simplification_reduces_and_bounds_its_error() {
         let (vertices, indices) = grid(30);
         let (center, radius) = MeshLibrary::bounds(&vertices);
-        let lod = simplify(&vertices, &indices, center, radius).expect("a grid simplifies");
+        let lod =
+            simplify(&vertices, &indices, center, radius, LOD_CELLS).expect("a grid simplifies");
         assert!(lod.indices.len() < indices.len());
         assert!(lod.vertices.len() < vertices.len());
         let cell = 2.0 * radius / LOD_CELLS;
