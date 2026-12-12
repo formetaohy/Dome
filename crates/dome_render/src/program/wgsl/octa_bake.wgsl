@@ -49,7 +49,7 @@ fn fragment(input: FragmentIn) -> @location(0) vec4<f32> {
     let reference = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(direction.y) > 0.99);
     let tangent = normalize(cross(direction, reference));
     let bitangent = cross(direction, tangent);
-    let tilt = 0.4;
+    let tilt = 0.2;
     let cos_tilt = cos(tilt);
     let sin_tilt = sin(tilt);
     var color = sample_panorama(normalize(direction * cos_tilt + tangent * sin_tilt)) * 0.125;

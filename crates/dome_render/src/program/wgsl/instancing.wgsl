@@ -596,20 +596,35 @@ fn octa_encode(direction: vec3<f32>) -> vec2<f32> {
     return vec2<f32>(math_uv.x, 1.0 - math_uv.y);
 }
 
-fn fetch_probe(slot: u32, direction: vec3<f32>) -> vec3<f32> {
+fn fetch_probe(slot: u32, direction: vec3<f32>, wide: bool) -> vec3<f32> {
     let tile = vec2<f32>(f32(slot % 32u), f32(slot / 32u));
     let uv = octa_encode(direction);
     let inset = 0.5 / f32(PROBE_TILE);
-    let clamped_uv = clamp(uv, vec2<f32>(inset), vec2<f32>(1.0 - inset));
-    let atlas_uv = (tile + clamped_uv) * vec2<f32>(
+    let texel = 1.0 / f32(PROBE_TILE);
+    let scale = vec2<f32>(
         f32(PROBE_TILE) / f32(PROBE_ATLAS_WIDTH),
         f32(PROBE_TILE) / f32(PROBE_ATLAS_HEIGHT),
     );
-    return textureSampleLevel(probe_atlas, radiance_sampler, atlas_uv, 0.0).rgb;
+    if !wide {
+        let clamped_uv = clamp(uv, vec2<f32>(inset), vec2<f32>(1.0 - inset));
+        return textureSampleLevel(probe_atlas, radiance_sampler, (tile + clamped_uv) * scale, 0.0).rgb;
+    }
+    var sum = vec3<f32>(0.0);
+    for (var oy = -1; oy <= 1; oy = oy + 1) {
+        for (var ox = -1; ox <= 1; ox = ox + 1) {
+            let tapped = clamp(
+                uv + vec2<f32>(f32(ox), f32(oy)) * texel,
+                vec2<f32>(inset),
+                vec2<f32>(1.0 - inset),
+            );
+            sum += textureSampleLevel(probe_atlas, radiance_sampler, (tile + tapped) * scale, 0.0).rgb;
+        }
+    }
+    return sum * (1.0 / 9.0);
 }
 
-fn grid_irradiance(position: vec4<f32>, normal: vec4<f32>) -> vec4<f32> {
-    let direction = normal.xyz;
+fn grid_irradiance(position: vec4<f32>, direction_in: vec4<f32>, roughness: f32, wide: bool) -> vec4<f32> {
+    let direction = direction_in.xyz;
     var sum = vec3<f32>(0.0);
     var total = 0.0;
     for (var cascade = 0u; cascade < 3u; cascade = cascade + 1u) {
@@ -619,7 +634,8 @@ fn grid_irradiance(position: vec4<f32>, normal: vec4<f32>) -> vec4<f32> {
         let local = (position.xyz - grid.origin.xyz) / cell;
         let edge = min(local, dims - local);
         let border = min(min(edge.x, edge.y), edge.z);
-        let weight = smoothstep(0.0, 2.0, border) / f32(cascade + 1u);
+        let bias = select(1.0, 1.0 + 3.0 * roughness * f32(cascade), wide == false);
+        let weight = smoothstep(0.0, 2.0, border) / f32(cascade + 1u) * bias;
         if weight <= 0.0 {
             continue;
         }
@@ -646,7 +662,7 @@ fn grid_irradiance(position: vec4<f32>, normal: vec4<f32>) -> vec4<f32> {
                 continue;
             }
             let cw = fx * fy * fz;
-            cascade_sum += fetch_probe(slot, direction) * cw;
+            cascade_sum += fetch_probe(slot, direction, wide) * cw;
             cascade_weight += cw;
         }
         if cascade_weight > 0.0 {
@@ -815,21 +831,32 @@ fn shaded(input: FragmentIn) -> Shaded {
             * (1.0 / PI),
         vec4<f32>(0.0),
     );
-    let global_ambient = environment_diffuse * (lamp.intensity * openness)
-        + environment_specular * (lamp.intensity * glint);
-    let grid = grid_irradiance(position, normal);
+    let global_diffuse = environment_diffuse * (lamp.intensity * openness);
+    let global_specular = environment_specular * (lamp.intensity * glint);
+    let grid = grid_irradiance(position, normal, 0.0, true);
+    let grid_specular = grid_irradiance(position, reflected, roughness, false);
     let grid_diffuse = vec4<f32>(grid.rgb, 0.0) * albedo * (1.0 / PI);
     var local_red = grid_diffuse.x * openness;
     var local_green = grid_diffuse.y * openness;
     var local_blue = grid_diffuse.z * openness;
-    var local_weight = grid.w;
+    let local_specular = vec4<f32>(
+        grid_specular.x * split_sum(f0.x, split),
+        grid_specular.y * split_sum(f0.y, split),
+        grid_specular.z * split_sum(f0.z, split),
+        0.0,
+    );
+    let local_weight = grid.w;
     let local_coverage = clamped(local_weight, 0.0, 1.0);
     let local_scale = local_coverage / max(local_weight, 0.00001);
+    let spec_scale = local_coverage / max(grid_specular.w, 0.00001);
     let global_scale = 1.0 - local_coverage;
     let ambient = vec4<f32>(
-        global_ambient.x * global_scale + local_red * local_scale,
-        global_ambient.y * global_scale + local_green * local_scale,
-        global_ambient.z * global_scale + local_blue * local_scale,
+        global_diffuse.x * global_scale + local_red * local_scale
+            + global_specular.x * global_scale + local_specular.x * spec_scale,
+        global_diffuse.y * global_scale + local_green * local_scale
+            + global_specular.y * global_scale + local_specular.y * spec_scale,
+        global_diffuse.z * global_scale + local_blue * local_scale
+            + global_specular.z * global_scale + local_specular.z * spec_scale,
         0.0,
     );
     let glow = sampled_texture(entry.emissive_texture, first, second);
