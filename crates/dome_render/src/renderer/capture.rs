@@ -154,6 +154,10 @@ impl Renderer {
                         visible: self.captures.visible_view(view),
                         arguments: self.captures.argument_view(view),
                         statistics: self.statistics.region(self.capture_statistics + view),
+                        lod: self
+                            .lod_state
+                            .buffer()
+                            .binding(0, u64::from(inputs.slots.max(1)) * 4),
                     },
                 );
                 submission.dispatch(&self.cull, &group, [culled, 1, 1]);

@@ -179,6 +179,7 @@ pub struct Renderer {
     ambient: Option<crate::shading::ShadingIdentity>,
     cascades: GpuBuffer,
     instance_buffer: Growing,
+    lod_state: Growing,
     instances: Instances,
     depth_visible: Growing,
     depth_arguments: Growing,

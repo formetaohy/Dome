@@ -52,6 +52,8 @@ struct Instance {
     skin: u32,
     mirrored: u32,
     blended: u32,
+    lod_batch: u32,
+    lod_error: f32,
 };
 
 struct PackedVertex {
@@ -97,6 +99,9 @@ struct Batch {
     first_index: u32,
     base_vertex: u32,
     position: u32,
+    next: u32,
+    bounds: vec4<f32>,
+    cone: vec4<f32>,
 };
 
 struct HzbSource {

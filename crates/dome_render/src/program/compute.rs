@@ -10,6 +10,7 @@ const CULL_BINDINGS: &[BindingSpec] = &[
     BindingSpec::writable_storage(0, CULL_STATS),
     BindingSpec::unfilterable_texture(0, CULL_HZB),
     BindingSpec::non_filtering_sampler(0, CULL_FILTER),
+    BindingSpec::writable_storage(0, CULL_LOD),
 ];
 
 const CULL: ComputeShader = ComputeShader {

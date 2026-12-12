@@ -1,5 +1,6 @@
 use super::capture::CaptureBake;
 use super::*;
+use dome_gpu::BufferBinding;
 
 pub(super) struct ChannelFrame<'a> {
     pub(super) clear: [f32; 4],
@@ -185,6 +186,10 @@ impl Renderer {
                     .binding(0, u64::from(slots).max(1) * INDEX_BYTES),
                 arguments: self.depth_arguments.buffer().binding(0, argument_bytes),
                 statistics: self.statistics.region(STATISTICS_DEPTH),
+                lod: self
+                    .lod_state
+                    .buffer()
+                    .binding(0, u64::from(slots.max(1)) * 4),
             };
             let depth_cull = hzb.current_cull(
                 &self.depth_cull,
@@ -207,6 +212,10 @@ impl Renderer {
                         rest_arguments: &self.shadow_rest_arguments,
                         span: self.shadow_span,
                         statistics: &self.statistics,
+                        lod: self
+                            .lod_state
+                            .buffer()
+                            .binding(0, u64::from(slots.max(1)) * 4),
                     },
                     Phase::Occluder,
                     cascade,
@@ -403,6 +412,10 @@ impl Renderer {
                         .buffer()
                         .binding(0, frame.argument_bytes),
                     statistics: self.statistics.region(STATISTICS_DRAW),
+                    lod: self
+                        .lod_state
+                        .buffer()
+                        .binding(0, u64::from(slots.max(1)) * 4),
                 },
             );
             compute.dispatch(&self.cull, &main_cull, frame.workgroups);
@@ -531,6 +544,10 @@ impl Renderer {
                     rest_arguments: &self.shadow_rest_arguments,
                     span: self.shadow_span,
                     statistics: &self.statistics,
+                    lod: self
+                        .lod_state
+                        .buffer()
+                        .binding(0, u64::from(slots.max(1)) * 4),
                 },
                 Phase::Remainder,
                 cascade,
@@ -798,6 +815,7 @@ struct ShadowTarget<'a> {
     rest_arguments: &'a Growing,
     span: u64,
     statistics: &'a Statistics,
+    lod: BufferBinding<'a>,
 }
 
 fn shadow_target<'a>(
@@ -815,6 +833,7 @@ fn shadow_target<'a>(
         rest_arguments,
         span,
         statistics,
+        lod,
     } = buffers;
     let cascade_base = u64::from(cascade) * u64::from(slots) * INDEX_BYTES;
     let extent = u64::from(slots).max(1) * INDEX_BYTES;
@@ -825,6 +844,7 @@ fn shadow_target<'a>(
             .buffer()
             .binding(u64::from(cascade) * span, argument_bytes),
         statistics: statistics.region(STATISTICS_CASCADE + cascade),
+        lod,
     };
     match phase {
         Phase::Occluder => target,

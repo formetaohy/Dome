@@ -1,8 +1,9 @@
-use crate::abi::BatchRecord;
+use crate::abi::{BatchRecord, Fvec4};
 use crate::frame::Batch;
-use crate::mesh::{Geometry, Mesh};
+use crate::mesh::{Cluster, Geometry, Mesh};
 use crate::stats::Footprint;
 use crate::watermark::Watermark;
+use dome_math::Vec3;
 use std::collections::HashMap;
 use std::mem::size_of;
 
@@ -12,11 +13,28 @@ pub(crate) struct Identity {
     pub(crate) page: u32,
     pub(crate) mesh: Mesh,
     pub(crate) two_sided: bool,
+    pub(crate) lod: u32,
+    pub(crate) cluster: u32,
 }
 
 impl Identity {
-    fn order(&self) -> (bool, u32, bool, u32) {
-        (self.blended, self.page, self.two_sided, self.mesh.index())
+    fn order(&self) -> (bool, u32, bool, u32, u32, u32) {
+        (
+            self.blended,
+            self.page,
+            self.two_sided,
+            self.mesh.index(),
+            self.lod,
+            self.cluster,
+        )
+    }
+
+    fn same_group(&self, other: &Identity) -> bool {
+        self.blended == other.blended
+            && self.page == other.page
+            && self.mesh == other.mesh
+            && self.two_sided == other.two_sided
+            && self.lod == other.lod
     }
 }
 
@@ -29,6 +47,8 @@ struct Slot {
     index_count: u32,
     index_first: u32,
     base_vertex: u32,
+    bounds: (Vec3, f32),
+    cone: (Vec3, f32),
 }
 
 const SLOT_BYTES: u64 = size_of::<Option<Slot>>() as u64;
@@ -111,18 +131,35 @@ impl Batches {
         self.free.shrink_to_fit();
     }
 
-    pub(crate) fn ensure(&mut self, identity: Identity, geometry: &Geometry) -> u32 {
+    pub(crate) fn ensure(
+        &mut self,
+        identity: Identity,
+        cluster: &Cluster,
+        geometry: &Geometry,
+    ) -> u32 {
+        let (index_first, base_vertex) = if identity.lod == 0 {
+            (geometry.index_first + cluster.index_first, geometry.first)
+        } else {
+            (
+                geometry.lod_index_first + cluster.index_first,
+                geometry.lod_first,
+            )
+        };
         if let Some(id) = self.ids.get(&identity).copied() {
             let slot = self.slots[id as usize]
                 .as_mut()
                 .expect("a named batch holds the slot it names");
-            if slot.index_count != geometry.index_count
-                || slot.index_first != geometry.index_first
-                || slot.base_vertex != geometry.first
+            if slot.index_count != cluster.index_count
+                || slot.index_first != index_first
+                || slot.base_vertex != base_vertex
+                || slot.bounds != (cluster.center, cluster.radius)
+                || slot.cone != (cluster.axis, cluster.sin)
             {
-                slot.index_count = geometry.index_count;
-                slot.index_first = geometry.index_first;
-                slot.base_vertex = geometry.first;
+                slot.index_count = cluster.index_count;
+                slot.index_first = index_first;
+                slot.base_vertex = base_vertex;
+                slot.bounds = (cluster.center, cluster.radius);
+                slot.cone = (cluster.axis, cluster.sin);
                 self.dirty = true;
             }
             return id;
@@ -140,9 +177,11 @@ impl Batches {
             count: 0,
             capacity: 0,
             base: 0,
-            index_count: geometry.index_count,
-            index_first: geometry.index_first,
-            base_vertex: geometry.first,
+            index_count: cluster.index_count,
+            index_first,
+            base_vertex,
+            bounds: (cluster.center, cluster.radius),
+            cone: (cluster.axis, cluster.sin),
         });
         self.dirty = true;
         id
@@ -195,12 +234,43 @@ impl Batches {
             let slot = self.slots[*id as usize]
                 .as_ref()
                 .expect("an ordered batch holds the slot it orders");
+            let next = self
+                .order
+                .get(position + 1)
+                .copied()
+                .filter(|following| {
+                    self.slots[*following as usize]
+                        .as_ref()
+                        .expect("an ordered batch holds the slot it orders")
+                        .identity
+                        .same_group(&slot.identity)
+                })
+                .unwrap_or(*id);
             let held = BatchRecord {
                 index_count: slot.index_count,
                 base: slot.base,
                 first_index: slot.index_first,
                 base_vertex: slot.base_vertex,
                 position: position as u32,
+                next,
+                pad0: 0,
+                pad1: 0,
+                bounds: Fvec4 {
+                    x: slot.bounds.0.x,
+                    y: slot.bounds.0.y,
+                    z: slot.bounds.0.z,
+                    w: slot.bounds.1,
+                },
+                cone: Fvec4 {
+                    x: slot.cone.0.x,
+                    y: slot.cone.0.y,
+                    z: slot.cone.0.z,
+                    w: if slot.identity.two_sided {
+                        2.0
+                    } else {
+                        slot.cone.1
+                    },
+                },
             };
             if self.records.len() <= *id as usize {
                 self.records.resize(
@@ -211,6 +281,21 @@ impl Batches {
                         first_index: 0,
                         base_vertex: 0,
                         position: 0,
+                        next: 0,
+                        pad0: 0,
+                        pad1: 0,
+                        bounds: Fvec4 {
+                            x: 0.0,
+                            y: 0.0,
+                            z: 0.0,
+                            w: 0.0,
+                        },
+                        cone: Fvec4 {
+                            x: 0.0,
+                            y: 0.0,
+                            z: 0.0,
+                            w: 0.0,
+                        },
                     },
                 );
             }
@@ -359,6 +444,13 @@ mod tests {
             joint_bound: 0,
             center: Vec3::ZERO,
             radius: 1.0,
+            lod_first: 0,
+            lod_count: 0,
+            lod_index_first: 0,
+            lod_index_count: 0,
+            lod_error: 0.0,
+            clusters: 1,
+            lod_clusters: 0,
         }
     }
 
@@ -368,6 +460,19 @@ mod tests {
             page: 0,
             mesh: Mesh::independent(mesh),
             two_sided: false,
+            lod: 0,
+            cluster: 0,
+        }
+    }
+
+    fn cluster(index_first: u32) -> Cluster {
+        Cluster {
+            index_first,
+            index_count: 36,
+            center: Vec3::ZERO,
+            radius: 1.0,
+            axis: Vec3::Z,
+            sin: 0.5,
         }
     }
 
@@ -376,9 +481,9 @@ mod tests {
         let mut batches = Batches::new();
         let opaque = identity(2, false);
         let blended = identity(1, true);
-        batches.ensure(opaque, &geometry(10));
+        batches.ensure(opaque, &cluster(0), &geometry(10));
         batches.adjust(opaque, 2);
-        batches.ensure(blended, &geometry(20));
+        batches.ensure(blended, &cluster(0), &geometry(20));
         batches.adjust(blended, 1);
         assert!(batches.settle(4));
         assert_eq!(batches.table().len(), 2);
@@ -399,14 +504,39 @@ mod tests {
     fn geometry_change_marks_settle() {
         let mut batches = Batches::new();
         let held = identity(1, false);
-        batches.ensure(held, &geometry(10));
+        batches.ensure(held, &cluster(0), &geometry(10));
         batches.adjust(held, 1);
         assert!(batches.settle(1));
-        batches.ensure(held, &geometry(10));
+        batches.ensure(held, &cluster(0), &geometry(10));
         assert!(!batches.settle(1));
-        batches.ensure(held, &geometry(30));
+        batches.ensure(held, &cluster(0), &geometry(30));
         assert!(batches.settle(1));
         let id = batches.table()[0].id as usize;
         assert_eq!(batches.records()[id].first_index, 30);
+    }
+
+    #[test]
+    fn cluster_batches_chain_within_their_group() {
+        let mut batches = Batches::new();
+        let first = identity(1, false);
+        let second = Identity {
+            cluster: 1,
+            ..identity(1, false)
+        };
+        let other = identity(2, false);
+        batches.ensure(first, &cluster(0), &geometry(10));
+        batches.adjust(first, 1);
+        batches.ensure(second, &cluster(36), &geometry(10));
+        batches.adjust(second, 1);
+        batches.ensure(other, &cluster(0), &geometry(20));
+        batches.adjust(other, 1);
+        assert!(batches.settle(1));
+        let first_id = batches.table()[0].id as usize;
+        let second_id = batches.table()[1].id as usize;
+        let other_id = batches.table()[2].id as usize;
+        assert_eq!(batches.records()[first_id].next as usize, second_id);
+        assert_eq!(batches.records()[second_id].next as usize, second_id);
+        assert_eq!(batches.records()[other_id].next as usize, other_id);
+        assert_eq!(batches.records()[first_id].cone.w, 0.5);
     }
 }

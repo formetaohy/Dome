@@ -6,6 +6,7 @@
 @group(0) @binding(CULL_STATS) var<storage, read_write> counted: array<atomic<u32>>;
 @group(0) @binding(CULL_HZB) var hzb: texture_2d<f32>;
 @group(0) @binding(CULL_FILTER) var hzb_sampler: sampler;
+@group(0) @binding(CULL_LOD) var<storage, read_write> lod_state: array<atomic<u32>>;
 
 fn inside(plane: vec4<f32>, sphere: vec4<f32>) -> bool {
     return plane.x * sphere.x + plane.y * sphere.y + plane.z * sphere.z + plane.w > -sphere.w;
@@ -127,6 +128,159 @@ fn occluded(held: View, center: vec3<f32>, radius: f32) -> bool {
     return deepest < nearest;
 }
 
+fn cross3(left: vec3<f32>, right: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(
+        left.y * right.z - left.z * right.y,
+        left.z * right.x - left.x * right.z,
+        left.x * right.y - left.y * right.x,
+    );
+}
+
+fn normal_matrix(instance: Instance) -> mat3x3<f32> {
+    let a = instance.model0.xyz;
+    let b = instance.model1.xyz;
+    let c = instance.model2.xyz;
+    let det = dot(a, cross3(b, c));
+    if abs(det) < 0.000000001 {
+        return mat3x3<f32>(a, b, c);
+    }
+    let scale = 1.0 / det;
+    return mat3x3<f32>(cross3(b, c) * scale, cross3(c, a) * scale, cross3(a, b) * scale);
+}
+
+fn world_point(instance: Instance, local: vec3<f32>) -> vec3<f32> {
+    let placed = instance.model0 * local.x + instance.model1 * local.y + instance.model2 * local.z + instance.model3;
+    return placed.xyz;
+}
+
+fn max_scale(instance: Instance) -> f32 {
+    return max(
+        length(instance.model0.xyz),
+        max(length(instance.model1.xyz), length(instance.model2.xyz)),
+    );
+}
+
+fn cone_visible(held: View, center: vec3<f32>, radius: f32, record: Batch, normals: mat3x3<f32>) -> bool {
+    if record.cone.w >= 2.0 {
+        return true;
+    }
+    let axis = normals * record.cone.xyz;
+    let axis_length = length(axis);
+    if axis_length < 0.00000001 {
+        return true;
+    }
+    let to_eye = held.eye.xyz - center;
+    let distance = length(to_eye);
+    if distance < 0.00000001 {
+        return true;
+    }
+    let facing = dot(axis / axis_length, to_eye / distance);
+    return facing > -(record.cone.w + radius / distance);
+}
+
+fn cluster_visible_plain(held: View, instance: Instance, record: Batch, normals: mat3x3<f32>) -> bool {
+    if instance.joints != 0u {
+        return framed(held, instance.bounds);
+    }
+    let center = world_point(instance, record.bounds.xyz);
+    let radius = record.bounds.w * max_scale(instance);
+    if !framed(held, vec4<f32>(center, radius)) {
+        return false;
+    }
+    return cone_visible(held, center, radius, record, normals);
+}
+
+fn cluster_visible_occluded(held: View, instance: Instance, record: Batch, normals: mat3x3<f32>) -> bool {
+    if instance.joints != 0u {
+        return framed(held, instance.bounds);
+    }
+    let center = world_point(instance, record.bounds.xyz);
+    let radius = record.bounds.w * max_scale(instance);
+    if !framed(held, vec4<f32>(center, radius)) {
+        return false;
+    }
+    if occluded(held, center, radius) {
+        return false;
+    }
+    return cone_visible(held, center, radius, record, normals);
+}
+
+fn select_lod(index: u32, instance: Instance, held: View) -> u32 {
+    if instance.lod_batch == instance.batch || held.tan_vertical <= 0.0 || held.view_height <= 0.0 {
+        return 0u;
+    }
+    let distance = length(held.eye.xyz - instance.bounds.xyz);
+    if distance < 0.0001 {
+        return 0u;
+    }
+    let error = instance.lod_error * max_scale(instance) * held.view_height / (2.0 * distance * held.tan_vertical);
+    let previous = atomicLoad(&lod_state[index]);
+    var next = previous;
+    if previous == 0u && error < LOD_ENTER_PIXELS {
+        next = 1u;
+    }
+    if previous != 0u && error >= LOD_EXIT_PIXELS {
+        next = 0u;
+    }
+    atomicStore(&lod_state[index], next);
+    return next;
+}
+
+fn emit_chain_plain(index: u32, instance: Instance, held: View, normals: mat3x3<f32>) {
+    var current = instance.batch;
+    loop {
+        let record = batches[current];
+        if cluster_visible_plain(held, instance, record, normals) {
+            emit(current, index);
+        }
+        if record.next == current {
+            break;
+        }
+        current = record.next;
+    }
+}
+
+fn emit_chain_occluded(index: u32, instance: Instance, held: View, normals: mat3x3<f32>) {
+    var current = instance.batch;
+    loop {
+        let record = batches[current];
+        if cluster_visible_occluded(held, instance, record, normals) {
+            emit(current, index);
+        }
+        if record.next == current {
+            break;
+        }
+        current = record.next;
+    }
+}
+
+fn emit_clusters(index: u32, instance: Instance, held: View) {
+    emit_chain_plain(index, instance, held, normal_matrix(instance));
+}
+
+fn emit_clusters_occluded(index: u32, instance: Instance, held: View) {
+    emit_chain_occluded(index, instance, held, normal_matrix(instance));
+}
+
+fn emit_clusters_lod(index: u32, instance: Instance, held: View) {
+    var head = instance.batch;
+    if select_lod(index, instance, held) == 1u {
+        head = instance.lod_batch;
+    }
+    let normals = normal_matrix(instance);
+    var current = head;
+    loop {
+        let record = batches[current];
+        if cluster_visible_occluded(held, instance, record, normals) {
+            emit(current, index);
+        }
+        if record.next == current {
+            break;
+        }
+        current = record.next;
+    }
+}
+
 @compute @workgroup_size(WORKGROUP)
 fn cube(@builtin(global_invocation_id) global: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
     let index = global.x;
@@ -134,7 +288,7 @@ fn cube(@builtin(global_invocation_id) global: vec3<u32>, @builtin(local_invocat
     if index < held.instances {
         let instance = instances[index];
         if instance.blended == 0u && framed(held, instance.bounds) {
-            emit(instance.batch, index);
+            emit_clusters(index, instance, held);
         }
     }
     flush(local.x);
@@ -148,7 +302,7 @@ fn compute(@builtin(global_invocation_id) global: vec3<u32>, @builtin(local_invo
         let instance = instances[index];
         let bounds = instance.bounds;
         if framed(held, bounds) && !occluded(held, bounds.xyz, bounds.w) {
-            emit(instance.batch, index);
+            emit_clusters_lod(index, instance, held);
         }
     }
     flush(local.x);
@@ -163,7 +317,7 @@ fn depth(@builtin(global_invocation_id) global: vec3<u32>, @builtin(local_invoca
         if instance.blended == 0u {
             let bounds = instance.bounds;
             if framed(held, bounds) && !occluded(held, bounds.xyz, bounds.w) {
-                emit(instance.batch, index);
+                emit_clusters_lod(index, instance, held);
             }
         }
     }
@@ -179,7 +333,7 @@ fn shadow_occluder(@builtin(global_invocation_id) global: vec3<u32>, @builtin(lo
         if instance.blended == 0u {
             let bounds = instance.bounds;
             if bounds.w >= occluder_radius(held) && framed(held, bounds) {
-                emit(instance.batch, index);
+                emit_clusters(index, instance, held);
             }
         }
     }
@@ -197,7 +351,7 @@ fn shadow_remainder(@builtin(global_invocation_id) global: vec3<u32>, @builtin(l
             if bounds.w < occluder_radius(held)
                 && framed(held, bounds)
                 && !occluded(held, bounds.xyz, bounds.w) {
-                emit(instance.batch, index);
+                emit_clusters_occluded(index, instance, held);
             }
         }
     }

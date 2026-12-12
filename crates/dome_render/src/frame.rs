@@ -246,6 +246,8 @@ pub(crate) fn record_of_cascade(cascade: &Cascade) -> CascadeRecord {
 
 pub(crate) struct Placement {
     pub(crate) batch: u32,
+    pub(crate) lod_batch: u32,
+    pub(crate) lod_error: f32,
     pub(crate) skinning: Skinning,
     pub(crate) blended: bool,
     pub(crate) vertex: u32,
@@ -340,9 +342,9 @@ pub(crate) fn record_of(
         skin: placement.skin,
         mirrored: u32::from(source.mirrored),
         blended: u32::from(placement.blended),
+        lod_batch: placement.lod_batch,
+        lod_error: placement.lod_error,
         pad0: 0,
-        pad1: 0,
-        pad2: 0,
     }
 }
 

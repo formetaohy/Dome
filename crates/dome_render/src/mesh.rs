@@ -4,7 +4,7 @@ use crate::stats::Footprint;
 use crate::watermark::Watermark;
 use dome_gpu::{BufferUsages, Device, GpuBuffer, Queue, Submission};
 use dome_math::{Aabb, Vec3};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt::{self, Display, Formatter};
 use std::mem::size_of;
 
@@ -61,7 +61,28 @@ pub(crate) struct Geometry {
     pub joint_bound: u32,
     pub center: Vec3,
     pub radius: f32,
+    pub lod_first: u32,
+    pub lod_count: u32,
+    pub lod_index_first: u32,
+    pub lod_index_count: u32,
+    pub lod_error: f32,
+    pub clusters: u32,
+    pub lod_clusters: u32,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Cluster {
+    pub index_first: u32,
+    pub index_count: u32,
+    pub center: Vec3,
+    pub radius: f32,
+    pub axis: Vec3,
+    pub sin: f32,
+}
+
+pub(crate) const CLUSTER_TRIANGLES: usize = 64;
+const LOD_MIN_TRIANGLES: usize = 512;
+const LOD_CELLS: f32 = 24.0;
 
 #[derive(Clone, Copy, Debug)]
 struct Block {
@@ -150,6 +171,7 @@ impl Arena {
 struct Slot {
     generation: u64,
     geometry: Option<Geometry>,
+    clusters: Vec<Cluster>,
 }
 
 struct Pending {
@@ -158,15 +180,22 @@ struct Pending {
     vertices: Vec<PackedVertexRecord>,
     indices: Vec<u32>,
     skin: Option<Vec<PackedSkinRecord>>,
+    lod_vertices: Vec<PackedVertexRecord>,
+    lod_indices: Vec<u32>,
+    clusters: Vec<Cluster>,
     written_vertices: u32,
     written_indices: u32,
     written_skins: u32,
+    written_lod_vertices: u32,
+    written_lod_indices: u32,
 }
 
 impl Pending {
     fn finished(&self) -> bool {
         self.written_vertices as usize == self.vertices.len()
             && self.written_indices as usize == self.indices.len()
+            && self.written_lod_vertices as usize == self.lod_vertices.len()
+            && self.written_lod_indices as usize == self.lod_indices.len()
             && self
                 .skin
                 .as_ref()
@@ -385,6 +414,7 @@ impl MeshLibrary {
                 self.slots.push(Slot {
                     generation: 1,
                     geometry: None,
+                    clusters: Vec::new(),
                 });
                 self.slots.len() as u32 - 1
             }
@@ -402,6 +432,7 @@ impl MeshLibrary {
         if let Some(geometry) = self.slots[mesh.index as usize].geometry.take() {
             self.return_spans(geometry);
         }
+        self.slots[mesh.index as usize].clusters.clear();
         self.retire(mesh.index);
     }
 
@@ -457,13 +488,49 @@ impl MeshLibrary {
         skin: Option<&[SkinVertexRecord]>,
     ) {
         self.bump();
+        let (center, radius) = Self::bounds(vertices);
+        let (ordered, mut clusters) = partition(vertices, indices);
+        let lod = if skin.is_none() && indices.len() / 3 >= LOD_MIN_TRIANGLES {
+            simplify(vertices, indices, center, radius)
+        } else {
+            None
+        };
         let first = self.vertices.claim(vertices.len() as u32).first;
         let index_first = self.indices.claim(indices.len() as u32).first;
         let (skin_first, skin_count) = match skin {
             None => (0, 0),
             Some(skin) => (self.skins.claim(skin.len() as u32).first, skin.len() as u32),
         };
-        let (center, radius) = Self::bounds(vertices);
+        let (
+            lod_first,
+            lod_count,
+            lod_index_first,
+            lod_index_count,
+            lod_error,
+            lod_clusters,
+            lod_vertices,
+            lod_indices,
+        ) = match &lod {
+            Some(held) => {
+                let first = self.vertices.claim(held.vertices.len() as u32).first;
+                let index_first = self.indices.claim(held.indices.len() as u32).first;
+                (
+                    first,
+                    held.vertices.len() as u32,
+                    index_first,
+                    held.indices.len() as u32,
+                    held.error,
+                    held.clusters.len() as u32,
+                    packing::pack_vertices(&held.vertices),
+                    held.indices.clone(),
+                )
+            }
+            None => (0, 0, 0, 0, 0.0, 0, Vec::new(), Vec::new()),
+        };
+        let lod_cluster_count = lod_clusters;
+        if let Some(held) = &lod {
+            clusters.extend(held.clusters.iter().copied());
+        }
         self.pending.push_back(Pending {
             index,
             geometry: Geometry {
@@ -476,13 +543,25 @@ impl MeshLibrary {
                 joint_bound: skin.map_or(0, joint_bound),
                 center,
                 radius,
+                lod_first,
+                lod_count,
+                lod_index_first,
+                lod_index_count,
+                lod_error,
+                clusters: (clusters.len() - lod_cluster_count as usize) as u32,
+                lod_clusters: lod_cluster_count,
             },
             vertices: packing::pack_vertices(vertices),
-            indices: indices.to_vec(),
+            indices: ordered,
             skin: skin.map(packing::pack_skins),
+            lod_vertices,
+            lod_indices,
+            clusters,
             written_vertices: 0,
             written_indices: 0,
             written_skins: 0,
+            written_lod_vertices: 0,
+            written_lod_indices: 0,
         });
     }
 
@@ -543,6 +622,24 @@ impl MeshLibrary {
                     &mut budget,
                 );
             }
+            pour(
+                self.vertices.buffer(),
+                queue,
+                &front.lod_vertices,
+                &mut front.written_lod_vertices,
+                front.geometry.lod_first,
+                VERTEX_BYTES,
+                &mut budget,
+            );
+            pour(
+                self.indices.buffer(),
+                queue,
+                &front.lod_indices,
+                &mut front.written_lod_indices,
+                front.geometry.lod_index_first,
+                INDEX_BYTES,
+                &mut budget,
+            );
             if !front.finished() {
                 break;
             }
@@ -559,6 +656,7 @@ impl MeshLibrary {
             } else {
                 added += 1;
             }
+            self.slots[pending.index as usize].clusters = pending.clusters;
             self.bump();
         }
         (added, updated)
@@ -640,6 +738,16 @@ impl MeshLibrary {
                 count: geometry.skin_count,
             });
         }
+        if geometry.lod_count > 0 {
+            self.vertices.release(Block {
+                first: geometry.lod_first,
+                count: geometry.lod_count,
+            });
+            self.indices.release(Block {
+                first: geometry.lod_index_first,
+                count: geometry.lod_index_count,
+            });
+        }
     }
 
     pub(crate) fn published(&self, mesh: Mesh) -> bool {
@@ -653,6 +761,10 @@ impl MeshLibrary {
             .geometry
             .as_ref()
             .unwrap_or_else(|| panic!("mesh {} holds no geometry", mesh.index))
+    }
+
+    pub(crate) fn clusters(&self, mesh: Mesh) -> &[Cluster] {
+        &self.checked(mesh).clusters
     }
 
     pub(crate) fn vertex_binding(&self) -> dome_gpu::BufferBinding<'_> {
@@ -679,6 +791,220 @@ impl MeshLibrary {
             .fold(0.0, f32::max);
         (center, radius)
     }
+}
+
+struct Lod {
+    vertices: Vec<Vertex>,
+    indices: Vec<u32>,
+    error: f32,
+    clusters: Vec<Cluster>,
+}
+
+fn morton_key(point: Vec3, low: Vec3, span: Vec3) -> u64 {
+    fn spread(mut value: u64) -> u64 {
+        value &= 0x3FF;
+        let mut out = 0u64;
+        for bit in 0..10 {
+            out |= ((value >> bit) & 1) << (bit * 3);
+        }
+        out
+    }
+    let quantized = |axis: usize| -> u64 {
+        let fraction = ((point.to_array()[axis] - low.to_array()[axis])
+            / span.to_array()[axis].max(1e-12))
+        .clamp(0.0, 1.0);
+        (fraction * 1023.0) as u64
+    };
+    spread(quantized(0)) | (spread(quantized(1)) << 1) | (spread(quantized(2)) << 2)
+}
+
+fn partition(vertices: &[Vertex], indices: &[u32]) -> (Vec<u32>, Vec<Cluster>) {
+    let triangles = indices.len() / 3;
+    if triangles == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let points: Vec<Vec3> = vertices
+        .iter()
+        .map(|vertex| Vec3::from_array(vertex.position))
+        .collect();
+    let low = points
+        .iter()
+        .fold(Vec3::splat(f32::INFINITY), |held, point| held.min(*point));
+    let high = points
+        .iter()
+        .fold(Vec3::splat(f32::NEG_INFINITY), |held, point| {
+            held.max(*point)
+        });
+    let span = high - low;
+    let mut order: Vec<u32> = (0..triangles as u32).collect();
+    order.sort_by_key(|&triangle| {
+        let base = triangle as usize * 3;
+        let centroid = (points[indices[base] as usize]
+            + points[indices[base + 1] as usize]
+            + points[indices[base + 2] as usize])
+            * (1.0 / 3.0);
+        morton_key(centroid, low, span)
+    });
+    let mut ordered: Vec<u32> = Vec::with_capacity(indices.len());
+    for triangle in &order {
+        let base = *triangle as usize * 3;
+        ordered.extend_from_slice(&indices[base..base + 3]);
+    }
+    let mut clusters: Vec<Cluster> = Vec::new();
+    let mut first_triangle = 0u32;
+    for chunk in order.chunks(CLUSTER_TRIANGLES) {
+        let mut members: Vec<u32> = chunk
+            .iter()
+            .flat_map(|triangle| {
+                let base = *triangle as usize * 3;
+                [indices[base], indices[base + 1], indices[base + 2]]
+            })
+            .collect();
+        members.sort_unstable();
+        members.dedup();
+        let mut chunk_low = Vec3::splat(f32::INFINITY);
+        let mut chunk_high = Vec3::splat(f32::NEG_INFINITY);
+        for member in &members {
+            chunk_low = chunk_low.min(points[*member as usize]);
+            chunk_high = chunk_high.max(points[*member as usize]);
+        }
+        let center = (chunk_low + chunk_high) * 0.5;
+        let radius = members
+            .iter()
+            .map(|member| points[*member as usize].distance(center))
+            .fold(0.0, f32::max);
+        let mut normal_sum = Vec3::ZERO;
+        let mut normal_total = 0.0f32;
+        for triangle in chunk {
+            let base = *triangle as usize * 3;
+            let a = points[indices[base] as usize];
+            let b = points[indices[base + 1] as usize];
+            let c = points[indices[base + 2] as usize];
+            let normal = (b - a).cross(c - a);
+            normal_sum += normal;
+            normal_total += normal.length();
+        }
+        let (axis, sin) = if normal_total < 1e-12 || normal_sum.length() < 1e-12 {
+            (Vec3::Z, 1.0)
+        } else {
+            let cos = (normal_sum.length() / normal_total).clamp(0.0, 1.0);
+            (normal_sum.normalize(), (1.0 - cos * cos).sqrt())
+        };
+        clusters.push(Cluster {
+            index_first: first_triangle * 3,
+            index_count: chunk.len() as u32 * 3,
+            center,
+            radius,
+            axis,
+            sin,
+        });
+        first_triangle += chunk.len() as u32;
+    }
+    (ordered, clusters)
+}
+
+fn simplify(vertices: &[Vertex], indices: &[u32], center: Vec3, radius: f32) -> Option<Lod> {
+    if radius <= 0.0 || !radius.is_finite() {
+        return None;
+    }
+    let cell = 2.0 * radius / LOD_CELLS;
+    if cell <= 0.0 || !cell.is_finite() {
+        return None;
+    }
+    struct Accum {
+        position: Vec3,
+        normal: Vec3,
+        uv: [f32; 2],
+        uv1: [f32; 2],
+        count: u32,
+    }
+    let mut cells: HashMap<(i32, i32, i32), usize> = HashMap::new();
+    let mut collapsed: Vec<Accum> = Vec::new();
+    let mut remap: Vec<u32> = Vec::with_capacity(vertices.len());
+    let mut error = 0.0f32;
+    for vertex in vertices {
+        let point = Vec3::from_array(vertex.position);
+        let key = (
+            ((point.x - center.x) / cell).floor() as i32,
+            ((point.y - center.y) / cell).floor() as i32,
+            ((point.z - center.z) / cell).floor() as i32,
+        );
+        let at = *cells.entry(key).or_insert_with(|| {
+            collapsed.push(Accum {
+                position: Vec3::ZERO,
+                normal: Vec3::ZERO,
+                uv: [0.0, 0.0],
+                uv1: [0.0, 0.0],
+                count: 0,
+            });
+            collapsed.len() - 1
+        });
+        let held = &mut collapsed[at];
+        held.position += point;
+        held.normal += Vec3::from_array(vertex.normal);
+        held.uv[0] += vertex.uv[0];
+        held.uv[1] += vertex.uv[1];
+        held.uv1[0] += vertex.uv1[0];
+        held.uv1[1] += vertex.uv1[1];
+        held.count += 1;
+        remap.push(at as u32);
+    }
+    let mut simplified: Vec<Vertex> = Vec::with_capacity(collapsed.len());
+    for held in &collapsed {
+        let count = held.count.max(1) as f32;
+        let normal = held.normal / count;
+        let normal = if normal.length() > 1e-12 {
+            normal.normalize()
+        } else {
+            Vec3::Y
+        };
+        simplified.push(Vertex {
+            position: (held.position / count).to_array(),
+            normal: normal.to_array(),
+            uv: [held.uv[0] / count, held.uv[1] / count],
+            uv1: [held.uv1[0] / count, held.uv1[1] / count],
+        });
+    }
+    for (vertex, mapped) in vertices.iter().zip(remap.iter()) {
+        let point = Vec3::from_array(vertex.position);
+        let representative = Vec3::from_array(simplified[*mapped as usize].position);
+        error = error.max(point.distance(representative));
+    }
+    let mut kept: Vec<u32> = Vec::new();
+    let mut used = vec![false; simplified.len()];
+    for triangle in indices.as_chunks::<3>().0 {
+        let mapped = [
+            remap[triangle[0] as usize],
+            remap[triangle[1] as usize],
+            remap[triangle[2] as usize],
+        ];
+        if mapped[0] == mapped[1] || mapped[1] == mapped[2] || mapped[0] == mapped[2] {
+            continue;
+        }
+        for slot in mapped {
+            used[slot as usize] = true;
+        }
+        kept.extend_from_slice(&mapped);
+    }
+    if kept.is_empty() || kept.len() >= indices.len() {
+        return None;
+    }
+    let mut compacted: Vec<Vertex> = Vec::new();
+    let mut renumbered = vec![u32::MAX; simplified.len()];
+    for (slot, vertex) in simplified.iter().enumerate() {
+        if used[slot] {
+            renumbered[slot] = compacted.len() as u32;
+            compacted.push(*vertex);
+        }
+    }
+    let kept: Vec<u32> = kept.iter().map(|slot| renumbered[*slot as usize]).collect();
+    let (ordered, clusters) = partition(&compacted, &kept);
+    Some(Lod {
+        vertices: compacted,
+        indices: ordered,
+        error,
+        clusters,
+    })
 }
 
 fn records_of(bytes: u64, record: u64) -> u32 {
@@ -738,3 +1064,73 @@ const _: () = assert!(
     size_of::<PackedVertexRecord>() == 24 && size_of::<PackedSkinRecord>() == 12,
     "the packed geometry records keep the spans their shaders read",
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grid(cells: u32) -> (Vec<Vertex>, Vec<u32>) {
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        for y in 0..cells {
+            for x in 0..cells {
+                let corners = [
+                    (x as f32, y as f32),
+                    (x as f32, (y + 1) as f32),
+                    ((x + 1) as f32, (y + 1) as f32),
+                    ((x + 1) as f32, y as f32),
+                ];
+                let base = vertices.len() as u32;
+                for (px, py) in corners {
+                    vertices.push(Vertex {
+                        position: [px - cells as f32 * 0.5, 0.0, py - cells as f32 * 0.5],
+                        normal: [0.0, 1.0, 0.0],
+                        uv: [px / cells as f32, py / cells as f32],
+                        uv1: [0.0, 0.0],
+                    });
+                }
+                indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+            }
+        }
+        (vertices, indices)
+    }
+
+    #[test]
+    fn partition_covers_every_triangle_once_in_bounded_clusters() {
+        let (vertices, indices) = grid(20);
+        let (ordered, clusters) = partition(&vertices, &indices);
+        assert_eq!(ordered.len(), indices.len());
+        let mut sorted_ordered = ordered.clone();
+        let mut sorted_plain = indices.clone();
+        sorted_ordered.sort_unstable();
+        sorted_plain.sort_unstable();
+        assert_eq!(sorted_ordered, sorted_plain);
+        assert_eq!(clusters.len(), 800_usize.div_ceil(CLUSTER_TRIANGLES));
+        let mut covered = 0u32;
+        for cluster in &clusters {
+            assert!(cluster.index_count as usize <= CLUSTER_TRIANGLES * 3);
+            assert_eq!(cluster.index_first, covered);
+            assert!(cluster.radius > 0.0);
+            assert!((0.0..=1.0).contains(&cluster.sin));
+            covered += cluster.index_count;
+        }
+        assert_eq!(covered as usize, indices.len());
+    }
+
+    #[test]
+    fn simplification_reduces_and_bounds_its_error() {
+        let (vertices, indices) = grid(30);
+        let (center, radius) = MeshLibrary::bounds(&vertices);
+        let lod = simplify(&vertices, &indices, center, radius).expect("a grid simplifies");
+        assert!(lod.indices.len() < indices.len());
+        assert!(lod.vertices.len() < vertices.len());
+        let cell = 2.0 * radius / LOD_CELLS;
+        assert!(
+            lod.error > 0.0 && lod.error < cell * 1.8,
+            "error {}",
+            lod.error
+        );
+        let covered: u32 = lod.clusters.iter().map(|cluster| cluster.index_count).sum();
+        assert_eq!(covered as usize, lod.indices.len());
+    }
+}

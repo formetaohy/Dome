@@ -221,6 +221,7 @@ impl Renderer {
             storage,
         );
         let instance_buffer = Growing::new(&device, "dome instances", storage);
+        let lod_state = Growing::new(&device, "dome lod state", storage);
         let depth_visible = Growing::new(&device, "dome depth visible", storage);
         let depth_arguments = Growing::new(
             &device,
@@ -321,6 +322,7 @@ impl Renderer {
             ambient: None,
             cascades,
             instance_buffer,
+            lod_state,
             instances: Instances::new(),
             depth_visible,
             depth_arguments,

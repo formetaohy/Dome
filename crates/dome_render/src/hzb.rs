@@ -41,6 +41,7 @@ pub(crate) struct CullTarget<'a> {
     pub(crate) visible: BufferBinding<'a>,
     pub(crate) arguments: BufferBinding<'a>,
     pub(crate) statistics: BufferBinding<'a>,
+    pub(crate) lod: BufferBinding<'a>,
 }
 
 pub(crate) struct Pyramid {
@@ -151,6 +152,7 @@ impl Pyramid {
             Binding::buffer(program::CULL_STATS, target.statistics),
             Binding::texture(program::CULL_HZB, &self.texture),
             Binding::sampler(program::CULL_FILTER, sampler),
+            Binding::buffer(program::CULL_LOD, target.lod),
         ];
         let layout = pipeline.group_layout(0);
         self.cull_group
