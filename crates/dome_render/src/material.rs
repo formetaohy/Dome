@@ -822,7 +822,7 @@ impl MaterialLibrary {
         }
     }
 
-    pub(crate) fn take_shadow_dirty(&mut self, out: &mut Vec<u32>) {
+    pub(crate) fn take_shadow_dirty(&mut self, out: &mut Vec<u32>) -> bool {
         let Self {
             slots,
             shadow_dirty,
@@ -847,6 +847,7 @@ impl MaterialLibrary {
         }
         out.clear();
         out.append(shadow_dirty);
+        !out.is_empty()
     }
 
     fn assert_held(&self, material: Material) {

@@ -66,7 +66,7 @@ use crate::temporality::{Frame, Pose, Temporality};
 use crate::transparency::Transparency;
 use crate::upload::Upload;
 use crate::view::View;
-use dome_ecs::{EffectiveHidden, Entity, World, WorldTransform};
+use dome_ecs::{EffectiveHidden, Entity, PreviousTransform, World, WorldTransform};
 use dome_gpu::{
     AddressMode, BindGroup, BufferUsages, ColorTarget, CompareFunction, ComputePipeline, Culling,
     DepthOps, Device, Draw, FilterMode, Gpu, GpuBuffer, GraphicsPipeline, MipFilter, Pass,
@@ -246,6 +246,10 @@ pub struct Renderer {
     capture_overflow_statistics: u32,
     frame: u64,
     memory: Memory,
+    journal_reader: Option<usize>,
+    mesh_generation: u64,
+    skin_generation: u64,
+    skin_joints: std::collections::HashMap<Entity, Vec<Entity>>,
 }
 
 impl Renderer {
@@ -263,7 +267,7 @@ impl Renderer {
         self.release_retired();
         self.progress_mesh_uploads(MESH_UPLOAD_BYTES);
         self.settle_memory();
-        self.flush_materials();
+        let materials_changed = self.flush_materials();
         self.settle_captures(world);
         let drawn = self.frame.wrapping_add(1);
         let clock = self.timestamps.take();
@@ -277,7 +281,14 @@ impl Renderer {
         let eye = transform.translation();
         let forward = transform.rotation().rotate_vec3(-Vec3::Z).normalize();
         let mut scratch = std::mem::take(&mut self.scratch);
-        let collection = self.collect(world, highlight, phase, eye, &mut scratch);
+        let collection = self.collect(
+            world,
+            highlight,
+            phase,
+            eye,
+            materials_changed,
+            &mut scratch,
+        );
         self.absorb_damage(world, &collection);
         let ambient = ambient_of(world, phase, eye, self.probes.limit());
         let (environment, environment_transform) = match ambient.global {

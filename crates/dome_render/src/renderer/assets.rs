@@ -234,15 +234,15 @@ impl Renderer {
         depth
     }
 
-    pub(super) fn flush_materials(&mut self) {
-        self.materials.take_shadow_dirty(&mut self.material_shadow);
+    pub(super) fn flush_materials(&mut self) -> bool {
+        let shadow_changed = self.materials.take_shadow_dirty(&mut self.material_shadow);
         self.material_shadow.sort_unstable();
         self.material_shadow.dedup();
         let mut dirty = std::mem::take(&mut self.material_dirty);
         self.materials.take_dirty(&mut dirty);
         if dirty.is_empty() {
             self.material_dirty = dirty;
-            return;
+            return shadow_changed;
         }
         dirty.sort_unstable();
         dirty.dedup();
@@ -268,6 +268,7 @@ impl Renderer {
         }
         self.material_runs = runs;
         self.material_dirty = dirty;
+        true
     }
 
     pub(super) fn material_bytes(&self) -> u64 {

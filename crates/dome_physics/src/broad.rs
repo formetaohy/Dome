@@ -30,6 +30,7 @@ pub(crate) struct Broad {
     hits: Vec<(u32, f32)>,
     stack: Vec<usize>,
     scanned: bool,
+    reader: Option<usize>,
 }
 
 impl Default for Broad {
@@ -47,6 +48,7 @@ impl Default for Broad {
             hits: Vec::new(),
             stack: Vec::new(),
             scanned: false,
+            reader: None,
         }
     }
 }
@@ -55,7 +57,8 @@ impl Broad {
     pub(crate) fn sync(&mut self, world: &mut World) {
         let mut order = std::mem::take(&mut self.drained);
         order.clear();
-        world.mutations(&mut order);
+        let reader = *self.reader.get_or_insert_with(|| world.journal_reader());
+        world.mutations_since(reader, &mut order);
         if !self.scanned {
             self.scanned = true;
             order.extend(world.iter::<Collider>().map(|(entity, _)| entity));

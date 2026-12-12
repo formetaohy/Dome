@@ -40,6 +40,14 @@ impl Mesh {
     pub(crate) fn index(self) -> u32 {
         self.index
     }
+
+    #[cfg(test)]
+    pub(crate) fn independent(index: u32) -> Self {
+        Self {
+            index,
+            generation: 1,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -290,6 +298,7 @@ pub(crate) struct MeshLibrary {
     slots: Vec<Slot>,
     free: Vec<u32>,
     pending: VecDeque<Pending>,
+    generation: u64,
 }
 
 impl MeshLibrary {
@@ -322,7 +331,16 @@ impl MeshLibrary {
             slots: Vec::new(),
             free: Vec::new(),
             pending: VecDeque::new(),
+            generation: 0,
         }
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn bump(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
     }
 
     pub(crate) fn add(
@@ -378,6 +396,7 @@ impl MeshLibrary {
     }
 
     pub(crate) fn remove(&mut self, mesh: Mesh) {
+        self.bump();
         self.checked(mesh);
         self.cancel(mesh.index);
         if let Some(geometry) = self.slots[mesh.index as usize].geometry.take() {
@@ -437,6 +456,7 @@ impl MeshLibrary {
         indices: &[u32],
         skin: Option<&[SkinVertexRecord]>,
     ) {
+        self.bump();
         let first = self.vertices.claim(vertices.len() as u32).first;
         let index_first = self.indices.claim(indices.len() as u32).first;
         let (skin_first, skin_count) = match skin {
@@ -539,6 +559,7 @@ impl MeshLibrary {
             } else {
                 added += 1;
             }
+            self.bump();
         }
         (added, updated)
     }

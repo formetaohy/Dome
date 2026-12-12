@@ -38,9 +38,10 @@ pub(crate) fn vertical() -> f32 {
 }
 
 pub(crate) fn camera_of(world: &World, phase: f32) -> (Camera, Mat4) {
+    let hidden = world.column::<EffectiveHidden>();
     world
         .iter::<Camera>()
-        .filter(|(entity, _)| !world.contains::<EffectiveHidden>(*entity))
+        .filter(|(entity, _)| !hidden.is_some_and(|column| column.contains(*entity)))
         .filter_map(|(entity, camera)| {
             pose(world, entity, phase).map(|transform| (entity, *camera, transform))
         })
@@ -50,9 +51,10 @@ pub(crate) fn camera_of(world: &World, phase: f32) -> (Camera, Mat4) {
 }
 
 pub(crate) fn light_of(world: &World, phase: f32) -> (DirectionalLight, Mat4) {
+    let hidden = world.column::<EffectiveHidden>();
     world
         .iter::<DirectionalLight>()
-        .filter(|(entity, _)| !world.contains::<EffectiveHidden>(*entity))
+        .filter(|(entity, _)| !hidden.is_some_and(|column| column.contains(*entity)))
         .filter_map(|(entity, light)| {
             pose(world, entity, phase).map(|transform| (entity, *light, transform))
         })
@@ -74,10 +76,11 @@ pub(crate) struct Ambient<'a> {
 }
 
 pub(crate) fn ambient_of(world: &World, phase: f32, eye: Vec3, limit: usize) -> Ambient<'_> {
+    let hidden = world.column::<EffectiveHidden>();
     let mut locals: Vec<(Entity, &Environment, Mat4)> = Vec::new();
     let mut global = None;
     for (entity, environment) in world.iter::<Environment>() {
-        if world.contains::<EffectiveHidden>(entity) {
+        if hidden.is_some_and(|column| column.contains(entity)) {
             continue;
         }
         if environment.local {

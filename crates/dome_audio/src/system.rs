@@ -686,11 +686,12 @@ pub fn sync(world: &mut World, phase: f32) {
     );
     queue.sort_unstable();
     let routing = audio.settled();
+    let hidden = world.column::<EffectiveHidden>();
     for (.., entity) in queue.drain(..) {
         let Some(source) = world.get::<AudioSource>(entity) else {
             continue;
         };
-        if !source.is_playing() || world.contains::<EffectiveHidden>(entity) {
+        if !source.is_playing() || hidden.is_some_and(|column| column.contains(entity)) {
             audio.stop(entity, Fate::Stopped);
             continue;
         }
@@ -741,9 +742,10 @@ fn resume_at(position: u64, source: &AudioSource) -> u64 {
 }
 
 fn listener(world: &World, phase: f32) -> Option<Listener> {
+    let hidden = world.column::<EffectiveHidden>();
     let entity = world
         .iter::<AudioListener>()
-        .filter(|(entity, _)| !world.contains::<EffectiveHidden>(*entity))
+        .filter(|(entity, _)| !hidden.is_some_and(|column| column.contains(*entity)))
         .map(|(entity, _)| entity)
         .min()?;
     let transform = dome_ecs::pose(world, entity, phase).unwrap_or_else(|| {

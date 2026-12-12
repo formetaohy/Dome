@@ -3,7 +3,8 @@ use crate::component::Component;
 
 use crate::entity::{Entity, EntityAllocator};
 use crate::hierarchy::{
-    Hidden, LocalTransform, Parent, PreviousTransform, Propagation, Tree, WorldTransform,
+    EffectiveHidden, Hidden, LocalTransform, Parent, PreviousTransform, Propagation, Tree,
+    WorldTransform,
 };
 use crate::resource::Resource;
 use std::any::{Any, TypeId};
@@ -53,8 +54,160 @@ pub struct World {
     journal: Vec<Entity>,
     journal_slots: Vec<Option<(u64, u64)>>,
     journal_epoch: u64,
+    journal_readers: Vec<usize>,
     written: Vec<Entity>,
     written_transforms: Vec<Entity>,
+}
+
+pub trait Columns<'a> {
+    type Output;
+
+    fn resolve(world: &'a World) -> Self::Output;
+}
+
+pub trait ColumnsMut<'a> {
+    type Output;
+
+    fn resolve(world: &'a mut World) -> Self::Output;
+}
+
+impl<'a, A: Component, B: Component> Columns<'a> for (A, B) {
+    type Output = (Option<&'a Column<A>>, Option<&'a Column<B>>);
+
+    fn resolve(world: &'a World) -> Self::Output {
+        (world.column::<A>(), world.column::<B>())
+    }
+}
+
+impl<'a, A: Component, B: Component, C: Component> Columns<'a> for (A, B, C) {
+    type Output = (
+        Option<&'a Column<A>>,
+        Option<&'a Column<B>>,
+        Option<&'a Column<C>>,
+    );
+
+    fn resolve(world: &'a World) -> Self::Output {
+        (
+            world.column::<A>(),
+            world.column::<B>(),
+            world.column::<C>(),
+        )
+    }
+}
+
+impl<'a, A: Component, B: Component, C: Component, D: Component> Columns<'a> for (A, B, C, D) {
+    type Output = (
+        Option<&'a Column<A>>,
+        Option<&'a Column<B>>,
+        Option<&'a Column<C>>,
+        Option<&'a Column<D>>,
+    );
+
+    fn resolve(world: &'a World) -> Self::Output {
+        (
+            world.column::<A>(),
+            world.column::<B>(),
+            world.column::<C>(),
+            world.column::<D>(),
+        )
+    }
+}
+
+impl<'a, A: Component, B: Component, C: Component, D: Component, E: Component> Columns<'a>
+    for (A, B, C, D, E)
+{
+    type Output = (
+        Option<&'a Column<A>>,
+        Option<&'a Column<B>>,
+        Option<&'a Column<C>>,
+        Option<&'a Column<D>>,
+        Option<&'a Column<E>>,
+    );
+
+    fn resolve(world: &'a World) -> Self::Output {
+        (
+            world.column::<A>(),
+            world.column::<B>(),
+            world.column::<C>(),
+            world.column::<D>(),
+            world.column::<E>(),
+        )
+    }
+}
+
+fn resolve_columns_mut<'a>(
+    world: &'a mut World,
+    wanted: &[TypeId],
+) -> Vec<Option<&'a mut (dyn ErasedColumn + 'a)>> {
+    for (at, held) in wanted.iter().enumerate() {
+        assert!(
+            !wanted[..at].contains(held),
+            "a system mutably borrows one component column twice"
+        );
+    }
+    let mut locate = vec![None; world.columns.len()];
+    for (at, held) in wanted.iter().enumerate() {
+        if let Some(col_at) = world.index.get(held).copied()
+            && col_at < locate.len()
+        {
+            locate[col_at] = Some(at);
+        }
+    }
+    let mut resolved: Vec<Option<&'a mut (dyn ErasedColumn + 'a)>> = Vec::new();
+    resolved.resize_with(wanted.len(), || None);
+    for (col_at, column) in world.columns.iter_mut().enumerate() {
+        if let Some(at) = locate[col_at] {
+            resolved[at] = Some(&mut **column);
+        }
+    }
+    resolved
+}
+
+impl<'a, A: Component, B: Component> ColumnsMut<'a> for (A, B) {
+    type Output = (Option<&'a mut Column<A>>, Option<&'a mut Column<B>>);
+
+    fn resolve(world: &'a mut World) -> Self::Output {
+        let mut resolved = resolve_columns_mut(world, &[TypeId::of::<A>(), TypeId::of::<B>()]);
+        let second = resolved
+            .pop()
+            .expect("a resolved pair holds its second column slot");
+        let first = resolved
+            .pop()
+            .expect("a resolved pair holds its first column slot");
+        (
+            first.and_then(|column| column.as_any_mut().downcast_mut::<Column<A>>()),
+            second.and_then(|column| column.as_any_mut().downcast_mut::<Column<B>>()),
+        )
+    }
+}
+
+impl<'a, A: Component, B: Component, C: Component> ColumnsMut<'a> for (A, B, C) {
+    type Output = (
+        Option<&'a mut Column<A>>,
+        Option<&'a mut Column<B>>,
+        Option<&'a mut Column<C>>,
+    );
+
+    fn resolve(world: &'a mut World) -> Self::Output {
+        let mut resolved = resolve_columns_mut(
+            world,
+            &[TypeId::of::<A>(), TypeId::of::<B>(), TypeId::of::<C>()],
+        );
+        let third = resolved
+            .pop()
+            .expect("a resolved triple holds its third column slot");
+        let second = resolved
+            .pop()
+            .expect("a resolved triple holds its second column slot");
+        let first = resolved
+            .pop()
+            .expect("a resolved triple holds its first column slot");
+        (
+            first.and_then(|column| column.as_any_mut().downcast_mut::<Column<A>>()),
+            second.and_then(|column| column.as_any_mut().downcast_mut::<Column<B>>()),
+            third.and_then(|column| column.as_any_mut().downcast_mut::<Column<C>>()),
+        )
+    }
 }
 
 impl World {
@@ -102,11 +255,29 @@ impl World {
         self.despawn_generation
     }
 
-    pub fn mutations(&mut self, target: &mut Vec<Entity>) {
+    pub fn journal_reader(&mut self) -> usize {
         self.flush_marks();
+        self.journal_readers.push(self.journal.len());
+        self.journal_readers.len() - 1
+    }
+
+    pub fn mutations_since(&mut self, reader: usize, target: &mut Vec<Entity>) {
+        self.flush_marks();
+        let at = *self.journal_readers.get(reader).unwrap_or_else(|| {
+            panic!("journal reader {reader} belongs to no reader this world opened")
+        });
         target.clear();
-        std::mem::swap(&mut self.journal, target);
-        self.journal_epoch = self.journal_epoch.wrapping_add(1);
+        target.extend_from_slice(&self.journal[at..]);
+        self.journal_readers[reader] = self.journal.len();
+        if self
+            .journal_readers
+            .iter()
+            .all(|held| *held == self.journal.len())
+        {
+            self.journal.clear();
+            self.journal_readers.fill(0);
+            self.journal_epoch = self.journal_epoch.wrapping_add(1);
+        }
     }
 
     pub(crate) fn flush_marks(&mut self) {
@@ -172,6 +343,9 @@ impl World {
         if Self::moves_hierarchy::<T>() || Self::hides_subtree::<T>() {
             self.propagation.mark(entity);
         }
+        if Self::records_change::<T>() {
+            self.propagation.note_changed(entity);
+        }
         self.note(entity);
         self.column_or_insert::<T>().insert(entity, value)
     }
@@ -190,6 +364,9 @@ impl World {
         if self.contains::<T>(entity) {
             if Self::hides_subtree::<T>() {
                 self.propagation.mark(entity);
+            }
+            if Self::records_change::<T>() {
+                self.propagation.note_changed(entity);
             }
             self.note(entity);
         }
@@ -233,6 +410,14 @@ impl World {
     pub fn column<T: Component>(&self) -> Option<&Column<T>> {
         let index = *self.index.get(&TypeId::of::<T>())?;
         self.columns[index].as_any().downcast_ref()
+    }
+
+    pub fn columns<'a, T: Columns<'a>>(&'a self) -> T::Output {
+        T::resolve(self)
+    }
+
+    pub fn columns_mut<'a, T: ColumnsMut<'a>>(&'a mut self) -> T::Output {
+        T::resolve(self)
     }
 
     pub(crate) fn column_mut<T: Component>(&mut self) -> Option<&mut Column<T>> {
@@ -283,53 +468,17 @@ impl World {
         self.propagation.mark(entity);
     }
 
-    pub(crate) fn publish_previous(&mut self) {
-        let Some(local) = self.index.get(&TypeId::of::<LocalTransform>()).copied() else {
+    pub(crate) fn publish_previous(&mut self, changed: &[Entity]) {
+        if changed.is_empty() {
             return;
-        };
-        let Some(current) = self.index.get(&TypeId::of::<WorldTransform>()).copied() else {
-            return;
-        };
-        let previous = match self.index.get(&TypeId::of::<PreviousTransform>()).copied() {
-            Some(index) => index,
-            None => {
-                let index = self.columns.len();
-                self.columns
-                    .push(Box::new(Column::<PreviousTransform>::new()));
-                self.types.push(TypeId::of::<PreviousTransform>());
-                self.index.insert(TypeId::of::<PreviousTransform>(), index);
-                index
-            }
-        };
-        let mut order = [local, current, previous];
-        order.sort_unstable();
-        let [first, second, third] = order;
-        let (head, tail) = self.columns.split_at_mut(second);
-        let (second_column, rear) = tail.split_at_mut(1);
-        let held = [
-            &mut head[first],
-            &mut second_column[0],
-            &mut rear[third - second - 1],
-        ];
-        let mut locals: Option<&Column<LocalTransform>> = None;
-        let mut transforms: Option<&Column<WorldTransform>> = None;
-        let mut published: Option<&mut Column<PreviousTransform>> = None;
-        for (at, column) in order.into_iter().zip(held) {
-            if at == local {
-                locals = column.as_any().downcast_ref::<Column<LocalTransform>>();
-            } else if at == current {
-                transforms = column.as_any().downcast_ref::<Column<WorldTransform>>();
-            } else {
-                published = column
-                    .as_any_mut()
-                    .downcast_mut::<Column<PreviousTransform>>();
-            }
         }
-        let (Some(locals), Some(transforms), Some(published)) = (locals, transforms, published)
+        self.column_or_insert::<PreviousTransform>();
+        let (Some(transforms), Some(published)) =
+            self.columns_mut::<(WorldTransform, PreviousTransform)>()
         else {
             return;
         };
-        for (entity, _) in locals.iter() {
+        for &entity in changed {
             if let Some(held) = transforms.get(entity)
                 && published.get(entity) != Some(&PreviousTransform(held.0))
             {
@@ -366,6 +515,11 @@ impl World {
 
     fn hides_subtree<T: Component>() -> bool {
         TypeId::of::<T>() == TypeId::of::<Hidden>()
+    }
+
+    fn records_change<T: Component>() -> bool {
+        TypeId::of::<T>() == TypeId::of::<WorldTransform>()
+            || TypeId::of::<T>() == TypeId::of::<EffectiveHidden>()
     }
 
     fn holds_parent<T: Component>() -> bool {
@@ -419,10 +573,7 @@ impl World {
     }
 
     pub fn for_each_pair<A: Component, B: Component>(&self, mut each: impl FnMut(Entity, &A, &B)) {
-        let Some(first) = self.column::<A>() else {
-            return;
-        };
-        let Some(second) = self.column::<B>() else {
+        let (Some(first), Some(second)) = self.columns::<(A, B)>() else {
             return;
         };
         for (entity, first) in first.iter() {
@@ -440,7 +591,7 @@ impl World {
             !Self::holds_parent::<A>() && !Self::holds_parent::<B>(),
             "a mutable pair holds no parent column",
         );
-        let Some((first, second)) = self.columns_mut::<A, B>() else {
+        let (Some(first), Some(second)) = self.columns_mut::<(A, B)>() else {
             return;
         };
         for (entity, first) in first.iter_mut() {
@@ -467,36 +618,6 @@ impl World {
             .downcast_mut()
             .expect("a column keeps the component type it was created for")
     }
-
-    fn columns_mut<A: Component, B: Component>(
-        &mut self,
-    ) -> Option<(&mut Column<A>, &mut Column<B>)> {
-        let left = *self.index.get(&TypeId::of::<A>())?;
-        let right = *self.index.get(&TypeId::of::<B>())?;
-        assert!(
-            left != right,
-            "a system mutably borrows one component column twice"
-        );
-        let (low, high) = if left < right {
-            (left, right)
-        } else {
-            (right, left)
-        };
-        let (head, tail) = self.columns.split_at_mut(high);
-        let (low_column, high_column) = (&mut head[low], &mut tail[0]);
-        let (first, second) = if left < right {
-            (
-                low_column.as_any_mut().downcast_mut::<Column<A>>()?,
-                high_column.as_any_mut().downcast_mut::<Column<B>>()?,
-            )
-        } else {
-            (
-                high_column.as_any_mut().downcast_mut::<Column<A>>()?,
-                low_column.as_any_mut().downcast_mut::<Column<B>>()?,
-            )
-        };
-        Some((first, second))
-    }
 }
 
 impl std::fmt::Debug for World {
@@ -506,5 +627,73 @@ impl std::fmt::Debug for World {
             .field("columns", &self.columns.len())
             .field("resources", &self.resources.len())
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hierarchy::{LocalTransform, WorldTransform};
+    use dome_math::{Mat4, Transform, Vec3};
+
+    #[test]
+    fn journal_readers_consume_independently() {
+        let mut world = World::new();
+        let first = world.journal_reader();
+        let second = world.journal_reader();
+        let a = world.spawn();
+        let b = world.spawn();
+        let mut seen = Vec::new();
+        world.mutations_since(first, &mut seen);
+        assert_eq!(seen, vec![a, b]);
+        world.mutations_since(first, &mut seen);
+        assert!(seen.is_empty());
+        world.mutations_since(second, &mut seen);
+        assert_eq!(seen, vec![a, b]);
+        let c = world.spawn();
+        world.mutations_since(second, &mut seen);
+        assert_eq!(seen, vec![c]);
+        world.mutations_since(first, &mut seen);
+        assert_eq!(seen, vec![c]);
+        world.mutations_since(first, &mut seen);
+        assert!(seen.is_empty());
+    }
+
+    #[test]
+    fn a_late_reader_starts_at_the_present() {
+        let mut world = World::new();
+        let a = world.spawn();
+        let reader = world.journal_reader();
+        let mut seen = Vec::new();
+        world.mutations_since(reader, &mut seen);
+        assert!(seen.is_empty());
+        let b = world.spawn();
+        world.mutations_since(reader, &mut seen);
+        assert_eq!(seen, vec![b]);
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn columns_resolve_in_one_entry() {
+        let mut world = World::new();
+        let entity = world.spawn();
+        world.insert(
+            entity,
+            LocalTransform(Transform::from_translation(Vec3::new(1.0, 0.0, 0.0))),
+        );
+        world.insert(entity, WorldTransform(Mat4::IDENTITY));
+        let (locals, worlds, missing) = world.columns::<(LocalTransform, WorldTransform, Hidden)>();
+        assert_eq!(
+            locals
+                .and_then(|column| column.get(entity))
+                .map(|held| held.0.translation.x),
+            Some(1.0)
+        );
+        assert!(worlds.is_some_and(|column| column.contains(entity)));
+        assert!(missing.is_none());
+        let (locals, worlds) = world.columns_mut::<(LocalTransform, WorldTransform)>();
+        let locals = locals.expect("locals resolve");
+        let worlds = worlds.expect("worlds resolve");
+        assert!(locals.contains(entity) && worlds.contains(entity));
     }
 }

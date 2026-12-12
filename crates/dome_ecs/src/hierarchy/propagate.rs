@@ -15,6 +15,9 @@ pub(crate) struct Propagation {
     all: bool,
     snap: bool,
     spread: Vec<(Entity, Mat4, bool)>,
+    changed: Vec<Entity>,
+    changed_slots: Vec<Option<(Entity, u64)>>,
+    changed_epoch: u64,
 }
 
 pub fn propagate(world: &mut World) {
@@ -51,13 +54,17 @@ pub fn propagate_from(world: &mut World, entity: Entity) {
 }
 
 pub fn capture(world: &mut World) {
-    world.publish_previous();
+    let changed = world.propagation.take_changed();
+    world.publish_previous(&changed);
 }
 
 fn merge(held: &mut Propagation, world: &mut World) {
     let mut fresh = std::mem::take(&mut world.propagation);
     held.dirty.append(&mut fresh.dirty);
     held.all |= fresh.all;
+    for entity in fresh.changed.drain(..) {
+        held.note_changed(entity);
+    }
 }
 
 impl Propagation {
@@ -67,6 +74,24 @@ impl Propagation {
 
     pub(crate) fn mark_all(&mut self) {
         self.all = true;
+    }
+
+    pub(crate) fn note_changed(&mut self, entity: Entity) {
+        let index = entity.index() as usize;
+        if self.changed_slots.len() <= index {
+            self.changed_slots.resize(index + 1, None);
+        }
+        let stamp = Some((entity, self.changed_epoch));
+        if self.changed_slots[index] == stamp {
+            return;
+        }
+        self.changed_slots[index] = stamp;
+        self.changed.push(entity);
+    }
+
+    pub(crate) fn take_changed(&mut self) -> Vec<Entity> {
+        self.changed_epoch = self.changed_epoch.wrapping_add(1);
+        std::mem::take(&mut self.changed)
     }
 
     fn run(&mut self, world: &mut World) {
@@ -161,6 +186,10 @@ impl Propagation {
             }
             self.stamp(entity, epoch);
             let hidden = inherited || world.contains::<Hidden>(entity);
+            let world_changed = world.get::<WorldTransform>(entity) != Some(&WorldTransform(held));
+            let hidden_changed = hidden != world.contains::<EffectiveHidden>(entity);
+            let previous_needed = (self.snap || !world.contains::<PreviousTransform>(entity))
+                && world.get::<PreviousTransform>(entity) != Some(&PreviousTransform(held));
             if hidden {
                 if !world.contains::<EffectiveHidden>(entity) {
                     world.insert(entity, EffectiveHidden);
@@ -168,16 +197,18 @@ impl Propagation {
             } else if world.contains::<EffectiveHidden>(entity) {
                 world.remove::<EffectiveHidden>(entity);
             }
-            if (self.snap || !world.contains::<PreviousTransform>(entity))
-                && world.get::<PreviousTransform>(entity) != Some(&PreviousTransform(held))
-            {
+            if previous_needed {
                 world.insert(entity, PreviousTransform(held));
             }
-            if world.get::<WorldTransform>(entity) != Some(&WorldTransform(held)) {
+            if world_changed {
                 world.insert(entity, WorldTransform(held));
             }
+            let changed = world_changed || hidden_changed || previous_needed;
             for child in world.tree.children(entity) {
                 if self.stamped(*child, epoch) {
+                    continue;
+                }
+                if !changed && !self.marked(*child, epoch) {
                     continue;
                 }
                 let local = world.get::<LocalTransform>(*child).unwrap_or_else(|| {
@@ -336,6 +367,58 @@ mod tests {
         assert!(!world.contains::<EffectiveHidden>(root));
         assert!(!world.contains::<EffectiveHidden>(child));
         assert!(!world.contains::<EffectiveHidden>(grandchild));
+    }
+
+    #[test]
+    fn capture_publishes_previous_for_moved_nodes_only() {
+        use crate::pose;
+        let mut world = World::new();
+        let (root, child, grandchild) = subtree(&mut world);
+        let other = node(&mut world, 9.0);
+        propagate(&mut world);
+        capture(&mut world);
+        world.insert(
+            root,
+            LocalTransform(Transform::from_translation(Vec3::new(10.0, 0.0, 0.0))),
+        );
+        propagate_step(&mut world);
+        assert_eq!(
+            world
+                .get::<WorldTransform>(child)
+                .map(|held| held.0.translation().x),
+            Some(11.0)
+        );
+        assert_eq!(
+            pose(&world, child, 0.0).map(|held| held.translation().x),
+            Some(1.0)
+        );
+        capture(&mut world);
+        assert_eq!(
+            pose(&world, child, 0.0).map(|held| held.translation().x),
+            Some(11.0)
+        );
+        assert_eq!(
+            pose(&world, grandchild, 0.0).map(|held| held.translation().x),
+            Some(13.0)
+        );
+        assert_eq!(
+            pose(&world, other, 0.0).map(|held| held.translation().x),
+            Some(9.0)
+        );
+        world.insert(
+            grandchild,
+            LocalTransform(Transform::from_translation(Vec3::new(5.0, 0.0, 0.0))),
+        );
+        propagate_step(&mut world);
+        capture(&mut world);
+        assert_eq!(
+            pose(&world, grandchild, 0.0).map(|held| held.translation().x),
+            Some(16.0)
+        );
+        assert_eq!(
+            pose(&world, child, 0.0).map(|held| held.translation().x),
+            Some(11.0)
+        );
     }
 
     #[test]

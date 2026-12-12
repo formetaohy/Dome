@@ -1,5 +1,6 @@
 use super::bounds::{posed_transform, static_bounds};
 use super::*;
+use crate::batches::Identity;
 use crate::instances::{Key, Source};
 use crate::point_shadow::POINT_SHADOW_NONE;
 use crate::point_slot::PointSlot;
@@ -31,10 +32,11 @@ pub(super) struct Collection<'a> {
 impl Renderer {
     pub(super) fn collect<'a>(
         &mut self,
-        world: &World,
+        world: &mut World,
         highlight: Option<Entity>,
         phase: f32,
         eye: Vec3,
+        materials_changed: bool,
         scratch: &'a mut Scratch,
     ) -> Collection<'a> {
         let Renderer {
@@ -45,10 +47,13 @@ impl Renderer {
             point_slot,
             batches,
             material_shadow,
+            journal_reader,
+            mesh_generation,
+            skin_generation,
+            skin_joints,
             ..
         } = self;
         let Scratch {
-            gathered,
             entities,
             spheres,
             swept,
@@ -67,156 +72,212 @@ impl Renderer {
             dirty,
             erased,
             joints,
+            candidates,
         } = scratch;
-        let transforms = world.column::<WorldTransform>();
-        let previous_transforms = world.column::<dome_ecs::PreviousTransform>();
-        let hidden = world.column::<EffectiveHidden>();
-        gathered.clear();
-        world.for_each_pair::<WorldTransform, MeshInstance>(|entity, transform, instance| {
-            if hidden.is_some_and(|column| column.contains(entity)) {
-                return;
+        let (reader, fresh_reader) = match *journal_reader {
+            Some(reader) => (reader, false),
+            None => {
+                let reader = world.journal_reader();
+                *journal_reader = Some(reader);
+                (reader, true)
             }
-            if !meshes.published(instance.mesh) {
-                return;
+        };
+        world.mutations_since(reader, candidates);
+        let skin_generation_now = world.generation::<Skin>();
+        let skins_changed = skin_generation_now != *skin_generation;
+        if skins_changed {
+            *skin_generation = skin_generation_now;
+            skin_joints.clear();
+            if let Some(skins) = world.column::<Skin>() {
+                for (entity, skin) in skins.iter() {
+                    for joint in skin.joints() {
+                        skin_joints.entry(joint.entity()).or_default().push(entity);
+                    }
+                }
+                candidates.extend(skins.entities());
             }
-            let transform = posed_transform(transforms, previous_transforms, entity, phase)
-                .unwrap_or(transform.0);
-            let blended = materials.mode(instance.material) == AlphaMode::Blend;
-            let mirrored = transform.determinant() < 0.0;
-            let two_sided = materials.double_sided(instance.material) || mirrored;
-            gathered.push((entity, transform, *instance, blended, two_sided, mirrored));
-        });
-        instances.begin();
-        for (entity, ..) in gathered.iter() {
-            instances.claim(*entity);
         }
-        instances.settle();
-        for (entity, transform, instance, blended, two_sided, mirrored) in gathered.iter() {
-            let index = instances
-                .slot_of(*entity)
-                .expect("a claimed slot answers the entity that claimed it");
-            instances.at_mut(index as usize).staged = Some(Source {
-                model: *transform,
-                mirrored: *mirrored,
+        let journaled = candidates.len();
+        for at in 0..journaled {
+            let entity = candidates[at];
+            if let Some(meshes) = skin_joints.get(&entity) {
+                candidates.extend(meshes.iter().copied());
+            }
+        }
+        let mesh_generation_now = meshes.generation();
+        let full = fresh_reader
+            || materials_changed
+            || skins_changed
+            || mesh_generation_now != *mesh_generation;
+        *mesh_generation = mesh_generation_now;
+        if full {
+            if let Some(column) = world.column::<MeshInstance>() {
+                candidates.extend(column.entities());
+            }
+            candidates.sort_unstable();
+            candidates.dedup();
+        }
+        let (transforms, previous_transforms, hidden, skins, mesh_instances) = world.columns::<(
+            WorldTransform,
+            PreviousTransform,
+            EffectiveHidden,
+            Skin,
+            MeshInstance,
+        )>();
+        instances.begin();
+        swept.clear();
+        damaged.clear();
+        for &entity in candidates.iter() {
+            let Some(instance) = mesh_instances
+                .and_then(|column| column.get(entity))
+                .copied()
+            else {
+                if let Some(old) = instances.remove(entity) {
+                    palettes.forget(entity);
+                    if let Some(identity) = old.batch_identity {
+                        batches.adjust(identity, -1);
+                    }
+                }
+                continue;
+            };
+            let hidden_hit = hidden.is_some_and(|column| column.contains(entity));
+            let posed = posed_transform(transforms, previous_transforms, entity, phase);
+            if hidden_hit || posed.is_none() || !meshes.published(instance.mesh) {
+                if let Some(old) = instances.remove(entity) {
+                    palettes.forget(entity);
+                    if let Some(identity) = old.batch_identity {
+                        batches.adjust(identity, -1);
+                    }
+                }
+                continue;
+            }
+            let model = posed.expect("a present instance holds its posed transform");
+            let blended = materials.mode(instance.material) == AlphaMode::Blend;
+            let mirrored = model.determinant() < 0.0;
+            let two_sided = materials.double_sided(instance.material) || mirrored;
+            let source = Source {
+                model,
+                mirrored,
                 mesh: instance.mesh,
                 material: instance.material,
                 tint: instance.tint,
-                blended: *blended,
-                two_sided: *two_sided,
-            });
-        }
-        palettes.begin();
-        let skins = world.column::<Skin>();
-        for index in 0..instances.len() {
-            let slot = instances.at_mut(index);
-            let entity = slot.entity;
-            let source = slot.source();
-            slot.skinning = crate::palette::NONE;
-            slot.pose = None;
-            slot.bounds = None;
-            let Some(skin) = skins.and_then(|column| column.get(entity)) else {
-                continue;
+                blended,
+                two_sided,
+            };
+            let index = match instances.slot_of(entity) {
+                Some(at) => at as usize,
+                None => instances.insert(entity),
             };
             let geometry = meshes.geometry(source.mesh);
-            assert!(
-                geometry.skin_count > 0,
-                "a skinned instance renders a mesh without skin weights",
-            );
-            assert!(
-                geometry.joint_bound as usize <= skin.joints().len(),
-                "the skinned instance of entity {} weights joint {} where its skin holds {}",
-                entity.index(),
-                geometry.joint_bound.saturating_sub(1),
-                skin.joints().len(),
-            );
-            joints.clear();
-            for joint in skin.joints() {
-                let held = posed_transform(transforms, previous_transforms, joint.entity(), phase)
-                    .unwrap_or_else(|| {
-                        panic!(
-                            "a skin joint names entity {}, which holds no world transform",
-                            joint.entity().index(),
+            let (skinning, pose_stamp, skin_bounds) = match skins
+                .and_then(|column| column.get(entity))
+            {
+                Some(skin) => {
+                    assert!(
+                        geometry.skin_count > 0,
+                        "a skinned instance renders a mesh without skin weights",
+                    );
+                    assert!(
+                        geometry.joint_bound as usize <= skin.joints().len(),
+                        "the skinned instance of entity {} weights joint {} where its skin holds {}",
+                        entity.index(),
+                        geometry.joint_bound.saturating_sub(1),
+                        skin.joints().len(),
+                    );
+                    joints.clear();
+                    for joint in skin.joints() {
+                        let held = posed_transform(
+                            transforms,
+                            previous_transforms,
+                            joint.entity(),
+                            phase,
                         )
-                    });
-                joints.push((held, joint.inverse_bind()));
-            }
-            let posed = palettes
-                .try_reuse(entity, joints, geometry.center, geometry.radius)
-                .unwrap_or_else(|| {
-                    palettes.store(entity, joints, geometry.center, geometry.radius)
-                });
-            let slot = instances.at_mut(index);
-            slot.skinning = posed.skinning;
-            slot.pose = Some(posed.stamp);
-            slot.bounds = Some(posed.bounds);
-        }
-        palettes.commit(&self.device, &self.queue);
-        let alignment = self.device.binding_alignment().max(WORD_BYTES);
-        let blocks = span::blocks(alignment, INDEX_BYTES);
-        batches.begin();
-        for (_, _, instance, blended, two_sided, ..) in gathered.iter() {
-            batches.claim(
-                instance.mesh,
-                *blended,
-                *two_sided,
-                materials.page(instance.material),
-                meshes.geometry(instance.mesh),
-            );
-        }
-        batches.settle(blocks);
-        let total = instances.len() as u32;
-        self.instance_buffer
-            .fit(&self.device, &self.queue, u64::from(total) * INSTANCE_BYTES);
-        swept.clear();
-        damaged.clear();
-        swept.extend_from_slice(instances.removed_bounds());
-        for index in 0..instances.len() {
-            let slot = instances.at(index);
-            let source = slot.source();
-            let batch = batches.batch_of(
-                source.mesh,
-                source.blended,
-                source.two_sided,
-                materials.page(source.material),
-            );
-            let geometry = meshes.geometry(source.mesh);
-            let placement = Placement {
-                batch,
-                skinning: slot.skinning,
-                blended: source.blended,
-                vertex: geometry.first,
-                skin: geometry.skin_first,
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "a skin joint names entity {}, which holds no world transform",
+                                joint.entity().index(),
+                            )
+                        });
+                        joints.push((held, joint.inverse_bind()));
+                    }
+                    let posed = palettes
+                        .try_reuse(entity, joints, geometry.center, geometry.radius)
+                        .unwrap_or_else(|| {
+                            palettes.store(entity, joints, geometry.center, geometry.radius)
+                        });
+                    (posed.skinning, Some(posed.stamp), Some(posed.bounds))
+                }
+                None => {
+                    if instances.at(index).pose.is_some() {
+                        palettes.forget(entity);
+                    }
+                    (crate::palette::NONE, None, None)
+                }
             };
-            let bounds = slot
-                .bounds
-                .unwrap_or_else(|| static_bounds(geometry, source.model));
+            let page = materials.page(source.material);
+            let identity = Identity {
+                blended,
+                page,
+                mesh: source.mesh,
+                two_sided,
+            };
+            let batch = batches.ensure(identity, geometry);
+            let slot = instances.at_mut(index);
+            slot.skinning = skinning;
+            slot.pose = pose_stamp;
+            slot.batch = batch;
+            if slot.batch_identity != Some(identity) {
+                let old = slot.batch_identity;
+                slot.batch_identity = Some(identity);
+                if let Some(old) = old {
+                    batches.adjust(old, -1);
+                }
+                batches.adjust(identity, 1);
+            }
+            let reusable = !full
+                && slot.bounds.is_some()
+                && slot.key.is_some_and(|held| {
+                    held.source.model == source.model && held.source.mesh == source.mesh
+                });
+            let bounds = match skin_bounds {
+                Some(bounds) => bounds,
+                None if reusable => slot.bounds.expect("a reusable slot holds its bounds"),
+                None => static_bounds(geometry, source.model),
+            };
+            slot.bounds = Some(bounds);
             if material_shadow
                 .binary_search(&source.material.index())
                 .is_ok()
             {
                 swept.push(bounds);
             }
+            let placement = Placement {
+                batch,
+                skinning,
+                blended: source.blended,
+                vertex: geometry.first,
+                skin: geometry.skin_first,
+            };
             let key = Key {
                 source,
                 bounds,
                 batch: placement.batch,
                 skinning: placement.skinning,
-                pose: slot.pose,
+                pose: pose_stamp,
                 vertex: placement.vertex,
                 skin: placement.skin,
             };
-            let model = source.model;
             let previous = slot.previous.unwrap_or(model);
             if slot.key == Some(key) && slot.sampled == Some(previous) {
                 continue;
             }
-            let held = slot.key.is_none_or(|held| {
+            let held_changed = slot.key.is_none_or(|held| {
                 held.source != source
                     || held.bounds != bounds
-                    || held.skinning != placement.skinning
-                    || held.pose != slot.pose
+                    || held.skinning != skinning
+                    || held.pose != pose_stamp
             });
-            if held {
+            if held_changed {
                 if let Some(record) = slot.record {
                     swept.push((
                         Vec3::new(record.bounds.x, record.bounds.y, record.bounds.z),
@@ -226,14 +287,23 @@ impl Renderer {
                 swept.push(bounds);
                 damaged.push(index as u32);
             }
-            let record = record_of(slot.entity, &source, previous, bounds, placement);
+            let record = record_of(entity, &source, previous, bounds, placement);
             let slot = instances.at_mut(index);
             slot.record = Some(record);
             slot.key = Some(key);
             slot.previous = Some(model);
             slot.sampled = Some(previous);
             instances.mark(index);
+            instances.set_sphere(index, bounds);
         }
+        palettes.commit(&self.device, &self.queue);
+        let alignment = self.device.binding_alignment().max(WORD_BYTES);
+        let blocks = span::blocks(alignment, INDEX_BYTES);
+        let batches_changed = batches.settle(blocks);
+        let total = instances.len() as u32;
+        self.instance_buffer
+            .fit(&self.device, &self.queue, u64::from(total) * INSTANCE_BYTES);
+        swept.extend_from_slice(instances.removed_bounds());
         dirty.clear();
         dirty.extend_from_slice(instances.dirty());
         dirty.sort_unstable();
@@ -251,20 +321,12 @@ impl Renderer {
                 );
             }
         }
-        spheres.clear();
-        spheres.extend(instances.slots().iter().map(|slot| {
-            let record = slot.record.expect("a collected slot holds its record");
-            (
-                Vec3::new(record.bounds.x, record.bounds.y, record.bounds.z),
-                record.bounds.w,
-            )
-        }));
         erased.clear();
         erased.extend(instances.removed().iter().copied());
         changed.clear();
         changed.extend(erased.iter().map(|entity| (*entity, None)));
-        for index in damaged.iter() {
-            let slot = instances.at(*index as usize);
+        for &index in damaged.iter() {
+            let slot = instances.at(index as usize);
             let record = slot.record.expect("a damaged slot holds its record");
             changed.push((
                 slot.entity,
@@ -274,14 +336,23 @@ impl Renderer {
                 )),
             ));
         }
-        entities.clear();
-        entities.extend(instances.slots().iter().map(|slot| slot.entity));
-        held_batches.clear();
-        held_batches.extend_from_slice(batches.table());
-        batch_records.clear();
-        batch_records.extend_from_slice(batches.records());
-        batch_runs.clear();
-        batch_runs.extend_from_slice(batches.record_runs());
+        if instances.structure_changed() {
+            entities.clear();
+            entities.extend(instances.slots().iter().map(|slot| slot.entity));
+            spheres.clear();
+            spheres.extend(instances.spheres().iter().copied());
+        } else if instances.bounds_changed() {
+            spheres.clear();
+            spheres.extend(instances.spheres().iter().copied());
+        }
+        if batches_changed {
+            held_batches.clear();
+            held_batches.extend_from_slice(batches.table());
+            batch_records.clear();
+            batch_records.extend_from_slice(batches.records());
+            batch_runs.clear();
+            batch_runs.extend_from_slice(batches.record_runs());
+        }
         fill_lights(
             world,
             phase,
@@ -334,35 +405,47 @@ fn fill_lights(world: &World, phase: f32, eye: Vec3, slot: &mut PointSlot, out: 
         adopted,
     } = out;
     gathered.clear();
-    world.for_each_pair::<WorldTransform, PointLight>(|entity, transform, light| {
-        if world.contains::<EffectiveHidden>(entity) {
-            return;
+    let (transforms, previous_transforms, light_column, hidden) = world.columns::<(
+        WorldTransform,
+        PreviousTransform,
+        PointLight,
+        EffectiveHidden,
+    )>();
+    if let (Some(transforms), Some(light_column)) = (transforms, light_column) {
+        for (entity, light) in light_column.iter() {
+            if hidden.is_some_and(|column| column.contains(entity)) {
+                continue;
+            }
+            let Some(transform) =
+                posed_transform(Some(transforms), previous_transforms, entity, phase)
+            else {
+                continue;
+            };
+            gathered.push((
+                entity,
+                PointLightRecord {
+                    position: Fvec4 {
+                        x: transform.translation().x,
+                        y: transform.translation().y,
+                        z: transform.translation().z,
+                        w: light.range,
+                    },
+                    radiance: Fvec4 {
+                        x: light.color.x * light.intensity,
+                        y: light.color.y * light.intensity,
+                        z: light.color.z * light.intensity,
+                        w: 0.0,
+                    },
+                    shadow: Fvec4 {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                        w: 0.0,
+                    },
+                },
+            ));
         }
-        let transform = dome_ecs::pose(world, entity, phase).unwrap_or(transform.0);
-        gathered.push((
-            entity,
-            PointLightRecord {
-                position: Fvec4 {
-                    x: transform.translation().x,
-                    y: transform.translation().y,
-                    z: transform.translation().z,
-                    w: light.range,
-                },
-                radiance: Fvec4 {
-                    x: light.color.x * light.intensity,
-                    y: light.color.y * light.intensity,
-                    z: light.color.z * light.intensity,
-                    w: 0.0,
-                },
-                shadow: Fvec4 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 0.0,
-                    w: 0.0,
-                },
-            },
-        ));
-    });
+    }
     gathered.sort_by(|first, second| {
         let distance = |record: &PointLightRecord| {
             let dx = record.position.x - eye.x;

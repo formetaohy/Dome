@@ -78,20 +78,16 @@ struct Held {
     bounds: (Vec3, f32),
     halves: [Option<Stamp>; HALVES],
     fresh: bool,
-    epoch: u64,
 }
 
 pub(crate) struct Palettes {
     held: HashMap<Entity, Held>,
     free: Vec<Range>,
-    staged: Vec<Entity>,
-    epoch: u64,
     pool: Option<GpuBuffer>,
     joints: u32,
     used: u32,
     at: usize,
     posed: u32,
-    stale: Vec<Entity>,
     merged: Vec<Range>,
     records: Vec<JointRecord>,
     runs: Vec<(u32, u32, u32)>,
@@ -104,25 +100,17 @@ impl Palettes {
         Self {
             held: HashMap::new(),
             free: Vec::new(),
-            staged: Vec::new(),
-            epoch: 0,
             pool: None,
             joints: 0,
             used: 0,
             at: 0,
             posed: 0,
-            stale: Vec::new(),
             merged: Vec::new(),
             records: Vec::new(),
             runs: Vec::new(),
             dirty: Vec::new(),
             whole: Vec::new(),
         }
-    }
-
-    pub(crate) fn begin(&mut self) {
-        self.epoch = self.epoch.wrapping_add(1);
-        self.staged.clear();
     }
 
     pub(crate) fn try_reuse(
@@ -132,23 +120,26 @@ impl Palettes {
         center: Vec3,
         radius: f32,
     ) -> Option<Posed> {
-        let epoch = self.epoch;
-        let held = self.held.get_mut(&entity)?;
+        let held = self.held.get(&entity)?;
         if held.joints.as_slice() != joints || held.center != center || held.radius != radius {
             return None;
         }
         let stamp = held.stamp?;
-        let posed = Posed {
+        Some(Posed {
             skinning: Skinning {
                 palette: held.range.palette,
                 joints: held.range.joints,
             },
             bounds: held.bounds,
             stamp,
-        };
-        held.epoch = epoch;
-        self.staged.push(entity);
-        Some(posed)
+        })
+    }
+
+    pub(crate) fn forget(&mut self, entity: Entity) {
+        if let Some(released) = self.held.remove(&entity) {
+            self.release(released.range);
+            self.coalesce();
+        }
     }
 
     pub(crate) fn store(
@@ -172,7 +163,6 @@ impl Palettes {
             }
             None => self.claim(entity, wanted),
         }
-        let epoch = self.epoch;
         let (skinning, stamp, bounds) = {
             let held = self
                 .held
@@ -200,7 +190,6 @@ impl Palettes {
             held.bounds = bounds;
             let stamp = pose_stamp(held.bind_base, joints);
             held.stamp = Some(stamp);
-            held.epoch = epoch;
             (
                 Skinning {
                     palette: held.range.palette,
@@ -210,7 +199,6 @@ impl Palettes {
                 bounds,
             )
         };
-        self.staged.push(entity);
         Posed {
             skinning,
             bounds,
@@ -231,23 +219,16 @@ impl Palettes {
         let mut whole = std::mem::take(&mut self.whole);
         dirty.clear();
         whole.clear();
-        for entity in self.staged.iter() {
-            let Some(slot) = self.held.get(entity) else {
-                continue;
-            };
+        for (entity, slot) in &self.held {
             let Some(stamp) = slot.stamp else {
                 continue;
             };
-            if !slot.fresh && slot.halves[at] == Some(stamp) {
-                continue;
-            }
             if slot.fresh {
                 whole.push((slot.range.palette, *entity));
-            } else {
+            } else if slot.halves[at] != Some(stamp) {
                 dirty.push((slot.range.palette, *entity));
             }
         }
-        self.staged.clear();
         dirty.sort_unstable_by_key(|(palette, _)| *palette);
         whole.sort_unstable_by_key(|(palette, _)| *palette);
         self.flush(&dirty, &[at], bases, queue, &pool);
@@ -308,23 +289,6 @@ impl Palettes {
         }
     }
 
-    fn sweep_stale(&mut self, except: Entity) {
-        let mut stale = std::mem::take(&mut self.stale);
-        stale.clear();
-        for (entity, held) in &self.held {
-            if *entity != except && held.epoch != self.epoch {
-                stale.push(*entity);
-            }
-        }
-        for entity in stale.drain(..) {
-            if let Some(released) = self.held.remove(&entity) {
-                self.release(released.range);
-            }
-        }
-        self.stale = stale;
-        self.coalesce();
-    }
-
     fn coalesce(&mut self) {
         if self.free.len() < 2 {
             return;
@@ -381,21 +345,14 @@ impl Palettes {
         let range = match self.take(joints) {
             Some(range) => range,
             None => {
-                self.sweep_stale(entity);
-                match self.take(joints) {
-                    Some(range) => range,
-                    None => {
-                        let range = Range {
-                            palette: self.used,
-                            joints,
-                        };
-                        self.used += joints;
-                        range
-                    }
-                }
+                let range = Range {
+                    palette: self.used,
+                    joints,
+                };
+                self.used += joints;
+                range
             }
         };
-        let epoch = self.epoch;
         self.held.insert(
             entity,
             Held {
@@ -409,7 +366,6 @@ impl Palettes {
                 bounds: (Vec3::ZERO, 0.0),
                 halves: [None; HALVES],
                 fresh: true,
-                epoch,
             },
         );
     }
@@ -512,5 +468,35 @@ fn joint_record(matrix: Mat4) -> JointRecord {
         col1: crate::frame::vector(matrix.col(1)),
         col2: crate::frame::vector(matrix.col(2)),
         col3: crate::frame::vector(matrix.col(3)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dome_ecs::World;
+
+    #[test]
+    fn forget_releases_the_range_for_reuse() {
+        let mut world = World::new();
+        let first = world.spawn();
+        let second = world.spawn();
+        let joints = [(Mat4::IDENTITY, Mat4::IDENTITY); 2];
+        let mut palettes = Palettes::new();
+        let posed = palettes.store(first, &joints, Vec3::ZERO, 1.0);
+        assert_eq!(posed.skinning.palette, 0);
+        let reused = palettes
+            .try_reuse(first, &joints, Vec3::ZERO, 1.0)
+            .expect("unchanged joints reuse");
+        assert_eq!(reused.skinning, posed.skinning);
+        assert_eq!(reused.stamp, posed.stamp);
+        palettes.forget(first);
+        assert!(
+            palettes
+                .try_reuse(first, &joints, Vec3::ZERO, 1.0)
+                .is_none()
+        );
+        let again = palettes.store(second, &joints, Vec3::ZERO, 1.0);
+        assert_eq!(again.skinning.palette, 0);
     }
 }

@@ -19,4 +19,4 @@ pub use hierarchy::{
 pub use resource::Resource;
 pub use schedule::Schedule;
 pub use system::System;
-pub use world::World;
+pub use world::{Columns, ColumnsMut, World};

@@ -389,6 +389,10 @@ impl Renderer {
             capture_overflow_statistics,
             frame: 0,
             memory: Memory::default(),
+            journal_reader: None,
+            mesh_generation: 0,
+            skin_generation: 0,
+            skin_joints: std::collections::HashMap::new(),
         }
     }
 }

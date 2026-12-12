@@ -1,13 +1,11 @@
 use crate::abi::{BatchRecord, InstanceRecord, PointLightRecord};
 use crate::frame::Batch;
-use crate::instance::MeshInstance;
 use dome_ecs::Entity;
 use dome_math::{Mat4, Vec3};
 use std::ops::Range;
 
 #[derive(Default)]
 pub(super) struct Scratch {
-    pub(super) gathered: Vec<(Entity, Mat4, MeshInstance, bool, bool, bool)>,
     pub(super) entities: Vec<Entity>,
     pub(super) spheres: Vec<(Vec3, f32)>,
     pub(super) swept: Vec<(Vec3, f32)>,
@@ -26,4 +24,5 @@ pub(super) struct Scratch {
     pub(super) dirty: Vec<u32>,
     pub(super) erased: Vec<Entity>,
     pub(super) joints: Vec<(Mat4, Mat4)>,
+    pub(super) candidates: Vec<Entity>,
 }
