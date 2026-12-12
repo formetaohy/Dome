@@ -40,7 +40,6 @@ use crate::frame::{
     record_of_cascade, record_of_depth_view, record_of_main_view, record_of_view, vector,
 };
 use crate::growing::Growing;
-use crate::hidden::Hidden;
 use crate::hzb::{CullTarget, Hzb, HzbPipelines};
 use crate::instance::MeshInstance;
 use crate::instances::Instances;
@@ -67,7 +66,7 @@ use crate::temporality::{Frame, Pose, Temporality};
 use crate::transparency::Transparency;
 use crate::upload::Upload;
 use crate::view::View;
-use dome_ecs::{Entity, World, WorldTransform};
+use dome_ecs::{EffectiveHidden, Entity, World, WorldTransform};
 use dome_gpu::{
     AddressMode, BindGroup, BufferUsages, ColorTarget, CompareFunction, ComputePipeline, Culling,
     DepthOps, Device, Draw, FilterMode, Gpu, GpuBuffer, GraphicsPipeline, MipFilter, Pass,

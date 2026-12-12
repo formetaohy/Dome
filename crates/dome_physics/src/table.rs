@@ -3,7 +3,7 @@ use crate::body::{Body, under_body};
 use crate::broad::Broad;
 use crate::marks::Marks;
 use crate::{Collider, Joint, RigidBody};
-use dome_ecs::{Entity, Parent, World};
+use dome_ecs::{EffectiveHidden, Entity, Parent, World};
 use dome_math::{Aabb, Vec3};
 
 const VACANT: u32 = u32::MAX;
@@ -120,12 +120,17 @@ impl Table {
                 self.dirty[at] = true;
             }
         }
-        for at in 0..self.bodies.len() {
+        let mut at = 0;
+        while at < self.bodies.len() {
             if !self.dirty[at] {
+                at += 1;
                 continue;
             }
             self.dirty[at] = false;
-            self.refresh(at, world, delta, broad);
+            if self.refresh(at, world, delta, broad) {
+                continue;
+            }
+            at += 1;
         }
     }
 
@@ -159,11 +164,12 @@ impl Table {
     fn alive(&self, at: usize, world: &World) -> bool {
         let entity = self.bodies[at].entity;
         world.is_alive(entity)
+            && !world.contains::<EffectiveHidden>(entity)
             && (self.bodies[at].root_held(world) || self.joint_ends.contains(entity))
     }
 
     fn discover(&mut self, world: &World, entity: Entity, broad: &mut Broad) {
-        if !world.is_alive(entity) {
+        if !world.is_alive(entity) || world.contains::<EffectiveHidden>(entity) {
             return;
         }
         if world.contains::<RigidBody>(entity) {
@@ -179,7 +185,9 @@ impl Table {
                         "the body of entity {} sits under another body",
                         entity.index(),
                     );
-                    self.push(Body::assemble(world, entity));
+                    if let Some(body) = Body::assemble(world, entity) {
+                        self.push(body);
+                    }
                 }
             }
         }
@@ -188,8 +196,14 @@ impl Table {
         }
         let root = root_of(world, entity);
         match self.index(root) {
-            Some(at) => self.rebuild(at, world, broad),
-            None => self.push(Body::assemble(world, root)),
+            Some(at) => {
+                self.rebuild(at, world, broad);
+            }
+            None => {
+                if let Some(body) = Body::assemble(world, root) {
+                    self.push(body);
+                }
+            }
         }
     }
 
@@ -240,7 +254,7 @@ impl Table {
         self.found = found;
     }
 
-    fn rebuild(&mut self, at: usize, world: &World, broad: &mut Broad) {
+    fn rebuild(&mut self, at: usize, world: &World, broad: &mut Broad) -> bool {
         let reported = self.bodies[at].swept;
         self.bodies[at].refresh_reaches();
         let moved = self.bodies[at].aabb();
@@ -272,17 +286,25 @@ impl Table {
         if let Some(covered) = covered {
             self.wake_neighbours(covered, at, broad);
         }
+        if self.bodies[at].inert() {
+            self.drop_body(at, broad);
+            return true;
+        }
+        false
     }
 
-    fn refresh(&mut self, at: usize, world: &World, delta: f32, broad: &mut Broad) {
+    fn refresh(&mut self, at: usize, world: &World, delta: f32, broad: &mut Broad) -> bool {
         let refresh = self.bodies[at].refresh(world, delta);
         if refresh.rebuilt() {
             self.rebuilt.push(self.bodies[at].entity);
-            self.rebuild(at, world, broad);
+            if self.rebuild(at, world, broad) {
+                return true;
+            }
         }
         if refresh.rewritten() {
             self.rewritten.push(self.bodies[at].entity);
         }
+        false
     }
 
     fn link(&mut self, at: usize) {

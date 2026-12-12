@@ -5,7 +5,7 @@ use crate::Shape;
 use crate::broad::Broad;
 use crate::cast::{Probe, SKIN};
 use crate::scratch::Scratch;
-use dome_ecs::{Entity, LocalTransform, Parent, World, children, propagate_from};
+use dome_ecs::{EffectiveHidden, Entity, LocalTransform, Parent, World, children, propagate_from};
 use dome_math::{Quat, Transform, Vec3};
 
 const SLIDES: usize = 4;
@@ -156,8 +156,12 @@ impl Walk {
         scratch: &mut Scratch,
     ) {
         self.character.clear();
-        self.character
-            .extend(world.iter::<Character>().map(|(entity, _)| entity));
+        self.character.extend(
+            world
+                .iter::<Character>()
+                .filter(|(entity, _)| !world.contains::<EffectiveHidden>(*entity))
+                .map(|(entity, _)| entity),
+        );
         self.character.sort_unstable();
         for at in 0..self.character.len() {
             let entity = self.character[at];

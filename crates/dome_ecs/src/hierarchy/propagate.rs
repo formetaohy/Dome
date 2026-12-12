@@ -1,4 +1,4 @@
-use crate::{Entity, LocalTransform, Parent, World, WorldTransform};
+use crate::{EffectiveHidden, Entity, Hidden, LocalTransform, Parent, World, WorldTransform};
 use dome_math::Mat4;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -14,7 +14,7 @@ pub(crate) struct Propagation {
     epoch: u64,
     all: bool,
     snap: bool,
-    spread: Vec<(Entity, Mat4)>,
+    spread: Vec<(Entity, Mat4, bool)>,
 }
 
 pub fn propagate(world: &mut World) {
@@ -112,7 +112,8 @@ impl Propagation {
         for at in 0..self.roots.len() {
             let (_, entity) = self.roots[at];
             let world_transform = local_root(world, entity);
-            self.spread(world, entity, world_transform);
+            let hidden = hidden_root(world, entity);
+            self.spread(world, entity, world_transform, hidden);
         }
         self.roots.clear();
     }
@@ -151,14 +152,22 @@ impl Propagation {
         root
     }
 
-    fn spread(&mut self, world: &mut World, root: Entity, world_transform: Mat4) {
+    fn spread(&mut self, world: &mut World, root: Entity, world_transform: Mat4, hidden: bool) {
         let epoch = self.epoch;
-        self.spread.push((root, world_transform));
-        while let Some((entity, held)) = self.spread.pop() {
+        self.spread.push((root, world_transform, hidden));
+        while let Some((entity, held, inherited)) = self.spread.pop() {
             if self.stamped(entity, epoch) {
                 continue;
             }
             self.stamp(entity, epoch);
+            let hidden = inherited || world.contains::<Hidden>(entity);
+            if hidden {
+                if !world.contains::<EffectiveHidden>(entity) {
+                    world.insert(entity, EffectiveHidden);
+                }
+            } else if world.contains::<EffectiveHidden>(entity) {
+                world.remove::<EffectiveHidden>(entity);
+            }
             if (self.snap || !world.contains::<PreviousTransform>(entity))
                 && world.get::<PreviousTransform>(entity) != Some(&PreviousTransform(held))
             {
@@ -177,7 +186,7 @@ impl Propagation {
                         child.index(),
                     )
                 });
-                self.spread.push((*child, held * local.0.matrix()));
+                self.spread.push((*child, held * local.0.matrix(), hidden));
             }
         }
     }
@@ -241,5 +250,104 @@ fn local_root(world: &World, entity: Entity) -> Mat4 {
             frame * local.0.matrix()
         }
         None => local.0.matrix(),
+    }
+}
+
+fn hidden_root(world: &World, entity: Entity) -> bool {
+    let mut held = entity;
+    let mut steps = 0;
+    loop {
+        if world.contains::<Hidden>(held) {
+            return true;
+        }
+        match world.get::<Parent>(held) {
+            Some(parent) => {
+                held = parent.entity();
+                steps += 1;
+                assert!(
+                    steps <= world.len(),
+                    "the hierarchy closes the parent chain of entity {} into a cycle",
+                    entity.index(),
+                );
+            }
+            None => return false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{World, clear_parent, set_parent};
+    use dome_math::{Transform, Vec3};
+
+    fn node(world: &mut World, x: f32) -> Entity {
+        let entity = world.spawn();
+        world.insert(
+            entity,
+            LocalTransform(Transform::from_translation(Vec3::new(x, 0.0, 0.0))),
+        );
+        entity
+    }
+
+    fn subtree(world: &mut World) -> (Entity, Entity, Entity) {
+        let root = node(world, 0.0);
+        let child = node(world, 1.0);
+        let grandchild = node(world, 2.0);
+        set_parent(world, child, root);
+        set_parent(world, grandchild, child);
+        (root, child, grandchild)
+    }
+
+    #[test]
+    fn hidden_root_hides_its_subtree() {
+        let mut world = World::new();
+        let (root, child, grandchild) = subtree(&mut world);
+        let other = node(&mut world, 9.0);
+        world.insert(root, Hidden);
+        propagate(&mut world);
+        assert!(world.contains::<EffectiveHidden>(root));
+        assert!(world.contains::<EffectiveHidden>(child));
+        assert!(world.contains::<EffectiveHidden>(grandchild));
+        assert!(!world.contains::<EffectiveHidden>(other));
+    }
+
+    #[test]
+    fn hiding_after_propagation_marks_only_that_step() {
+        let mut world = World::new();
+        let (root, child, grandchild) = subtree(&mut world);
+        propagate(&mut world);
+        assert!(!world.contains::<EffectiveHidden>(child));
+        world.insert(root, Hidden);
+        propagate_step(&mut world);
+        assert!(world.contains::<EffectiveHidden>(root));
+        assert!(world.contains::<EffectiveHidden>(child));
+        assert!(world.contains::<EffectiveHidden>(grandchild));
+    }
+
+    #[test]
+    fn unhiding_clears_the_subtree() {
+        let mut world = World::new();
+        let (root, child, grandchild) = subtree(&mut world);
+        world.insert(root, Hidden);
+        propagate(&mut world);
+        world.remove::<Hidden>(root);
+        propagate_step(&mut world);
+        assert!(!world.contains::<EffectiveHidden>(root));
+        assert!(!world.contains::<EffectiveHidden>(child));
+        assert!(!world.contains::<EffectiveHidden>(grandchild));
+    }
+
+    #[test]
+    fn reparenting_out_of_a_hidden_subtree_clears_the_child() {
+        let mut world = World::new();
+        let (root, child, grandchild) = subtree(&mut world);
+        world.insert(root, Hidden);
+        propagate(&mut world);
+        clear_parent(&mut world, child);
+        propagate_step(&mut world);
+        assert!(world.contains::<EffectiveHidden>(root));
+        assert!(!world.contains::<EffectiveHidden>(child));
+        assert!(!world.contains::<EffectiveHidden>(grandchild));
     }
 }

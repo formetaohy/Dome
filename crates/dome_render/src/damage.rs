@@ -1,7 +1,6 @@
 use crate::capture::CaptureProbe;
 use crate::environment::Environment;
-use crate::hidden::Hidden;
-use dome_ecs::{Entity, World, WorldTransform};
+use dome_ecs::{EffectiveHidden, Entity, World, WorldTransform};
 use dome_math::{Quat, Vec3};
 use std::collections::{HashMap, HashSet};
 
@@ -98,7 +97,7 @@ impl Damage {
         self.probes.extend(
             world
                 .iter::<CaptureProbe>()
-                .filter(|(entity, _)| !world.contains::<Hidden>(*entity))
+                .filter(|(entity, _)| !world.contains::<EffectiveHidden>(*entity))
                 .filter_map(|(entity, _)| {
                     let matrix = world.get::<WorldTransform>(entity)?.0;
                     let blend = world.get::<Environment>(entity)?.blend;

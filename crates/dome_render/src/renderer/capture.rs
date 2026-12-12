@@ -29,7 +29,7 @@ impl Renderer {
         self.captures.release_ages(world);
         let mut best: Option<(u64, Entity, Probe)> = None;
         for (entity, probe) in world.iter::<CaptureProbe>() {
-            if world.contains::<Hidden>(entity) {
+            if world.contains::<EffectiveHidden>(entity) {
                 continue;
             }
             let Some(transform) = world.get::<WorldTransform>(entity).map(|held| held.0) else {

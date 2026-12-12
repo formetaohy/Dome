@@ -1,7 +1,7 @@
 use crate::Joint;
 use crate::body::Body;
 use crate::link::JointBodies;
-use dome_ecs::{Entity, World};
+use dome_ecs::{EffectiveHidden, Entity, World};
 
 pub(crate) fn joints(world: &mut World, joints: &mut Vec<(Entity, Joint)>) {
     joints.clear();
@@ -22,6 +22,10 @@ pub(crate) fn joints(world: &mut World, joints: &mut Vec<(Entity, Joint)>) {
         }
     }
     joints.retain(|(entity, _)| world.contains::<Joint>(*entity));
+    joints.retain(|(entity, joint)| {
+        !world.contains::<EffectiveHidden>(*entity)
+            && !world.contains::<EffectiveHidden>(joint.other())
+    });
 }
 
 pub(crate) fn drive(bodies: &mut [Body], joints: &[JointBodies], driven: &mut Vec<bool>) {

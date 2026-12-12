@@ -208,3 +208,109 @@ impl Simulation {
             .separate(self.broad.bodies_mut(), self.narrow.contacts(), correction);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::step;
+    use crate::{BodyKind, Collider, RigidBody, Shape};
+    use dome_ecs::{Entity, Hidden, LocalTransform, World, WorldTransform, set_parent};
+    use dome_math::{Transform, Vec3};
+    use dome_time::Step;
+
+    fn placed(world: &mut World, y: f32) -> Entity {
+        let entity = world.spawn();
+        world.insert(
+            entity,
+            LocalTransform(Transform::from_translation(Vec3::new(0.0, y, 0.0))),
+        );
+        entity
+    }
+
+    fn ground(world: &mut World) {
+        let held = placed(world, 0.0);
+        world.insert(held, RigidBody::new(BodyKind::Static));
+        world.insert(
+            held,
+            Collider::new(Shape::cuboid(Vec3::new(10.0, 0.5, 10.0))),
+        );
+    }
+
+    fn ball(world: &mut World, parent: Option<Entity>) -> Entity {
+        let held = placed(world, 3.0);
+        world.insert(held, RigidBody::new(BodyKind::Dynamic));
+        world.insert(held, Collider::new(Shape::sphere(0.5)));
+        if let Some(parent) = parent {
+            set_parent(world, held, parent);
+        }
+        held
+    }
+
+    fn run(world: &mut World, steps: usize) {
+        let fixed = Step::from_hz(60.0);
+        for _ in 0..steps {
+            step(world, fixed);
+        }
+    }
+
+    fn height(world: &World, entity: Entity) -> f32 {
+        world
+            .get::<WorldTransform>(entity)
+            .expect("a stepped ball holds a world transform")
+            .0
+            .translation()
+            .y
+    }
+
+    #[test]
+    fn a_visible_ball_lands_on_the_ground() {
+        let mut world = World::new();
+        ground(&mut world);
+        let held = ball(&mut world, None);
+        run(&mut world, 180);
+        let resting = height(&world, held);
+        assert!(
+            (0.9..=1.05).contains(&resting),
+            "the ball rests at {resting}"
+        );
+    }
+
+    #[test]
+    fn a_ball_under_a_hidden_parent_never_falls() {
+        let mut world = World::new();
+        ground(&mut world);
+        let anchor = placed(&mut world, 0.0);
+        let held = ball(&mut world, Some(anchor));
+        world.insert(anchor, Hidden);
+        run(&mut world, 60);
+        assert_eq!(height(&world, held), 3.0);
+    }
+
+    #[test]
+    fn hiding_a_falling_ball_freezes_it() {
+        let mut world = World::new();
+        ground(&mut world);
+        let anchor = placed(&mut world, 0.0);
+        let held = ball(&mut world, Some(anchor));
+        run(&mut world, 10);
+        let frozen = height(&world, held);
+        assert!(frozen < 3.0, "the ball falls before it hides: {frozen}");
+        world.insert(anchor, Hidden);
+        run(&mut world, 30);
+        assert_eq!(height(&world, held), frozen);
+    }
+
+    #[test]
+    fn hiding_the_only_collider_of_a_dynamic_body_leaves_it_inert() {
+        let mut world = World::new();
+        let root = placed(&mut world, 3.0);
+        world.insert(root, RigidBody::new(BodyKind::Dynamic));
+        let middle = placed(&mut world, 0.0);
+        set_parent(&mut world, middle, root);
+        let leaf = placed(&mut world, 0.0);
+        world.insert(leaf, Collider::new(Shape::sphere(0.5)));
+        set_parent(&mut world, leaf, middle);
+        world.insert(middle, Hidden);
+        run(&mut world, 30);
+        assert!((height(&world, root) - 3.0).abs() < 1e-4);
+    }
+}

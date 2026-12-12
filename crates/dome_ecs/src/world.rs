@@ -3,7 +3,7 @@ use crate::component::Component;
 
 use crate::entity::{Entity, EntityAllocator};
 use crate::hierarchy::{
-    LocalTransform, Parent, PreviousTransform, Propagation, Tree, WorldTransform,
+    Hidden, LocalTransform, Parent, PreviousTransform, Propagation, Tree, WorldTransform,
 };
 use crate::resource::Resource;
 use std::any::{Any, TypeId};
@@ -169,7 +169,7 @@ impl World {
             "the parent of entity {} belongs to set_parent",
             entity.index(),
         );
-        if Self::moves_hierarchy::<T>() {
+        if Self::moves_hierarchy::<T>() || Self::hides_subtree::<T>() {
             self.propagation.mark(entity);
         }
         self.note(entity);
@@ -188,6 +188,9 @@ impl World {
             entity.index(),
         );
         if self.contains::<T>(entity) {
+            if Self::hides_subtree::<T>() {
+                self.propagation.mark(entity);
+            }
             self.note(entity);
         }
         let index = *self.index.get(&TypeId::of::<T>())?;
@@ -336,12 +339,18 @@ impl World {
     }
 
     pub(crate) fn store<T: Component>(&mut self, entity: Entity, value: T) -> Option<T> {
+        if Self::hides_subtree::<T>() {
+            self.propagation.mark(entity);
+        }
         self.note(entity);
         self.column_or_insert::<T>().insert(entity, value)
     }
 
     pub(crate) fn drop_component<T: Component>(&mut self, entity: Entity) -> Option<T> {
         if self.contains::<T>(entity) {
+            if Self::hides_subtree::<T>() {
+                self.propagation.mark(entity);
+            }
             self.note(entity);
         }
         let index = *self.index.get(&TypeId::of::<T>())?;
@@ -353,6 +362,10 @@ impl World {
 
     fn moves_hierarchy<T: Component>() -> bool {
         TypeId::of::<T>() == TypeId::of::<LocalTransform>()
+    }
+
+    fn hides_subtree<T: Component>() -> bool {
+        TypeId::of::<T>() == TypeId::of::<Hidden>()
     }
 
     fn holds_parent<T: Component>() -> bool {

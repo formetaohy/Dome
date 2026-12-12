@@ -9,7 +9,7 @@ use crate::playback::{Playback, State};
 use crate::playing::{End, Fate, MISSING_BEATS, Params, Playing, Voices};
 use crate::source::Source;
 use crate::spatial::{self, Listener};
-use dome_ecs::{Entity, World};
+use dome_ecs::{EffectiveHidden, Entity, World};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -690,7 +690,7 @@ pub fn sync(world: &mut World, phase: f32) {
         let Some(source) = world.get::<AudioSource>(entity) else {
             continue;
         };
-        if !source.is_playing() {
+        if !source.is_playing() || world.contains::<EffectiveHidden>(entity) {
             audio.stop(entity, Fate::Stopped);
             continue;
         }
@@ -743,6 +743,7 @@ fn resume_at(position: u64, source: &AudioSource) -> u64 {
 fn listener(world: &World, phase: f32) -> Option<Listener> {
     let entity = world
         .iter::<AudioListener>()
+        .filter(|(entity, _)| !world.contains::<EffectiveHidden>(*entity))
         .map(|(entity, _)| entity)
         .min()?;
     let transform = dome_ecs::pose(world, entity, phase).unwrap_or_else(|| {
@@ -752,4 +753,43 @@ fn listener(world: &World, phase: f32) -> Option<Listener> {
         )
     });
     Some(Listener::of(&transform))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dome_ecs::{Hidden, LocalTransform, propagate, set_parent};
+    use dome_math::{Transform, Vec3};
+
+    fn placed(world: &mut World, x: f32) -> Entity {
+        let entity = world.spawn();
+        world.insert(
+            entity,
+            LocalTransform(Transform::from_translation(Vec3::new(x, 0.0, 0.0))),
+        );
+        entity
+    }
+
+    #[test]
+    fn listener_selection_skips_hidden_subtrees() {
+        let mut world = World::new();
+        let root = placed(&mut world, 0.0);
+        let hidden_listener = placed(&mut world, 1.0);
+        set_parent(&mut world, hidden_listener, root);
+        world.insert(hidden_listener, AudioListener);
+        let visible_listener = placed(&mut world, 5.0);
+        world.insert(visible_listener, AudioListener);
+        world.insert(root, Hidden);
+        propagate(&mut world);
+        let selected = listener(&world, 1.0).expect("a visible listener remains");
+        let (gain, _, _) = crate::spatial::place(
+            Some(&selected),
+            Some(Vec3::new(5.0, 0.0, 0.0)),
+            2.0,
+            0.0,
+            0.0,
+            true,
+        );
+        assert_eq!(gain, 2.0);
+    }
 }

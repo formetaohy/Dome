@@ -1,7 +1,6 @@
 use crate::assets::Assets;
 use crate::component::SceneComponent;
-use dome_ecs::{Entity, World};
-use dome_render::Hidden;
+use dome_ecs::{Entity, Hidden, World};
 use dome_scene::Scene;
 use dome_scene::field::Axis;
 use dome_scene::{ComponentSpec, Reach};

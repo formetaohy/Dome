@@ -31,8 +31,8 @@ pub use audio_listener::AudioListenerRef;
 pub use audio_reverb::AudioReverbRef;
 pub use audio_source::AudioSourceRef;
 pub use camera::CAMERA;
-use dome_ecs::{Entity, World};
-use dome_render::{Camera, DirectionalLight, Hidden, PointLight};
+use dome_ecs::{Entity, Hidden, World};
+use dome_render::{Camera, DirectionalLight, PointLight};
 use dome_scene::Scene;
 use dome_scene::Value;
 use dome_scene::field::Axis;
@@ -226,8 +226,8 @@ impl Registry {
         if scene.is_prefab() {
             return Ok(());
         }
-        let visible = scene.nodes().iter().any(|node| {
-            node.component::<Camera>().is_some() && node.component::<Hidden>().is_none()
+        let visible = scene.nodes().iter().enumerate().any(|(index, node)| {
+            node.component::<Camera>().is_some() && !effectively_hidden(scene, index)
         });
         if visible {
             Ok(())
@@ -246,8 +246,8 @@ impl Registry {
         let mut lights = 0;
         let mut globals = 0;
         let mut locals = 0;
-        for node in scene.nodes().iter() {
-            if node.component::<Hidden>().is_some() {
+        for (index, node) in scene.nodes().iter().enumerate() {
+            if effectively_hidden(scene, index) {
                 continue;
             }
             if node.component::<Camera>().is_some() {
@@ -325,6 +325,17 @@ impl Registry {
     }
 }
 
+pub(crate) fn effectively_hidden(scene: &Scene, index: usize) -> bool {
+    scene.nodes()[index].has_component("hidden") || scene.ancestors_hold(index, "hidden")
+}
+
+pub(crate) fn holds_visible_collider(scene: &Scene, index: usize) -> bool {
+    scene
+        .subtree(index)
+        .into_iter()
+        .any(|at| scene.nodes()[at].has_component("collider") && !effectively_hidden(scene, at))
+}
+
 impl Default for Registry {
     fn default() -> Self {
         let mut registry = Self::new();
@@ -361,4 +372,35 @@ fn parse<T: SceneComponent>(value: Toml, what: &str) -> Result<Box<dyn Component
 
 fn observe<T: SceneComponent>(world: &World, entity: Entity) -> Option<Box<dyn Component>> {
     T::observe(world, entity).map(|component| Box::new(Erased(component)) as Box<dyn Component>)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dome_scene::Scene;
+    use std::sync::Arc;
+
+    fn parse(text: &str) -> Result<Scene, String> {
+        let schema: Arc<dyn Schema> = Arc::new(Registry::default());
+        Scene::parse(text, ".", "the test scene", schema)
+    }
+
+    const CAMERA: &str = "camera = { vertical_fov = 60.0, near = 0.1, far = 1000.0 }\n";
+
+    #[test]
+    fn camera_under_a_hidden_parent_is_not_visible() {
+        let text = format!(
+            "format = \"dome_scene\"\nmodels = []\nmeshes = []\nmaterials = []\nimages = []\nsounds = []\nenvironments = []\nanimations = []\ngraphs = []\n[[nodes]]\nid = \"root\"\nhidden = {{}}\n[[nodes]]\nid = \"child\"\nparent = \"root\"\n{CAMERA}[[nodes]]\nid = \"main\"\n{CAMERA}"
+        );
+        parse(&text).expect("a visible camera remains beside the hidden one");
+    }
+
+    #[test]
+    fn a_scene_whose_only_camera_is_hidden_by_its_parent_fails() {
+        let text = format!(
+            "format = \"dome_scene\"\nmodels = []\nmeshes = []\nmaterials = []\nimages = []\nsounds = []\nenvironments = []\nanimations = []\ngraphs = []\n[[nodes]]\nid = \"root\"\nhidden = {{}}\n[[nodes]]\nid = \"child\"\nparent = \"root\"\n{CAMERA}"
+        );
+        let error = parse(&text).expect_err("no camera renders");
+        assert!(error.contains("no visible camera"), "{error}");
+    }
 }

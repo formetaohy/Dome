@@ -227,8 +227,13 @@ impl SceneComponent for BodyRef {
                 "the body of node {node} shares its transform with an animation",
             ));
         }
-        if self.kind == BodyKind::Dynamic && !scene.subtree_holds(index, "collider") {
-            return Err(format!("the dynamic body of node {node} holds no collider"));
+        if self.kind == BodyKind::Dynamic
+            && !super::effectively_hidden(scene, index)
+            && !super::holds_visible_collider(scene, index)
+        {
+            return Err(format!(
+                "the dynamic body of node {node} holds no visible collider"
+            ));
         }
         Ok(())
     }

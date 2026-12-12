@@ -7,7 +7,6 @@ mod damage;
 pub mod environment;
 mod frame;
 mod growing;
-mod hidden;
 mod hzb;
 mod instance;
 mod instances;
@@ -49,7 +48,6 @@ pub use dome_gpu::{
     TextureFormatExt, TextureUsages,
 };
 pub use environment::{Baked, Environment};
-pub use hidden::Hidden;
 pub use instance::MeshInstance;
 pub use light::{DirectionalLight, PointLight};
 pub use line::{Line, Lines};

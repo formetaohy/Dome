@@ -3,14 +3,13 @@ use crate::abi::PROBE_LIMIT;
 use crate::abi::{CascadeRecord, InstanceRecord, NO_HIGHLIGHT, ViewRecord};
 use crate::camera::Camera;
 use crate::environment::Environment;
-use crate::hidden::Hidden;
 use crate::light::DirectionalLight;
 use crate::mesh::Mesh;
 use crate::palette::Skinning;
 use crate::shadow::Cascade;
 use crate::view::View;
 use arrayvec::ArrayVec;
-use dome_ecs::{Entity, World, pose};
+use dome_ecs::{EffectiveHidden, Entity, World, pose};
 use dome_math::{Mat4, Vec3, Vec4};
 
 #[derive(Clone, Copy)]
@@ -41,7 +40,7 @@ pub(crate) fn vertical() -> f32 {
 pub(crate) fn camera_of(world: &World, phase: f32) -> (Camera, Mat4) {
     world
         .iter::<Camera>()
-        .filter(|(entity, _)| !world.contains::<Hidden>(*entity))
+        .filter(|(entity, _)| !world.contains::<EffectiveHidden>(*entity))
         .filter_map(|(entity, camera)| {
             pose(world, entity, phase).map(|transform| (entity, *camera, transform))
         })
@@ -53,7 +52,7 @@ pub(crate) fn camera_of(world: &World, phase: f32) -> (Camera, Mat4) {
 pub(crate) fn light_of(world: &World, phase: f32) -> (DirectionalLight, Mat4) {
     world
         .iter::<DirectionalLight>()
-        .filter(|(entity, _)| !world.contains::<Hidden>(*entity))
+        .filter(|(entity, _)| !world.contains::<EffectiveHidden>(*entity))
         .filter_map(|(entity, light)| {
             pose(world, entity, phase).map(|transform| (entity, *light, transform))
         })
@@ -78,7 +77,7 @@ pub(crate) fn ambient_of(world: &World, phase: f32, eye: Vec3, limit: usize) -> 
     let mut locals: Vec<(Entity, &Environment, Mat4)> = Vec::new();
     let mut global = None;
     for (entity, environment) in world.iter::<Environment>() {
-        if world.contains::<Hidden>(entity) {
+        if world.contains::<EffectiveHidden>(entity) {
             continue;
         }
         if environment.local {
@@ -359,5 +358,60 @@ pub(crate) fn vector(value: Vec4) -> Fvec4 {
         y: value.y,
         z: value.z,
         w: value.w,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dome_ecs::{Hidden, LocalTransform, propagate, set_parent};
+    use dome_math::Transform;
+
+    fn placed(world: &mut World, x: f32) -> Entity {
+        let entity = world.spawn();
+        world.insert(
+            entity,
+            LocalTransform(Transform::from_translation(Vec3::new(x, 0.0, 0.0))),
+        );
+        entity
+    }
+
+    #[test]
+    fn camera_and_light_selection_skip_hidden_subtrees() {
+        let mut world = World::new();
+        let root = placed(&mut world, 0.0);
+        let hidden_camera = placed(&mut world, 1.0);
+        set_parent(&mut world, hidden_camera, root);
+        world.insert(
+            hidden_camera,
+            Camera::new(std::f32::consts::FRAC_PI_2, 0.1, 100.0),
+        );
+        world.insert(
+            hidden_camera,
+            DirectionalLight {
+                color: Vec3::ONE,
+                intensity: 1.0,
+                shadow_distance: 10.0,
+            },
+        );
+        let visible_camera = placed(&mut world, 5.0);
+        world.insert(
+            visible_camera,
+            Camera::new(std::f32::consts::FRAC_PI_2, 0.1, 100.0),
+        );
+        world.insert(
+            visible_camera,
+            DirectionalLight {
+                color: Vec3::ONE,
+                intensity: 2.0,
+                shadow_distance: 10.0,
+            },
+        );
+        world.insert(root, Hidden);
+        propagate(&mut world);
+        let (_, transform) = camera_of(&world, 1.0);
+        assert_eq!(transform.translation().x, 5.0);
+        let (light, _) = light_of(&world, 1.0);
+        assert_eq!(light.intensity, 2.0);
     }
 }

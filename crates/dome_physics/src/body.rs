@@ -2,7 +2,7 @@ use crate::island::{SLEEP_ANGULAR, SLEEP_LINEAR};
 use crate::node::{NONE, Node};
 use crate::part::{Part, Reach};
 use crate::{Collider, Joint};
-use dome_ecs::{Entity, LocalTransform, Parent, World, WorldTransform, children};
+use dome_ecs::{EffectiveHidden, Entity, LocalTransform, Parent, World, WorldTransform, children};
 use dome_math::{Aabb, Mat3, Mat4, Quat, Transform, Vec3};
 
 const DEFAULT_MASS: f32 = 1.0;
@@ -322,7 +322,7 @@ pub(crate) struct Body {
 }
 
 impl Body {
-    pub(crate) fn assemble(world: &World, entity: Entity) -> Self {
+    pub(crate) fn assemble(world: &World, entity: Entity) -> Option<Self> {
         let held = world.get::<RigidBody>(entity).copied();
         let parent = world.get::<Parent>(entity).map(Parent::entity);
         let frame = parent.map(|held| {
@@ -368,13 +368,17 @@ impl Body {
             local_inverse_inertia: Mat3::from_diagonal(Vec3::ZERO),
         };
         body.rebuild(world);
-        body
+        if body.inert() {
+            return None;
+        }
+        Some(body)
     }
 
     pub(crate) fn rebuild(&mut self, world: &World) {
         self.nodes.clear();
         self.parts.clear();
         let root_scale = self.transform.scale;
+        let mut pruned = false;
         let mut stack = vec![(self.entity, NONE, 0usize)];
         while let Some((entity, parent, depth)) = stack.pop() {
             assert!(
@@ -395,6 +399,10 @@ impl Body {
                     self.entity.index(),
                     entity.index(),
                 );
+            }
+            if world.contains::<EffectiveHidden>(entity) {
+                pruned = true;
+                continue;
             }
             let local = if entity == self.entity {
                 self.local
@@ -428,13 +436,25 @@ impl Body {
                 stack.push((*child, at, depth + 1));
             }
         }
-        self.derive();
+        self.derive(pruned);
         self.place();
         self.reach_pose = None;
     }
 
-    fn derive(&mut self) {
+    fn derive(&mut self, pruned: bool) {
         let dynamic = self.rigid.kind == BodyKind::Dynamic;
+        if dynamic && self.parts.is_empty() {
+            assert!(
+                pruned,
+                "the dynamic body of entity {} holds no collider",
+                self.entity.index()
+            );
+            self.center_offset = Vec3::ZERO;
+            self.local_inverse_inertia = Mat3::from_diagonal(Vec3::ZERO);
+            self.inverse_mass = 0.0;
+            self.turn(self.rotation);
+            return;
+        }
         if dynamic {
             assert!(
                 !self.parts.is_empty(),
@@ -535,6 +555,10 @@ impl Body {
         for at in 0..self.nodes.len() {
             let entity = self.nodes[at].entity;
             let part = self.nodes[at].part;
+            if world.contains::<EffectiveHidden>(entity) {
+                rebuilt = true;
+                continue;
+            }
             match (part, world.get::<Collider>(entity)) {
                 (NONE, None) => {}
                 (NONE, Some(_)) | (_, None) => rebuilt = true,
@@ -615,6 +639,10 @@ impl Body {
         self.rotation = rotation;
         let matrix = rotation.to_mat3();
         self.inverse_inertia = matrix * self.local_inverse_inertia * matrix.transpose();
+    }
+
+    pub(crate) fn inert(&self) -> bool {
+        self.rigid.kind == BodyKind::Dynamic && self.parts.is_empty()
     }
 
     pub(crate) fn root_held(&self, world: &World) -> bool {

@@ -1,5 +1,5 @@
 use crate::{Collider, Joint, Shape};
-use dome_ecs::{Entity, World, WorldTransform};
+use dome_ecs::{EffectiveHidden, Entity, World, WorldTransform};
 use dome_math::{Mat4, Vec3, Vec4};
 use std::f32::consts::{PI, TAU};
 
@@ -21,12 +21,20 @@ pub struct DebugLine {
 pub fn debug_lines(world: &World) -> Vec<DebugLine> {
     let mut lines = Vec::new();
     for (entity, collider) in world.iter::<Collider>() {
+        if world.contains::<EffectiveHidden>(entity) {
+            continue;
+        }
         let Some(transform) = world.get::<WorldTransform>(entity) else {
             continue;
         };
         collider_lines(collider, transform.0, &mut lines);
     }
     for (entity, joint) in world.iter::<Joint>() {
+        if world.contains::<EffectiveHidden>(entity)
+            || world.contains::<EffectiveHidden>(joint.other())
+        {
+            continue;
+        }
         joint_lines(world, entity, joint, &mut lines);
     }
     lines

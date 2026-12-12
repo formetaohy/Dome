@@ -1,6 +1,6 @@
 use crate::Collider;
 use crate::tree::Tree;
-use dome_ecs::{Entity, World};
+use dome_ecs::{EffectiveHidden, Entity, World};
 use dome_math::{Aabb, Vec3};
 
 const VACANT: u32 = u32::MAX;
@@ -161,7 +161,7 @@ impl Broad {
         let held = self.handle(entity);
         let Some(collider) = world
             .get::<Collider>(entity)
-            .filter(|_| world.is_alive(entity))
+            .filter(|_| world.is_alive(entity) && !world.contains::<EffectiveHidden>(entity))
         else {
             if let Some(handle) = held {
                 self.remove(handle);

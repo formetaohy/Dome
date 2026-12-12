@@ -70,7 +70,7 @@ impl Renderer {
         } = scratch;
         let transforms = world.column::<WorldTransform>();
         let previous_transforms = world.column::<dome_ecs::PreviousTransform>();
-        let hidden = world.column::<Hidden>();
+        let hidden = world.column::<EffectiveHidden>();
         gathered.clear();
         world.for_each_pair::<WorldTransform, MeshInstance>(|entity, transform, instance| {
             if hidden.is_some_and(|column| column.contains(entity)) {
@@ -335,7 +335,7 @@ fn fill_lights(world: &World, phase: f32, eye: Vec3, slot: &mut PointSlot, out: 
     } = out;
     gathered.clear();
     world.for_each_pair::<WorldTransform, PointLight>(|entity, transform, light| {
-        if world.contains::<Hidden>(entity) {
+        if world.contains::<EffectiveHidden>(entity) {
             return;
         }
         let transform = dome_ecs::pose(world, entity, phase).unwrap_or(transform.0);

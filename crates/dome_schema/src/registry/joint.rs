@@ -389,10 +389,11 @@ impl SceneComponent for JointRef {
             if held
                 .component::<BodyRef>()
                 .is_some_and(|body| body.kind == BodyKind::Dynamic)
-                && !scene.subtree_holds(index, "collider")
+                && !super::effectively_hidden(scene, index)
+                && !super::holds_visible_collider(scene, index)
             {
                 return Err(format!(
-                    "the joint {node} joins the dynamic node {id}, which holds no collider",
+                    "the joint {node} joins the dynamic node {id}, which holds no visible collider",
                 ));
             }
         }
