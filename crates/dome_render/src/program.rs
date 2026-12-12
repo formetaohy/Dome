@@ -55,9 +55,11 @@ pub(crate) use crate::abi::{
     VIEW_VIEW, VIEW_VISIBLE,
 };
 use crate::material;
-use dome_gpu::{BindingKind, BindingSpec, ComputeShader, Device, GraphicsShader, TableCapacity};
+use dome_gpu::{
+    BindingKind, BindingSpec, ComputeShader, Device, GpuUnavailable, GraphicsShader, TableCapacity,
+};
 
-pub(crate) fn table_capacity(device: &Device) -> TableCapacity {
+pub(crate) fn table_capacity(device: &Device) -> Result<TableCapacity, GpuUnavailable> {
     let declarations = forward::declarations();
     let texture_tables = declarations
         .iter()
@@ -69,26 +71,28 @@ pub(crate) fn table_capacity(device: &Device) -> TableCapacity {
         .map(|shader| tables(shader, BindingKind::SamplerTable))
         .max()
         .unwrap_or(0);
-    let capacity = TableCapacity::of(device.limits(), texture_tables, sampler_tables)
-        .unwrap_or_else(|| {
-            panic!(
+    let capacity =
+        TableCapacity::of(device.limits(), texture_tables, sampler_tables).ok_or_else(|| {
+            GpuUnavailable::NoAdapter(format!(
                 "the adapter binds no resource tables: {:?}",
                 device.limits()
-            )
-        });
+            ))
+        })?;
     let page_textures = material::DEFAULT_TEXTURES + material::IMAGE_SLOTS;
     let page_samplers = material::DEFAULT_SAMPLERS + material::IMAGE_SLOTS;
-    assert!(
-        capacity.textures >= page_textures,
-        "the adapter binds {} images per table where a material page holds {page_textures}",
-        capacity.textures,
-    );
-    assert!(
-        capacity.samplers >= page_samplers,
-        "the adapter binds {} samplers per table where a material page holds {page_samplers}",
-        capacity.samplers,
-    );
-    capacity
+    if capacity.textures < page_textures {
+        return Err(GpuUnavailable::NoAdapter(format!(
+            "the adapter binds {} images per table where a material page holds {page_textures}",
+            capacity.textures,
+        )));
+    }
+    if capacity.samplers < page_samplers {
+        return Err(GpuUnavailable::NoAdapter(format!(
+            "the adapter binds {} samplers per table where a material page holds {page_samplers}",
+            capacity.samplers,
+        )));
+    }
+    Ok(capacity)
 }
 
 fn tables(shader: &GraphicsShader, kind: BindingKind) -> u32 {

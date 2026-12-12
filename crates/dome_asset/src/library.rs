@@ -432,25 +432,33 @@ impl Assets for Library {
 }
 
 impl Library {
-    pub fn build(scene: &Scene, renderer: &mut Renderer) -> Library {
+    pub fn build(scene: &Scene, renderer: &mut Renderer) -> Result<Self, String> {
         let mut library = Library::new(renderer.max_texture_side());
+        let timeout = Duration::from_secs(30);
         let outcome = library.refresh(
             Arc::new(scene.clone()),
             renderer,
             u64::MAX,
-            Instant::now() + Duration::from_secs(30),
+            Instant::now() + timeout,
             || false,
         );
         let refresh = match outcome {
             WaitOutcome::Ready(refresh) => refresh,
-            WaitOutcome::Timeout => panic!("the library loads its scene within its deadline"),
-            WaitOutcome::Cancelled => unreachable!("an uncancelled library load is not cancelled"),
+            WaitOutcome::Timeout => {
+                return Err(format!("the library loads its scene within {timeout:?}"));
+            }
+            WaitOutcome::Cancelled => {
+                return Err(String::from(
+                    "the library stops loading its scene while its device fails",
+                ));
+            }
         };
-        assert!(
-            refresh.errors.is_empty(),
-            "the scene builds its assets: {}",
-            refresh.message(),
-        );
-        library
+        if !refresh.errors.is_empty() {
+            return Err(format!(
+                "the scene builds its assets: {}",
+                refresh.message()
+            ));
+        }
+        Ok(library)
     }
 }

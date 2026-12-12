@@ -112,11 +112,9 @@ fn play(project: Project, debug: bool, stats: bool) -> Result<(), Failure> {
         debug,
         stats,
         ..Default::default()
-    });
-    match app.run() {
-        Some(error) => Err(Failure::Run(error)),
-        None => Ok(()),
-    }
+    })?;
+    app.run()?;
+    Ok(())
 }
 
 fn headless(
@@ -133,7 +131,7 @@ fn headless(
         record,
         replay: replay.clone(),
         ..Default::default()
-    });
+    })?;
     let shot = app.run_headless(HeadlessConfig {
         width: capture.width,
         height: capture.height,
@@ -144,10 +142,7 @@ fn headless(
         realtime: capture.realtime,
         screenshot: capture.screenshot.is_some(),
         ..Default::default()
-    });
-    if let Some(error) = app.reload_error() {
-        return Err(Failure::Run(String::from(error)));
-    }
+    })?;
     if let Some(path) = capture.screenshot {
         let png = shot.ok_or_else(|| {
             Failure::Run(format!(

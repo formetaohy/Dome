@@ -69,9 +69,9 @@ use crate::view::View;
 use dome_ecs::{EffectiveHidden, Entity, PreviousTransform, World, WorldTransform};
 use dome_gpu::{
     AddressMode, BindGroup, BufferUsages, ColorTarget, CompareFunction, ComputePipeline, Culling,
-    DepthOps, Device, Draw, FilterMode, Gpu, GpuBuffer, GraphicsPipeline, MipFilter, Pass,
-    PipelineState, Queue, Sampler, SamplerDesc, Submission, SubmissionIndex, SurfaceFrame, Texture,
-    TextureFormat, TextureUsages, Timestamps, Viewport,
+    DepthOps, Device, Draw, FilterMode, Gpu, GpuBuffer, GpuUnavailable, GraphicsPipeline,
+    MipFilter, Pass, PipelineState, Queue, Sampler, SamplerDesc, Submission, SubmissionIndex,
+    SurfaceFrame, Texture, TextureFormat, TextureUsages, Timestamps, Viewport,
 };
 use dome_math::{Mat4, Vec2, Vec3};
 use std::collections::VecDeque;

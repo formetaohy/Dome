@@ -20,7 +20,7 @@ pub enum Flow {
 }
 
 pub trait Handler: 'static {
-    fn opened(&mut self, window: &Window, waker: Waker);
+    fn opened(&mut self, window: &Window, waker: Waker) -> Result<(), String>;
 
     fn frame(&mut self, window: &Window, span: Span) -> Flow;
 
@@ -35,10 +35,10 @@ pub trait Handler: 'static {
     fn closed(&mut self) {}
 }
 
-pub fn run<H: Handler>(config: WindowConfig, handler: H) -> H {
+pub fn run<H: Handler>(config: WindowConfig, handler: H) -> Result<H, String> {
     let event_loop = EventLoop::<Wake>::with_user_event()
         .build()
-        .expect("the platform opens a window event loop");
+        .map_err(|error| format!("the platform opens a window event loop: {error}"))?;
     let waker = Waker::new(event_loop.create_proxy());
     let mut host = Host {
         config,
@@ -48,11 +48,15 @@ pub fn run<H: Handler>(config: WindowConfig, handler: H) -> H {
         last: None,
         timer: false,
         finished: false,
+        failure: None,
     };
     event_loop
         .run_app(&mut host)
-        .expect("the platform runs a window event loop");
-    host.handler
+        .map_err(|error| format!("the platform runs a window event loop: {error}"))?;
+    match host.failure {
+        Some(failure) => Err(failure),
+        None => Ok(host.handler),
+    }
 }
 
 struct Host<H: Handler> {
@@ -63,6 +67,7 @@ struct Host<H: Handler> {
     last: Option<Instant>,
     timer: bool,
     finished: bool,
+    failure: Option<String>,
 }
 
 impl<H: Handler> Host<H> {
@@ -142,12 +147,19 @@ impl<H: Handler> ApplicationHandler<Wake> for Host<H> {
             attributes = attributes
                 .with_min_inner_size(LogicalSize::new(f64::from(width), f64::from(height)));
         }
-        let window = Window::new(
-            event_loop
-                .create_window(attributes)
-                .expect("the platform creates a window"),
-        );
-        self.handler.opened(&window, self.waker.clone());
+        let window = match event_loop.create_window(attributes) {
+            Ok(window) => Window::new(window),
+            Err(error) => {
+                self.failure = Some(format!("the platform creates a window: {error}"));
+                event_loop.exit();
+                return;
+            }
+        };
+        if let Err(error) = self.handler.opened(&window, self.waker.clone()) {
+            self.failure = Some(error);
+            event_loop.exit();
+            return;
+        }
         self.last = None;
         self.timer = false;
         window.request_redraw();

@@ -1,15 +1,22 @@
 use super::*;
 
 impl Renderer {
-    pub fn new(context: &Gpu, format: TextureFormat) -> Self {
-        assert!(
-            matches!(
-                format,
-                TextureFormat::Rgba8Unorm | TextureFormat::Bgra8Unorm
-            ),
-            "a renderer resolves tone mapped frames into an eight bit target",
-        );
+    pub fn new(context: &Gpu, format: TextureFormat) -> Result<Self, GpuUnavailable> {
+        if !matches!(
+            format,
+            TextureFormat::Rgba8Unorm | TextureFormat::Bgra8Unorm
+        ) {
+            return Err(GpuUnavailable::NoSurface(format!(
+                "a renderer resolves tone mapped frames into an eight bit target, not {format:?}"
+            )));
+        }
         let device = context.device().clone();
+        let tables = program::table_capacity(&device)?;
+        if CLUSTER_ARENA_BYTES > device.limits().max_storage_buffer_binding_size {
+            return Err(GpuUnavailable::NoAdapter(format!(
+                "the {CLUSTER_ARENA_BYTES} byte cluster arena outruns the device storage binding"
+            )));
+        }
         let queue = Queue::of(&device);
         let storage = BufferUsages::STORAGE | BufferUsages::COPY_DST;
         let shadow_map = Texture::new(
@@ -32,7 +39,6 @@ impl Renderer {
                 compare: Some(CompareFunction::LessEqual),
             },
         );
-        let tables = program::table_capacity(&device);
         let draw = GraphicsPipeline::new(
             &device,
             program::instancing(tables),
@@ -242,10 +248,6 @@ impl Renderer {
         );
         let point_light = Growing::new(&device, "dome point lights", storage);
         let cluster_ranges = Growing::new(&device, "dome cluster ranges", storage);
-        assert!(
-            CLUSTER_ARENA_BYTES <= device.limits().max_storage_buffer_binding_size,
-            "the {CLUSTER_ARENA_BYTES} byte cluster arena outruns the device storage binding",
-        );
         let cluster_ids = GpuBuffer::new(
             &device,
             "dome cluster light ids",
@@ -262,7 +264,7 @@ impl Renderer {
         );
         let picker = Picker::new(&device, tables);
         let timestamps = device.timestamps().then(|| Timestamps::new(&device));
-        Self {
+        Ok(Self {
             cull,
             depth_cull,
             shadow_occluder,
@@ -393,6 +395,6 @@ impl Renderer {
             mesh_generation: 0,
             skin_generation: 0,
             skin_joints: std::collections::HashMap::new(),
-        }
+        })
     }
 }

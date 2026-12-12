@@ -4,8 +4,8 @@ use dome_asset::{Change, Library, WaitOutcome, Watch};
 use dome_audio::Audio;
 use dome_ecs::{Entity, Schedule, System, World, capture, propagate, propagate_step};
 use dome_gpu::{
-    Gpu, GpuCondition, GpuEventCursor, GpuFailure, GpuRequest, Readbacks, Submission, Surface,
-    Texture, TextureFormat, TextureUsages,
+    Gpu, GpuCondition, GpuEventCursor, GpuFailure, GpuRequest, GpuUnavailable, Readbacks,
+    Submission, Surface, Texture, TextureFormat, TextureUsages,
 };
 use dome_math::{Transform, Vec3};
 use dome_render::{Camera, Lines, Renderer, Target};
@@ -383,11 +383,17 @@ impl LiveScene {
                     self.deadline = None;
                     refresh
                 }
-                WaitOutcome::Timeout => panic!(
-                    "the scene {} reloads its assets within {:?}",
-                    self.path.display(),
-                    load.timeout,
-                ),
+                WaitOutcome::Timeout => {
+                    self.abandon(
+                        renderer,
+                        format!(
+                            "the scene {} reloads its assets within {:?}",
+                            self.path.display(),
+                            load.timeout,
+                        ),
+                    );
+                    return Some(self.reloaded());
+                }
                 WaitOutcome::Cancelled => {
                     self.abandon(
                         renderer,
@@ -496,18 +502,21 @@ fn phase_of(world: &World) -> f32 {
     world.resource::<Time>().map_or(1.0, |time| time.alpha())
 }
 
+fn device_error(error: GpuUnavailable) -> String {
+    format!("the engine opens its render device: {error}")
+}
+
 impl Session {
-    fn window(window: &Window, request: &GpuRequest, profiling: bool) -> Self {
-        let context = Gpu::open_window(request, window.target())
-            .unwrap_or_else(|error| panic!("the engine opens its render device: {error}"));
+    fn window(window: &Window, request: &GpuRequest, profiling: bool) -> Result<Self, String> {
+        let context = Gpu::open_window(request, window.target()).map_err(device_error)?;
         let (width, height) = window.size();
         let surface = context.surface(width, height);
         let format = surface.format();
         let events = context.events();
-        let mut renderer = Renderer::new(&context, format);
+        let mut renderer = Renderer::new(&context, format).map_err(device_error)?;
         renderer.profile(profiling);
         let shot_readback = Readbacks::new(context.device());
-        Self {
+        Ok(Self {
             context,
             events,
             presentation: Presentation::Window(Box::new(surface)),
@@ -517,16 +526,21 @@ impl Session {
             width,
             height,
             format,
-        }
+        })
     }
 
-    fn headless(width: u32, height: u32, request: &GpuRequest, profiling: bool) -> Self {
-        assert!(
-            width > 0 && height > 0,
-            "a headless frame of {width} by {height} spans no target"
-        );
-        let context = Gpu::open(request)
-            .unwrap_or_else(|error| panic!("the engine opens its render device: {error}"));
+    fn headless(
+        width: u32,
+        height: u32,
+        request: &GpuRequest,
+        profiling: bool,
+    ) -> Result<Self, String> {
+        if width == 0 || height == 0 {
+            return Err(format!(
+                "a headless frame of {width} by {height} spans no target"
+            ));
+        }
+        let context = Gpu::open(request).map_err(device_error)?;
         let format = TextureFormat::Rgba8Unorm;
         let target = Texture::new(
             context.device(),
@@ -538,10 +552,10 @@ impl Session {
             TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
         );
         let events = context.events();
-        let mut renderer = Renderer::new(&context, format);
+        let mut renderer = Renderer::new(&context, format).map_err(device_error)?;
         renderer.profile(profiling);
         let shot_readback = Readbacks::new(context.device());
-        Self {
+        Ok(Self {
             context,
             events,
             presentation: Presentation::Offscreen(Box::new(target)),
@@ -551,7 +565,7 @@ impl Session {
             width,
             height,
             format,
-        }
+        })
     }
 
     fn resurface(&mut self, window: &Window) -> bool {
@@ -598,15 +612,17 @@ impl Session {
         world: &mut World,
         clear: [f32; 4],
         screenshot: bool,
-    ) -> Option<Vec<u8>> {
+    ) -> Result<Option<Vec<u8>>, String> {
         if self.pending_shot() {
-            let bytes = self.shot_readback.take()?;
+            let Some(bytes) = self.shot_readback.take() else {
+                return Ok(None);
+            };
             let shot = self
                 .shot
                 .as_ref()
                 .expect("a captured frame holds its target");
             let rgba = shot.rgba(&bytes);
-            return Some(dome_image::encode(self.width, self.height, &rgba));
+            return Ok(Some(dome_image::encode(self.width, self.height, &rgba)));
         }
         if screenshot {
             let width = self.width;
@@ -631,17 +647,17 @@ impl Session {
             readback.copy_texture(&mut submission, shot);
             let committed = submission
                 .submit(&self.context.queue())
-                .unwrap_or_else(|failure| panic!("{failure}"));
+                .map_err(|failure| format!("{failure}"))?;
             self.shot_readback.submit(readback);
             self.shot_readback.committed(&committed);
-            return None;
+            return Ok(None);
         }
         if let Presentation::Offscreen(texture) = &self.presentation {
             self.renderer.set_interpolation(phase_of(world));
             self.renderer
                 .render(world, Target::Texture(texture.as_ref()), clear, None);
         }
-        None
+        Ok(None)
     }
 
     fn pending_shot(&self) -> bool {
@@ -671,6 +687,7 @@ impl Session {
 impl App {
     pub fn new() -> Self {
         Self::with_config(AppConfig::default())
+            .expect("the default application config holds no journal to load")
     }
 
     fn fresh_world(step: Step, steps: NonZeroU32) -> World {
@@ -683,11 +700,12 @@ impl App {
         world
     }
 
-    pub fn with_config(mut config: AppConfig) -> Self {
-        assert!(
-            config.record.is_none() || config.replay.is_none(),
-            "an application records a journal or replays one, not both",
-        );
+    pub fn with_config(mut config: AppConfig) -> Result<Self, String> {
+        if config.record.is_some() && config.replay.is_some() {
+            return Err(String::from(
+                "an application records a journal or replays one, not both",
+            ));
+        }
         config.gpu.timestamps |= config.stats;
         let fixed_step = Step::from_hz(config.fixed_hz);
         let world = Self::fresh_world(fixed_step, config.max_fixed_steps);
@@ -695,24 +713,25 @@ impl App {
         fixed.add(move |world: &mut World| dome_animation::advance(world, fixed_step));
         fixed.add(move |world: &mut World| dome_physics::step(world, fixed_step));
         let journal = Journal::new(fixed_step.duration());
-        let replay = config.replay.as_ref().map(|path| {
-            let held = Journal::load(path).unwrap_or_else(|error| panic!("{error}"));
-            assert_eq!(
-                held.fixed_nanos(),
-                journal.fixed_nanos(),
-                "the journal {} replays at {} nanoseconds where this application steps {}",
-                path.display(),
-                held.fixed_nanos(),
-                journal.fixed_nanos(),
-            );
-            assert!(
-                !held.steps().is_empty(),
-                "the journal {} records no step",
-                path.display(),
-            );
-            held
-        });
-        Self {
+        let replay = match config.replay.as_ref() {
+            Some(path) => {
+                let held = Journal::load(path)?;
+                if held.fixed_nanos() != journal.fixed_nanos() {
+                    return Err(format!(
+                        "the journal {} replays at {} nanoseconds where this application steps {}",
+                        path.display(),
+                        held.fixed_nanos(),
+                        journal.fixed_nanos(),
+                    ));
+                }
+                if held.steps().is_empty() {
+                    return Err(format!("the journal {} records no step", path.display()));
+                }
+                Some(held)
+            }
+            None => None,
+        };
+        Ok(Self {
             world,
             fixed,
             update: Schedule::new(),
@@ -732,7 +751,7 @@ impl App {
             startup_pending: false,
             occluded: false,
             loading_camera: None,
-        }
+        })
     }
 
     pub fn world(&self) -> &World {
@@ -774,32 +793,35 @@ impl App {
         self
     }
 
-    pub fn run(self) -> Option<String> {
-        assert!(
-            self.config.record.is_none() && self.config.replay.is_none(),
-            "an application records and replays its journal headlessly",
-        );
+    pub fn run(self) -> Result<(), String> {
+        if self.config.record.is_some() || self.config.replay.is_some() {
+            return Err(String::from(
+                "an application records and replays its journal headlessly",
+            ));
+        }
         let config = self.config.window.clone();
-        run_window(config, self).reload
+        let app = run_window(config, self)?;
+        match app.reload {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
-    pub fn run_headless(&mut self, config: HeadlessConfig) -> Option<Vec<u8>> {
+    pub fn run_headless(&mut self, config: HeadlessConfig) -> Result<Option<Vec<u8>>, String> {
         self.headless = true;
         self.config.audio = false;
-        assert!(
-            config.frames.is_none_or(|frames| frames > 0),
-            "a headless run walks at least one frame"
-        );
-        assert!(
-            config.asset_timeout > Duration::ZERO,
-            "a headless run waits for its assets"
-        );
+        if !config.frames.is_none_or(|frames| frames > 0) {
+            return Err(String::from("a headless run walks at least one frame"));
+        }
+        if config.asset_timeout <= Duration::ZERO {
+            return Err(String::from("a headless run waits for its assets"));
+        }
         let mut session = Session::headless(
             config.width,
             config.height,
             &self.config.gpu,
             self.config.stats,
-        );
+        )?;
         self.start(&mut session, true, config.asset_timeout);
         let step = self
             .world
@@ -818,17 +840,19 @@ impl App {
             match session.events.condition() {
                 GpuCondition::Healthy => {}
                 GpuCondition::Lost => {
-                    session = self.restart_headless(&config, session);
+                    session = self.restart_headless(&config, session)?;
                     continue;
                 }
-                GpuCondition::Fault(message) => panic!("the graphics device fails: {message}"),
+                GpuCondition::Fault(message) => {
+                    return Err(format!("the graphics device fails: {message}"));
+                }
             }
             self.reload_scene(&mut session, config.asset_timeout);
             let loading = self.loading();
             if loading || session.pending_shot() {
                 self.input_mut().resume();
             } else {
-                self.step(frame_span);
+                self.step(frame_span)?;
             }
             let exit = self.world.remove_resource::<Exit>().is_some();
             let clear = self
@@ -842,7 +866,7 @@ impl App {
                 || replayed.is_some_and(|steps| self.replayed as u64 >= steps)
                 || config.frames.is_some_and(|frames| frame >= frames);
             if let Some(png) =
-                session.draw_headless(&mut self.world, clear, config.screenshot && last)
+                session.draw_headless(&mut self.world, clear, config.screenshot && last)?
             {
                 screenshot = Some(png);
             }
@@ -855,11 +879,11 @@ impl App {
                 match session.events.condition() {
                     GpuCondition::Healthy => break,
                     GpuCondition::Lost => {
-                        session = self.restart_headless(&config, session);
+                        session = self.restart_headless(&config, session)?;
                         continue;
                     }
                     GpuCondition::Fault(message) => {
-                        panic!("the graphics device fails: {message}")
+                        return Err(format!("the graphics device fails: {message}"));
                     }
                 }
             }
@@ -872,21 +896,26 @@ impl App {
             }
         }
         if let Some(path) = self.config.record.clone() {
-            self.journal
-                .write(&path)
-                .unwrap_or_else(|error| panic!("{error}"));
+            self.journal.write(&path)?;
         }
-        screenshot
+        if let Some(error) = self.reload.take() {
+            return Err(error);
+        }
+        Ok(screenshot)
     }
 
-    fn restart_headless(&mut self, config: &HeadlessConfig, previous: Session) -> Session {
+    fn restart_headless(
+        &mut self,
+        config: &HeadlessConfig,
+        previous: Session,
+    ) -> Result<Session, String> {
         self.reopen(
             Session::headless(
                 config.width,
                 config.height,
                 &self.config.gpu,
                 self.config.stats,
-            ),
+            )?,
             Some(previous),
             AssetLoad {
                 blocking: true,
@@ -989,16 +1018,15 @@ impl App {
         mut session: Session,
         previous: Option<Session>,
         load: AssetLoad,
-    ) -> Session {
+    ) -> Result<Session, String> {
         if let Some(live) = &mut self.live {
             live.unload(&session.renderer);
         }
         drop(previous);
         if let Some(live) = self.live.take() {
-            self.recover(&mut session, live, load)
-                .unwrap_or_else(|error| panic!("{error}"));
+            self.recover(&mut session, live, load)?;
         }
-        session
+        Ok(session)
     }
 
     fn scene_ready(&self) -> bool {
@@ -1067,7 +1095,7 @@ impl App {
         true
     }
 
-    fn step(&mut self, span: Elapsed) {
+    fn step(&mut self, span: Elapsed) -> Result<(), String> {
         let replaying = self.replay.is_some();
         let recording = self.config.record.is_some();
         let span = if replaying || recording {
@@ -1080,15 +1108,14 @@ impl App {
             .resource_mut::<Time>()
             .expect("an application keeps its time")
             .advance(span);
-        if replaying || recording {
-            assert_eq!(
-                steps, 1,
+        if (replaying || recording) && steps != 1 {
+            return Err(String::from(
                 "a journaled application steps one fixed step per frame",
-            );
+            ));
         }
         let mut restore = None;
         let recorded = if replaying {
-            self.replay_frame();
+            self.replay_frame()?;
             None
         } else {
             let edges = if steps > 0 {
@@ -1126,7 +1153,7 @@ impl App {
                 });
             }
             if replaying {
-                self.verify_step(state_digest(&self.world));
+                self.verify_step(state_digest(&self.world))?;
             }
         }
         if let Some(edges) = restore {
@@ -1150,6 +1177,7 @@ impl App {
             .resource_mut::<Time>()
             .expect("an application keeps its time")
             .settle();
+        Ok(())
     }
 
     fn input(&self) -> &Input {
@@ -1164,37 +1192,40 @@ impl App {
             .expect("an application keeps its input")
     }
 
-    fn replay_frame(&mut self) {
+    fn replay_frame(&mut self) -> Result<(), String> {
         let (state, edges) = {
             let journal = self.replay.as_ref().expect("a replay holds its journal");
             let steps = journal.steps();
-            let step = steps.get(self.replayed).unwrap_or_else(|| {
-                panic!(
+            let step = steps.get(self.replayed).ok_or_else(|| {
+                format!(
                     "a replay runs past the {} steps its journal records",
                     steps.len(),
                 )
-            });
+            })?;
             (step.input.clone(), step.edges.clone())
         };
         self.world.insert_resource(Input::from_state(state));
         self.world.insert_resource(edges);
+        Ok(())
     }
 
-    fn verify_step(&mut self, digest: u64) {
+    fn verify_step(&mut self, digest: u64) -> Result<(), String> {
         let Some(journal) = &self.replay else {
-            return;
+            return Ok(());
         };
         let steps = journal.steps();
         let expected = steps[self.replayed].digest;
-        assert_eq!(
-            digest, expected,
-            "the step {} of a replay holds the state {digest:016x} where its journal records {expected:016x}",
-            self.replayed,
-        );
+        if digest != expected {
+            return Err(format!(
+                "the step {} of a replay holds the state {digest:016x} where its journal records {expected:016x}",
+                self.replayed,
+            ));
+        }
         self.replayed += 1;
         if self.replayed == steps.len() {
             self.world.insert_resource(Exit);
         }
+        Ok(())
     }
 
     fn set_audio_paused(&mut self, paused: bool) {
@@ -1273,10 +1304,10 @@ impl App {
 }
 
 impl Handler for App {
-    fn opened(&mut self, window: &Window, waker: Waker) {
+    fn opened(&mut self, window: &Window, waker: Waker) -> Result<(), String> {
         self.wake = Some(waker);
         self.occluded = false;
-        let session = Session::window(window, &self.config.gpu, self.config.stats);
+        let session = Session::window(window, &self.config.gpu, self.config.stats)?;
         if self.started {
             self.session = Some(self.reopen(
                 session,
@@ -1285,7 +1316,7 @@ impl Handler for App {
                     blocking: false,
                     timeout: ASSET_TIMEOUT,
                 },
-            ));
+            )?);
             self.input_mut().handle(Event::Focused(window.has_focus()));
         } else {
             let mut session = session;
@@ -1293,6 +1324,7 @@ impl Handler for App {
             self.session = Some(session);
         }
         self.input_mut().resume();
+        Ok(())
     }
 
     fn frame(&mut self, window: &Window, span: Span) -> Flow {
@@ -1302,10 +1334,14 @@ impl Handler for App {
         match session.events.condition() {
             GpuCondition::Healthy => {}
             GpuCondition::Lost => {
-                self.recover_window(window, session);
-                return Flow::Continuous;
+                return match self.recover_window(window, session) {
+                    Ok(()) => Flow::Continuous,
+                    Err(error) => self.fail(error),
+                };
             }
-            GpuCondition::Fault(message) => panic!("the graphics device fails: {message}"),
+            GpuCondition::Fault(message) => {
+                return self.fail(format!("the graphics device fails: {message}"));
+            }
         }
         match self.frame_session(&mut session, window, span) {
             Ok(flow) => {
@@ -1315,16 +1351,21 @@ impl Handler for App {
             Err(GpuFailure::SurfaceOutdated | GpuFailure::SurfaceLost) => {
                 if session.resurface(window) {
                     self.session = Some(session);
+                    Flow::Continuous
                 } else {
-                    self.recover_window(window, session);
+                    match self.recover_window(window, session) {
+                        Ok(()) => Flow::Continuous,
+                        Err(error) => self.fail(error),
+                    }
                 }
-                Flow::Continuous
             }
-            Err(GpuFailure::SurfaceFormat) => {
-                self.recover_window(window, session);
-                Flow::Continuous
+            Err(GpuFailure::SurfaceFormat) => match self.recover_window(window, session) {
+                Ok(()) => Flow::Continuous,
+                Err(error) => self.fail(error),
+            },
+            Err(GpuFailure::Fault(message)) => {
+                self.fail(format!("the graphics device fails: {message}"))
             }
-            Err(GpuFailure::Fault(message)) => panic!("the graphics device fails: {message}"),
         }
     }
 
@@ -1351,8 +1392,13 @@ impl Handler for App {
 }
 
 impl App {
-    fn recover_window(&mut self, window: &Window, previous: Session) {
-        let session = Session::window(window, &self.config.gpu, self.config.stats);
+    fn fail(&mut self, error: String) -> Flow {
+        self.reload = Some(error);
+        Flow::Exit
+    }
+
+    fn recover_window(&mut self, window: &Window, previous: Session) -> Result<(), String> {
+        let session = Session::window(window, &self.config.gpu, self.config.stats)?;
         self.session = Some(self.reopen(
             session,
             Some(previous),
@@ -1360,7 +1406,8 @@ impl App {
                 blocking: false,
                 timeout: ASSET_TIMEOUT,
             },
-        ));
+        )?);
+        Ok(())
     }
 
     fn frame_session(
@@ -1380,7 +1427,12 @@ impl App {
         match span.elapsed() {
             None => {}
             Some(_) if loading => self.input_mut().resume(),
-            Some(span) => self.step(span),
+            Some(span) => {
+                if let Err(error) = self.step(span) {
+                    self.reload = Some(error);
+                    return Ok(Flow::Exit);
+                }
+            }
         }
         let exit = self.world.remove_resource::<Exit>().is_some();
         let clear = self
@@ -1409,5 +1461,69 @@ impl App {
 impl Default for App {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_journal(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("dome-{name}-{}.toml", std::process::id()))
+    }
+
+    #[test]
+    fn recording_and_replaying_is_rejected() {
+        let error = App::with_config(AppConfig {
+            record: Some(PathBuf::from("record.toml")),
+            replay: Some(PathBuf::from("replay.toml")),
+            ..Default::default()
+        })
+        .err()
+        .expect("both journal modes are rejected");
+        assert!(error.contains("not both"), "{error}");
+    }
+
+    #[test]
+    fn a_missing_replay_journal_is_an_error() {
+        let missing = temp_journal("missing-replay");
+        let _ = std::fs::remove_file(&missing);
+        let error = App::with_config(AppConfig {
+            replay: Some(missing),
+            ..Default::default()
+        })
+        .err()
+        .expect("a missing journal is rejected");
+        assert!(!error.is_empty());
+    }
+
+    #[test]
+    fn an_empty_replay_journal_is_an_error() {
+        let path = temp_journal("empty-replay");
+        Journal::new(Step::from_hz(60.0).duration())
+            .write(&path)
+            .expect("the empty journal writes");
+        let result = App::with_config(AppConfig {
+            replay: Some(path.clone()),
+            ..Default::default()
+        });
+        let _ = std::fs::remove_file(&path);
+        let error = result.err().expect("an empty journal is rejected");
+        assert!(error.contains("records no step"), "{error}");
+    }
+
+    #[test]
+    fn a_replay_at_another_step_is_an_error() {
+        let path = temp_journal("wrong-step-replay");
+        Journal::new(Duration::from_millis(33))
+            .write(&path)
+            .expect("the journal writes");
+        let result = App::with_config(AppConfig {
+            replay: Some(path.clone()),
+            ..Default::default()
+        });
+        let _ = std::fs::remove_file(&path);
+        let error = result.err().expect("a journal at another step is rejected");
+        assert!(error.contains("replays at"), "{error}");
     }
 }
