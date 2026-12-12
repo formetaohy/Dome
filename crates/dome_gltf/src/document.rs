@@ -52,6 +52,7 @@ pub(crate) struct Node {
     pub(crate) children: Option<Vec<usize>>,
     pub(crate) mesh: Option<usize>,
     pub(crate) skin: Option<usize>,
+    pub(crate) weights: Option<Vec<f32>>,
     pub(crate) matrix: Option<[f32; 16]>,
     pub(crate) translation: Option<[f32; 3]>,
     pub(crate) rotation: Option<[f32; 4]>,

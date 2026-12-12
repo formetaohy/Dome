@@ -1,7 +1,7 @@
 use crate::assets::Assets;
 use crate::component::SceneComponent;
 use crate::node::MeshRef;
-use dome_ecs::{Entity, World};
+use dome_ecs::{Entity, MorphWeights, World};
 use dome_math::Vec3;
 use dome_render::MeshInstance;
 use dome_scene::Scene;
@@ -59,11 +59,18 @@ impl SceneComponent for MeshRef {
     }
 
     fn authored(&self) -> Toml {
-        Toml::object([
+        let mut fields = vec![
             ("mesh", Toml::string(self.mesh.as_str())),
             ("material", Toml::string(self.material.as_str())),
             ("tint", vector_toml(self.tint.to_array())),
-        ])
+        ];
+        if let Some(weights) = &self.morph_weights {
+            fields.push((
+                "morph_weights",
+                Toml::array(weights.iter().map(|value| Toml::from(*value)).collect()),
+            ));
+        }
+        Toml::object(fields)
     }
 
     fn observed(&self) -> Toml {
@@ -92,6 +99,9 @@ impl SceneComponent for MeshRef {
                 tint: self.tint,
             },
         );
+        if let Some(weights) = &self.morph_weights {
+            world.insert(entity, MorphWeights(*weights));
+        }
     }
 
     fn validate(&self, scene: &Scene, node: &str) -> Result<(), String> {
@@ -99,7 +109,15 @@ impl SceneComponent for MeshRef {
             .validate(scene, &format!("the mesh of node {node}"))?;
         self.material
             .validate(scene, &format!("the material of node {node}"))?;
-        non_negative(self.tint, &format!("the tint of node {node}"))
+        non_negative(self.tint, &format!("the tint of node {node}"))?;
+        if let Some(weights) = &self.morph_weights
+            && !weights.iter().all(|value| value.is_finite())
+        {
+            return Err(format!(
+                "the mesh of node {node} holds a morph weight of no finite number"
+            ));
+        }
+        Ok(())
     }
 
     fn create(scene: &Scene) -> Result<Self, String> {
@@ -123,6 +141,7 @@ impl SceneComponent for MeshRef {
             mesh,
             material,
             tint: Vec3::ONE,
+            morph_weights: None,
         })
     }
 
@@ -135,11 +154,34 @@ impl SceneComponent for MeshRef {
             fields.need("tint")?,
             &format!("the tint of {what}"),
         )?);
+        let morph_weights = match fields.take("morph_weights") {
+            Some(value) => {
+                let items = value.array_items(&format!("the morph weights of {what}"))?;
+                if items.is_empty() || items.len() > 4 {
+                    return Err(format!(
+                        "the mesh of {what} holds {} morph weights where one to four stand",
+                        items.len()
+                    ));
+                }
+                let mut held = [0.0f32; 4];
+                for (at, item) in items.into_iter().enumerate() {
+                    held[at] = item.f32_value(&format!("the morph weight of {what}"))?;
+                }
+                if !held.iter().all(|value| value.is_finite()) {
+                    return Err(format!(
+                        "the mesh of {what} holds a morph weight of no finite number"
+                    ));
+                }
+                Some(held)
+            }
+            None => None,
+        };
         fields.done()?;
         Ok(Self {
             mesh,
             material,
             tint,
+            morph_weights,
         })
     }
 
@@ -148,11 +190,13 @@ impl SceneComponent for MeshRef {
             mesh: MeshId::default(),
             material: MaterialId::default(),
             tint: instance.tint,
+            morph_weights: world.get::<MorphWeights>(entity).map(|held| held.0),
         })
     }
 
     fn remove(world: &mut World, entity: Entity) {
         world.remove::<MeshInstance>(entity);
+        world.remove::<MorphWeights>(entity);
     }
 
     fn references(&self, kind: ReferenceKind, id: &str) -> bool {

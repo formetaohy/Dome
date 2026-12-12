@@ -8,6 +8,7 @@ pub struct MeshRef {
     pub mesh: MeshId,
     pub material: MaterialId,
     pub tint: Vec3,
+    pub morph_weights: Option<[f32; 4]>,
 }
 
 impl MeshRef {
@@ -16,7 +17,13 @@ impl MeshRef {
             mesh: mesh.into(),
             material: material.into(),
             tint,
+            morph_weights: None,
         }
+    }
+
+    pub fn with_morph_weights(mut self, weights: [f32; 4]) -> Self {
+        self.morph_weights = Some(weights);
+        self
     }
 }
 

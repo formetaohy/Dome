@@ -244,7 +244,14 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
                 ));
             }
             if primitives == 1 {
-                node.insert(mesh_ref(held, mesh, 0, model, &default_material));
+                node.insert(mesh_ref(
+                    held,
+                    mesh,
+                    0,
+                    model,
+                    &default_material,
+                    source.weights,
+                ));
             }
         }
         if let Some(skin) = source.skin
@@ -263,7 +270,14 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
                     let mut child = Node::new(unique(&format!("{parent}_p{primitive}"), &mut used));
                     child.parent = Some(parent.clone());
                     child.set_owner(instance.id.as_str());
-                    child.insert(mesh_ref(held, mesh, primitive, model, &default_material));
+                    child.insert(mesh_ref(
+                        held,
+                        mesh,
+                        primitive,
+                        model,
+                        &default_material,
+                        source.weights,
+                    ));
                     if let Some(skin) = source.skin {
                         child.insert(SkinRef::new(
                             format!("{}_skin_{skin}", instance.id).as_str(),
@@ -294,6 +308,7 @@ fn mesh_ref(
     primitive: usize,
     entry: &ModelEntry,
     default: &Option<String>,
+    weights: Option<[f32; 4]>,
 ) -> MeshRef {
     let held = &model.meshes[mesh].primitives[primitive];
     let mesh_id = format!("{}_mesh_{mesh}_{primitive}", entry.id);
@@ -303,7 +318,11 @@ fn mesh_ref(
             .clone()
             .expect("a default material stands for a primitive of no material"),
     };
-    MeshRef::new(mesh_id.as_str(), material.as_str(), Vec3::ONE)
+    let reference = MeshRef::new(mesh_id.as_str(), material.as_str(), Vec3::ONE);
+    match weights {
+        Some(values) => reference.with_morph_weights(values),
+        None => reference,
+    }
 }
 
 fn primitives_of(model: &Model, mesh: usize, path: &std::path::Path) -> Result<usize, String> {

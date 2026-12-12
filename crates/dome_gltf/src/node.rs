@@ -6,6 +6,7 @@ pub struct Node {
     pub transform: Transform,
     pub mesh: Option<usize>,
     pub skin: Option<usize>,
+    pub weights: Option<[f32; 4]>,
     pub children: Vec<usize>,
 }
 
@@ -15,15 +16,48 @@ pub(crate) fn build(document: &crate::document::Document, what: &str) -> Result<
         .iter()
         .enumerate()
         .map(|(index, node)| {
+            let what = format!("node {index} of {what}");
             Ok(Node {
                 name: node.name.clone(),
-                transform: transform(node, &format!("node {index} of {what}"))?,
+                transform: transform(node, &what)?,
                 mesh: node.mesh,
                 skin: node.skin,
+                weights: weights(node, document, &what)?,
                 children: node.children.clone().unwrap_or_default(),
             })
         })
         .collect()
+}
+
+fn weights(
+    node: &NodeDef,
+    document: &crate::document::Document,
+    what: &str,
+) -> Result<Option<[f32; 4]>, String> {
+    let Some(given) = &node.weights else {
+        return Ok(None);
+    };
+    let Some(mesh) = node.mesh else {
+        return Err(format!("{what} holds morph weights on a node of no mesh"));
+    };
+    let targets = document
+        .meshes
+        .get(mesh)
+        .and_then(|mesh| mesh.primitives.first())
+        .and_then(|primitive| primitive.targets.as_ref())
+        .map_or(0, |targets| targets.len());
+    if given.len() != targets {
+        return Err(format!(
+            "{what} holds {} morph weights for {targets} morph targets",
+            given.len()
+        ));
+    }
+    if !given.iter().all(|value| value.is_finite()) {
+        return Err(format!("{what} holds a morph weight of no finite number"));
+    }
+    let mut held = [0.0f32; 4];
+    held[..targets].copy_from_slice(given);
+    Ok(Some(held))
 }
 
 fn transform(node: &NodeDef, what: &str) -> Result<Transform, String> {
