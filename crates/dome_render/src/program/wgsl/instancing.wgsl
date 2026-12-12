@@ -430,9 +430,17 @@ fn point_visibility(
     let in_page = fract(uv * f32(pages_x));
     let phys_uv = (vec2<f32>(page_origin) + in_page * f32(PAGE_TEXELS) + vec2<f32>(0.5)) / f32(POOL_SIZE);
     let bias = span * (2.0 / f32(POINT_SHADOW_SIDE)) * (1.5 + 2.0 * slope);
-    let reach = max(span - bias, near * 0.5);
-    let depth = (far * near / reach - far) / (near - far);
-    return chebyshev(fetch_moments(phys_uv, page_origin), depth);
+    let distance = sqrt(dx * dx + dy * dy + dz * dz);
+    let reach = max(distance - bias, near * 0.5);
+    let depth = clamp((reach - near) / (far - near), 0.0, 1.0);
+    let m = fetch_moments(phys_uv, page_origin);
+    let varh = max(m.y - m.x * m.x, 0.0);
+    let denom = max(far - m.x * (far - near), 0.000001);
+    let lin_mean = near * m.x / denom
+        + near * far * (far - near) * varh / (denom * denom * denom);
+    let slope_lin = near * far / (denom * denom);
+    let lin_var = slope_lin * slope_lin * varh;
+    return chebyshev(vec2<f32>(lin_mean, lin_mean * lin_mean + lin_var), depth);
 }
 
 struct VertexOut {
