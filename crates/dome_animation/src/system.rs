@@ -1,12 +1,25 @@
 use crate::AnimationMachine;
-use dome_ecs::{LocalTransform, World};
+use dome_ecs::{Entity, LocalTransform, MorphWeights, World};
+use dome_math::Transform;
 
 pub fn apply(world: &mut World, machine: &mut AnimationMachine) {
-    for &(target, transform) in machine.pose(world) {
+    let transforms: Vec<(Entity, Transform)> = machine.pose(world).to_vec();
+    let weights: Vec<(Entity, [f32; 4])> = machine.posed_weights().to_vec();
+    let cleared: Vec<Entity> = machine.cleared_weights().to_vec();
+    for (target, transform) in transforms {
         let held = LocalTransform(transform);
         if world.get::<LocalTransform>(target) != Some(&held) {
             world.insert(target, held);
         }
+    }
+    for (target, values) in weights {
+        let held = MorphWeights(values);
+        if world.get::<MorphWeights>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared {
+        world.remove::<MorphWeights>(target);
     }
 }
 

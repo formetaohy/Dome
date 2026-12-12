@@ -1,4 +1,7 @@
-use crate::abi::{PackedSkinRecord, PackedVertexRecord, SkinVertexRecord, Vertex};
+use crate::abi::{
+    PackedMorphRecord, PackedSkinRecord, PackedVertexRecord, SkinVertexRecord, Vertex,
+};
+use crate::mesh::MorphTarget;
 use half::f16;
 use std::cmp::Ordering;
 
@@ -8,6 +11,36 @@ pub(crate) fn pack_vertices(vertices: &[Vertex]) -> Vec<PackedVertexRecord> {
 
 pub(crate) fn pack_skins(skins: &[SkinVertexRecord]) -> Vec<PackedSkinRecord> {
     skins.iter().map(packed_skin).collect()
+}
+
+pub(crate) fn pack_morphs(targets: &[MorphTarget], vertices: usize) -> Vec<PackedMorphRecord> {
+    if targets.is_empty() {
+        return Vec::new();
+    }
+    let mut packed = Vec::with_capacity(vertices * 4);
+    for vertex in 0..vertices {
+        for target in 0..4 {
+            let held = targets
+                .get(target)
+                .map(|held| (held.positions[vertex], held.normals[vertex]));
+            let (position, normal) = held.unwrap_or(([0.0; 3], [0.0; 3]));
+            packed.push(PackedMorphRecord {
+                position: crate::abi::Fvec4 {
+                    x: position[0],
+                    y: position[1],
+                    z: position[2],
+                    w: 0.0,
+                },
+                normal: crate::abi::Fvec4 {
+                    x: normal[0],
+                    y: normal[1],
+                    z: normal[2],
+                    w: 0.0,
+                },
+            });
+        }
+    }
+    packed
 }
 
 fn pack_vertex(vertex: &Vertex) -> PackedVertexRecord {

@@ -52,7 +52,7 @@ pub use line::{Line, Lines};
 pub use material::{
     AlphaMode, Material, MaterialDesc, MaterialImage, TextureCoordinate, TextureTransform,
 };
-pub use mesh::{GeometryError, Mesh};
+pub use mesh::{GeometryError, Mesh, MorphTarget};
 pub use pick::Pick;
 pub use renderer::{Renderer, Target};
 pub use skin::{Joint, Skin};

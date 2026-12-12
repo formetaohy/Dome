@@ -178,6 +178,14 @@ impl AnimationMachine {
         self.player.pose(world)
     }
 
+    pub fn posed_weights(&self) -> &[(Entity, [f32; 4])] {
+        self.player.posed_weights()
+    }
+
+    pub fn cleared_weights(&self) -> &[Entity] {
+        self.player.cleared_weights()
+    }
+
     pub fn stale(&self) -> bool {
         self.player.stale()
     }

@@ -1,4 +1,6 @@
-use crate::abi::{PackedSkinRecord, PackedVertexRecord, SkinVertexRecord, Vertex};
+use crate::abi::{
+    PackedMorphRecord, PackedSkinRecord, PackedVertexRecord, SkinVertexRecord, Vertex,
+};
 use crate::packing;
 use crate::stats::Footprint;
 use crate::watermark::Watermark;
@@ -10,6 +12,13 @@ use std::mem::size_of;
 
 const VERTEX_BYTES: u64 = size_of::<PackedVertexRecord>() as u64;
 const SKIN_BYTES: u64 = size_of::<PackedSkinRecord>() as u64;
+const MORPH_BYTES: u64 = size_of::<PackedMorphRecord>() as u64;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MorphTarget {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+}
 const INDEX_BYTES: u64 = size_of::<u32>() as u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +77,9 @@ pub(crate) struct Geometry {
     pub lod_error: f32,
     pub clusters: u32,
     pub lod_clusters: u32,
+    pub morph_first: u32,
+    pub morph_count: u32,
+    pub morph_weights: [f32; 4],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -180,12 +192,14 @@ struct Pending {
     vertices: Vec<PackedVertexRecord>,
     indices: Vec<u32>,
     skin: Option<Vec<PackedSkinRecord>>,
+    morphs: Vec<PackedMorphRecord>,
     lod_vertices: Vec<PackedVertexRecord>,
     lod_indices: Vec<u32>,
     clusters: Vec<Cluster>,
     written_vertices: u32,
     written_indices: u32,
     written_skins: u32,
+    written_morphs: u32,
     written_lod_vertices: u32,
     written_lod_indices: u32,
 }
@@ -200,6 +214,7 @@ impl Pending {
                 .skin
                 .as_ref()
                 .is_none_or(|skin| self.written_skins as usize == skin.len())
+            && self.written_morphs as usize == self.morphs.len()
     }
 }
 
@@ -323,6 +338,7 @@ pub(crate) struct MeshLibrary {
     device: Device,
     vertices: Pool,
     skins: Pool,
+    morphs: Pool,
     indices: Pool,
     slots: Vec<Slot>,
     free: Vec<u32>,
@@ -349,6 +365,13 @@ impl MeshLibrary {
                 SKIN_BYTES,
                 BufferUsages::STORAGE,
                 records_of(binding_bytes, SKIN_BYTES),
+            ),
+            morphs: Pool::new(
+                device,
+                "dome morph vertices",
+                MORPH_BYTES,
+                BufferUsages::STORAGE,
+                records_of(binding_bytes, MORPH_BYTES),
             ),
             indices: Pool::new(
                 device,
@@ -377,7 +400,7 @@ impl MeshLibrary {
         vertices: &[Vertex],
         indices: &[u32],
     ) -> Result<Mesh, GeometryError> {
-        self.add_with_skin(vertices, indices, None)
+        self.add_with_skin(vertices, indices, None, &[], [0.0; 4])
     }
 
     pub(crate) fn add_skinned(
@@ -397,7 +420,18 @@ impl MeshLibrary {
             !skin.is_empty(),
             "a skinned mesh of no vertex names no geometry",
         );
-        self.add_with_skin(vertices, indices, Some(skin))
+        self.add_with_skin(vertices, indices, Some(skin), &[], [0.0; 4])
+    }
+
+    pub(crate) fn add_morphed(
+        &mut self,
+        vertices: &[Vertex],
+        indices: &[u32],
+        skin: Option<&[SkinVertexRecord]>,
+        morphs: &[MorphTarget],
+        weights: [f32; 4],
+    ) -> Result<Mesh, GeometryError> {
+        self.add_with_skin(vertices, indices, skin, morphs, weights)
     }
 
     fn add_with_skin(
@@ -405,9 +439,11 @@ impl MeshLibrary {
         vertices: &[Vertex],
         indices: &[u32],
         skin: Option<&[SkinVertexRecord]>,
+        morphs: &[MorphTarget],
+        weights: [f32; 4],
     ) -> Result<Mesh, GeometryError> {
         Self::shape(vertices, indices);
-        self.validate(vertices, indices, skin)?;
+        self.validate(vertices, indices, skin, morphs)?;
         let index = match self.free.pop() {
             Some(index) => index,
             None => {
@@ -421,7 +457,7 @@ impl MeshLibrary {
         };
         self.cancel(index);
         let generation = self.slots[index as usize].generation;
-        self.stage(index, vertices, indices, skin);
+        self.stage(index, vertices, indices, skin, morphs, weights);
         Ok(Mesh { index, generation })
     }
 
@@ -458,9 +494,9 @@ impl MeshLibrary {
             );
         }
         self.checked(mesh);
-        self.validate(vertices, indices, skin)?;
+        self.validate(vertices, indices, skin, &[])?;
         self.cancel(mesh.index);
-        self.stage(mesh.index, vertices, indices, skin);
+        self.stage(mesh.index, vertices, indices, skin, &[], [0.0; 4]);
         Ok(())
     }
 
@@ -486,11 +522,18 @@ impl MeshLibrary {
         vertices: &[Vertex],
         indices: &[u32],
         skin: Option<&[SkinVertexRecord]>,
+        morphs: &[MorphTarget],
+        weights: [f32; 4],
     ) {
         self.bump();
-        let (center, radius) = Self::bounds(vertices);
+        let (center, mut radius) = Self::bounds(vertices);
+        let span = Self::morph_span(morphs, weights);
+        radius += span;
         let (ordered, mut clusters) = partition(vertices, indices);
-        let lod = if skin.is_none() && indices.len() / 3 >= LOD_MIN_TRIANGLES {
+        for cluster in &mut clusters {
+            cluster.radius += span;
+        }
+        let lod = if skin.is_none() && morphs.is_empty() && indices.len() / 3 >= LOD_MIN_TRIANGLES {
             simplify(vertices, indices, center, radius)
         } else {
             None
@@ -500,6 +543,14 @@ impl MeshLibrary {
         let (skin_first, skin_count) = match skin {
             None => (0, 0),
             Some(skin) => (self.skins.claim(skin.len() as u32).first, skin.len() as u32),
+        };
+        let (morph_first, morph_count) = if morphs.is_empty() {
+            (0, 0)
+        } else {
+            (
+                self.morphs.claim(vertices.len() as u32 * 4).first,
+                morphs.len() as u32,
+            )
         };
         let (
             lod_first,
@@ -550,16 +601,21 @@ impl MeshLibrary {
                 lod_error,
                 clusters: (clusters.len() - lod_cluster_count as usize) as u32,
                 lod_clusters: lod_cluster_count,
+                morph_first,
+                morph_count,
+                morph_weights: weights,
             },
             vertices: packing::pack_vertices(vertices),
             indices: ordered,
             skin: skin.map(packing::pack_skins),
+            morphs: packing::pack_morphs(morphs, vertices.len()),
             lod_vertices,
             lod_indices,
             clusters,
             written_vertices: 0,
             written_indices: 0,
             written_skins: 0,
+            written_morphs: 0,
             written_lod_vertices: 0,
             written_lod_indices: 0,
         });
@@ -579,6 +635,7 @@ impl MeshLibrary {
     pub(crate) fn advance(&mut self, queue: &Queue, mut budget: u64) -> (u32, u32) {
         self.vertices.fit(&self.device, queue);
         self.skins.fit(&self.device, queue);
+        self.morphs.fit(&self.device, queue);
         self.indices.fit(&self.device, queue);
         if self.pending.is_empty() {
             return (0, 0);
@@ -622,6 +679,15 @@ impl MeshLibrary {
                     &mut budget,
                 );
             }
+            pour(
+                self.morphs.buffer(),
+                queue,
+                &front.morphs,
+                &mut front.written_morphs,
+                front.geometry.morph_first,
+                MORPH_BYTES,
+                &mut budget,
+            );
             pour(
                 self.vertices.buffer(),
                 queue,
@@ -668,6 +734,7 @@ impl MeshLibrary {
         }
         self.vertices.reclaim(&self.device, queue);
         self.skins.reclaim(&self.device, queue);
+        self.morphs.reclaim(&self.device, queue);
         self.indices.reclaim(&self.device, queue);
     }
 
@@ -682,10 +749,15 @@ impl MeshLibrary {
                         .skin
                         .as_ref()
                         .map_or(0, |skin| skin.len() as u64 * SKIN_BYTES)
+                    + held.morphs.len() as u64 * MORPH_BYTES
             })
             .sum::<u64>();
-        let resident = self.vertices.resident() + self.skins.resident() + self.indices.resident();
-        let used = self.vertices.used() + self.skins.used() + self.indices.used();
+        let resident = self.vertices.resident()
+            + self.skins.resident()
+            + self.morphs.resident()
+            + self.indices.resident();
+        let used =
+            self.vertices.used() + self.skins.used() + self.morphs.used() + self.indices.used();
         Footprint::of(resident + staged, used + staged)
     }
 
@@ -714,9 +786,42 @@ impl MeshLibrary {
         vertices: &[Vertex],
         indices: &[u32],
         skin: Option<&[SkinVertexRecord]>,
+        morphs: &[MorphTarget],
     ) -> Result<(), GeometryError> {
         if let Some(skin) = skin {
             self.skins.check(skin.len() as u64)?;
+        }
+        if !morphs.is_empty() {
+            assert!(
+                morphs.len() <= 4,
+                "a mesh holds {} morph targets where at most 4 stand",
+                morphs.len()
+            );
+            for target in morphs {
+                assert_eq!(
+                    target.positions.len(),
+                    vertices.len(),
+                    "a morph target holds {} positions for {} vertices",
+                    target.positions.len(),
+                    vertices.len()
+                );
+                assert_eq!(
+                    target.normals.len(),
+                    vertices.len(),
+                    "a morph target holds {} normals for {} vertices",
+                    target.normals.len(),
+                    vertices.len()
+                );
+                assert!(
+                    target
+                        .positions
+                        .iter()
+                        .chain(target.normals.iter())
+                        .all(|delta| delta.iter().all(|value| value.is_finite())),
+                    "a morph target holds a delta of no finite number"
+                );
+            }
+            self.morphs.check(vertices.len() as u64 * 4)?;
         }
         self.vertices.check(vertices.len() as u64)?;
         self.indices.check(indices.len() as u64)?;
@@ -736,6 +841,12 @@ impl MeshLibrary {
             self.skins.release(Block {
                 first: geometry.skin_first,
                 count: geometry.skin_count,
+            });
+        }
+        if geometry.morph_count > 0 {
+            self.morphs.release(Block {
+                first: geometry.morph_first,
+                count: geometry.count * 4,
             });
         }
         if geometry.lod_count > 0 {
@@ -777,6 +888,23 @@ impl MeshLibrary {
 
     pub(crate) fn skin_binding(&self) -> dome_gpu::BufferBinding<'_> {
         self.skins.whole()
+    }
+
+    pub(crate) fn morph_binding(&self) -> dome_gpu::BufferBinding<'_> {
+        self.morphs.whole()
+    }
+
+    fn morph_span(morphs: &[MorphTarget], weights: [f32; 4]) -> f32 {
+        let mut span = 0.0f32;
+        for (at, target) in morphs.iter().enumerate() {
+            let peak = target
+                .positions
+                .iter()
+                .map(|delta| Vec3::from_array(*delta).length())
+                .fold(0.0f32, f32::max);
+            span += peak * (weights[at].abs() * 2.0).max(1.0);
+        }
+        span
     }
 
     fn bounds(vertices: &[Vertex]) -> (Vec3, f32) {

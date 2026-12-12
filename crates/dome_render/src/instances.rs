@@ -29,6 +29,7 @@ pub(crate) struct Key {
     pub(crate) pose: Option<Stamp>,
     pub(crate) vertex: u32,
     pub(crate) skin: u32,
+    pub(crate) morph_weights: [f32; 4],
 }
 
 pub(crate) struct Slot {

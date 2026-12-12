@@ -65,7 +65,7 @@ use crate::temporality::{Frame, Pose, Temporality};
 use crate::transparency::Transparency;
 use crate::upload::Upload;
 use crate::view::View;
-use dome_ecs::{EffectiveHidden, Entity, PreviousTransform, World, WorldTransform};
+use dome_ecs::{EffectiveHidden, Entity, MorphWeights, PreviousTransform, World, WorldTransform};
 use dome_gpu::{
     AddressMode, BindGroup, BufferUsages, ColorTarget, CompareFunction, ComputePipeline, Culling,
     DepthOps, Device, Draw, FilterMode, Gpu, GpuBuffer, GpuUnavailable, GraphicsPipeline,

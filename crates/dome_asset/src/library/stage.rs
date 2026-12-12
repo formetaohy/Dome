@@ -675,9 +675,28 @@ impl Staging {
     }
 
     fn commit_mesh(&mut self, renderer: &mut Renderer, item: PreparedMesh) {
-        let mesh = match item.data.skin.as_deref() {
-            Some(skin) => renderer.skinned_mesh(&item.data.vertices, &item.data.indices, skin),
-            None => renderer.mesh(&item.data.vertices, &item.data.indices),
+        let morphs: Vec<dome_render::MorphTarget> = item
+            .data
+            .morphs
+            .iter()
+            .map(|target| dome_render::MorphTarget {
+                positions: target.positions.clone(),
+                normals: target.normals.clone(),
+            })
+            .collect();
+        let mesh = if morphs.is_empty() {
+            match item.data.skin.as_deref() {
+                Some(skin) => renderer.skinned_mesh(&item.data.vertices, &item.data.indices, skin),
+                None => renderer.mesh(&item.data.vertices, &item.data.indices),
+            }
+        } else {
+            renderer.morphed_mesh(
+                &item.data.vertices,
+                &item.data.indices,
+                item.data.skin.as_deref(),
+                &morphs,
+                item.data.weights,
+            )
         };
         let id = item.entry.id;
         match mesh {

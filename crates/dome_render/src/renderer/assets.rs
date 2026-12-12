@@ -36,6 +36,18 @@ impl Renderer {
         self.meshes.add_skinned(vertices, indices, skin)
     }
 
+    pub fn morphed_mesh(
+        &mut self,
+        vertices: &[crate::abi::Vertex],
+        indices: &[u32],
+        skin: Option<&[SkinVertexRecord]>,
+        morphs: &[crate::mesh::MorphTarget],
+        weights: [f32; 4],
+    ) -> Result<Mesh, GeometryError> {
+        self.meshes
+            .add_morphed(vertices, indices, skin, morphs, weights)
+    }
+
     pub fn progress_mesh_uploads(&mut self, budget: u64) {
         let (_, updated) = self.meshes.advance(&self.queue, budget);
         if updated > 0 {

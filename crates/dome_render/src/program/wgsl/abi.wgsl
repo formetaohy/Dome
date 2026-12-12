@@ -54,6 +54,9 @@ struct Instance {
     blended: u32,
     lod_batch: u32,
     lod_error: f32,
+    morph: u32,
+    morph_count: u32,
+    morph_weights: vec4<f32>,
 };
 
 struct PackedVertex {
@@ -69,6 +72,11 @@ struct PackedSkin {
     joints_lo: u32,
     joints_hi: u32,
     weights: u32,
+};
+
+struct PackedMorph {
+    position: vec4<f32>,
+    normal: vec4<f32>,
 };
 
 struct Joint {

@@ -88,10 +88,11 @@ pub(crate) fn view_entries<'a>(
     ]
 }
 
-pub(crate) fn batch_entries<'a>(meshes: &'a MeshLibrary) -> [Binding<'a>; 2] {
+pub(crate) fn batch_entries<'a>(meshes: &'a MeshLibrary) -> [Binding<'a>; 3] {
     [
         Binding::buffer(program::BATCH_VERTICES, meshes.vertex_binding()),
         Binding::buffer(program::BATCH_SKINS, meshes.skin_binding()),
+        Binding::buffer(program::BATCH_MORPHS, meshes.morph_binding()),
     ]
 }
 

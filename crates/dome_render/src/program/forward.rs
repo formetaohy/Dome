@@ -33,6 +33,7 @@ const DRAW_BINDINGS: &[BindingSpec] = &[
     BindingSpec::storage(2, VIEW_VISIBLE),
     BindingSpec::storage(3, BATCH_VERTICES),
     BindingSpec::storage(3, BATCH_SKINS),
+    BindingSpec::storage(3, BATCH_MORPHS),
 ];
 
 const INSTANCING: GraphicsShader = GraphicsShader {
@@ -65,6 +66,7 @@ const GEOMETRY_BINDINGS: &[BindingSpec] = &[
     BindingSpec::storage(2, VIEW_VISIBLE),
     BindingSpec::storage(3, BATCH_VERTICES),
     BindingSpec::storage(3, BATCH_SKINS),
+    BindingSpec::storage(3, BATCH_MORPHS),
 ];
 
 const SHADOWING: GraphicsShader = GraphicsShader {

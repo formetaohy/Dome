@@ -2,6 +2,7 @@ mod column;
 mod component;
 mod entity;
 mod hierarchy;
+mod morph;
 mod resource;
 mod schedule;
 mod system;
@@ -16,6 +17,7 @@ pub use hierarchy::{
     WorldTransform, capture, children, clear_parent, pose, propagate, propagate_from,
     propagate_step, set_parent,
 };
+pub use morph::MorphWeights;
 pub use resource::Resource;
 pub use schedule::Schedule;
 pub use system::System;

@@ -160,6 +160,14 @@ impl AnimationPlayer {
         self.pose.resolve(world, &self.layers)
     }
 
+    pub(crate) fn posed_weights(&self) -> &[(Entity, [f32; 4])] {
+        self.pose.posed_weights()
+    }
+
+    pub(crate) fn cleared_weights(&self) -> &[Entity] {
+        self.pose.cleared_weights()
+    }
+
     pub(crate) fn stale(&self) -> bool {
         self.pose.stale()
     }

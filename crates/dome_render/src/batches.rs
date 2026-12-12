@@ -451,6 +451,9 @@ mod tests {
             lod_error: 0.0,
             clusters: 1,
             lod_clusters: 0,
+            morph_first: 0,
+            morph_count: 0,
+            morph_weights: [0.0; 4],
         }
     }
 

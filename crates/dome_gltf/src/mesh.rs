@@ -1,5 +1,6 @@
 use crate::accessor::{Accessor, Store};
 use crate::document::Primitive;
+use crate::model::{MAX_MORPH_TARGETS, MorphTarget};
 use crate::vertex::{SkinVertex, Vertex};
 use dome_math::Vec3;
 use std::collections::BTreeMap;
@@ -10,6 +11,7 @@ pub(crate) struct Geometry {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
     pub skin: Option<Vec<SkinVertex>>,
+    pub morphs: Vec<MorphTarget>,
 }
 
 pub(crate) fn build(
@@ -25,15 +27,9 @@ pub(crate) fn build(
             primitive.mode.unwrap_or(4),
         ));
     }
-    if primitive
-        .targets
-        .as_ref()
-        .is_some_and(|targets| !targets.is_empty())
-    {
-        return Err(format!("{what} holds morph targets"));
-    }
     let influences = influence_sets(primitive, store, what)?;
     let positions = attribute(primitive, "POSITION", store, what)?;
+    let morphs = morph_targets(primitive, store, positions.count(), what)?;
     let normals = primitive
         .attributes
         .get("NORMAL")
@@ -125,6 +121,7 @@ pub(crate) fn build(
         positions.count()
     };
     let charge = (count as u64) * (std::mem::size_of::<Vertex>() as u64 + 12)
+        + (morphs.len() as u64) * (count as u64) * 24
         + (triangle_indices.len() as u64) * 4
         + if influences.is_empty() {
             0
@@ -147,6 +144,13 @@ pub(crate) fn build(
     };
     let mut vertices = Vec::with_capacity(count);
     let mut skins = (!influences.is_empty()).then(|| Vec::with_capacity(count));
+    let mut morph_targets: Vec<MorphTarget> = morphs
+        .iter()
+        .map(|_| MorphTarget {
+            positions: Vec::with_capacity(count),
+            normals: Vec::with_capacity(count),
+        })
+        .collect();
     for index in order {
         let position = positions.vector3(index)?;
         let normal = match normals.as_ref() {
@@ -179,6 +183,24 @@ pub(crate) fn build(
                 .as_mut()
                 .expect("skin weights collect beside their influences")
                 .push(impacts(&influences, index, what)?);
+        }
+        for (target, (delta_position, delta_normal)) in morph_targets.iter_mut().zip(morphs.iter())
+        {
+            let delta_position = match delta_position {
+                Some(accessor) => accessor.vector3(index)?,
+                None => [0.0; 3],
+            };
+            let delta_normal = match delta_normal {
+                Some(accessor) => accessor.vector3(index)?,
+                None => [0.0; 3],
+            };
+            if !delta_position.iter().all(|value| value.is_finite())
+                || !delta_normal.iter().all(|value| value.is_finite())
+            {
+                return Err(format!("{what} holds a morph target of no finite number"));
+            }
+            target.positions.push(delta_position);
+            target.normals.push(delta_normal);
         }
     }
     let corners: Vec<[usize; 3]> = if expand {
@@ -224,7 +246,55 @@ pub(crate) fn build(
         vertices,
         indices,
         skin: skins,
+        morphs: morph_targets,
     })
+}
+
+type MorphAccessors<'a> = Vec<(Option<Accessor<'a>>, Option<Accessor<'a>>)>;
+
+fn morph_targets<'a>(
+    primitive: &Primitive,
+    store: &'a Store<'_>,
+    positions: usize,
+    what: &str,
+) -> Result<MorphAccessors<'a>, String> {
+    let Some(targets) = primitive.targets.as_ref() else {
+        return Ok(Vec::new());
+    };
+    if targets.len() > MAX_MORPH_TARGETS {
+        return Err(format!(
+            "{what} holds {} morph targets where at most {MAX_MORPH_TARGETS} stand",
+            targets.len()
+        ));
+    }
+    let mut decoded = Vec::with_capacity(targets.len());
+    for (at, target) in targets.iter().enumerate() {
+        let mut held = (None, None);
+        for (name, index) in target {
+            let slot = match name.as_str() {
+                "POSITION" => &mut held.0,
+                "NORMAL" => &mut held.1,
+                "TANGENT" => {
+                    return Err(format!("{what} holds a morph target {at} tangent"));
+                }
+                other => {
+                    return Err(format!(
+                        "{what} holds the morph target {at} attribute {other}"
+                    ));
+                }
+            };
+            let accessor = store.accessor(*index)?;
+            if accessor.count() != positions {
+                return Err(format!(
+                    "{what} holds {} morph {name} for {positions} positions",
+                    accessor.count(),
+                ));
+            }
+            *slot = Some(accessor);
+        }
+        decoded.push(held);
+    }
+    Ok(decoded)
 }
 
 fn influence_sets<'a>(

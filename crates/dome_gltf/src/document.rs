@@ -61,6 +61,8 @@ pub(crate) struct Node {
 #[derive(Deserialize)]
 pub(crate) struct Mesh {
     pub(crate) primitives: Vec<Primitive>,
+    #[serde(default)]
+    pub(crate) weights: Option<Vec<f32>>,
 }
 
 #[derive(Deserialize)]

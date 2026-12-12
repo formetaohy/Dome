@@ -122,6 +122,7 @@ impl Renderer {
             Skin,
             MeshInstance,
         )>();
+        let morph_column = world.column::<MorphWeights>();
         instances.begin();
         swept.clear();
         damaged.clear();
@@ -167,6 +168,9 @@ impl Renderer {
                 None => instances.insert(entity),
             };
             let geometry = meshes.geometry(source.mesh);
+            let morph_weights = morph_column
+                .and_then(|column| column.get(entity))
+                .map_or(geometry.morph_weights, |held| held.0);
             let (skinning, pose_stamp, skin_bounds) = match skins
                 .and_then(|column| column.get(entity))
             {
@@ -326,6 +330,9 @@ impl Renderer {
                 blended: source.blended,
                 vertex: geometry.first,
                 skin: geometry.skin_first,
+                morph: geometry.morph_first,
+                morph_count: geometry.morph_count,
+                morph_weights,
             };
             let key = Key {
                 source,
@@ -336,6 +343,7 @@ impl Renderer {
                 pose: pose_stamp,
                 vertex: placement.vertex,
                 skin: placement.skin,
+                morph_weights: placement.morph_weights,
             };
             let previous = slot.previous.unwrap_or(model);
             if slot.key == Some(key) && slot.sampled == Some(previous) {

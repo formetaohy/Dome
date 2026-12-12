@@ -25,6 +25,8 @@ pub(super) fn mesh() -> MeshData {
         vertices,
         indices,
         skin: Some(weights),
+        morphs: Vec::new(),
+        weights: [0.0; 4],
         positions,
     }
 }

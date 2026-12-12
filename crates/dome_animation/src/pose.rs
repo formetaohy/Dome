@@ -10,6 +10,9 @@ pub(crate) struct Pose {
     entries: Vec<Entry>,
     restoring: Vec<(Entity, Transform)>,
     output: Vec<(Entity, Transform)>,
+    weights: Vec<(Entity, [f32; 4])>,
+    cleared_weights: Vec<Entity>,
+    held_weights: Vec<Entity>,
     posed: Vec<Entity>,
     target: Vec<Entity>,
     slot: Vec<usize>,
@@ -30,6 +33,7 @@ struct Entry {
     translation: Blend<Vec3>,
     rotation: Blend<Quat>,
     scale: Blend<Vec3>,
+    weights: Blend<[f32; 4]>,
 }
 
 #[derive(Clone, Debug)]
@@ -68,6 +72,26 @@ impl Blend<Vec3> {
     }
 }
 
+impl Blend<[f32; 4]> {
+    fn add(&mut self, value: [f32; 4], weight: f32) {
+        let total = self.weight + weight;
+        self.value = Some(match self.value {
+            Some(held) => std::array::from_fn(|index| {
+                held[index] * (self.weight / total) + value[index] * (weight / total)
+            }),
+            None => value,
+        });
+        self.weight = total;
+    }
+
+    fn blended(&self) -> Option<[f32; 4]> {
+        self.value.map(|value| {
+            let held = self.weight.min(1.0);
+            std::array::from_fn(|index| value[index] * held)
+        })
+    }
+}
+
 impl Blend<Quat> {
     fn add(&mut self, value: Quat, weight: f32) {
         let total = self.weight + weight;
@@ -94,6 +118,7 @@ impl Entry {
             translation: Blend::new(),
             rotation: Blend::new(),
             scale: Blend::new(),
+            weights: Blend::new(),
         }
     }
 }
@@ -104,6 +129,9 @@ impl Pose {
             entries: Vec::new(),
             restoring: Vec::new(),
             output: Vec::new(),
+            weights: Vec::new(),
+            cleared_weights: Vec::new(),
+            held_weights: Vec::new(),
             posed: Vec::new(),
             target: Vec::new(),
             slot: Vec::new(),
@@ -122,6 +150,14 @@ impl Pose {
 
     pub(crate) fn posed(&self) -> &[Entity] {
         &self.posed
+    }
+
+    pub(crate) fn posed_weights(&self) -> &[(Entity, [f32; 4])] {
+        &self.weights
+    }
+
+    pub(crate) fn cleared_weights(&self) -> &[Entity] {
+        &self.cleared_weights
     }
 
     pub(crate) fn resolve(
@@ -210,6 +246,7 @@ impl Pose {
             entry.translation = Blend::new();
             entry.rotation = Blend::new();
             entry.scale = Blend::new();
+            entry.weights = Blend::new();
         }
     }
 
@@ -236,10 +273,19 @@ impl Pose {
                     Sample::Vector(vector) => match track.property() {
                         Property::Translation => entry.translation.add(vector, weight),
                         Property::Scale => entry.scale.add(vector, weight),
-                        Property::Rotation => {
-                            unreachable!("a rotation track samples a vector")
+                        Property::Rotation | Property::Weights => {
+                            unreachable!("a rotation or weights track samples a vector")
                         }
                     },
+                    Sample::Weights(values) => {
+                        assert_eq!(
+                            track.property(),
+                            Property::Weights,
+                            "the track of {} samples morph weights",
+                            track.target(),
+                        );
+                        entry.weights.add(values, weight);
+                    }
                     Sample::Rotation(rotation) => {
                         assert_eq!(
                             track.property(),
@@ -262,6 +308,8 @@ impl Pose {
 
     fn compose(&mut self) {
         self.output.clear();
+        self.weights.clear();
+        self.cleared_weights.clear();
         let mut restoring = self.restoring.iter().peekable();
         for entry in &self.entries {
             while let Some(held) = restoring.peek() {
@@ -279,8 +327,24 @@ impl Pose {
                     scale: entry.scale.blended(entry.authored.scale),
                 },
             ));
+            if let Some(values) = entry.weights.blended() {
+                self.weights.push((entry.entity, values));
+            }
         }
         self.output.extend(restoring.copied());
         self.restoring.clear();
+        let mut held = std::mem::take(&mut self.held_weights);
+        held.retain(|entity| {
+            if self.weights.iter().any(|(held, _)| held == entity) {
+                true
+            } else {
+                self.cleared_weights.push(*entity);
+                false
+            }
+        });
+        held.extend(self.weights.iter().map(|(entity, _)| *entity));
+        held.sort_unstable();
+        held.dedup();
+        self.held_weights = held;
     }
 }

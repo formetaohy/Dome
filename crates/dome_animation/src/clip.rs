@@ -5,12 +5,13 @@ pub enum Property {
     Translation,
     Rotation,
     Scale,
+    Weights,
 }
 
 impl Property {
     pub fn components(self) -> usize {
         match self {
-            Self::Rotation => 4,
+            Self::Rotation | Self::Weights => 4,
             Self::Translation | Self::Scale => 3,
         }
     }
@@ -20,6 +21,7 @@ impl Property {
             Self::Translation => "translation",
             Self::Rotation => "rotation",
             Self::Scale => "scale",
+            Self::Weights => "weights",
         }
     }
 }
@@ -76,6 +78,7 @@ pub struct Track {
 pub enum Sample {
     Vector(Vec3),
     Rotation(Quat),
+    Weights([f32; 4]),
 }
 
 impl Track {
@@ -166,7 +169,7 @@ impl Track {
                         }
                     }
                 }
-                Property::Translation => {}
+                Property::Translation | Property::Weights => {}
             }
         }
         Ok(())
@@ -245,6 +248,13 @@ impl Track {
             let second = self.quaternion(b);
             return Sample::Rotation(first.slerp(second, phase));
         }
+        if self.property == Property::Weights {
+            let first = self.weights4(a);
+            let second = self.weights4(b);
+            return Sample::Weights(std::array::from_fn(|index| {
+                first[index] * (1.0 - phase) + second[index] * phase
+            }));
+        }
         let first = self.vector(a);
         let second = self.vector(b);
         Sample::Vector(first * (1.0 - phase) + second * phase)
@@ -276,6 +286,9 @@ impl Track {
             let rotation = Quat::new(values[0], values[1], values[2], values[3]);
             return Sample::Rotation(rotation.normalize());
         }
+        if self.property == Property::Weights {
+            return Sample::Weights([mix(0), mix(1), mix(2), mix(3)]);
+        }
         let values = [mix(0), mix(1), mix(2)];
         Sample::Vector(Vec3::new(values[0], values[1], values[2]))
     }
@@ -283,9 +296,20 @@ impl Track {
     fn decode(&self, at: usize) -> Sample {
         if self.property == Property::Rotation {
             Sample::Rotation(self.quaternion(at))
+        } else if self.property == Property::Weights {
+            Sample::Weights(self.weights4(at))
         } else {
             Sample::Vector(self.vector(at))
         }
+    }
+
+    fn weights4(&self, at: usize) -> [f32; 4] {
+        [
+            self.values[at],
+            self.values[at + 1],
+            self.values[at + 2],
+            self.values[at + 3],
+        ]
     }
 
     fn vector(&self, at: usize) -> Vec3 {

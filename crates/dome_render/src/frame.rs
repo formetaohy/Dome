@@ -235,6 +235,9 @@ pub(crate) struct Placement {
     pub(crate) blended: bool,
     pub(crate) vertex: u32,
     pub(crate) skin: u32,
+    pub(crate) morph: u32,
+    pub(crate) morph_count: u32,
+    pub(crate) morph_weights: [f32; 4],
 }
 
 #[derive(Clone, Copy)]
@@ -327,6 +330,16 @@ pub(crate) fn record_of(
         blended: u32::from(placement.blended),
         lod_batch: placement.lod_batch,
         lod_error: placement.lod_error,
+        morph: placement.morph,
+        morph_count: placement.morph_count,
+        morph_weights: Fvec4 {
+            x: placement.morph_weights[0],
+            y: placement.morph_weights[1],
+            z: placement.morph_weights[2],
+            w: placement.morph_weights[3],
+        },
+        pad1: 0,
+        pad2: 0,
         pad0: 0,
     }
 }

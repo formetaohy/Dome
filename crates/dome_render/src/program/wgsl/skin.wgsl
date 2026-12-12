@@ -15,8 +15,19 @@ struct Placed {
 }
 
 fn posed(held: Instance, vertex: u32, base: u32, rest: vec4<f32>, normal: vec4<f32>) -> Placed {
+    var displaced = rest;
+    var displaced_normal = normal;
+    if held.morph_count > 0u {
+        let local = vertex - held.vertex;
+        for (var channel = 0u; channel < held.morph_count; channel = channel + 1u) {
+            let delta = morphs[held.morph + local * 4u + channel];
+            let scaled = held.morph_weights[channel];
+            displaced += delta.position * scaled;
+            displaced_normal += delta.normal * scaled;
+        }
+    }
     if held.joints == 0u {
-        return Placed(rest, normal);
+        return Placed(displaced, displaced_normal);
     }
     let skin = unpack_skin(skins[held.skin + (vertex - held.vertex)]);
     let at = held.palette + base;
@@ -25,8 +36,8 @@ fn posed(held: Instance, vertex: u32, base: u32, rest: vec4<f32>, normal: vec4<f
     let third = palette[at + skin.joints.z];
     let fourth = palette[at + skin.joints.w];
     return Placed(
-        blended(first, second, third, fourth, skin.weights, rest),
-        blended(first, second, third, fourth, skin.weights, normal),
+        blended(first, second, third, fourth, skin.weights, displaced),
+        blended(first, second, third, fourth, skin.weights, displaced_normal),
     );
 }
 

@@ -7,3 +7,4 @@
 @group(2) @binding(VIEW_VISIBLE) var<storage, read> visible: array<u32>;
 @group(3) @binding(BATCH_VERTICES) var<storage, read> vertices: array<PackedVertex>;
 @group(3) @binding(BATCH_SKINS) var<storage, read> skins: array<PackedSkin>;
+@group(3) @binding(BATCH_MORPHS) var<storage, read> morphs: array<PackedMorph>;

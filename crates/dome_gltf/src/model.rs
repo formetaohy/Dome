@@ -67,12 +67,21 @@ pub struct Channel {
 
 pub struct Mesh {
     pub primitives: Vec<Primitive>,
+    pub weights: [f32; 4],
 }
+
+pub struct MorphTarget {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+}
+
+pub(crate) const MAX_MORPH_TARGETS: usize = 4;
 
 pub struct Primitive {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
     pub skin: Option<Vec<SkinVertex>>,
+    pub morphs: Vec<MorphTarget>,
     pub material: Option<usize>,
 }
 
@@ -208,11 +217,34 @@ fn meshes(
                         vertices: geometry.vertices,
                         indices: geometry.indices,
                         skin: geometry.skin,
+                        morphs: geometry.morphs,
                         material,
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
-            Ok(Mesh { primitives })
+            let targets = primitives.first().map_or(0, |held| held.morphs.len());
+            if primitives.iter().any(|held| held.morphs.len() != targets) {
+                return Err(format!(
+                    "{held} holds morph targets counted differently across its primitives"
+                ));
+            }
+            let mut weights = [0.0f32; MAX_MORPH_TARGETS];
+            if let Some(given) = &mesh.weights {
+                if given.len() != targets {
+                    return Err(format!(
+                        "{held} holds {} morph weights for {targets} morph targets",
+                        given.len()
+                    ));
+                }
+                if !given.iter().all(|value| value.is_finite()) {
+                    return Err(format!("{held} holds a morph weight of no finite number"));
+                }
+                weights[..targets].copy_from_slice(given);
+            }
+            Ok(Mesh {
+                primitives,
+                weights,
+            })
         })
         .collect()
 }
@@ -314,7 +346,7 @@ fn animations(
                     "translation" => Property::Translation,
                     "rotation" => Property::Rotation,
                     "scale" => Property::Scale,
-                    "weights" => return Err(format!("{channel_what} animates morph weights")),
+                    "weights" => Property::Weights,
                     other => return Err(format!("{channel_what} animates the property {other}")),
                 };
                 if !seen.insert((node, property)) {
@@ -348,7 +380,27 @@ fn animations(
                     Interpolation::CubicSpline => 3,
                     Interpolation::Step | Interpolation::Linear => 1,
                 };
-                if output.count() != times.len() * stride {
+                let groups = times.len() * stride;
+                let targets = if property == Property::Weights {
+                    let mesh = document.nodes[node].mesh.ok_or_else(|| {
+                        format!("{channel_what} animates the morph weights of node {node} of no mesh")
+                    })?;
+                    let held = document
+                        .meshes
+                        .get(mesh)
+                        .and_then(|mesh| mesh.primitives.first())
+                        .and_then(|primitive| primitive.targets.as_ref())
+                        .map_or(0, |targets| targets.len());
+                    if held == 0 || held > MAX_MORPH_TARGETS {
+                        return Err(format!(
+                            "{channel_what} animates the morph weights of node {node} holding {held} morph targets"
+                        ));
+                    }
+                    held
+                } else {
+                    1
+                };
+                if output.count() != groups * targets {
                     return Err(format!(
                         "{channel_what} holds {} values for {} keys",
                         output.count(),
@@ -357,11 +409,21 @@ fn animations(
                 }
                 let components = property.components();
                 let mut values = Vec::with_capacity(output.count() * components);
-                for key in 0..output.count() {
-                    if components == 4 {
-                        values.extend(output.vector4(key)?);
-                    } else {
-                        values.extend(output.vector3(key)?);
+                if property == Property::Weights {
+                    for group in 0..groups {
+                        let mut held = [0.0f32; 4];
+                        for (target, slot) in held.iter_mut().enumerate().take(targets) {
+                            *slot = output.scalar_at(group * targets + target)?;
+                        }
+                        values.extend(held);
+                    }
+                } else {
+                    for key in 0..output.count() {
+                        if components == 4 {
+                            values.extend(output.vector4(key)?);
+                        } else {
+                            values.extend(output.vector3(key)?);
+                        }
                     }
                 }
                 if !values.iter().all(|value| value.is_finite()) {

@@ -26,6 +26,8 @@ pub(super) struct MeshData {
     pub(super) vertices: Vec<Vertex>,
     pub(super) indices: Arc<[u32]>,
     pub(super) skin: Option<Vec<SkinVertexRecord>>,
+    pub(super) morphs: Vec<dome_gltf::MorphTarget>,
+    pub(super) weights: [f32; 4],
     pub(super) positions: Arc<[[f32; 3]]>,
 }
 
@@ -239,15 +241,15 @@ pub(super) fn mesh_data(
     models: &mut Models<'_>,
     sources: &mut Sources,
 ) -> Result<MeshData, String> {
-    let (vertices, indices, skin) = match entry.asset.geometry() {
+    let (vertices, indices, skin, morphs, weights) = match entry.asset.geometry() {
         Geometry::Shape(shape) => {
             let vertices = shape.vertices();
             let indices = (0..vertices.len() as u32).collect::<Vec<u32>>().into();
-            (vertices, indices, None)
+            (vertices, indices, None, Vec::new(), [0.0f32; 4])
         }
         Geometry::Vertices(vertices) => {
             let indices = (0..vertices.len() as u32).collect::<Vec<u32>>().into();
-            (vertices.to_vec(), indices, None)
+            (vertices.to_vec(), indices, None, Vec::new(), [0.0f32; 4])
         }
         Geometry::Model {
             model,
@@ -279,6 +281,15 @@ pub(super) fn mesh_data(
                         .map(|vertex| dome_schema::skin_vertex(*vertex))
                         .collect::<Vec<_>>()
                 }),
+                primitive
+                    .morphs
+                    .iter()
+                    .map(|target| dome_gltf::MorphTarget {
+                        positions: target.positions.clone(),
+                        normals: target.normals.clone(),
+                    })
+                    .collect::<Vec<_>>(),
+                mesh.weights,
             )
         }
     };
@@ -290,6 +301,8 @@ pub(super) fn mesh_data(
         vertices,
         indices,
         skin,
+        morphs,
+        weights,
     })
 }
 
