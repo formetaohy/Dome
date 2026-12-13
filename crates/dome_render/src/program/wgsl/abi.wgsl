@@ -141,6 +141,8 @@ struct Material {
     sheen_color_texture: MaterialTexture,
     sheen_roughness_texture: MaterialTexture,
     anisotropy_texture: MaterialTexture,
+    iridescence_texture: MaterialTexture,
+    iridescence_thickness_texture: MaterialTexture,
     metallic: f32,
     roughness: f32,
     normal_scale: f32,
@@ -166,6 +168,10 @@ struct Material {
     ior: f32,
     thickness: f32,
     attenuation_distance: f32,
+    iridescence: f32,
+    iridescence_ior: f32,
+    iridescence_thickness_minimum: f32,
+    iridescence_thickness_maximum: f32,
 };
 
 fn placed_uv(held: MaterialTexture, first: vec2<f32>, second: vec2<f32>) -> vec2<f32> {

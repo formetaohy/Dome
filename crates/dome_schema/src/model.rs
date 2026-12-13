@@ -162,6 +162,14 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
                     thickness_image: material.thickness_texture.map(&texture),
                     attenuation_color: material.attenuation_color,
                     attenuation_distance: material.attenuation_distance,
+                    iridescence: material.iridescence,
+                    iridescence_ior: material.iridescence_ior,
+                    iridescence_thickness_minimum: material.iridescence_thickness_minimum,
+                    iridescence_thickness_maximum: material.iridescence_thickness_maximum,
+                    iridescence_image: material.iridescence_texture.map(&texture),
+                    iridescence_thickness_image: material
+                        .iridescence_thickness_texture
+                        .map(&texture),
                 },
             )
         })

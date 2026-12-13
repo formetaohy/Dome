@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const SUPPORTED_EXTENSIONS: [&str; 14] = [
+const SUPPORTED_EXTENSIONS: [&str; 15] = [
     "KHR_texture_transform",
     "KHR_materials_emissive_strength",
     "KHR_materials_specular",
@@ -22,6 +22,7 @@ const SUPPORTED_EXTENSIONS: [&str; 14] = [
     "KHR_materials_sheen",
     "KHR_materials_anisotropy",
     "KHR_materials_transmission",
+    "KHR_materials_iridescence",
     "KHR_lights_punctual",
     "EXT_meshopt_compression",
     "EXT_texture_webp",
@@ -1109,6 +1110,7 @@ mod tests {
                 "KHR_materials_sheen",
                 "KHR_materials_anisotropy",
                 "KHR_materials_transmission",
+                "KHR_materials_iridescence",
                 "KHR_materials_ior"
             ],
             "buffers": [{"byteLength": png.len()}],
@@ -1146,6 +1148,14 @@ mod tests {
                         "thicknessTexture": {"index": 0},
                         "attenuationDistance": 0.5,
                         "attenuationColor": [0.2, 0.5, 0.8]
+                    },
+                    "KHR_materials_iridescence": {
+                        "iridescenceFactor": 0.9,
+                        "iridescenceTexture": {"index": 0},
+                        "iridescenceIor": 1.6,
+                        "iridescenceThicknessMinimum": 200.0,
+                        "iridescenceThicknessMaximum": 800.0,
+                        "iridescenceThicknessTexture": {"index": 0}
                     }
                 }
             }]
@@ -1174,13 +1184,19 @@ mod tests {
         assert!(material.thickness_texture.is_some());
         assert_eq!(material.attenuation_distance, 0.5);
         assert_eq!(material.attenuation_color.y, 0.5);
+        assert_eq!(material.iridescence, 0.9);
+        assert!(material.iridescence_texture.is_some());
+        assert_eq!(material.iridescence_ior, 1.6);
+        assert_eq!(material.iridescence_thickness_minimum, 200.0);
+        assert_eq!(material.iridescence_thickness_maximum, 800.0);
+        assert!(material.iridescence_thickness_texture.is_some());
         assert_eq!(
             material
                 .slots()
                 .iter()
                 .filter(|slot| slot.is_some())
                 .count(),
-            7
+            9
         );
     }
 

@@ -758,6 +758,12 @@ impl Staging {
                 asset.attenuation_color,
                 asset.attenuation_distance,
             )
+            .iridescence(
+                asset.iridescence,
+                asset.iridescence_ior,
+                asset.iridescence_thickness_minimum,
+                asset.iridescence_thickness_maximum,
+            )
             .emissive(asset.emissive)
             .emissive_strength(asset.emissive_strength);
         if let Some(image) = self.material_texture(
@@ -871,6 +877,22 @@ impl Staging {
             ColorSpace::Linear,
         )? {
             desc = desc.thickness_image(image);
+        }
+        if let Some(image) = self.material_texture(
+            library,
+            renderer,
+            asset.iridescence_image.as_ref(),
+            ColorSpace::Linear,
+        )? {
+            desc = desc.iridescence_image(image);
+        }
+        if let Some(image) = self.material_texture(
+            library,
+            renderer,
+            asset.iridescence_thickness_image.as_ref(),
+            ColorSpace::Linear,
+        )? {
+            desc = desc.iridescence_thickness_image(image);
         }
         Ok(desc)
     }

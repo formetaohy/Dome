@@ -571,6 +571,26 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
         Some(value) => value.f32_value(&format!("the attenuation distance of {what}"))?,
         None => f32::INFINITY,
     };
+    let iridescence = match fields.take("iridescence") {
+        Some(value) => value.f32_value(&format!("the iridescence factor of {what}"))?,
+        None => 0.0,
+    };
+    let iridescence_image = material_texture(&mut fields, "iridescence", what)?;
+    let iridescence_ior = match fields.take("iridescence_ior") {
+        Some(value) => {
+            value.f32_value(&format!("the iridescence index of refraction of {what}"))?
+        }
+        None => 1.3,
+    };
+    let iridescence_thickness_minimum = match fields.take("iridescence_thickness_minimum") {
+        Some(value) => value.f32_value(&format!("the iridescence thickness minimum of {what}"))?,
+        None => 100.0,
+    };
+    let iridescence_thickness_maximum = match fields.take("iridescence_thickness_maximum") {
+        Some(value) => value.f32_value(&format!("the iridescence thickness maximum of {what}"))?,
+        None => 400.0,
+    };
+    let iridescence_thickness_image = material_texture(&mut fields, "iridescence_thickness", what)?;
     fields.done()?;
     Ok(MaterialEntry::new(
         id,
@@ -615,6 +635,12 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
             thickness_image,
             attenuation_color,
             attenuation_distance,
+            iridescence,
+            iridescence_ior,
+            iridescence_thickness_minimum,
+            iridescence_thickness_maximum,
+            iridescence_image,
+            iridescence_thickness_image,
         },
     ))
 }
@@ -843,7 +869,7 @@ mod tests {
 
     #[test]
     fn extended_material_fields_parse() {
-        let text = "id = \"m\"\nbase_color = [1, 1, 1]\nalpha = 1\nalpha_mode = \"opaque\"\nalpha_cutoff = 0.5\nmetallic = 0\nroughness = 0.5\nnormal_scale = 1\nocclusion_strength = 1\nemissive = [0, 0, 0]\nspecular = 0.5\nspecular_image = \"img\"\nclearcoat = 0.8\nclearcoat_image = \"img\"\nclearcoat_normal_scale = 2\nsheen_color = [0.9, 0.8, 0.7]\nsheen_roughness = 0.4\nanisotropy = 0.6\nanisotropy_rotation = 1.5\nanisotropy_image = \"img\"\nior = 1.33\ntransmission = 0.9\ntransmission_image = \"img\"\nthickness = 0.25\nthickness_image = \"img\"\nattenuation_color = [0.2, 0.5, 0.8]\nattenuation_distance = 0.5\n";
+        let text = "id = \"m\"\nbase_color = [1, 1, 1]\nalpha = 1\nalpha_mode = \"opaque\"\nalpha_cutoff = 0.5\nmetallic = 0\nroughness = 0.5\nnormal_scale = 1\nocclusion_strength = 1\nemissive = [0, 0, 0]\nspecular = 0.5\nspecular_image = \"img\"\nclearcoat = 0.8\nclearcoat_image = \"img\"\nclearcoat_normal_scale = 2\nsheen_color = [0.9, 0.8, 0.7]\nsheen_roughness = 0.4\nanisotropy = 0.6\nanisotropy_rotation = 1.5\nanisotropy_image = \"img\"\nior = 1.33\ntransmission = 0.9\ntransmission_image = \"img\"\nthickness = 0.25\nthickness_image = \"img\"\nattenuation_color = [0.2, 0.5, 0.8]\nattenuation_distance = 0.5\niridescence = 0.9\niridescence_image = \"img\"\niridescence_ior = 1.6\niridescence_thickness_minimum = 200\niridescence_thickness_maximum = 800\niridescence_thickness_image = \"img\"\n";
         let entry = material(Toml::parse(text, "the material").unwrap(), "the material").unwrap();
         let asset = &entry.asset;
         assert_eq!(asset.specular, 0.5);
@@ -863,5 +889,11 @@ mod tests {
         assert!(asset.thickness_image.is_some());
         assert_eq!(asset.attenuation_color.y, 0.5);
         assert_eq!(asset.attenuation_distance, 0.5);
+        assert_eq!(asset.iridescence, 0.9);
+        assert!(asset.iridescence_image.is_some());
+        assert_eq!(asset.iridescence_ior, 1.6);
+        assert_eq!(asset.iridescence_thickness_minimum, 200.0);
+        assert_eq!(asset.iridescence_thickness_maximum, 800.0);
+        assert!(asset.iridescence_thickness_image.is_some());
     }
 }

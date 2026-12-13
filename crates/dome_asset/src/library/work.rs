@@ -410,7 +410,7 @@ pub(super) fn texture_key(id: &str, color: ColorSpace) -> TextureKey {
     (String::from(id), format_of(color), color)
 }
 
-pub(super) fn image_modes(entry: &MaterialEntry) -> [(Option<&str>, ColorSpace); 14] {
+pub(super) fn image_modes(entry: &MaterialEntry) -> [(Option<&str>, ColorSpace); 16] {
     let asset = &entry.asset;
     [
         (
@@ -504,6 +504,20 @@ pub(super) fn image_modes(entry: &MaterialEntry) -> [(Option<&str>, ColorSpace);
         (
             asset
                 .thickness_image
+                .as_ref()
+                .map(|held| held.image.as_str()),
+            ColorSpace::Linear,
+        ),
+        (
+            asset
+                .iridescence_image
+                .as_ref()
+                .map(|held| held.image.as_str()),
+            ColorSpace::Linear,
+        ),
+        (
+            asset
+                .iridescence_thickness_image
                 .as_ref()
                 .map(|held| held.image.as_str()),
             ColorSpace::Linear,

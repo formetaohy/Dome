@@ -15,7 +15,7 @@ const ANISOTROPY_DEFAULT: [u8; 4] = [255, 128, 255, 255];
 
 pub(crate) const DEFAULT_TEXTURES: u32 = 4;
 pub(crate) const DEFAULT_SAMPLERS: u32 = 1;
-pub(crate) const IMAGE_SLOTS: u32 = 14;
+pub(crate) const IMAGE_SLOTS: u32 = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AlphaMode {
@@ -193,6 +193,12 @@ pub struct MaterialDesc {
     thickness_image: Option<MaterialImage>,
     attenuation_color: Vec3,
     attenuation_distance: f32,
+    iridescence: f32,
+    iridescence_ior: f32,
+    iridescence_thickness_minimum: f32,
+    iridescence_thickness_maximum: f32,
+    iridescence_image: Option<MaterialImage>,
+    iridescence_thickness_image: Option<MaterialImage>,
 }
 
 impl MaterialDesc {
@@ -244,6 +250,12 @@ impl MaterialDesc {
             thickness_image: None,
             attenuation_color: Vec3::ONE,
             attenuation_distance: f32::INFINITY,
+            iridescence: 0.0,
+            iridescence_ior: 1.3,
+            iridescence_thickness_minimum: 100.0,
+            iridescence_thickness_maximum: 400.0,
+            iridescence_image: None,
+            iridescence_thickness_image: None,
         }
     }
 
@@ -483,6 +495,40 @@ impl MaterialDesc {
         self
     }
 
+    pub fn iridescence(
+        mut self,
+        strength: f32,
+        ior: f32,
+        thickness_minimum: f32,
+        thickness_maximum: f32,
+    ) -> Self {
+        assert!(
+            (0.0..=1.0).contains(&strength)
+                && ior.is_finite()
+                && ior >= 1.0
+                && thickness_minimum.is_finite()
+                && thickness_minimum >= 0.0
+                && thickness_maximum.is_finite()
+                && thickness_maximum >= 0.0,
+            "a material iridescence of {strength} at index of refraction {ior} over thickness {thickness_minimum}..{thickness_maximum} lies outside its range",
+        );
+        self.iridescence = strength;
+        self.iridescence_ior = ior;
+        self.iridescence_thickness_minimum = thickness_minimum;
+        self.iridescence_thickness_maximum = thickness_maximum;
+        self
+    }
+
+    pub fn iridescence_image(mut self, image: MaterialImage) -> Self {
+        self.iridescence_image = Some(image);
+        self
+    }
+
+    pub fn iridescence_thickness_image(mut self, image: MaterialImage) -> Self {
+        self.iridescence_thickness_image = Some(image);
+        self
+    }
+
     pub fn dielectric(mut self, dielectric: f32) -> Self {
         assert!(
             (0.0..=1.0).contains(&dielectric),
@@ -508,6 +554,8 @@ impl MaterialDesc {
             self.anisotropy_image.as_ref(),
             self.transmission_image.as_ref(),
             self.thickness_image.as_ref(),
+            self.iridescence_image.as_ref(),
+            self.iridescence_thickness_image.as_ref(),
         ]
     }
 }
@@ -663,6 +711,12 @@ impl Page {
                 clamp,
             ),
             thickness_texture: self.texture(desc.thickness_image.as_ref(), white_linear, clamp),
+            iridescence_texture: self.texture(desc.iridescence_image.as_ref(), white_linear, clamp),
+            iridescence_thickness_texture: self.texture(
+                desc.iridescence_thickness_image.as_ref(),
+                white_linear,
+                clamp,
+            ),
             metallic: desc.metallic,
             roughness: desc.roughness,
             normal_scale: desc.normal_scale,
@@ -686,6 +740,10 @@ impl Page {
             ior: desc.ior,
             thickness: desc.thickness,
             attenuation_distance: desc.attenuation_distance,
+            iridescence: desc.iridescence,
+            iridescence_ior: desc.iridescence_ior,
+            iridescence_thickness_minimum: desc.iridescence_thickness_minimum,
+            iridescence_thickness_maximum: desc.iridescence_thickness_maximum,
             pad0: 0,
             pad1: 0,
             pad2: 0,
@@ -800,6 +858,8 @@ impl Page {
             record.anisotropy_texture,
             record.transmission_texture,
             record.thickness_texture,
+            record.iridescence_texture,
+            record.iridescence_thickness_texture,
         ] {
             self.release_texture(held.image);
             self.release_sampler(held.sampler);
@@ -1237,6 +1297,14 @@ impl MaterialLibrary {
             (
                 &desc.thickness_image,
                 "a material samples a thickness image of another format",
+            ),
+            (
+                &desc.iridescence_image,
+                "a material samples an iridescence image of another format",
+            ),
+            (
+                &desc.iridescence_thickness_image,
+                "a material samples an iridescence thickness image of another format",
             ),
         ] {
             assert!(

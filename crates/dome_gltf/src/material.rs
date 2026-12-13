@@ -13,7 +13,8 @@ const CLEARCOAT: &str = "KHR_materials_clearcoat";
 const SHEEN: &str = "KHR_materials_sheen";
 const ANISOTROPY: &str = "KHR_materials_anisotropy";
 const TRANSMISSION: &str = "KHR_materials_transmission";
-const MATERIAL_EXTENSIONS: [&str; 8] = [
+const IRIDESCENCE: &str = "KHR_materials_iridescence";
+const MATERIAL_EXTENSIONS: [&str; 9] = [
     EMISSIVE_STRENGTH,
     SPECULAR,
     IOR,
@@ -22,6 +23,7 @@ const MATERIAL_EXTENSIONS: [&str; 8] = [
     SHEEN,
     ANISOTROPY,
     TRANSMISSION,
+    IRIDESCENCE,
 ];
 
 #[derive(serde::Deserialize)]
@@ -71,6 +73,17 @@ struct Transmission {
     thickness_texture: Option<TextureInfo>,
     attenuation_distance: Option<f32>,
     attenuation_color: Option<[f32; 3]>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Iridescence {
+    iridescence_factor: Option<f32>,
+    iridescence_texture: Option<TextureInfo>,
+    iridescence_ior: Option<f32>,
+    iridescence_thickness_minimum: Option<f32>,
+    iridescence_thickness_maximum: Option<f32>,
+    iridescence_thickness_texture: Option<TextureInfo>,
 }
 
 #[derive(serde::Deserialize)]
@@ -174,10 +187,16 @@ pub struct Material {
     pub thickness_texture: Option<TextureSlot>,
     pub attenuation_color: Vec3,
     pub attenuation_distance: f32,
+    pub iridescence: f32,
+    pub iridescence_texture: Option<TextureSlot>,
+    pub iridescence_ior: f32,
+    pub iridescence_thickness_minimum: f32,
+    pub iridescence_thickness_maximum: f32,
+    pub iridescence_thickness_texture: Option<TextureSlot>,
 }
 
 impl Material {
-    pub fn slots(&self) -> [Option<TextureSlot>; 14] {
+    pub fn slots(&self) -> [Option<TextureSlot>; 16] {
         [
             self.base_color_texture,
             self.metallic_roughness_texture,
@@ -193,6 +212,8 @@ impl Material {
             self.anisotropy_texture,
             self.transmission_texture,
             self.thickness_texture,
+            self.iridescence_texture,
+            self.iridescence_thickness_texture,
         ]
     }
 
@@ -328,6 +349,12 @@ pub(crate) fn build(
                 thickness_texture: held_ext.thickness_texture,
                 attenuation_color: held_ext.attenuation_color,
                 attenuation_distance: held_ext.attenuation_distance,
+                iridescence: held_ext.iridescence,
+                iridescence_texture: held_ext.iridescence_texture,
+                iridescence_ior: held_ext.iridescence_ior,
+                iridescence_thickness_minimum: held_ext.iridescence_thickness_minimum,
+                iridescence_thickness_maximum: held_ext.iridescence_thickness_maximum,
+                iridescence_thickness_texture: held_ext.iridescence_thickness_texture,
             })
         })
         .collect()
@@ -359,6 +386,12 @@ struct Resolved {
     anisotropy_texture: Option<TextureSlot>,
     transmission_texture: Option<TextureSlot>,
     thickness_texture: Option<TextureSlot>,
+    iridescence: f32,
+    iridescence_ior: f32,
+    iridescence_thickness_minimum: f32,
+    iridescence_thickness_maximum: f32,
+    iridescence_texture: Option<TextureSlot>,
+    iridescence_thickness_texture: Option<TextureSlot>,
 }
 
 impl Default for Resolved {
@@ -389,6 +422,12 @@ impl Default for Resolved {
             attenuation_distance: f32::INFINITY,
             transmission_texture: None,
             thickness_texture: None,
+            iridescence: 0.0,
+            iridescence_ior: 1.3,
+            iridescence_thickness_minimum: 100.0,
+            iridescence_thickness_maximum: 400.0,
+            iridescence_texture: None,
+            iridescence_thickness_texture: None,
         }
     }
 }
@@ -573,6 +612,51 @@ fn extensions(
             .transpose()?;
         held.thickness_texture = transmission
             .thickness_texture
+            .as_ref()
+            .map(|info| slot(info, textures, what))
+            .transpose()?;
+    }
+    if let Some(iridescence) = extensions
+        .parse::<Iridescence>(IRIDESCENCE)
+        .map_err(|error| format!("{what} holds the iridescence extension {error}"))?
+    {
+        held.iridescence = unit(
+            iridescence.iridescence_factor.unwrap_or(0.0),
+            what,
+            "iridescence",
+        )?;
+        held.iridescence_ior = iridescence.iridescence_ior.unwrap_or(1.3);
+        if !held.iridescence_ior.is_finite() || held.iridescence_ior < 1.0 {
+            return Err(format!(
+                "{what} holds the iridescence index of refraction {}",
+                held.iridescence_ior
+            ));
+        }
+        held.iridescence_thickness_minimum =
+            iridescence.iridescence_thickness_minimum.unwrap_or(100.0);
+        held.iridescence_thickness_maximum =
+            iridescence.iridescence_thickness_maximum.unwrap_or(400.0);
+        for (value, name) in [
+            (
+                held.iridescence_thickness_minimum,
+                "iridescence thickness minimum",
+            ),
+            (
+                held.iridescence_thickness_maximum,
+                "iridescence thickness maximum",
+            ),
+        ] {
+            if !value.is_finite() || value < 0.0 {
+                return Err(format!("{what} holds the {name} {value}"));
+            }
+        }
+        held.iridescence_texture = iridescence
+            .iridescence_texture
+            .as_ref()
+            .map(|info| slot(info, textures, what))
+            .transpose()?;
+        held.iridescence_thickness_texture = iridescence
+            .iridescence_thickness_texture
             .as_ref()
             .map(|info| slot(info, textures, what))
             .transpose()?;

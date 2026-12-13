@@ -1,3 +1,75 @@
+fn fresnel0_to_ior(f0: vec4<f32>) -> vec4<f32> {
+    let root = sqrt(max(f0, vec4<f32>(0.0)));
+    return (vec4<f32>(1.0) + root) / max(vec4<f32>(1.0) - root, vec4<f32>(0.001));
+}
+
+fn eval_sensitivity(opd: f32, shift: vec3<f32>) -> vec3<f32> {
+    let phase = 2.0 * PI * opd * 1.0e-9;
+    let val = vec3<f32>(5.4856e-13, 4.4201e-13, 5.2481e-13);
+    let pos = vec3<f32>(1.6810e6, 1.7953e6, 2.2084e6);
+    let variance = vec3<f32>(4.3278e9, 9.3046e9, 6.6121e9);
+    var xyz = val
+        * sqrt(2.0 * PI * variance)
+        * cos(pos * phase + shift)
+        * exp(-phase * phase * variance);
+    xyz.x += 9.7470e-14 * sqrt(2.0 * PI * 4.5282e9) * cos(2.2399e6 * phase + shift.x)
+        * exp(-4.5282e9 * phase * phase);
+    xyz = xyz / 1.0685e-7;
+    let to_rgb = mat3x3<f32>(
+        vec3<f32>(3.2404542, -0.9692660, 0.0556434),
+        vec3<f32>(-1.5371385, 1.8760108, -0.2040259),
+        vec3<f32>(-0.4985314, 0.0415560, 1.0572252),
+    );
+    return to_rgb * xyz;
+}
+
+fn iridescent_fresnel(
+    outside_ior: f32,
+    film_ior: f32,
+    base_f0: vec4<f32>,
+    thickness: f32,
+    cos_theta1: f32,
+) -> vec4<f32> {
+    let r0 = pow((film_ior - outside_ior) / (film_ior + outside_ior), 2.0);
+    let r12 = r0 + (1.0 - r0) * pow(1.0 - cos_theta1, 5.0);
+    let t121 = 1.0 - r12;
+    let sin2 = pow(outside_ior / film_ior, 2.0) * (1.0 - cos_theta1 * cos_theta1);
+    let cos2_sq = 1.0 - sin2;
+    if (cos2_sq < 0.0) {
+        return vec4<f32>(1.0);
+    }
+    let cos_theta2 = sqrt(cos2_sq);
+    let base_ior = fresnel0_to_ior(base_f0 + vec4<f32>(0.0001));
+    let ratio1 = (base_ior - vec4<f32>(film_ior)) / (base_ior + vec4<f32>(film_ior));
+    let r1 = ratio1 * ratio1;
+    let r23 = r1 + (vec4<f32>(1.0) - r1) * pow(1.0 - cos_theta2, 5.0);
+    let phi12 = select(0.0, PI, film_ior < outside_ior);
+    let phi21 = PI - phi12;
+    var phi23 = vec3<f32>(0.0);
+    if (base_ior.x < film_ior) {
+        phi23.x = PI;
+    }
+    if (base_ior.y < film_ior) {
+        phi23.y = PI;
+    }
+    if (base_ior.z < film_ior) {
+        phi23.z = PI;
+    }
+    let phi = vec3<f32>(phi21) + phi23;
+    let opd = 2.0 * film_ior * thickness * cos_theta2;
+    let r123 = clamp(r12 * r23, vec4<f32>(0.00001), vec4<f32>(0.9999));
+    let root123 = sqrt(r123);
+    let rs = t121 * t121 * r23 / (vec4<f32>(1.0) - r123);
+    var cm = rs - vec4<f32>(t121);
+    var result = vec4<f32>(r12) + rs;
+    for (var m = 1u; m <= 2u; m = m + 1u) {
+        cm = cm * root123;
+        let fm = f32(m);
+        result += cm * 2.0 * vec4<f32>(eval_sensitivity(fm * opd, phi * fm), 0.0);
+    }
+    return max(result, vec4<f32>(0.0));
+}
+
 fn cross3(left: vec4<f32>, right: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(
         left.y * right.z - left.z * right.y,
@@ -59,6 +131,9 @@ fn pbr(
     sheen_color: vec3<f32>,
     sheen_roughness: f32,
     anisotropy: f32,
+    iridescence: f32,
+    iridescence_ior: f32,
+    iridescence_thickness: f32,
     tangent: vec4<f32>,
     bitangent: vec4<f32>,
 ) -> Brdf {
@@ -120,10 +195,15 @@ fn pbr(
         f0.z + (1.0 - f0.z) * fresnel_power,
         0.0,
     );
+    var alpha_fresnel = fresnel;
+    if (iridescence > 0.0) {
+        let film = iridescent_fresnel(1.0, iridescence_ior, f0, iridescence_thickness, n_dot_v);
+        alpha_fresnel = mix(fresnel, film, iridescence);
+    }
     var specular = vec4<f32>(
-        distribution * geometry * fresnel.x / (4.0 * n_dot_v * n_dot_l + 0.0001),
-        distribution * geometry * fresnel.y / (4.0 * n_dot_v * n_dot_l + 0.0001),
-        distribution * geometry * fresnel.z / (4.0 * n_dot_v * n_dot_l + 0.0001),
+        distribution * geometry * alpha_fresnel.x / (4.0 * n_dot_v * n_dot_l + 0.0001),
+        distribution * geometry * alpha_fresnel.y / (4.0 * n_dot_v * n_dot_l + 0.0001),
+        distribution * geometry * alpha_fresnel.z / (4.0 * n_dot_v * n_dot_l + 0.0001),
         0.0,
     );
     specular *= specular_scale;
@@ -149,12 +229,16 @@ fn pbr(
         let sheen = sheen_d * sheen_v;
         specular += vec4<f32>(sheen_color.x * sheen, sheen_color.y * sheen, sheen_color.z * sheen, 0.0);
     }
-    let diffuse = vec4<f32>(
+    var diffuse = vec4<f32>(
         (1.0 - fresnel.x) * albedo.x / pi,
         (1.0 - fresnel.y) * albedo.y / pi,
         (1.0 - fresnel.z) * albedo.z / pi,
         0.0,
     );
+    if (iridescence > 0.0) {
+        let alpha_max = max(alpha_fresnel.x, max(alpha_fresnel.y, alpha_fresnel.z));
+        diffuse = vec4<f32>(albedo.x, albedo.y, albedo.z, 0.0) * ((1.0 - alpha_max) / pi);
+    }
     return Brdf(diffuse, specular);
 }
 
@@ -712,6 +796,9 @@ fn point_term(
     sheen_color: vec3<f32>,
     sheen_roughness: f32,
     anisotropy: f32,
+    iridescence: f32,
+    iridescence_ior: f32,
+    iridescence_thickness: f32,
     tangent: vec4<f32>,
     bitangent: vec4<f32>,
     through: f32,
@@ -811,6 +898,9 @@ fn point_term(
         sheen_color,
         sheen_roughness,
         anisotropy,
+        iridescence,
+        iridescence_ior,
+        iridescence_thickness,
         tangent,
         bitangent,
     );
@@ -1006,6 +1096,19 @@ fn shaded(input: FragmentIn, backed: bool) -> Shaded {
     let sheen_roughness = clamped(entry.sheen_roughness * sheen_rough_tex.w, 0.0, 1.0);
     let anisotropy_tex = sampled_texture(entry.anisotropy_texture, first, second);
     let anisotropy = clamped(entry.anisotropy * anisotropy_tex.z, 0.0, 1.0);
+    let iridescence_tex = sampled_texture(entry.iridescence_texture, first, second);
+    let iridescence = clamped(entry.iridescence * iridescence_tex.x, 0.0, 1.0);
+    let iridescence_thickness_tex = sampled_texture(
+        entry.iridescence_thickness_texture,
+        first,
+        second,
+    );
+    let iridescence_thickness = mix(
+        entry.iridescence_thickness_minimum,
+        entry.iridescence_thickness_maximum,
+        iridescence_thickness_tex.y,
+    );
+    let iridescence_ior = entry.iridescence_ior;
     let position_dx = dpdx(position);
     let position_dy = dpdy(position);
     let uv_dx = dpdx(placed_uv(entry.normal_texture, first, second));
@@ -1125,6 +1228,17 @@ fn shaded(input: FragmentIn, backed: bool) -> Shaded {
         dielectric + (base.z - dielectric) * metallic,
         1.0,
     );
+    var env_f0 = f0;
+    if (iridescence > 0.0) {
+        let film0 = iridescent_fresnel(
+            1.0,
+            entry.iridescence_ior,
+            f0,
+            iridescence_thickness,
+            1.0,
+        );
+        env_f0 = mix(f0, film0, iridescence);
+    }
     let travel = lamp.direction;
     let sun_direction = vec4<f32>(-travel.x, -travel.y, -travel.z, 0.0);
     let incidence = max(dot3(normal, sun_direction), 0.0);
@@ -1146,6 +1260,9 @@ fn shaded(input: FragmentIn, backed: bool) -> Shaded {
             sheen_color,
             sheen_roughness,
             anisotropy,
+            iridescence,
+            iridescence_ior,
+            iridescence_thickness,
             aniso_tangent,
             aniso_bitangent,
         );
@@ -1204,9 +1321,9 @@ fn shaded(input: FragmentIn, backed: bool) -> Shaded {
     );
     let split = textureSample(brdf, brdf_sampler, vec2<f32>(max(view_dot, 0.0001), roughness));
     let environment_specular = vec4<f32>(
-        prefiltered.x * split_sum(f0.x, split),
-        prefiltered.y * split_sum(f0.y, split),
-        prefiltered.z * split_sum(f0.z, split),
+        prefiltered.x * split_sum(env_f0.x, split),
+        prefiltered.y * split_sum(env_f0.y, split),
+        prefiltered.z * split_sum(env_f0.z, split),
         0.0,
     );
     let environment_diffuse = max(
@@ -1236,9 +1353,9 @@ fn shaded(input: FragmentIn, backed: bool) -> Shaded {
     var local_green = grid_diffuse.y * openness * (1.0 - transmission);
     var local_blue = grid_diffuse.z * openness * (1.0 - transmission);
     let local_specular = vec4<f32>(
-        grid_specular.x * split_sum(f0.x, split) * specular,
-        grid_specular.y * split_sum(f0.y, split) * specular,
-        grid_specular.z * split_sum(f0.z, split) * specular,
+        grid_specular.x * split_sum(env_f0.x, split) * specular,
+        grid_specular.y * split_sum(env_f0.y, split) * specular,
+        grid_specular.z * split_sum(env_f0.z, split) * specular,
         0.0,
     );
     let local_weight = grid.w;
@@ -1311,9 +1428,9 @@ fn shaded(input: FragmentIn, backed: bool) -> Shaded {
                     roughness * max(levels - 1.0, 0.0),
                 );
                 ssr_color = vec4<f32>(
-                    behind.x * split_sum(f0.x, split) * specular,
-                    behind.y * split_sum(f0.y, split) * specular,
-                    behind.z * split_sum(f0.z, split) * specular,
+                    behind.x * split_sum(env_f0.x, split) * specular,
+                    behind.y * split_sum(env_f0.y, split) * specular,
+                    behind.z * split_sum(env_f0.z, split) * specular,
                     0.0,
                 );
             }
@@ -1383,6 +1500,9 @@ fn shaded(input: FragmentIn, backed: bool) -> Shaded {
                 sheen_color,
                 sheen_roughness,
                 anisotropy,
+                iridescence,
+                iridescence_ior,
+                iridescence_thickness,
                 aniso_tangent,
                 aniso_bitangent,
                 1.0 - transmission,

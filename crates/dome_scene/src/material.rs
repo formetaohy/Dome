@@ -71,6 +71,12 @@ pub struct MaterialAsset {
     pub thickness_image: Option<MaterialTexture>,
     pub attenuation_color: Vec3,
     pub attenuation_distance: f32,
+    pub iridescence: f32,
+    pub iridescence_ior: f32,
+    pub iridescence_thickness_minimum: f32,
+    pub iridescence_thickness_maximum: f32,
+    pub iridescence_image: Option<MaterialTexture>,
+    pub iridescence_thickness_image: Option<MaterialTexture>,
 }
 
 impl MaterialAsset {
@@ -116,6 +122,12 @@ impl MaterialAsset {
             thickness_image: None,
             attenuation_color: Vec3::ONE,
             attenuation_distance: f32::INFINITY,
+            iridescence: 0.0,
+            iridescence_ior: 1.3,
+            iridescence_thickness_minimum: 100.0,
+            iridescence_thickness_maximum: 400.0,
+            iridescence_image: None,
+            iridescence_thickness_image: None,
         }
     }
 
@@ -126,7 +138,7 @@ impl MaterialAsset {
             .any(|held| held.image.as_str() == id)
     }
 
-    pub fn textures(&self) -> [&Option<MaterialTexture>; 14] {
+    pub fn textures(&self) -> [&Option<MaterialTexture>; 16] {
         [
             &self.base_color_image,
             &self.metallic_roughness_image,
@@ -142,6 +154,8 @@ impl MaterialAsset {
             &self.anisotropy_image,
             &self.transmission_image,
             &self.thickness_image,
+            &self.iridescence_image,
+            &self.iridescence_thickness_image,
         ]
     }
 }

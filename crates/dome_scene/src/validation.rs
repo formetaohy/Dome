@@ -498,6 +498,23 @@ fn material_rule(scene: &Scene, material: &MaterialEntry, what: &str) -> Result<
             material.asset.attenuation_distance,
         ));
     }
+    if !(0.0..=1.0).contains(&material.asset.iridescence)
+        || !material.asset.iridescence_ior.is_finite()
+        || material.asset.iridescence_ior < 1.0
+        || !material.asset.iridescence_thickness_minimum.is_finite()
+        || material.asset.iridescence_thickness_minimum < 0.0
+        || !material.asset.iridescence_thickness_maximum.is_finite()
+        || material.asset.iridescence_thickness_maximum < 0.0
+    {
+        return Err(format!(
+            "{what} holds the material {} of iridescence {} at index of refraction {} over thickness {}..{}",
+            material.id,
+            material.asset.iridescence,
+            material.asset.iridescence_ior,
+            material.asset.iridescence_thickness_minimum,
+            material.asset.iridescence_thickness_maximum,
+        ));
+    }
     if !(0.0..=1.0).contains(&material.asset.occlusion_strength) {
         return Err(format!(
             "{what} holds the material {} of occlusion strength {}",
