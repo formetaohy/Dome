@@ -607,6 +607,10 @@ impl Accessor<'_> {
         self.count
     }
 
+    pub(crate) fn components(&self) -> usize {
+        self.components
+    }
+
     pub(crate) fn scalar_at(&self, at: usize) -> Result<f32, String> {
         self.assert_kind(at, 1)?;
         if self.normalized || !matches!(self.component, Component::F32) {

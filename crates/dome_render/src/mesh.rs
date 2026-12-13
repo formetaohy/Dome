@@ -1117,6 +1117,9 @@ fn simplify(
         normal: Vec3,
         uv: [f32; 2],
         uv1: [f32; 2],
+        color: [f32; 4],
+        tangent: Vec3,
+        tangent_w: f32,
         count: u32,
         morph_positions: Vec<Vec3>,
         morph_normals: Vec<Vec3>,
@@ -1138,6 +1141,9 @@ fn simplify(
                 normal: Vec3::ZERO,
                 uv: [0.0, 0.0],
                 uv1: [0.0, 0.0],
+                color: [0.0; 4],
+                tangent: Vec3::ZERO,
+                tangent_w: 0.0,
                 count: 0,
                 morph_positions: vec![Vec3::ZERO; morphs.len()],
                 morph_normals: vec![Vec3::ZERO; morphs.len()],
@@ -1151,6 +1157,11 @@ fn simplify(
         held.uv[1] += vertex.uv[1];
         held.uv1[0] += vertex.uv1[0];
         held.uv1[1] += vertex.uv1[1];
+        for channel in 0..4 {
+            held.color[channel] += vertex.color[channel];
+        }
+        held.tangent += Vec3::new(vertex.tangent[0], vertex.tangent[1], vertex.tangent[2]);
+        held.tangent_w += vertex.tangent[3];
         held.count += 1;
         for (target, held_morph) in morphs.iter().enumerate() {
             held.morph_positions[target] += Vec3::from_array(held_morph.positions[source]);
@@ -1167,11 +1178,30 @@ fn simplify(
         } else {
             Vec3::Y
         };
+        let tangent = held.tangent / count;
+        let tangent = if tangent.length_squared() > 0.000001 {
+            let unit = tangent.normalize();
+            [
+                unit.x,
+                unit.y,
+                unit.z,
+                if held.tangent_w < 0.0 { -1.0 } else { 1.0 },
+            ]
+        } else {
+            [0.0; 4]
+        };
         simplified.push(Vertex {
             position: (held.position / count).to_array(),
             normal: normal.to_array(),
             uv: [held.uv[0] / count, held.uv[1] / count],
             uv1: [held.uv1[0] / count, held.uv1[1] / count],
+            color: [
+                (held.color[0] / count).clamp(0.0, 1.0),
+                (held.color[1] / count).clamp(0.0, 1.0),
+                (held.color[2] / count).clamp(0.0, 1.0),
+                (held.color[3] / count).clamp(0.0, 1.0),
+            ],
+            tangent,
         });
     }
     for (vertex, mapped) in vertices.iter().zip(remap.iter()) {
@@ -1292,7 +1322,7 @@ fn joint_bound(skin: &[SkinVertexRecord]) -> u32 {
 }
 
 const _: () = assert!(
-    size_of::<PackedVertexRecord>() == 24 && size_of::<PackedSkinRecord>() == 12,
+    size_of::<PackedVertexRecord>() == 36 && size_of::<PackedSkinRecord>() == 12,
     "the packed geometry records keep the spans their shaders read",
 );
 
@@ -1318,6 +1348,8 @@ mod tests {
                         normal: [0.0, 1.0, 0.0],
                         uv: [px / cells as f32, py / cells as f32],
                         uv1: [0.0, 0.0],
+                        color: [1.0, 1.0, 1.0, 1.0],
+                        tangent: [0.0; 4],
                     });
                 }
                 indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);

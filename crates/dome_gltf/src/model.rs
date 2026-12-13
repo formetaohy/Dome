@@ -949,6 +949,54 @@ mod tests {
     }
 
     #[test]
+    fn vertex_color_and_tangent_parse() {
+        let mut bin = Vec::new();
+        for chunk in [
+            vec![0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            vec![0.0f32, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0],
+            vec![
+                1.0f32, 0.5, 0.25, 0.75, 0.0, 1.0, 0.5, 1.0, 0.25, 0.5, 0.75, 1.0,
+            ],
+            vec![
+                1.0f32, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, -1.0,
+            ],
+        ] {
+            for value in chunk {
+                bin.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        let document = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": {
+                "POSITION": 0, "NORMAL": 1, "COLOR_0": 2, "TANGENT": 3
+            }}]}],
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+                {"buffer": 0, "byteOffset": 36, "byteLength": 36},
+                {"buffer": 0, "byteOffset": 72, "byteLength": 48},
+                {"buffer": 0, "byteOffset": 120, "byteLength": 48}
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC4"},
+                {"bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC4"}
+            ]
+        });
+        let bytes = container(&document, &bin);
+        let model = Model::open(&bytes, Path::new("colored.glb"), &crate::blobs::Files).unwrap();
+        let primitive = &model.meshes[0].primitives[0];
+        assert_eq!(primitive.vertices[0].color, [1.0, 0.5, 0.25, 0.75]);
+        assert_eq!(primitive.vertices[1].color, [0.0, 1.0, 0.5, 1.0]);
+        assert_eq!(primitive.vertices[0].tangent, [1.0, 0.0, 0.0, -1.0]);
+        assert_eq!(primitive.vertices[1].tangent, [0.0, 1.0, 0.0, 1.0]);
+    }
+
+    #[test]
     fn accessor_past_its_view_fails() {
         let document = serde_json::json!({
             "asset": {"version": "2.0"},

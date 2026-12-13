@@ -373,12 +373,22 @@ fn vertex(value: Toml, what: &str) -> Result<Vertex, String> {
         Some(value) => floats(value, &format!("the second uv of {what}"))?,
         None => [0.0; 2],
     };
+    let color = match fields.take("color") {
+        Some(value) => floats(value, &format!("the color of {what}"))?,
+        None => [1.0, 1.0, 1.0, 1.0],
+    };
+    let tangent = match fields.take("tangent") {
+        Some(value) => floats(value, &format!("the tangent of {what}"))?,
+        None => [0.0; 4],
+    };
     fields.done()?;
     Ok(Vertex {
         position,
         normal,
         uv,
         uv1,
+        color,
+        tangent,
     })
 }
 

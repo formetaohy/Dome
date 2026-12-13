@@ -12,9 +12,10 @@ fn blended(first: Joint, second: Joint, third: Joint, fourth: Joint, weights: ve
 struct Placed {
     position: vec4<f32>,
     normal: vec4<f32>,
+    tangent: vec4<f32>,
 }
 
-fn posed(held: Instance, vertex: u32, base: u32, rest: vec4<f32>, normal: vec4<f32>) -> Placed {
+fn posed(held: Instance, vertex: u32, base: u32, rest: vec4<f32>, normal: vec4<f32>, tangent: vec4<f32>) -> Placed {
     var displaced = rest;
     var displaced_normal = normal;
     if held.morph_count > 0u {
@@ -38,7 +39,7 @@ fn posed(held: Instance, vertex: u32, base: u32, rest: vec4<f32>, normal: vec4<f
         }
     }
     if held.joints == 0u {
-        return Placed(displaced, displaced_normal);
+        return Placed(displaced, displaced_normal, tangent);
     }
     let skin = unpack_skin(skins[held.skin + (vertex - held.vertex)]);
     let at = held.palette + base;
@@ -49,22 +50,24 @@ fn posed(held: Instance, vertex: u32, base: u32, rest: vec4<f32>, normal: vec4<f
     return Placed(
         blended(first, second, third, fourth, skin.weights, displaced),
         blended(first, second, third, fourth, skin.weights, displaced_normal),
+        blended(first, second, third, fourth, skin.weights, tangent),
     );
 }
 
-fn placed(held: Instance, vertex: u32, base: u32, rest: vec4<f32>, normal: vec4<f32>) -> Placed {
-    let posing = posed(held, vertex, base, rest, normal);
+fn placed(held: Instance, vertex: u32, base: u32, rest: vec4<f32>, normal: vec4<f32>, tangent: vec4<f32>) -> Placed {
+    let posing = posed(held, vertex, base, rest, normal, tangent);
     if held.joints != 0u {
         return posing;
     }
     return Placed(
         deformed(held.model0, held.model1, held.model2, held.model3, posing.position),
         turned(held.normal0, held.normal1, held.normal2, posing.normal),
+        turned(held.normal0, held.normal1, held.normal2, posing.tangent),
     );
 }
 
 fn placed_position(held: Instance, vertex: u32, base: u32, rest: vec4<f32>) -> vec4<f32> {
-    let posing = posed(held, vertex, base, rest, vec4<f32>(0.0, 0.0, 0.0, 0.0));
+    let posing = posed(held, vertex, base, rest, vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0));
     if held.joints != 0u {
         return posing.position;
     }
@@ -72,7 +75,7 @@ fn placed_position(held: Instance, vertex: u32, base: u32, rest: vec4<f32>) -> v
 }
 
 fn placed_previous(held: Instance, vertex: u32, base: u32, rest: vec4<f32>) -> vec4<f32> {
-    let posing = posed(held, vertex, base, rest, vec4<f32>(0.0, 0.0, 0.0, 0.0));
+    let posing = posed(held, vertex, base, rest, vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0));
     if held.joints != 0u {
         return posing.position;
     }

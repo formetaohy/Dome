@@ -52,6 +52,8 @@ fn plane() -> Vec<Vertex> {
         normal: [0.0, 1.0, 0.0],
         uv: [u, v],
         uv1: [0.0, 0.0],
+        color: [1.0, 1.0, 1.0, 1.0],
+        tangent: [0.0, 0.0, 0.0, 0.0],
     };
     let first = corner(-0.5, -0.5, 0.0, 0.0);
     let second = corner(-0.5, 0.5, 0.0, 1.0);
@@ -72,6 +74,8 @@ fn cube() -> Vec<Vertex> {
             normal,
             uv: [(side_right + 1.0) * 0.5, 0.5 - side_up * 0.5],
             uv1: [0.0, 0.0],
+            color: [1.0, 1.0, 1.0, 1.0],
+            tangent: [0.0, 0.0, 0.0, 0.0],
         };
         let first = corner(-1.0, -1.0);
         let second = corner(1.0, -1.0);
@@ -100,6 +104,8 @@ fn sphere() -> Vec<Vertex> {
             normal,
             uv: [theta / std::f32::consts::TAU, phi / std::f32::consts::PI],
             uv1: [0.0, 0.0],
+            color: [1.0, 1.0, 1.0, 1.0],
+            tangent: [0.0, 0.0, 0.0, 0.0],
         }
     };
     let theta = |segment: u32| segment as f32 / SEGMENTS as f32 * std::f32::consts::TAU;

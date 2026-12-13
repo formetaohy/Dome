@@ -420,6 +420,8 @@ pub fn vertex(vertex: dome_gltf::Vertex) -> dome_render::Vertex {
         normal: vertex.normal,
         uv: vertex.uv,
         uv1: vertex.uv1,
+        color: vertex.color,
+        tangent: vertex.tangent,
     }
 }
 

@@ -36,6 +36,16 @@ pub(crate) fn build(
         .map(|index| store.accessor(*index))
         .transpose()?;
     let (uvs, uv1s) = texture_coordinates(primitive, store, what)?;
+    let colors = primitive
+        .attributes
+        .get("COLOR_0")
+        .map(|index| store.accessor(*index))
+        .transpose()?;
+    let tangents = primitive
+        .attributes
+        .get("TANGENT")
+        .map(|index| store.accessor(*index))
+        .transpose()?;
     if coordinates[0] && uvs.is_none() {
         return Err(format!(
             "{what} samples a texture without texture coordinates"
@@ -50,6 +60,8 @@ pub(crate) fn build(
         (normals.as_ref(), "normals"),
         (uvs.as_ref(), "texture coordinates"),
         (uv1s.as_ref(), "second texture coordinates"),
+        (colors.as_ref(), "vertex colors"),
+        (tangents.as_ref(), "tangents"),
     ];
     for (attribute, name) in counts {
         let Some(attribute) = attribute else {
@@ -172,11 +184,46 @@ pub(crate) fn build(
         {
             return Err(format!("{what} holds a vertex of no finite number"));
         }
+        let color = match colors.as_ref() {
+            Some(colors) => {
+                let held = match colors.components() {
+                    3 => {
+                        let rgb = colors.vector3(index)?;
+                        [rgb[0], rgb[1], rgb[2], 1.0]
+                    }
+                    4 => colors.vector4(index)?,
+                    held => {
+                        return Err(format!("{what} holds vertex colors of {held} components"));
+                    }
+                };
+                if !held.iter().all(|value| (0.0..=1.0).contains(value)) {
+                    return Err(format!("{what} holds a vertex color of {held:?}"));
+                }
+                held
+            }
+            None => [1.0, 1.0, 1.0, 1.0],
+        };
+        let tangent = match tangents.as_ref() {
+            Some(tangents) => {
+                let held = tangents.vector4(index)?;
+                let length2 = held[0] * held[0] + held[1] * held[1] + held[2] * held[2];
+                if length2 <= 0.000001 || !held.iter().all(|value| value.is_finite()) {
+                    return Err(format!("{what} holds a tangent of no length"));
+                }
+                if held[3] == 0.0 {
+                    return Err(format!("{what} holds a tangent of no handedness"));
+                }
+                [held[0], held[1], held[2], held[3].signum()]
+            }
+            None => [0.0, 0.0, 0.0, 0.0],
+        };
         vertices.push(Vertex {
             position,
             normal,
             uv,
             uv1,
+            color,
+            tangent,
         });
         if !influences.is_empty() {
             skins

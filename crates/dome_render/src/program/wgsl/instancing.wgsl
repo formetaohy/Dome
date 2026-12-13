@@ -614,6 +614,8 @@ struct VertexOut {
     @location(3) carried: vec4<f32>,
     @location(4) second: vec2<f32>,
     @location(5) @interpolate(flat) mirrored: u32,
+    @location(6) tangent: vec4<f32>,
+    @location(7) colored: vec4<f32>,
 };
 
 @vertex
@@ -633,7 +635,7 @@ fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance:
         held.tint.z,
         select(material, -(material + 1.0), index == camera.highlight),
     );
-    let place = placed(held, vertex, camera.palette_base, rest, resting);
+    let place = placed(held, vertex, camera.palette_base, rest, resting, source.tangent);
     let moved = place.position;
     let oriented = place.normal;
     out.position = camera.clip0 * moved.x
@@ -644,6 +646,8 @@ fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance:
     out.oriented = vec4<f32>(oriented.x, oriented.y, oriented.z, source.uv.y);
     out.second = source.uv1;
     out.mirrored = held.mirrored;
+    out.tangent = vec4<f32>(place.tangent.x, place.tangent.y, place.tangent.z, source.tangent.w);
+    out.colored = source.color;
     let earlier_world = placed_previous(held, vertex, travel.previous, rest);
     let earlier_clip = travel.previous0 * earlier_world.x
         + travel.previous1 * earlier_world.y
@@ -668,6 +672,8 @@ struct FragmentIn {
     @location(3) carried: vec4<f32>,
     @location(4) second: vec2<f32>,
     @location(5) @interpolate(flat) mirrored: u32,
+    @location(6) tangent: vec4<f32>,
+    @location(7) colored: vec4<f32>,
 }
 
 struct FragmentOut {
@@ -944,10 +950,10 @@ fn shaded(input: FragmentIn) -> Shaded {
     ));
     let sampled = sampled_texture(entry.base_color_texture, first, second);
     let base = vec4<f32>(
-        sampled.x * tint.x * entry.base_color.x,
-        sampled.y * tint.y * entry.base_color.y,
-        sampled.z * tint.z * entry.base_color.z,
-        sampled.w * entry.base_color.w,
+        sampled.x * tint.x * entry.base_color.x * input.colored.x,
+        sampled.y * tint.y * entry.base_color.y * input.colored.y,
+        sampled.z * tint.z * entry.base_color.z * input.colored.z,
+        sampled.w * entry.base_color.w * input.colored.w,
     );
     let coverage = clamped(base.w, 0.0, 1.0);
     let properties = sampled_texture(entry.metallic_roughness_texture, first, second);
@@ -982,8 +988,8 @@ fn shaded(input: FragmentIn) -> Shaded {
         geometric,
         vec4<f32>(position_dx.x, position_dx.y, position_dx.z, 0.0),
     );
-    let tangent = normalized(perpendicular_y * uv_dx.x + perpendicular_x * uv_dy.x);
-    let bitangent = normalized(perpendicular_y * uv_dx.y + perpendicular_x * uv_dy.y);
+    var tangent = normalized(perpendicular_y * uv_dx.x + perpendicular_x * uv_dy.x);
+    var bitangent = normalized(perpendicular_y * uv_dx.y + perpendicular_x * uv_dy.y);
     let mapped = sampled_texture(entry.normal_texture, first, second);
     let scaled = vec4<f32>(
         (mapped.x * 2.0 - 1.0) * entry.normal_scale,
@@ -993,6 +999,13 @@ fn shaded(input: FragmentIn) -> Shaded {
     );
     let flipped = entry.double_sided != 0u && input.facing == (input.mirrored != 0u);
     let unit = select(geometric, -geometric, flipped);
+    if (dot3(input.tangent, input.tangent) > 0.000001) {
+        let ortho = input.tangent - unit * dot3(input.tangent, unit);
+        if (dot3(ortho, ortho) > 0.000001) {
+            tangent = normalized(ortho);
+            bitangent = normalized(cross3(unit, tangent)) * input.tangent.w;
+        }
+    }
     let normal = normalized(tangent * scaled.x + bitangent * scaled.y + unit * scaled.z);
     let cc_mapped = sampled_texture(entry.clearcoat_normal_texture, first, second);
     let cc_scaled = vec3<f32>(

@@ -4,6 +4,8 @@ pub struct Vertex {
     pub normal: [f32; 3],
     pub uv: [f32; 2],
     pub uv1: [f32; 2],
+    pub color: [f32; 4],
+    pub tangent: [f32; 4],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -68,6 +68,9 @@ struct PackedVertex {
     normal: u32,
     uv: u32,
     uv1: u32,
+    tangent: u32,
+    color: u32,
+    tangent_sign: u32,
 };
 
 struct PackedSkin {

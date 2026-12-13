@@ -48,6 +48,10 @@ fn pack_vertex(vertex: &Vertex) -> PackedVertexRecord {
         vertex.position.iter().all(|value| value.is_finite()),
         "a vertex holds a position of no finite number",
     );
+    let tangent_length2 = vertex.tangent[0] * vertex.tangent[0]
+        + vertex.tangent[1] * vertex.tangent[1]
+        + vertex.tangent[2] * vertex.tangent[2];
+    let has_tangent = tangent_length2 > 0.0 && tangent_length2.is_finite();
     PackedVertexRecord {
         position_x: vertex.position[0],
         position_y: vertex.position[1],
@@ -55,7 +59,29 @@ fn pack_vertex(vertex: &Vertex) -> PackedVertexRecord {
         normal: packed_normal(vertex.normal),
         uv: packed_coordinates(vertex.uv),
         uv1: packed_coordinates(vertex.uv1),
+        tangent: if has_tangent {
+            packed_normal([vertex.tangent[0], vertex.tangent[1], vertex.tangent[2]])
+        } else {
+            0
+        },
+        color: packed_color(vertex.color),
+        tangent_sign: if !has_tangent {
+            0
+        } else if vertex.tangent[3] < 0.0 {
+            2
+        } else {
+            1
+        },
     }
+}
+
+fn packed_color(color: [f32; 4]) -> u32 {
+    assert!(
+        color.iter().all(|value| (0.0..=1.0).contains(value)),
+        "a vertex holds the color {color:?} outside the unit cube",
+    );
+    let channel = |value: f32| (value * 255.0).round() as u32;
+    channel(color[0]) | channel(color[1]) << 8 | channel(color[2]) << 16 | channel(color[3]) << 24
 }
 
 fn packed_normal(normal: [f32; 3]) -> u32 {
@@ -170,5 +196,33 @@ fn packed_skin(skin: &SkinVertexRecord) -> PackedSkinRecord {
         joints_lo: joints[0] | joints[1] << 16,
         joints_hi: joints[2] | joints[3] << 16,
         weights: units[0] | units[1] << 8 | units[2] << 16 | units[3] << 24,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vertex(color: [f32; 4], tangent: [f32; 4]) -> Vertex {
+        Vertex {
+            position: [0.0; 3],
+            normal: [0.0, 0.0, 1.0],
+            uv: [0.0; 2],
+            uv1: [0.0; 2],
+            color,
+            tangent,
+        }
+    }
+
+    #[test]
+    fn color_and_tangent_pack() {
+        let packed = pack_vertex(&vertex([1.0, 0.5, 0.25, 0.75], [1.0, 0.0, 0.0, -1.0]));
+        assert_eq!(packed.color, 255 | 128 << 8 | 64 << 16 | 191 << 24);
+        assert_eq!(packed.tangent_sign, 2);
+        assert_ne!(packed.tangent, 0);
+        let plain = pack_vertex(&vertex([1.0, 1.0, 1.0, 1.0], [0.0; 4]));
+        assert_eq!(plain.tangent_sign, 0);
+        assert_eq!(plain.tangent, 0);
+        assert_eq!(plain.color, 0xFFFF_FFFF);
     }
 }
