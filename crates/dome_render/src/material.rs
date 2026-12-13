@@ -1351,8 +1351,15 @@ impl MaterialLibrary {
             && held.mode != AlphaMode::Blend
     }
 
-    pub(crate) fn set_metallic_override(&mut self, material: Material, value: Option<f32>) -> bool {
-        let metallic = value.unwrap_or(self.held(material).metallic_authored);
+    pub(crate) fn set_metallic_override(
+        &mut self,
+        material: Material,
+        value: Option<(f32, f32)>,
+    ) -> bool {
+        let authored = self.held(material).metallic_authored;
+        let metallic = value.map_or(authored, |(held, weight)| {
+            authored + (held - authored) * weight
+        });
         assert!(
             (0.0..=1.0).contains(&metallic),
             "a material metallic factor {metallic} lies outside the unit range",
@@ -1370,9 +1377,12 @@ impl MaterialLibrary {
     pub(crate) fn set_roughness_override(
         &mut self,
         material: Material,
-        value: Option<f32>,
+        value: Option<(f32, f32)>,
     ) -> bool {
-        let roughness = value.unwrap_or(self.held(material).roughness_authored);
+        let authored = self.held(material).roughness_authored;
+        let roughness = value.map_or(authored, |(held, weight)| {
+            authored + (held - authored) * weight
+        });
         assert!(
             (0.0..=1.0).contains(&roughness),
             "a material roughness factor {roughness} lies outside the unit range",
@@ -1396,10 +1406,12 @@ impl MaterialLibrary {
     pub(crate) fn set_emissive_override(
         &mut self,
         material: Material,
-        value: Option<Vec3>,
+        value: Option<(Vec3, f32)>,
     ) -> bool {
         let authored = self.held(material).emissive;
-        let factor = value.unwrap_or(authored);
+        let factor = value.map_or(authored, |(held, weight)| {
+            authored + (held - authored) * weight
+        });
         assert!(
             factor.x.is_finite()
                 && factor.y.is_finite()
@@ -1423,9 +1435,12 @@ impl MaterialLibrary {
     pub(crate) fn set_emissive_strength_override(
         &mut self,
         material: Material,
-        value: Option<f32>,
+        value: Option<(f32, f32)>,
     ) -> bool {
-        let strength = value.unwrap_or(self.held(material).emissive_strength);
+        let authored = self.held(material).emissive_strength;
+        let strength = value.map_or(authored, |(held, weight)| {
+            authored + (held - authored) * weight
+        });
         assert!(
             strength.is_finite() && strength >= 0.0,
             "a material emissive strength {strength} lies outside the non-negative range",
@@ -1443,7 +1458,7 @@ impl MaterialLibrary {
     pub(crate) fn set_base_color_override(
         &mut self,
         material: Material,
-        value: Option<Vec4>,
+        value: Option<(Vec4, f32)>,
     ) -> bool {
         let held = self.held(material);
         let authored = Fvec4 {
@@ -1452,11 +1467,12 @@ impl MaterialLibrary {
             z: held.base_color.z,
             w: held.alpha,
         };
-        let factor = value.map_or(authored, |held| Fvec4 {
-            x: held.x,
-            y: held.y,
-            z: held.z,
-            w: held.w,
+        let blend = |from: f32, to: f32, weight: f32| from + (to - from) * weight;
+        let factor = value.map_or(authored, |(next, weight)| Fvec4 {
+            x: blend(authored.x, next.x, weight),
+            y: blend(authored.y, next.y, weight),
+            z: blend(authored.z, next.z, weight),
+            w: blend(authored.w, next.w, weight),
         });
         assert!(
             (0.0..=1.0).contains(&factor.x)

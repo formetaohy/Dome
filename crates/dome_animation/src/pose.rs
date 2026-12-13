@@ -13,34 +13,34 @@ pub(crate) struct Pose {
     weights: Vec<(Entity, [f32; 4])>,
     cleared_weights: Vec<Entity>,
     held_weights: Vec<Entity>,
-    emissives: Vec<(Entity, Vec3)>,
+    emissives: Vec<(Entity, (Vec3, f32))>,
     cleared_emissives: Vec<Entity>,
     held_emissives: Vec<Entity>,
-    intensities: Vec<(Entity, f32)>,
+    intensities: Vec<(Entity, (f32, f32))>,
     cleared_intensities: Vec<Entity>,
     held_intensities: Vec<Entity>,
-    colors: Vec<(Entity, Vec3)>,
+    colors: Vec<(Entity, (Vec3, f32))>,
     cleared_colors: Vec<Entity>,
     held_colors: Vec<Entity>,
-    strengths: Vec<(Entity, f32)>,
+    strengths: Vec<(Entity, (f32, f32))>,
     cleared_strengths: Vec<Entity>,
     held_strengths: Vec<Entity>,
-    base_colors: Vec<(Entity, [f32; 4])>,
+    base_colors: Vec<(Entity, ([f32; 4], f32))>,
     cleared_base_colors: Vec<Entity>,
     held_base_colors: Vec<Entity>,
-    metallics: Vec<(Entity, f32)>,
+    metallics: Vec<(Entity, (f32, f32))>,
     cleared_metallics: Vec<Entity>,
     held_metallics: Vec<Entity>,
-    roughnesses: Vec<(Entity, f32)>,
+    roughnesses: Vec<(Entity, (f32, f32))>,
     cleared_roughnesses: Vec<Entity>,
     held_roughnesses: Vec<Entity>,
-    ranges: Vec<(Entity, f32)>,
+    ranges: Vec<(Entity, (f32, f32))>,
     cleared_ranges: Vec<Entity>,
     held_ranges: Vec<Entity>,
-    spot_inners: Vec<(Entity, f32)>,
+    spot_inners: Vec<(Entity, (f32, f32))>,
     cleared_spot_inners: Vec<Entity>,
     held_spot_inners: Vec<Entity>,
-    spot_outers: Vec<(Entity, f32)>,
+    spot_outers: Vec<(Entity, (f32, f32))>,
     cleared_spot_outers: Vec<Entity>,
     held_spot_outers: Vec<Entity>,
     posed: Vec<Entity>,
@@ -111,8 +111,8 @@ impl Blend<Vec3> {
         }
     }
 
-    fn posed(&self) -> Option<Vec3> {
-        self.value.map(|value| value * self.weight.min(1.0))
+    fn weighted(&self) -> Option<(Vec3, f32)> {
+        self.value.map(|value| (value, self.weight.min(1.0)))
     }
 }
 
@@ -126,8 +126,8 @@ impl Blend<f32> {
         self.weight = total;
     }
 
-    fn posed(&self) -> Option<f32> {
-        self.value.map(|value| value * self.weight.min(1.0))
+    fn weighted(&self) -> Option<(f32, f32)> {
+        self.value.map(|value| (value, self.weight.min(1.0)))
     }
 }
 
@@ -141,6 +141,10 @@ impl Blend<[f32; 4]> {
             None => value,
         });
         self.weight = total;
+    }
+
+    fn weighted(&self) -> Option<([f32; 4], f32)> {
+        self.value.map(|value| (value, self.weight.min(1.0)))
     }
 
     fn blended(&self) -> Option<[f32; 4]> {
@@ -259,7 +263,7 @@ impl Pose {
         &self.cleared_weights
     }
 
-    pub(crate) fn posed_emissives(&self) -> &[(Entity, Vec3)] {
+    pub(crate) fn posed_emissives(&self) -> &[(Entity, (Vec3, f32))] {
         &self.emissives
     }
 
@@ -267,7 +271,7 @@ impl Pose {
         &self.cleared_emissives
     }
 
-    pub(crate) fn posed_intensities(&self) -> &[(Entity, f32)] {
+    pub(crate) fn posed_intensities(&self) -> &[(Entity, (f32, f32))] {
         &self.intensities
     }
 
@@ -275,7 +279,7 @@ impl Pose {
         &self.cleared_intensities
     }
 
-    pub(crate) fn posed_colors(&self) -> &[(Entity, Vec3)] {
+    pub(crate) fn posed_colors(&self) -> &[(Entity, (Vec3, f32))] {
         &self.colors
     }
 
@@ -283,7 +287,7 @@ impl Pose {
         &self.cleared_colors
     }
 
-    pub(crate) fn posed_strengths(&self) -> &[(Entity, f32)] {
+    pub(crate) fn posed_strengths(&self) -> &[(Entity, (f32, f32))] {
         &self.strengths
     }
 
@@ -291,7 +295,7 @@ impl Pose {
         &self.cleared_strengths
     }
 
-    pub(crate) fn posed_base_colors(&self) -> &[(Entity, [f32; 4])] {
+    pub(crate) fn posed_base_colors(&self) -> &[(Entity, ([f32; 4], f32))] {
         &self.base_colors
     }
 
@@ -299,7 +303,7 @@ impl Pose {
         &self.cleared_base_colors
     }
 
-    pub(crate) fn posed_metallics(&self) -> &[(Entity, f32)] {
+    pub(crate) fn posed_metallics(&self) -> &[(Entity, (f32, f32))] {
         &self.metallics
     }
 
@@ -307,7 +311,7 @@ impl Pose {
         &self.cleared_metallics
     }
 
-    pub(crate) fn posed_roughnesses(&self) -> &[(Entity, f32)] {
+    pub(crate) fn posed_roughnesses(&self) -> &[(Entity, (f32, f32))] {
         &self.roughnesses
     }
 
@@ -315,7 +319,7 @@ impl Pose {
         &self.cleared_roughnesses
     }
 
-    pub(crate) fn posed_ranges(&self) -> &[(Entity, f32)] {
+    pub(crate) fn posed_ranges(&self) -> &[(Entity, (f32, f32))] {
         &self.ranges
     }
 
@@ -323,7 +327,7 @@ impl Pose {
         &self.cleared_ranges
     }
 
-    pub(crate) fn posed_spot_inners(&self) -> &[(Entity, f32)] {
+    pub(crate) fn posed_spot_inners(&self) -> &[(Entity, (f32, f32))] {
         &self.spot_inners
     }
 
@@ -331,7 +335,7 @@ impl Pose {
         &self.cleared_spot_inners
     }
 
-    pub(crate) fn posed_spot_outers(&self) -> &[(Entity, f32)] {
+    pub(crate) fn posed_spot_outers(&self) -> &[(Entity, (f32, f32))] {
         &self.spot_outers
     }
 
@@ -571,34 +575,34 @@ impl Pose {
             if let Some(values) = entry.weights.blended() {
                 self.weights.push((entry.entity, values));
             }
-            if let Some(value) = entry.emissive.posed() {
+            if let Some(value) = entry.emissive.weighted() {
                 self.emissives.push((entry.entity, value));
             }
-            if let Some(value) = entry.intensity.posed() {
+            if let Some(value) = entry.intensity.weighted() {
                 self.intensities.push((entry.entity, value));
             }
-            if let Some(value) = entry.color.posed() {
+            if let Some(value) = entry.color.weighted() {
                 self.colors.push((entry.entity, value));
             }
-            if let Some(value) = entry.strength.posed() {
+            if let Some(value) = entry.strength.weighted() {
                 self.strengths.push((entry.entity, value));
             }
-            if let Some(values) = entry.base_color.blended() {
+            if let Some(values) = entry.base_color.weighted() {
                 self.base_colors.push((entry.entity, values));
             }
-            if let Some(value) = entry.metallic.posed() {
+            if let Some(value) = entry.metallic.weighted() {
                 self.metallics.push((entry.entity, value));
             }
-            if let Some(value) = entry.roughness.posed() {
+            if let Some(value) = entry.roughness.weighted() {
                 self.roughnesses.push((entry.entity, value));
             }
-            if let Some(value) = entry.range.posed() {
+            if let Some(value) = entry.range.weighted() {
                 self.ranges.push((entry.entity, value));
             }
-            if let Some(value) = entry.spot_inner.posed() {
+            if let Some(value) = entry.spot_inner.weighted() {
                 self.spot_inners.push((entry.entity, value));
             }
-            if let Some(value) = entry.spot_outer.posed() {
+            if let Some(value) = entry.spot_outer.weighted() {
                 self.spot_outers.push((entry.entity, value));
             }
         }
@@ -676,4 +680,23 @@ fn settle<T>(held: &mut Vec<Entity>, values: &[(Entity, T)], cleared: &mut Vec<E
     retained.sort_unstable();
     retained.dedup();
     *held = retained;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weighted_reports_the_raw_value_and_capped_weight() {
+        let mut blend: Blend<f32> = Blend::new();
+        assert_eq!(blend.weighted(), None);
+        blend.add(10.0, 0.25);
+        assert_eq!(blend.weighted(), Some((10.0, 0.25)));
+        blend.add(20.0, 0.25);
+        assert_eq!(blend.weighted(), Some((15.0, 0.5)));
+        blend.add(30.0, 2.0);
+        let (value, weight) = blend.weighted().expect("a blended track weights");
+        assert_eq!(weight, 1.0);
+        assert!((value - 27.0).abs() < 1e-6, "{value}");
+    }
 }

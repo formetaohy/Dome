@@ -236,7 +236,7 @@ impl Renderer {
         self.materials.set(material, desc);
     }
 
-    pub(crate) fn set_emissive_override(&mut self, material: Material, value: Option<Vec3>) {
+    pub(crate) fn set_emissive_override(&mut self, material: Material, value: Option<(Vec3, f32)>) {
         if self.materials.set_emissive_override(material, value) {
             self.pick_frame = None;
         }
@@ -245,7 +245,7 @@ impl Renderer {
     pub(crate) fn set_emissive_strength_override(
         &mut self,
         material: Material,
-        value: Option<f32>,
+        value: Option<(f32, f32)>,
     ) {
         if self
             .materials
@@ -258,20 +258,20 @@ impl Renderer {
     pub(crate) fn set_base_color_override(
         &mut self,
         material: Material,
-        value: Option<dome_math::Vec4>,
+        value: Option<(dome_math::Vec4, f32)>,
     ) {
         if self.materials.set_base_color_override(material, value) {
             self.pick_frame = None;
         }
     }
 
-    pub(crate) fn set_metallic_override(&mut self, material: Material, value: Option<f32>) {
+    pub(crate) fn set_metallic_override(&mut self, material: Material, value: Option<(f32, f32)>) {
         if self.materials.set_metallic_override(material, value) {
             self.pick_frame = None;
         }
     }
 
-    pub(crate) fn set_roughness_override(&mut self, material: Material, value: Option<f32>) {
+    pub(crate) fn set_roughness_override(&mut self, material: Material, value: Option<(f32, f32)>) {
         if self.materials.set_roughness_override(material, value) {
             self.pick_frame = None;
         }

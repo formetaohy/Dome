@@ -186,7 +186,7 @@ impl AnimationMachine {
         self.player.cleared_weights()
     }
 
-    pub fn posed_emissives(&self) -> &[(Entity, dome_math::Vec3)] {
+    pub fn posed_emissives(&self) -> &[(Entity, (dome_math::Vec3, f32))] {
         self.player.posed_emissives()
     }
 
@@ -194,7 +194,7 @@ impl AnimationMachine {
         self.player.cleared_emissives()
     }
 
-    pub fn posed_intensities(&self) -> &[(Entity, f32)] {
+    pub fn posed_intensities(&self) -> &[(Entity, (f32, f32))] {
         self.player.posed_intensities()
     }
 
@@ -202,7 +202,7 @@ impl AnimationMachine {
         self.player.cleared_intensities()
     }
 
-    pub fn posed_colors(&self) -> &[(Entity, dome_math::Vec3)] {
+    pub fn posed_colors(&self) -> &[(Entity, (dome_math::Vec3, f32))] {
         self.player.posed_colors()
     }
 
@@ -210,7 +210,7 @@ impl AnimationMachine {
         self.player.cleared_colors()
     }
 
-    pub fn posed_strengths(&self) -> &[(Entity, f32)] {
+    pub fn posed_strengths(&self) -> &[(Entity, (f32, f32))] {
         self.player.posed_strengths()
     }
 
@@ -218,7 +218,7 @@ impl AnimationMachine {
         self.player.cleared_strengths()
     }
 
-    pub fn posed_base_colors(&self) -> &[(Entity, [f32; 4])] {
+    pub fn posed_base_colors(&self) -> &[(Entity, ([f32; 4], f32))] {
         self.player.posed_base_colors()
     }
 
@@ -226,7 +226,7 @@ impl AnimationMachine {
         self.player.cleared_base_colors()
     }
 
-    pub fn posed_metallics(&self) -> &[(Entity, f32)] {
+    pub fn posed_metallics(&self) -> &[(Entity, (f32, f32))] {
         self.player.posed_metallics()
     }
 
@@ -234,7 +234,7 @@ impl AnimationMachine {
         self.player.cleared_metallics()
     }
 
-    pub fn posed_roughnesses(&self) -> &[(Entity, f32)] {
+    pub fn posed_roughnesses(&self) -> &[(Entity, (f32, f32))] {
         self.player.posed_roughnesses()
     }
 
@@ -242,7 +242,7 @@ impl AnimationMachine {
         self.player.cleared_roughnesses()
     }
 
-    pub fn posed_ranges(&self) -> &[(Entity, f32)] {
+    pub fn posed_ranges(&self) -> &[(Entity, (f32, f32))] {
         self.player.posed_ranges()
     }
 
@@ -250,7 +250,7 @@ impl AnimationMachine {
         self.player.cleared_ranges()
     }
 
-    pub fn posed_spot_inners(&self) -> &[(Entity, f32)] {
+    pub fn posed_spot_inners(&self) -> &[(Entity, (f32, f32))] {
         self.player.posed_spot_inners()
     }
 
@@ -258,7 +258,7 @@ impl AnimationMachine {
         self.player.cleared_spot_inners()
     }
 
-    pub fn posed_spot_outers(&self) -> &[(Entity, f32)] {
+    pub fn posed_spot_outers(&self) -> &[(Entity, (f32, f32))] {
         self.player.posed_spot_outers()
     }
 

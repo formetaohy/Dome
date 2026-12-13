@@ -46,23 +46,23 @@ impl Renderer {
             for (entity, binding) in bindings.iter() {
                 let value = overrides
                     .and_then(|column| column.get(entity))
-                    .map(|held| held.0);
+                    .map(|held| (held.value, held.weight));
                 self.set_emissive_override(binding.0, value);
                 let strength = strengths
                     .and_then(|column| column.get(entity))
-                    .map(|held| held.0);
+                    .map(|held| (held.value, held.weight));
                 self.set_emissive_strength_override(binding.0, strength);
                 let base = base_colors
                     .and_then(|column| column.get(entity))
-                    .map(|held| held.0);
+                    .map(|held| (held.value, held.weight));
                 self.set_base_color_override(binding.0, base);
                 let metallic = metallics
                     .and_then(|column| column.get(entity))
-                    .map(|held| held.0);
+                    .map(|held| (held.value, held.weight));
                 self.set_metallic_override(binding.0, metallic);
                 let roughness = roughnesses
                     .and_then(|column| column.get(entity))
-                    .map(|held| held.0);
+                    .map(|held| (held.value, held.weight));
                 self.set_roughness_override(binding.0, roughness);
             }
         }
@@ -609,13 +609,17 @@ fn fill_lights(
         (
             colors
                 .and_then(|column| column.get(entity))
-                .map_or(color, |held| held.0),
+                .map_or(color, |held| color + (held.value - color) * held.weight),
             intensities
                 .and_then(|column| column.get(entity))
-                .map_or(intensity, |held| held.0),
+                .map_or(intensity, |held| {
+                    intensity + (held.value - intensity) * held.weight
+                }),
             ranges
                 .and_then(|column| column.get(entity))
-                .map_or(range, |held| held.0.max(0.0001)),
+                .map_or(range, |held| {
+                    (range + (held.value - range) * held.weight).max(0.0001)
+                }),
         )
     };
     if let (Some(transforms), Some(light_column)) = (transforms, light_column) {
@@ -708,10 +712,14 @@ fn fill_lights(
                 effective(entity, light.color, light.intensity, light.range);
             let outer = spot_outers
                 .and_then(|column| column.get(entity))
-                .map_or(light.outer, |held| held.0.max(0.0001));
+                .map_or(light.outer, |held| {
+                    (light.outer + (held.value - light.outer) * held.weight).max(0.0001)
+                });
             let inner = spot_inners
                 .and_then(|column| column.get(entity))
-                .map_or(light.inner, |held| held.0)
+                .map_or(light.inner, |held| {
+                    light.inner + (held.value - light.inner) * held.weight
+                })
                 .min(outer);
             gathered.push((
                 entity,
@@ -879,15 +887,33 @@ mod tests {
     fn range_and_spot_overrides_are_stale() {
         let (mut world, entity) = world_with_light();
         let cache = stored(&world, entity, false);
-        world.insert(entity, RangeOverride(4.0));
+        world.insert(
+            entity,
+            RangeOverride {
+                value: 4.0,
+                weight: 1.0,
+            },
+        );
         assert!(cache.stale(&world, &[], Vec3::ZERO, 0.5));
         let (mut world, entity) = world_with_light();
         let cache = stored(&world, entity, false);
-        world.insert(entity, SpotInnerOverride(0.2));
+        world.insert(
+            entity,
+            SpotInnerOverride {
+                value: 0.2,
+                weight: 1.0,
+            },
+        );
         assert!(cache.stale(&world, &[], Vec3::ZERO, 0.5));
         let (mut world, entity) = world_with_light();
         let cache = stored(&world, entity, false);
-        world.insert(entity, SpotOuterOverride(0.4));
+        world.insert(
+            entity,
+            SpotOuterOverride {
+                value: 0.4,
+                weight: 1.0,
+            },
+        );
         assert!(cache.stale(&world, &[], Vec3::ZERO, 0.5));
     }
 

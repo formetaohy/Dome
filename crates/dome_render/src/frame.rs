@@ -62,10 +62,10 @@ pub(crate) fn light_of(world: &World, phase: f32) -> (DirectionalLight, Mat4) {
         .min_by_key(|(entity, ..)| *entity)
         .map(|(entity, mut light, transform)| {
             if let Some(held) = world.get::<dome_ecs::IntensityOverride>(entity) {
-                light.intensity = held.0;
+                light.intensity = light.intensity + (held.value - light.intensity) * held.weight;
             }
             if let Some(held) = world.get::<dome_ecs::ColorOverride>(entity) {
-                light.color = held.0;
+                light.color = light.color + (held.value - light.color) * held.weight;
             }
             (light, transform)
         })
