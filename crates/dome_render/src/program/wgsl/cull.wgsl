@@ -142,7 +142,8 @@ fn normal_matrix(instance: Instance) -> mat3x3<f32> {
     let b = instance.model1.xyz;
     let c = instance.model2.xyz;
     let det = dot(a, cross3(b, c));
-    if abs(det) < 0.000000001 {
+    let product = length(a) * length(b) * length(c);
+    if abs(det) <= product * 0.000000001 {
         return mat3x3<f32>(a, b, c);
     }
     let scale = 1.0 / det;
