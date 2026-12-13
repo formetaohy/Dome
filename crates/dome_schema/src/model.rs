@@ -1,10 +1,10 @@
 use crate::NodeComponents;
 use crate::node::{MeshRef, SkinRef};
-use dome_gltf::{AlphaMode, Filter, Model, Sampler, TextureSlot, Wrap};
+use dome_gltf::{AlphaMode, Filter, LightKind, Model, Sampler, TextureSlot, Wrap};
 use dome_math::Vec3;
 use dome_render::{
-    AddressMode, FilterMode, MipFilter, SamplerDesc, SkinVertexRecord, TextureCoordinate,
-    TextureTransform,
+    AddressMode, DirectionalLight, FilterMode, MipFilter, PointLight, SamplerDesc,
+    SkinVertexRecord, TextureCoordinate, TextureTransform,
 };
 use dome_scene::{
     AnimationAsset, AnimationEntry, ImageEntry, MaterialAsset, MaterialEntry, MaterialTexture,
@@ -260,6 +260,25 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
             node.insert(SkinRef::new(
                 format!("{}_skin_{skin}", instance.id).as_str(),
             ));
+        }
+        if let Some(light) = source.light {
+            let held_light = &held.lights[light];
+            match held_light.kind {
+                LightKind::Directional => {
+                    node.insert(DirectionalLight::new(
+                        held_light.color,
+                        held_light.intensity,
+                        100.0,
+                    ));
+                }
+                LightKind::Point => {
+                    node.insert(PointLight::new(
+                        held_light.color,
+                        held_light.intensity,
+                        held_light.range.unwrap_or(1000.0),
+                    ));
+                }
+            }
         }
         let parent = node.id.clone();
         nodes.push(node);

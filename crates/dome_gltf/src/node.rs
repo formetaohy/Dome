@@ -7,22 +7,48 @@ pub struct Node {
     pub mesh: Option<usize>,
     pub skin: Option<usize>,
     pub weights: Option<[f32; 4]>,
+    pub light: Option<usize>,
     pub children: Vec<usize>,
 }
 
-pub(crate) fn build(document: &crate::document::Document, what: &str) -> Result<Vec<Node>, String> {
+#[derive(serde::Deserialize)]
+struct LightRef {
+    light: usize,
+}
+
+pub(crate) fn build(
+    document: &crate::document::Document,
+    lights: usize,
+    what: &str,
+) -> Result<Vec<Node>, String> {
     document
         .nodes
         .iter()
         .enumerate()
         .map(|(index, node)| {
             let what = format!("node {index} of {what}");
+            let light = node
+                .extensions
+                .as_ref()
+                .map(|extensions| extensions.parse::<LightRef>(crate::model::LIGHTS_PUNCTUAL))
+                .transpose()
+                .map_err(|error| format!("{what} holds its punctual light {error}"))?
+                .flatten()
+                .map(|held| held.light);
+            if let Some(light) = light
+                && light >= lights
+            {
+                return Err(format!(
+                    "{what} names the light {light}, which the model does not hold"
+                ));
+            }
             Ok(Node {
                 name: node.name.clone(),
                 transform: transform(node, &what)?,
                 mesh: node.mesh,
                 skin: node.skin,
                 weights: weights(node, document, &what)?,
+                light,
                 children: node.children.clone().unwrap_or_default(),
             })
         })

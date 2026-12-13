@@ -31,6 +31,7 @@ pub(crate) struct Document {
     #[serde(default)]
     pub(crate) accessors: Vec<Accessor>,
     pub(crate) extensions_required: Option<Vec<String>>,
+    pub(crate) extensions: Option<Extensions>,
     #[serde(default)]
     pub(crate) extensions_used: Vec<String>,
 }
@@ -53,6 +54,7 @@ pub(crate) struct Node {
     pub(crate) mesh: Option<usize>,
     pub(crate) skin: Option<usize>,
     pub(crate) weights: Option<Vec<f32>>,
+    pub(crate) extensions: Option<Extensions>,
     pub(crate) matrix: Option<[f32; 16]>,
     pub(crate) translation: Option<[f32; 3]>,
     pub(crate) rotation: Option<[f32; 4]>,

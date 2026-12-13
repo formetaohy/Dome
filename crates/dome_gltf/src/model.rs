@@ -7,17 +7,48 @@ use crate::node::{self, Node};
 use crate::texture::Texture;
 use crate::vertex::{SkinVertex, Vertex};
 use dome_animation::{Interpolation, Property};
-use dome_math::Mat4;
+use dome_math::{Mat4, Vec3};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const SUPPORTED_EXTENSIONS: [&str; 4] = [
+const SUPPORTED_EXTENSIONS: [&str; 5] = [
     "KHR_texture_transform",
     "KHR_materials_emissive_strength",
     "KHR_materials_specular",
     "KHR_materials_ior",
+    "KHR_lights_punctual",
 ];
+
+pub(crate) const LIGHTS_PUNCTUAL: &str = "KHR_lights_punctual";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LightKind {
+    Directional,
+    Point,
+}
+
+pub struct Light {
+    pub kind: LightKind,
+    pub color: Vec3,
+    pub intensity: f32,
+    pub range: Option<f32>,
+}
+
+#[derive(serde::Deserialize)]
+struct LightsExtension {
+    lights: Vec<LightDef>,
+}
+
+#[derive(serde::Deserialize)]
+struct LightDef {
+    #[serde(rename = "type")]
+    kind: String,
+    color: Option<[f32; 3]>,
+    intensity: Option<f32>,
+    range: Option<f32>,
+    spot: Option<serde_json::Value>,
+}
 const DECODE_BUDGET: u64 = 64 << 20;
 
 #[derive(Clone, Default)]
@@ -43,6 +74,7 @@ pub struct Model {
     pub skins: Vec<Skin>,
     pub animations: Vec<Animation>,
     pub nodes: Vec<Node>,
+    pub lights: Vec<Light>,
     pub roots: Vec<usize>,
 }
 
@@ -133,7 +165,8 @@ impl Model {
         let meshes = meshes(&document, &store, &materials, &what, &mut budget)?;
         let skins = skins(&document, &store, &what)?;
         let animations = animations(&document, &store, &what)?;
-        let nodes = node::build(&document, &what)?;
+        let lights = lights(&document, &what)?;
+        let nodes = node::build(&document, lights.len(), &what)?;
         validate_nodes(&nodes, &document, &skins, &what)?;
         validate_skins(&nodes, &meshes, &skins, &what)?;
         let roots = roots(&document, &nodes)?;
@@ -145,6 +178,7 @@ impl Model {
             skins,
             animations,
             nodes,
+            lights,
             roots,
         })
     }
@@ -247,6 +281,58 @@ fn meshes(
             })
         })
         .collect()
+}
+
+fn lights(document: &Document, what: &str) -> Result<Vec<Light>, String> {
+    let parsed = document
+        .extensions
+        .as_ref()
+        .map(|extensions| extensions.parse::<LightsExtension>(LIGHTS_PUNCTUAL))
+        .transpose()
+        .map_err(|error| format!("{what} holds its punctual lights {error}"))?;
+    let Some(held) = parsed.flatten() else {
+        return Ok(Vec::new());
+    };
+    let mut lights = Vec::with_capacity(held.lights.len());
+    for (index, def) in held.lights.into_iter().enumerate() {
+        let at = format!("light {index} of {what}");
+        if def.spot.is_some() {
+            return Err(format!("{at} is a spot light"));
+        }
+        let kind = match def.kind.as_str() {
+            "directional" => LightKind::Directional,
+            "point" => LightKind::Point,
+            "spot" => return Err(format!("{at} is a spot light")),
+            other => return Err(format!("{at} is the light type {other}")),
+        };
+        let color = Vec3::from_array(def.color.unwrap_or([1.0; 3]));
+        if !color.x.is_finite()
+            || !color.y.is_finite()
+            || !color.z.is_finite()
+            || color.x < 0.0
+            || color.y < 0.0
+            || color.z < 0.0
+        {
+            return Err(format!("{at} holds the color {color:?}"));
+        }
+        let intensity = def.intensity.unwrap_or(1.0);
+        if !intensity.is_finite() || intensity <= 0.0 {
+            return Err(format!("{at} holds the intensity {intensity}"));
+        }
+        let range = match def.range {
+            Some(0.0) => None,
+            Some(held) if held.is_finite() && held > 0.0 => Some(held),
+            Some(held) => return Err(format!("{at} holds the range {held}")),
+            None => None,
+        };
+        lights.push(Light {
+            kind,
+            color,
+            intensity,
+            range,
+        });
+    }
+    Ok(lights)
 }
 
 fn skins(document: &Document, store: &Store<'_>, what: &str) -> Result<Vec<Skin>, String> {
