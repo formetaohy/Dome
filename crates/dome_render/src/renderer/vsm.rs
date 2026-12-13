@@ -302,6 +302,13 @@ impl VirtualShadows {
         }
     }
 
+    pub(crate) fn grace_ranges(&self) -> (u32, u32) {
+        (
+            grace_max(self.cascade_grace, &self.jitter[0..POINT_BASE]),
+            grace_max(self.point_grace, &self.jitter[POINT_BASE..PROBE_BASE]),
+        )
+    }
+
     pub(crate) fn set_grace(&mut self, grace: u8) {
         self.cascade_grace = grace;
         self.point_grace = grace;
@@ -631,6 +638,15 @@ impl VirtualShadows {
             (phys / pool_pages_x * PAGE_TEXELS) as f32,
         )
     }
+}
+
+fn grace_max(base: u8, jitter: &[u8]) -> u32 {
+    let bonus = jitter
+        .iter()
+        .map(|held| u32::from((*held).min(MAX_GRACE_BONUS)))
+        .max()
+        .unwrap_or(0);
+    u32::from(base) + bonus
 }
 
 fn invalidate_undemanded(
@@ -1030,6 +1046,15 @@ mod tests {
         );
         assert_eq!(table[0], 0);
         assert_eq!(reverse[0], -1);
+    }
+
+    #[test]
+    fn grace_max_adds_the_capped_bonus() {
+        assert_eq!(grace_max(1, &[]), 1);
+        assert_eq!(grace_max(1, &[0, 0, 0]), 1);
+        assert_eq!(grace_max(1, &[0, 2, 1]), 3);
+        assert_eq!(grace_max(4, &[9, 200]), 4 + u32::from(MAX_GRACE_BONUS));
+        assert_eq!(grace_max(0, &[1]), 1);
     }
 
     #[test]

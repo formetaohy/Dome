@@ -140,6 +140,8 @@ pub struct FrameStats {
     pub spot_cone_gap: Option<f32>,
     pub reflection_generations: u32,
     pub reflection_gain: Option<f32>,
+    pub cascade_grace: u32,
+    pub point_grace: u32,
     pub memory: Memory,
 }
 

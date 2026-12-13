@@ -435,6 +435,7 @@ impl Renderer {
             let kind = self.graph.kind(at);
             self.run(kind, &mut submission, &mut frame, timings);
         }
+        let (cascade_grace, point_grace) = self.vsm.grace_ranges();
         let queued = Queued {
             frame: drawn,
             width,
@@ -447,6 +448,8 @@ impl Renderer {
             spot_gap: spot_cone_gap(collection.lights),
             reflection_generations: self.reflection_generations,
             reflection_gain: self.reflection_gain_last,
+            cascade_grace,
+            point_grace,
         };
         self.commit(submission, timings, surface, queued, drawn);
         if let Some(bake) = frame.bake {
