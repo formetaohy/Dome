@@ -19,18 +19,18 @@ fn posed(held: Instance, vertex: u32, base: u32, rest: vec4<f32>, normal: vec4<f
     var displaced = rest;
     var displaced_normal = normal;
     var displaced_tangent = tangent;
+    var level = 0u;
+    if held.lod_counts.y > 0u && vertex >= held.lod_firsts.y {
+        level = 1u;
+    }
+    if held.lod_counts.z > 0u && vertex >= held.lod_firsts.z {
+        level = 2u;
+    }
+    if held.lod_counts.w > 0u && vertex >= held.lod_firsts.w {
+        level = 3u;
+    }
+    let local = vertex - held.lod_firsts[level];
     if held.morph_count > 0u {
-        var level = 0u;
-        if held.lod_counts.y > 0u && vertex >= held.lod_firsts.y {
-            level = 1u;
-        }
-        if held.lod_counts.z > 0u && vertex >= held.lod_firsts.z {
-            level = 2u;
-        }
-        if held.lod_counts.w > 0u && vertex >= held.lod_firsts.w {
-            level = 3u;
-        }
-        let local = vertex - held.lod_firsts[level];
         let morph_base = held.morph_bases[level];
         for (var channel = 0u; channel < held.morph_count; channel = channel + 1u) {
             let delta = morphs[morph_base + local * 4u + channel];
@@ -43,7 +43,7 @@ fn posed(held: Instance, vertex: u32, base: u32, rest: vec4<f32>, normal: vec4<f
     if held.joints == 0u {
         return Placed(displaced, displaced_normal, displaced_tangent);
     }
-    let skin = unpack_skin(skins[held.skin + (vertex - held.vertex)]);
+    let skin = unpack_skin(skins[held.lod_skin_firsts[level] + local]);
     let at = held.palette + base;
     let first = palette[at + skin.joints.x];
     let second = palette[at + skin.joints.y];

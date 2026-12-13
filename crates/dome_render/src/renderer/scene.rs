@@ -353,6 +353,7 @@ impl Renderer {
                 morph_weights,
                 lod_firsts: geometry.lod_first,
                 lod_counts: geometry.lod_count,
+                lod_skins: geometry.lod_skin_first,
             };
             let key = Key {
                 source,

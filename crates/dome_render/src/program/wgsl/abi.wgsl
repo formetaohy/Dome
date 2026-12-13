@@ -59,6 +59,7 @@ struct Instance {
     morph_weights: vec4<f32>,
     lod_firsts: vec4<u32>,
     lod_counts: vec4<u32>,
+    lod_skin_firsts: vec4<u32>,
 };
 
 struct PackedVertex {

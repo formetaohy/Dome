@@ -250,6 +250,7 @@ pub(crate) struct Placement {
     pub(crate) morph_weights: [f32; 4],
     pub(crate) lod_firsts: [u32; 4],
     pub(crate) lod_counts: [u32; 4],
+    pub(crate) lod_skins: [u32; 4],
 }
 
 #[derive(Clone, Copy)]
@@ -382,6 +383,12 @@ pub(crate) fn record_of(
             y: placement.lod_counts[1],
             z: placement.lod_counts[2],
             w: placement.lod_counts[3],
+        },
+        lod_skin_firsts: crate::abi::Uvec4 {
+            x: placement.lod_skins[0],
+            y: placement.lod_skins[1],
+            z: placement.lod_skins[2],
+            w: placement.lod_skins[3],
         },
         pad1: 0,
         pad2: 0,

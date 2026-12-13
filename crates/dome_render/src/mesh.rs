@@ -77,6 +77,7 @@ pub(crate) struct Geometry {
     pub lod_index_count: [u32; 4],
     pub lod_error: [f32; 4],
     pub lod_clusters: [u32; 4],
+    pub lod_skin_first: [u32; 4],
     pub morph_firsts: [u32; 4],
     pub morph_count: u32,
     pub morph_weights: [f32; 4],
@@ -206,8 +207,10 @@ struct Pending {
 struct PendingLod {
     vertices: Vec<PackedVertexRecord>,
     indices: Vec<u32>,
+    skins: Vec<PackedSkinRecord>,
     written_vertices: u32,
     written_indices: u32,
+    written_skins: u32,
 }
 
 impl Pending {
@@ -217,6 +220,7 @@ impl Pending {
             && self.lods.iter().all(|held| {
                 held.written_vertices as usize == held.vertices.len()
                     && held.written_indices as usize == held.indices.len()
+                    && held.written_skins as usize == held.skins.len()
             })
             && self
                 .skin
@@ -542,13 +546,19 @@ impl MeshLibrary {
             cluster.radius += span;
         }
         let mut levels: Vec<Lod> = Vec::new();
-        if skin.is_none() && indices.len() / 3 >= LOD_MIN_TRIANGLES {
-            let mut current: Option<(Vec<Vertex>, Vec<u32>)> = None;
+        if indices.len() / 3 >= LOD_MIN_TRIANGLES {
+            let mut current: Option<(Vec<Vertex>, Vec<u32>, Vec<SkinVertexRecord>)> = None;
             let mut error = 0.0f32;
             for level in 0..3u32 {
-                let (source_vertices, source_indices): (&[Vertex], &[u32]) = match &current {
-                    Some((held_vertices, held_indices)) => (held_vertices, held_indices),
-                    None => (vertices, indices),
+                let (source_vertices, source_indices, source_skins): (
+                    &[Vertex],
+                    &[u32],
+                    Option<&[SkinVertexRecord]>,
+                ) = match &current {
+                    Some((held_vertices, held_indices, held_skins)) => {
+                        (held_vertices, held_indices, Some(held_skins))
+                    }
+                    None => (vertices, indices, skin),
                 };
                 let source_morphs: &[MorphTarget] = match levels.last() {
                     Some(previous) => &previous.morphs,
@@ -562,6 +572,7 @@ impl MeshLibrary {
                     radius,
                     cells,
                     source_morphs,
+                    source_skins,
                 ) else {
                     break;
                 };
@@ -570,7 +581,11 @@ impl MeshLibrary {
                 for cluster in &mut held.clusters {
                     cluster.radius += span;
                 }
-                current = Some((held.vertices.clone(), held.indices.clone()));
+                current = Some((
+                    held.vertices.clone(),
+                    held.indices.clone(),
+                    held.skins.clone(),
+                ));
                 levels.push(held);
             }
         }
@@ -592,6 +607,7 @@ impl MeshLibrary {
         let mut lod_index_count = [indices.len() as u32, 0, 0, 0];
         let mut lod_error = [0.0, f32::MAX, f32::MAX, f32::MAX];
         let mut lod_clusters = [level0_clusters, 0, 0, 0];
+        let mut lod_skin_first = [skin_first; 4];
         let mut pending_lods: Vec<PendingLod> = Vec::new();
         for (level, held) in levels.iter().enumerate() {
             let at = level + 1;
@@ -604,11 +620,16 @@ impl MeshLibrary {
             if !held.morphs.is_empty() {
                 morph_firsts[at] = self.morphs.claim(held.vertices.len() as u32 * 4).first;
             }
+            if skin.is_some() {
+                lod_skin_first[at] = self.skins.claim(held.skins.len() as u32).first;
+            }
             pending_lods.push(PendingLod {
                 vertices: packing::pack_vertices(&held.vertices),
                 indices: held.indices.clone(),
+                skins: packing::pack_skins(&held.skins),
                 written_vertices: 0,
                 written_indices: 0,
+                written_skins: 0,
             });
             clusters.extend(held.clusters.iter().copied());
         }
@@ -630,6 +651,7 @@ impl MeshLibrary {
                 lod_index_count,
                 lod_error,
                 lod_clusters,
+                lod_skin_first,
                 morph_firsts,
                 morph_count,
                 morph_weights: weights,
@@ -732,6 +754,15 @@ impl MeshLibrary {
                     &mut held.written_indices,
                     front.geometry.lod_index_first[at],
                     INDEX_BYTES,
+                    &mut budget,
+                );
+                pour(
+                    self.skins.buffer(),
+                    queue,
+                    &held.skins,
+                    &mut held.written_skins,
+                    front.geometry.lod_skin_first[at],
+                    SKIN_BYTES,
                     &mut budget,
                 );
             }
@@ -892,6 +923,12 @@ impl MeshLibrary {
                     first: geometry.lod_index_first[level],
                     count: geometry.lod_index_count[level],
                 });
+                if geometry.skin_count > 0 {
+                    self.skins.release(Block {
+                        first: geometry.lod_skin_first[level],
+                        count: geometry.lod_count[level],
+                    });
+                }
             }
         }
     }
@@ -959,6 +996,7 @@ impl MeshLibrary {
 struct Lod {
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
+    skins: Vec<SkinVertexRecord>,
     error: f32,
     clusters: Vec<Cluster>,
     morphs: Vec<MorphTarget>,
@@ -1105,6 +1143,7 @@ fn simplify(
     radius: f32,
     cells: f32,
     morphs: &[MorphTarget],
+    skin: Option<&[SkinVertexRecord]>,
 ) -> Option<Lod> {
     if radius <= 0.0 || !radius.is_finite() {
         return None;
@@ -1125,6 +1164,7 @@ fn simplify(
         morph_positions: Vec<Vec3>,
         morph_normals: Vec<Vec3>,
         morph_tangents: Vec<[f32; 4]>,
+        skin: Vec<(u32, f32)>,
     }
     let mut cells: HashMap<(i32, i32, i32), usize> = HashMap::new();
     let mut collapsed: Vec<Accum> = Vec::new();
@@ -1150,6 +1190,7 @@ fn simplify(
                 morph_positions: vec![Vec3::ZERO; morphs.len()],
                 morph_normals: vec![Vec3::ZERO; morphs.len()],
                 morph_tangents: vec![[0.0; 4]; morphs.len()],
+                skin: Vec::new(),
             });
             collapsed.len() - 1
         });
@@ -1166,6 +1207,33 @@ fn simplify(
         held.tangent += Vec3::new(vertex.tangent[0], vertex.tangent[1], vertex.tangent[2]);
         held.tangent_w += vertex.tangent[3];
         held.count += 1;
+        if let Some(skins) = skin {
+            let record = &skins[source];
+            let joints = [
+                record.joints.x,
+                record.joints.y,
+                record.joints.z,
+                record.joints.w,
+            ];
+            let weights = [
+                record.weights.x,
+                record.weights.y,
+                record.weights.z,
+                record.weights.w,
+            ];
+            for (joint, weight) in joints.into_iter().zip(weights) {
+                if weight > 0.0 {
+                    match held
+                        .skin
+                        .iter_mut()
+                        .find(|(held_joint, _)| *held_joint == joint)
+                    {
+                        Some(slot) => slot.1 += weight,
+                        None => held.skin.push((joint, weight)),
+                    }
+                }
+            }
+        }
         for (target, held_morph) in morphs.iter().enumerate() {
             held.morph_positions[target] += Vec3::from_array(held_morph.positions[source]);
             held.morph_normals[target] += Vec3::from_array(held_morph.normals[source]);
@@ -1274,9 +1342,38 @@ fn simplify(
             ]);
         }
     }
+    let skins: Vec<SkinVertexRecord> = if skin.is_some() {
+        (0..collapsed.len())
+            .filter(|slot| used[*slot])
+            .map(|slot| {
+                let mut ranked = collapsed[slot].skin.clone();
+                ranked.sort_by(|first, second| {
+                    second
+                        .1
+                        .total_cmp(&first.1)
+                        .then_with(|| first.0.cmp(&second.0))
+                });
+                let total: f32 = ranked.iter().take(4).map(|(_, weight)| *weight).sum();
+                let mut joints = [0u32; 4];
+                let mut weights = [0.0f32; 4];
+                if total > 0.0 {
+                    for (at, (joint, weight)) in ranked.iter().take(4).enumerate() {
+                        joints[at] = *joint;
+                        weights[at] = *weight / total;
+                    }
+                } else {
+                    weights[0] = 1.0;
+                }
+                SkinVertexRecord::new(joints, weights)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     Some(Lod {
         vertices: compacted,
         indices: ordered,
+        skins,
         error,
         clusters,
         morphs: simplified_morphs,
@@ -1399,7 +1496,7 @@ mod tests {
     fn simplification_reduces_and_bounds_its_error() {
         let (vertices, indices) = grid(30);
         let (center, radius) = MeshLibrary::bounds(&vertices);
-        let lod = simplify(&vertices, &indices, center, radius, LOD_CELLS, &[])
+        let lod = simplify(&vertices, &indices, center, radius, LOD_CELLS, &[], None)
             .expect("a grid simplifies");
         assert!(lod.indices.len() < indices.len());
         assert!(lod.vertices.len() < vertices.len());
@@ -1411,5 +1508,38 @@ mod tests {
         );
         let covered: u32 = lod.clusters.iter().map(|cluster| cluster.index_count).sum();
         assert_eq!(covered as usize, lod.indices.len());
+    }
+
+    #[test]
+    fn skinned_simplification_keeps_normalized_influences() {
+        let (vertices, indices) = grid(30);
+        let skins: Vec<SkinVertexRecord> = vertices
+            .iter()
+            .enumerate()
+            .map(|(at, _)| {
+                if at % 2 == 0 {
+                    SkinVertexRecord::new([1, 0, 0, 0], [1.0, 0.0, 0.0, 0.0])
+                } else {
+                    SkinVertexRecord::new([0, 1, 0, 0], [0.5, 0.5, 0.0, 0.0])
+                }
+            })
+            .collect();
+        let (center, radius) = MeshLibrary::bounds(&vertices);
+        let lod = simplify(
+            &vertices,
+            &indices,
+            center,
+            radius,
+            LOD_CELLS,
+            &[],
+            Some(&skins),
+        )
+        .expect("a skinned grid simplifies");
+        assert_eq!(lod.skins.len(), lod.vertices.len());
+        for skin in &lod.skins {
+            let total = skin.weights.x + skin.weights.y + skin.weights.z + skin.weights.w;
+            assert!((total - 1.0).abs() < 1e-5, "weights sum to {total}");
+            assert!(skin.joints.x <= 1 && skin.joints.y <= 1);
+        }
     }
 }
