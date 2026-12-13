@@ -767,16 +767,19 @@ fn grid_irradiance(position: vec4<f32>, direction_in: vec4<f32>, roughness: f32,
         let grid = probe_grid[cascade];
         let cell = grid.origin.w;
         let dims = vec3<f32>(f32(grid.dims.x), f32(grid.dims.y), f32(grid.dims.z));
-        let local = (position.xyz - grid.origin.xyz) / cell;
-        let edge = min(local, dims - local);
-        let border = min(min(edge.x, edge.y), edge.z);
+        let local = (position.xyz - grid.origin.xyz) / cell - 0.5;
+        let span = local / (dims - 1.0);
+        let fade = 2.0 / dims;
+        let low = smoothstep(vec3<f32>(0.0), fade, span);
+        let high = smoothstep(vec3<f32>(1.0), 1.0 - fade, span);
+        let border = low.x * low.y * low.z * high.x * high.y * high.z;
         let bias = select(1.0, 1.0 + 3.0 * roughness * f32(cascade), wide == false);
-        let weight = smoothstep(0.0, 2.0, border) / f32(cascade + 1u) * bias;
+        let weight = border / f32(cascade + 1u) * bias;
         if weight <= 0.0 {
             continue;
         }
-        let base_cell = floor(local);
-        let frac = local - base_cell;
+        let base_cell = clamp(floor(local), vec3<f32>(0.0), dims - 2.0);
+        let frac = clamp(local - base_cell, vec3<f32>(0.0), vec3<f32>(1.0));
         var cascade_sum = vec3<f32>(0.0);
         var cascade_weight = 0.0;
         for (var corner = 0u; corner < 8u; corner = corner + 1u) {

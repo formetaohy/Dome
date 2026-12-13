@@ -415,6 +415,15 @@ mod tests {
     }
 
     #[test]
+    fn grid_dims_span_at_least_two_probes() {
+        assert!(
+            GRID_DIMS
+                .iter()
+                .all(|dims| dims.iter().all(|dim| *dim >= 2))
+        );
+    }
+
+    #[test]
     fn grid_cells_fit_the_budget() {
         let total: u32 = GRID_DIMS
             .iter()
