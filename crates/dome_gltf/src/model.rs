@@ -2081,6 +2081,260 @@ mod tests {
     }
 
     #[test]
+    fn spot_cone_tolerance_covers_measured_noise() {
+        struct Rng(u64);
+
+        impl Rng {
+            fn next(&mut self) -> f32 {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                (self.0 >> 40) as f32 / (1u64 << 24) as f32
+            }
+
+            fn range(&mut self, lo: f32, hi: f32) -> f32 {
+                lo + (hi - lo) * self.next()
+            }
+        }
+
+        fn slot(interpolation: Interpolation, key: usize, part: usize) -> usize {
+            match interpolation {
+                Interpolation::CubicSpline => key * 3 + part,
+                _ => key,
+            }
+        }
+
+        fn eval(times: &[f64], values: &[f64], interpolation: Interpolation, time: f64) -> f64 {
+            let keys = times.len();
+            if time <= times[0] {
+                return values[slot(interpolation, 0, 1)];
+            }
+            if time >= times[keys - 1] {
+                return values[slot(interpolation, keys - 1, 1)];
+            }
+            let next = times.partition_point(|held| *held <= time);
+            let (first, second) = (next - 1, next);
+            let span = times[second] - times[first];
+            let phase = (time - times[first]) / span;
+            let v0 = values[slot(interpolation, first, 1)];
+            match interpolation {
+                Interpolation::Step => v0,
+                Interpolation::Linear => v0 + (values[slot(interpolation, second, 1)] - v0) * phase,
+                Interpolation::CubicSpline => {
+                    let m0 = values[slot(interpolation, first, 2)];
+                    let v1 = values[slot(interpolation, second, 1)];
+                    let m1 = values[slot(interpolation, second, 0)];
+                    let t = phase;
+                    let t2 = t * t;
+                    let t3 = t2 * t;
+                    (2.0 * t3 - 3.0 * t2 + 1.0) * v0
+                        + (t3 - 2.0 * t2 + t) * span * m0
+                        + (-2.0 * t3 + 3.0 * t2) * v1
+                        + (t3 - t2) * span * m1
+                }
+            }
+        }
+
+        fn derivative(
+            times: &[f64],
+            values: &[f64],
+            interpolation: Interpolation,
+            time: f64,
+        ) -> f64 {
+            let keys = times.len();
+            if time <= times[0] || time >= times[keys - 1] {
+                return 0.0;
+            }
+            let next = times.partition_point(|held| *held <= time);
+            let (first, second) = (next - 1, next);
+            let span = times[second] - times[first];
+            let phase = (time - times[first]) / span;
+            let v0 = values[slot(interpolation, first, 1)];
+            match interpolation {
+                Interpolation::Step => 0.0,
+                Interpolation::Linear => (values[slot(interpolation, second, 1)] - v0) / span,
+                Interpolation::CubicSpline => {
+                    let m0 = values[slot(interpolation, first, 2)];
+                    let v1 = values[slot(interpolation, second, 1)];
+                    let m1 = values[slot(interpolation, second, 0)];
+                    let t = phase;
+                    ((6.0 * t * t - 6.0 * t) * v0
+                        + (3.0 * t * t - 4.0 * t + 1.0) * span * m0
+                        + (-6.0 * t * t + 6.0 * t) * v1
+                        + (3.0 * t * t - 2.0 * t) * span * m1)
+                        / span
+                }
+            }
+        }
+
+        fn track_values(rng: &mut Rng, interpolation: Interpolation, values: &[f32]) -> Vec<f32> {
+            match interpolation {
+                Interpolation::CubicSpline => {
+                    let mut out = Vec::new();
+                    for value in values {
+                        out.push(rng.range(-2.0, 2.0));
+                        out.push(*value);
+                        out.push(rng.range(-2.0, 2.0));
+                    }
+                    out
+                }
+                _ => values.to_vec(),
+            }
+        }
+
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let kinds = [
+            Interpolation::Linear,
+            Interpolation::CubicSpline,
+            Interpolation::Step,
+        ];
+        let mut worst_engine_gap = f32::MAX;
+        let mut worst_shortfall = 0.0f32;
+        let mut kept = 0u32;
+        let mut skipped = 0u32;
+        let mut false_rejects = 0u32;
+        for seed in 0..900u32 {
+            let inner_interp = kinds[(seed % 3) as usize];
+            let outer_interp = kinds[((seed / 3) % 3) as usize];
+            let inner_keys = 2 + (seed % 3) as usize;
+            let outer_keys = 2 + ((seed / 9) % 3) as usize;
+            let mut inner_times = vec![0.0f32];
+            for _ in 1..inner_keys {
+                inner_times.push(inner_times.last().unwrap() + rng.range(0.3, 2.0));
+            }
+            let mut outer_times = vec![rng.range(0.0, 0.4)];
+            for _ in 1..outer_keys {
+                outer_times.push(outer_times.last().unwrap() + rng.range(0.3, 2.0));
+            }
+            let mut inner_key_values = vec![rng.range(0.05, 0.9)];
+            for _ in 1..inner_keys {
+                let next =
+                    (inner_key_values.last().unwrap() + rng.range(-0.4, 0.4)).clamp(0.01, 1.1);
+                inner_key_values.push(next);
+            }
+            let inner_vals = track_values(&mut rng, inner_interp, &inner_key_values);
+            let inner_times64: Vec<f64> = inner_times.iter().map(|v| f64::from(*v)).collect();
+            let inner_vals64: Vec<f64> = inner_vals.iter().map(|v| f64::from(*v)).collect();
+            let mut outer_vals: Vec<f32> = Vec::new();
+            for outer_time in &outer_times {
+                let time = f64::from(*outer_time);
+                let base = eval(&inner_times64, &inner_vals64, inner_interp, time);
+                let roll = rng.next();
+                let margin = if roll < 0.3 {
+                    rng.range(0.0, 0.002)
+                } else {
+                    rng.range(0.002, 0.5)
+                };
+                let outer_value = (base + f64::from(margin)).clamp(base.min(1.5), 1.5) as f32;
+                match outer_interp {
+                    Interpolation::CubicSpline => {
+                        let slope =
+                            derivative(&inner_times64, &inner_vals64, inner_interp, time) as f32;
+                        outer_vals.push(slope + rng.range(-0.3, 0.3));
+                        outer_vals.push(outer_value);
+                        outer_vals.push(slope + rng.range(-0.3, 0.3));
+                    }
+                    _ => outer_vals.push(outer_value),
+                }
+            }
+            let outer_times64: Vec<f64> = outer_times.iter().map(|v| f64::from(*v)).collect();
+            let outer_vals64: Vec<f64> = outer_vals.iter().map(|v| f64::from(*v)).collect();
+            let end = inner_times64
+                .last()
+                .copied()
+                .unwrap()
+                .max(*outer_times64.last().unwrap());
+            let mut true_min = f64::MAX;
+            for step in 0..=800u32 {
+                let time = end * step as f64 / 800.0;
+                let gap = eval(&outer_times64, &outer_vals64, outer_interp, time)
+                    - eval(&inner_times64, &inner_vals64, inner_interp, time);
+                if gap < true_min {
+                    true_min = gap;
+                }
+            }
+            if true_min < 0.0 {
+                skipped += 1;
+                continue;
+            }
+            kept += 1;
+            let channels = vec![
+                Channel {
+                    target: ChannelTarget::Light(0),
+                    property: Property::SpotInner,
+                    interpolation: inner_interp,
+                    times: inner_times,
+                    values: inner_vals,
+                },
+                Channel {
+                    target: ChannelTarget::Light(0),
+                    property: Property::SpotOuter,
+                    interpolation: outer_interp,
+                    times: outer_times,
+                    values: outer_vals,
+                },
+            ];
+            let inner_first = match inner_interp {
+                Interpolation::CubicSpline => channels[0].values[1],
+                _ => channels[0].values[0],
+            };
+            let outer_first = match outer_interp {
+                Interpolation::CubicSpline => channels[1].values[1],
+                _ => channels[1].values[0],
+            };
+            let lights = vec![Light {
+                kind: LightKind::Spot {
+                    inner: inner_first,
+                    outer: outer_first,
+                },
+                color: Vec3::ZERO,
+                intensity: 1.0,
+                range: None,
+            }];
+            if validate_spot_pairs(&channels, &lights, "probe").is_err() {
+                false_rejects += 1;
+            }
+            let inner = cone_track(Some(&channels[0]), Property::SpotInner, 0.0, 0).unwrap();
+            let outer = cone_track(Some(&channels[1]), Property::SpotOuter, 0.0, 0).unwrap();
+            let end32 = channels[0]
+                .times
+                .last()
+                .copied()
+                .unwrap()
+                .max(*channels[1].times.last().unwrap());
+            let mut engine_min = f32::MAX;
+            for step in 0..=800u32 {
+                let time = end32 * step as f32 / 800.0;
+                let gap = outer.sample(time) - inner.sample(time);
+                if gap < engine_min {
+                    engine_min = gap;
+                }
+            }
+            if engine_min < worst_engine_gap {
+                worst_engine_gap = engine_min;
+            }
+            let shortfall = (true_min as f32 - engine_min).max(0.0);
+            if shortfall > worst_shortfall {
+                worst_shortfall = shortfall;
+            }
+        }
+        assert_eq!(kept + skipped, 900, "every pair is judged or filtered");
+        assert!(
+            kept >= 300,
+            "the distribution samples {kept} legitimate pairs"
+        );
+        assert_eq!(false_rejects, 0, "no legitimate pair is rejected");
+        assert!(
+            worst_engine_gap >= -0.000_002,
+            "the engine gap never dips past {worst_engine_gap:e}",
+        );
+        assert!(
+            worst_shortfall < 0.000_001,
+            "the engine gap tracks the exact gap within {worst_shortfall:e}",
+        );
+    }
+
+    #[test]
     fn material_extension_pointers_load() {
         let mut bin = Vec::new();
         for value in [
