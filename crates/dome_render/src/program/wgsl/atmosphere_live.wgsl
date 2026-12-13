@@ -181,7 +181,7 @@ fn fragment(input: FragmentIn) -> @location(0) vec4<f32> {
         let g01 = dot3(step_x, step_y);
         let g11 = dot3(step_y, step_y);
         let det = g00 * g11 - g01 * g01;
-        if (det > 0.000000000001) {
+        if (det > g00 * g11 * 0.0000000001) {
             let rhs = vec2<f32>(dot3(to_sun, step_x), dot3(to_sun, step_y));
             let center = vec2<f32>(
                 (rhs.x * g11 - rhs.y * g01) / det,
@@ -190,7 +190,7 @@ fn fragment(input: FragmentIn) -> @location(0) vec4<f32> {
             let trace = g00 + g11;
             let spread = sqrt(max((g00 - g11) * (g00 - g11) + 4.0 * g01 * g01, 0.0));
             let lambda_min = 0.5 * (trace - spread);
-            let r_max = 0.004675 / sqrt(max(lambda_min, 0.000000000001));
+            let r_max = 0.004675 / sqrt(max(lambda_min, trace * 0.000000000001));
             if (length(center) - 0.70710678 < r_max) {
                 let coverage = disc_coverage(center, g00, g01, g11, 0.004675);
                 if (coverage > 0.0) {
