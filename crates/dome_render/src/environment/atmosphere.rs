@@ -10,7 +10,7 @@ use dome_gpu::{
 use dome_math::Vec3;
 use std::mem::size_of;
 
-pub const MODEL_VERSION: u32 = 2;
+pub const MODEL_VERSION: u32 = 3;
 pub const PANORAMA_WIDTH: u32 = 1024;
 pub const PANORAMA_HEIGHT: u32 = PANORAMA_WIDTH / 2;
 pub const TRANSMITTANCE_WIDTH: u32 = 256;
@@ -299,7 +299,7 @@ impl AtmosphereBaker {
         let records = [
             atmosphere.record(vertical, false),
             atmosphere.record(vertical, false),
-            atmosphere.record(vertical, false),
+            atmosphere.record(vertical, true),
             atmosphere.record(vertical, true),
         ];
         let mut bytes = vec![0u8; (self.setup_span * u64::from(ATMOSPHERE_RECORDS)) as usize];
