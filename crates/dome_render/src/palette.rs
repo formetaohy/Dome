@@ -67,8 +67,9 @@ struct Range {
     joints: u32,
 }
 
-struct Held {
+struct Alloc {
     range: Range,
+    refs: u32,
     matrices: Vec<Mat4>,
     joints: Vec<(Mat4, Mat4)>,
     center: Vec3,
@@ -81,7 +82,8 @@ struct Held {
 }
 
 pub(crate) struct Palettes {
-    held: HashMap<Entity, Held>,
+    held: HashMap<Entity, u32>,
+    allocs: std::collections::BTreeMap<u32, Alloc>,
     free: Vec<Range>,
     pool: Option<GpuBuffer>,
     joints: u32,
@@ -91,8 +93,8 @@ pub(crate) struct Palettes {
     merged: Vec<Range>,
     records: Vec<JointRecord>,
     runs: Vec<(u32, u32, u32)>,
-    dirty: Vec<(u32, Entity)>,
-    whole: Vec<(u32, Entity)>,
+    dirty: Vec<u32>,
+    whole: Vec<u32>,
     changed: bool,
 }
 
@@ -100,6 +102,7 @@ impl Palettes {
     pub(crate) fn new() -> Self {
         Self {
             held: HashMap::new(),
+            allocs: std::collections::BTreeMap::new(),
             free: Vec::new(),
             pool: None,
             joints: 0,
@@ -122,25 +125,27 @@ impl Palettes {
         center: Vec3,
         radius: f32,
     ) -> Option<Posed> {
-        let held = self.held.get(&entity)?;
-        if held.joints.as_slice() != joints || held.center != center || held.radius != radius {
-            return None;
+        if let Some(palette) = self.held.get(&entity).copied() {
+            let alloc = &self.allocs[&palette];
+            if alloc.joints.as_slice() != joints || alloc.center != center || alloc.radius != radius
+            {
+                return None;
+            }
+            return alloc.stamp.map(|stamp| posed_of(alloc, stamp));
         }
-        let stamp = held.stamp?;
-        Some(Posed {
-            skinning: Skinning {
-                palette: held.range.palette,
-                joints: held.range.joints,
-            },
-            bounds: held.bounds,
-            stamp,
-        })
+        let palette = self.find(joints, center, radius)?;
+        self.allocs
+            .get_mut(&palette)
+            .expect("a found pose holds its range")
+            .refs += 1;
+        self.held.insert(entity, palette);
+        let alloc = &self.allocs[&palette];
+        alloc.stamp.map(|stamp| posed_of(alloc, stamp))
     }
 
     pub(crate) fn forget(&mut self, entity: Entity) {
-        if let Some(released) = self.held.remove(&entity) {
-            self.release(released.range);
-            self.coalesce();
+        if self.held.contains_key(&entity) {
+            self.detach(entity);
             self.changed = true;
         }
     }
@@ -158,56 +163,94 @@ impl Palettes {
             "a skinned instance poses at least one joint",
         );
         let wanted = joints.len() as u32;
-        match self.held.get(&entity) {
-            Some(held) if held.range.joints == wanted => {}
-            Some(held) => {
-                let range = held.range;
-                self.release(range);
-                self.claim(entity, wanted);
+        if let Some(palette) = self.held.get(&entity).copied() {
+            let alloc = &self.allocs[&palette];
+            if alloc.joints.as_slice() == joints
+                && alloc.center == center
+                && alloc.radius == radius
+                && let Some(stamp) = alloc.stamp
+            {
+                return posed_of(alloc, stamp);
             }
-            None => self.claim(entity, wanted),
+            if alloc.range.joints == wanted && alloc.refs == 1 {
+                return self.fill(palette, joints, center, radius);
+            }
+            self.detach(entity);
         }
-        let (skinning, stamp, bounds) = {
-            let held = self
-                .held
-                .get_mut(&entity)
-                .expect("a claimed pose holds the range it claimed");
-            let binds_changed = held.center != center
-                || held.radius != radius
-                || held.joints.len() != joints.len()
-                || held
-                    .joints
-                    .iter()
-                    .zip(joints.iter())
-                    .any(|(held, next)| held.1 != next.1);
-            if binds_changed {
-                held.bind_base = bind_stamp(center, radius, joints);
-            }
-            held.center = center;
-            held.radius = radius;
-            held.joints.clear();
-            held.joints.extend_from_slice(joints);
-            held.matrices.clear();
-            held.matrices
-                .extend(joints.iter().map(|(world, bind)| *world * *bind));
-            let bounds = skinned_bounds(center, radius, &held.matrices);
-            held.bounds = bounds;
-            let stamp = pose_stamp(held.bind_base, joints);
-            held.stamp = Some(stamp);
-            (
-                Skinning {
-                    palette: held.range.palette,
-                    joints: held.range.joints,
-                },
-                stamp,
-                bounds,
-            )
+        if let Some(palette) = self.find(joints, center, radius) {
+            self.allocs
+                .get_mut(&palette)
+                .expect("a found pose holds its range")
+                .refs += 1;
+            self.held.insert(entity, palette);
+            let alloc = &self.allocs[&palette];
+            return posed_of(alloc, alloc.stamp.expect("a found pose holds its stamp"));
+        }
+        let palette = self.claim(wanted);
+        self.held.insert(entity, palette);
+        self.fill(palette, joints, center, radius)
+    }
+
+    fn find(&self, joints: &[(Mat4, Mat4)], center: Vec3, radius: f32) -> Option<u32> {
+        self.allocs
+            .iter()
+            .find(|(_, alloc)| {
+                alloc.stamp.is_some()
+                    && alloc.joints.as_slice() == joints
+                    && alloc.center == center
+                    && alloc.radius == radius
+            })
+            .map(|(palette, _)| *palette)
+    }
+
+    fn detach(&mut self, entity: Entity) {
+        let Some(palette) = self.held.remove(&entity) else {
+            return;
         };
-        Posed {
-            skinning,
-            bounds,
-            stamp,
+        let alloc = self
+            .allocs
+            .get_mut(&palette)
+            .expect("a held entity holds its range");
+        alloc.refs -= 1;
+        if alloc.refs == 0 {
+            let released = self
+                .allocs
+                .remove(&palette)
+                .expect("a held entity holds its range");
+            self.release(released.range);
+            self.coalesce();
         }
+    }
+
+    fn fill(&mut self, palette: u32, joints: &[(Mat4, Mat4)], center: Vec3, radius: f32) -> Posed {
+        let alloc = self
+            .allocs
+            .get_mut(&palette)
+            .expect("a claimed pose holds the range it claimed");
+        let binds_changed = alloc.center != center
+            || alloc.radius != radius
+            || alloc.joints.len() != joints.len()
+            || alloc
+                .joints
+                .iter()
+                .zip(joints.iter())
+                .any(|(held, next)| held.1 != next.1);
+        if binds_changed {
+            alloc.bind_base = bind_stamp(center, radius, joints);
+        }
+        alloc.center = center;
+        alloc.radius = radius;
+        alloc.joints.clear();
+        alloc.joints.extend_from_slice(joints);
+        alloc.matrices.clear();
+        alloc
+            .matrices
+            .extend(joints.iter().map(|(world, bind)| *world * *bind));
+        let bounds = skinned_bounds(center, radius, &alloc.matrices);
+        alloc.bounds = bounds;
+        let stamp = pose_stamp(alloc.bind_base, joints);
+        alloc.stamp = Some(stamp);
+        posed_of(alloc, stamp)
     }
 
     pub(crate) fn commit(&mut self, device: &Device, queue: &Queue) {
@@ -227,18 +270,16 @@ impl Palettes {
         let mut whole = std::mem::take(&mut self.whole);
         dirty.clear();
         whole.clear();
-        for (entity, slot) in &self.held {
-            let Some(stamp) = slot.stamp else {
+        for (palette, alloc) in &self.allocs {
+            let Some(stamp) = alloc.stamp else {
                 continue;
             };
-            if slot.fresh {
-                whole.push((slot.range.palette, *entity));
-            } else if slot.halves[at] != Some(stamp) {
-                dirty.push((slot.range.palette, *entity));
+            if alloc.fresh {
+                whole.push(*palette);
+            } else if alloc.halves[at] != Some(stamp) {
+                dirty.push(*palette);
             }
         }
-        dirty.sort_unstable_by_key(|(palette, _)| *palette);
-        whole.sort_unstable_by_key(|(palette, _)| *palette);
         self.flush(&dirty, &[at], bases, queue, &pool);
         self.flush(&whole, &[0, 1], bases, queue, &pool);
         dirty.clear();
@@ -249,7 +290,7 @@ impl Palettes {
 
     fn flush(
         &mut self,
-        poses: &[(u32, Entity)],
+        poses: &[u32],
         sides: &[usize],
         bases: [u64; 2],
         queue: &Queue,
@@ -260,14 +301,14 @@ impl Palettes {
         }
         self.records.clear();
         self.runs.clear();
-        for (palette, entity) in poses {
-            let slot = self
-                .held
-                .get_mut(entity)
+        for palette in poses {
+            let alloc = self
+                .allocs
+                .get(palette)
                 .expect("a staged pose holds its range");
             let from = self.records.len() as u32;
             self.records
-                .extend(slot.matrices.iter().copied().map(joint_record));
+                .extend(alloc.matrices.iter().copied().map(joint_record));
             let to = self.records.len() as u32;
             match self.runs.last_mut() {
                 Some(last) if last.0 + (last.2 - last.1) == *palette => last.2 = to,
@@ -284,16 +325,18 @@ impl Palettes {
                 );
             }
         }
-        for (_, entity) in poses {
-            let slot = self
-                .held
-                .get_mut(entity)
+        for palette in poses {
+            let alloc = self
+                .allocs
+                .get_mut(palette)
                 .expect("a staged pose holds its range");
-            let stamp = slot.stamp.expect("a staged pose holds the stamp it stored");
+            let stamp = alloc
+                .stamp
+                .expect("a staged pose holds the stamp it stored");
             for side in sides {
-                slot.halves[*side] = Some(stamp);
+                alloc.halves[*side] = Some(stamp);
             }
-            slot.fresh = false;
+            alloc.fresh = false;
         }
     }
 
@@ -349,7 +392,7 @@ impl Palettes {
         HALVES as u64 * u64::from(self.joints) * JOINT_BYTES
     }
 
-    fn claim(&mut self, entity: Entity, joints: u32) {
+    fn claim(&mut self, joints: u32) -> u32 {
         let range = match self.take(joints) {
             Some(range) => range,
             None => {
@@ -361,10 +404,12 @@ impl Palettes {
                 range
             }
         };
-        self.held.insert(
-            entity,
-            Held {
+        let palette = range.palette;
+        self.allocs.insert(
+            palette,
+            Alloc {
                 range,
+                refs: 1,
                 matrices: Vec::new(),
                 joints: Vec::new(),
                 center: Vec3::ZERO,
@@ -376,6 +421,7 @@ impl Palettes {
                 fresh: true,
             },
         );
+        palette
     }
 
     fn release(&mut self, range: Range) {
@@ -429,6 +475,17 @@ impl Palettes {
 
 fn storage() -> BufferUsages {
     BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC
+}
+
+fn posed_of(alloc: &Alloc, stamp: Stamp) -> Posed {
+    Posed {
+        skinning: Skinning {
+            palette: alloc.range.palette,
+            joints: alloc.range.joints,
+        },
+        bounds: alloc.bounds,
+        stamp,
+    }
 }
 
 fn bind_stamp(center: Vec3, radius: f32, joints: &[(Mat4, Mat4)]) -> Stamp {
@@ -506,5 +563,58 @@ mod tests {
         );
         let again = palettes.store(second, &joints, Vec3::ZERO, 1.0);
         assert_eq!(again.skinning.palette, 0);
+    }
+
+    #[test]
+    fn identical_instances_share_one_range() {
+        let mut world = World::new();
+        let entities: Vec<Entity> = (0..4).map(|_| world.spawn()).collect();
+        let joints = [(Mat4::IDENTITY, Mat4::IDENTITY); 2];
+        let mut palettes = Palettes::new();
+        let first = palettes.store(entities[0], &joints, Vec3::ZERO, 1.0);
+        assert_eq!(first.skinning.palette, 0);
+        let second = palettes.store(entities[1], &joints, Vec3::ZERO, 1.0);
+        assert_eq!(second.skinning, first.skinning);
+        assert_eq!(palettes.used, 2);
+        let third = palettes
+            .try_reuse(entities[2], &joints, Vec3::ZERO, 1.0)
+            .expect("an unregistered twin reuses the shared range");
+        assert_eq!(third.skinning, first.skinning);
+        assert_eq!(palettes.used, 2);
+        palettes.forget(entities[0]);
+        let fourth = palettes
+            .try_reuse(entities[3], &joints, Vec3::ZERO, 1.0)
+            .expect("the range survives while sharers remain");
+        assert_eq!(fourth.skinning.palette, 0);
+        assert_eq!(palettes.used, 2);
+        for entity in &entities[1..] {
+            palettes.forget(*entity);
+        }
+        let fresh = world.spawn();
+        let again = palettes.store(fresh, &joints, Vec3::ZERO, 1.0);
+        assert_eq!(again.skinning.palette, 0);
+        assert_eq!(palettes.used, 2);
+    }
+
+    #[test]
+    fn a_sharer_changing_joints_detaches() {
+        let mut world = World::new();
+        let first = world.spawn();
+        let second = world.spawn();
+        let joints = [(Mat4::IDENTITY, Mat4::IDENTITY); 2];
+        let moved = [(Mat4::from_translation(Vec3::X), Mat4::IDENTITY); 2];
+        let mut palettes = Palettes::new();
+        let posed = palettes.store(first, &joints, Vec3::ZERO, 1.0);
+        assert_eq!(
+            palettes.store(second, &joints, Vec3::ZERO, 1.0).skinning,
+            posed.skinning
+        );
+        let detached = palettes.store(second, &moved, Vec3::ZERO, 1.0);
+        assert_ne!(detached.skinning.palette, posed.skinning.palette);
+        assert_eq!(palettes.used, 4);
+        let kept = palettes
+            .try_reuse(first, &joints, Vec3::ZERO, 1.0)
+            .expect("the remaining sharer keeps its range");
+        assert_eq!(kept.skinning, posed.skinning);
     }
 }
