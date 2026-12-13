@@ -1,7 +1,13 @@
 use dome_animation::Parameter;
-use dome_math::Vec3;
+use dome_math::{Transform, Vec3};
 use dome_scene::{GraphId, MaterialId, MeshId, SkinId};
 use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct InstanceRef {
+    pub transform: Transform,
+    pub tint: Vec3,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshRef {
@@ -9,6 +15,7 @@ pub struct MeshRef {
     pub material: MaterialId,
     pub tint: Vec3,
     pub morph_weights: Option<[f32; 4]>,
+    pub instances: Vec<InstanceRef>,
 }
 
 impl MeshRef {
@@ -18,11 +25,17 @@ impl MeshRef {
             material: material.into(),
             tint,
             morph_weights: None,
+            instances: Vec::new(),
         }
     }
 
     pub fn with_morph_weights(mut self, weights: [f32; 4]) -> Self {
         self.morph_weights = Some(weights);
+        self
+    }
+
+    pub fn with_instances(mut self, instances: Vec<InstanceRef>) -> Self {
+        self.instances = instances;
         self
     }
 }

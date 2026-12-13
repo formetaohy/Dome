@@ -27,7 +27,7 @@ pub use graph_library::GraphLibrary;
 pub use install::NodeMap;
 pub use joint::JointRef;
 pub use model::{expand as expand_model, skin_vertex, vertex};
-pub use node::{AnimationRef, MeshRef, SceneNode, SkinRef};
+pub use node::{AnimationRef, InstanceRef, MeshRef, SceneNode, SkinRef};
 pub use registry::{
     AudioBusRef, AudioCompressorRef, AudioFilterRef, AudioListenerRef, AudioReverbRef,
     AudioSourceRef, CAMERA, Registry,

@@ -1,8 +1,8 @@
 use crate::assets::Assets;
 use crate::component::SceneComponent;
-use crate::node::MeshRef;
+use crate::node::{InstanceRef, MeshRef};
 use dome_ecs::{Entity, MorphWeights, World};
-use dome_math::Vec3;
+use dome_math::{Transform, Vec3};
 use dome_render::{MaterialBinding, MeshInstance};
 use dome_scene::Scene;
 use dome_scene::SceneValue;
@@ -13,6 +13,8 @@ use dome_scene::{MaterialId, MeshId};
 use dome_toml::{Fields, Toml, floats};
 
 static RUNTIME_FIELDS: &[&str] = &["tint"];
+
+const MAX_INSTANCES: usize = 4096;
 
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "mesh",
@@ -70,6 +72,40 @@ impl SceneComponent for MeshRef {
                 Toml::array(weights.iter().map(|value| Toml::from(*value)).collect()),
             ));
         }
+        if !self.instances.is_empty() {
+            fields.push((
+                "instances",
+                Toml::array(
+                    self.instances
+                        .iter()
+                        .map(|instance| {
+                            Toml::object([
+                                (
+                                    "transform",
+                                    Toml::object([
+                                        (
+                                            "translation",
+                                            vector_toml(instance.transform.translation.to_array()),
+                                        ),
+                                        (
+                                            "rotation",
+                                            Toml::array(vec![
+                                                Toml::from(instance.transform.rotation.x),
+                                                Toml::from(instance.transform.rotation.y),
+                                                Toml::from(instance.transform.rotation.z),
+                                                Toml::from(instance.transform.rotation.w),
+                                            ]),
+                                        ),
+                                        ("scale", vector_toml(instance.transform.scale.to_array())),
+                                    ]),
+                                ),
+                                ("tint", vector_toml(instance.tint.to_array())),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ));
+        }
         Toml::object(fields)
     }
 
@@ -89,6 +125,10 @@ impl SceneComponent for MeshRef {
         entity: Entity,
         assets: &dyn Assets,
     ) {
+        assert!(
+            self.instances.is_empty(),
+            "a mesh component holding instances reaches install unexpanded"
+        );
         let mesh = assets.mesh(self.mesh.as_str());
         let material = assets.material(self.material.as_str());
         world.insert(
@@ -116,6 +156,15 @@ impl SceneComponent for MeshRef {
         self.material
             .validate(scene, &format!("the material of node {node}"))?;
         non_negative(self.tint, &format!("the tint of node {node}"))?;
+        for (at, instance) in self.instances.iter().enumerate() {
+            non_negative(
+                instance.tint,
+                &format!("the tint of instance {at} of node {node}"),
+            )?;
+            dome_scene::transform::validate(&instance.transform).map_err(|error| {
+                format!("the mesh of node {node} holds the instance {at} {error}")
+            })?;
+        }
         if let Some(weights) = &self.morph_weights
             && !weights.iter().all(|value| value.is_finite())
         {
@@ -148,6 +197,7 @@ impl SceneComponent for MeshRef {
             material,
             tint: Vec3::ONE,
             morph_weights: None,
+            instances: Vec::new(),
         })
     }
 
@@ -182,12 +232,49 @@ impl SceneComponent for MeshRef {
             }
             None => None,
         };
+        let instances = match fields.take("instances") {
+            Some(value) => {
+                let items = value.array_items(&format!("the instances of {what}"))?;
+                if items.len() > MAX_INSTANCES {
+                    return Err(format!(
+                        "the mesh of {what} holds {} instances where at most {MAX_INSTANCES} stand",
+                        items.len(),
+                    ));
+                }
+                let mut held = Vec::with_capacity(items.len());
+                for (at, item) in items.into_iter().enumerate() {
+                    let iwhat = format!("instance {at} of {what}");
+                    let mut ifields = Fields::of(item, &iwhat)?;
+                    let transform = match ifields.take("transform") {
+                        Some(value) => dome_scene::transform::parse(
+                            value,
+                            &format!("the transform of {iwhat}"),
+                        )?,
+                        None => Transform::IDENTITY,
+                    };
+                    let itint = match ifields.take("tint") {
+                        Some(value) => {
+                            Vec3::from_array(floats::<3>(value, &format!("the tint of {iwhat}"))?)
+                        }
+                        None => tint,
+                    };
+                    ifields.done()?;
+                    held.push(InstanceRef {
+                        transform,
+                        tint: itint,
+                    });
+                }
+                held
+            }
+            None => Vec::new(),
+        };
         fields.done()?;
         Ok(Self {
             mesh,
             material,
             tint,
             morph_weights,
+            instances,
         })
     }
 
@@ -197,6 +284,7 @@ impl SceneComponent for MeshRef {
             material: MaterialId::default(),
             tint: instance.tint,
             morph_weights: world.get::<MorphWeights>(entity).map(|held| held.0),
+            instances: Vec::new(),
         })
     }
 

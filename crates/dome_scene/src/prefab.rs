@@ -43,6 +43,10 @@ impl Loader {
         let mut scene =
             crate::parse::document(text, self.root.clone(), what, Arc::clone(&self.schema))?;
         self.expand(&mut scene, what)?;
+        let nodes = self
+            .schema
+            .expand_nodes(scene.nodes().iter().cloned().collect())?;
+        scene.replace_nodes(nodes);
         self.pose_meshes(&mut scene, what)?;
         scene.validate(what)?;
         Ok(scene)

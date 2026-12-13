@@ -198,12 +198,64 @@ impl Schema for Registry {
     ) -> Result<dome_scene::ModelExpansion, String> {
         crate::model::expand(instance, model, held)
     }
+
+    fn expand_nodes(&self, nodes: Vec<dome_scene::Node>) -> Result<Vec<dome_scene::Node>, String> {
+        let mut used: std::collections::HashSet<String> =
+            nodes.iter().map(|node| node.id.clone()).collect();
+        let mut out = Vec::with_capacity(nodes.len());
+        for mut node in nodes {
+            let held = node
+                .component::<MeshRef>()
+                .cloned()
+                .filter(|held| !held.instances.is_empty());
+            let Some(held) = held else {
+                out.push(node);
+                continue;
+            };
+            node.remove_component("mesh");
+            let skin = node.component_by_name("skin").map(|held| held.clone_box());
+            node.remove_component("skin");
+            let host = node.id.clone();
+            let owner = node.owner().map(str::to_owned);
+            out.push(node);
+            for (at, instance) in held.instances.iter().enumerate() {
+                let mut child = dome_scene::Node::new(unique(&format!("{host}_i{at}"), &mut used));
+                child.parent = Some(host.clone());
+                child.set_transform(instance.transform);
+                if let Some(owner) = &owner {
+                    child.set_owner(owner.as_str());
+                }
+                let mut mesh_ref = held.clone();
+                mesh_ref.tint = instance.tint;
+                mesh_ref.instances = Vec::new();
+                child.insert_component(Box::new(Erased(mesh_ref)));
+                if let Some(skin) = &skin {
+                    child.insert_component(skin.clone_box());
+                }
+                out.push(child);
+            }
+        }
+        Ok(out)
+    }
     fn validate(&self, scene: &Scene) -> Result<(), String> {
         self.validate_buses(scene)?;
         self.validate_camera(scene)?;
         self.validate_selection(scene)?;
         self.validate_skins(scene)
     }
+}
+
+fn unique(candidate: &str, used: &mut std::collections::HashSet<String>) -> String {
+    if used.insert(candidate.to_owned()) {
+        return candidate.to_owned();
+    }
+    for suffix in 1.. {
+        let next = format!("{candidate}_{suffix}");
+        if used.insert(next.clone()) {
+            return next;
+        }
+    }
+    unreachable!("an unbounded suffix search always finds a free name")
 }
 
 impl Registry {
@@ -454,5 +506,40 @@ mod tests {
             "{HEADER}[[nodes]]\nid = \"main\"\n{CAMERA}[[nodes]]\nid = \"speaker\"\n{FLAT}"
         );
         parse(&text).expect("a flat source plays without a listener");
+    }
+
+    #[test]
+    fn authored_instances_expand_to_child_nodes() {
+        let text = format!(
+            "format = \"dome_scene\"\nmodels = []\nimages = []\nsounds = []\nenvironments = []\nanimations = []\ngraphs = []\n\
+             [[meshes]]\nid = \"cube\"\nshape = \"cube\"\n\
+             [[materials]]\nid = \"grey\"\nbase_color = [1, 1, 1]\nalpha = 1\nalpha_mode = \"opaque\"\nalpha_cutoff = 0.5\nmetallic = 0\nroughness = 0.5\nnormal_scale = 1\nocclusion_strength = 1\nemissive = [0, 0, 0]\n\
+             [[nodes]]\nid = \"main\"\n{CAMERA}\
+             [[nodes]]\nid = \"host\"\ntransform = {{ translation = [0.0, 1.0, 0.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [1.0, 1.0, 1.0] }}\n\
+             mesh = {{ mesh = \"cube\", material = \"grey\", tint = [1.0, 1.0, 1.0], instances = [\
+             {{ transform = {{ translation = [1.0, 0.0, 0.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [2.0, 2.0, 2.0] }}, tint = [1.0, 0.0, 0.0] }}, \
+             {{ tint = [0.0, 1.0, 0.0] }}] }}\n"
+        );
+        let scene = parse(&text).expect("the authored instances expand");
+        let by_id = |id: &str| {
+            scene
+                .nodes()
+                .iter()
+                .find(|node| node.id == id)
+                .unwrap_or_else(|| panic!("node {id} exists"))
+        };
+        let host = by_id("host");
+        assert!(host.component_by_name("mesh").is_none());
+        let first = by_id("host_i0");
+        assert_eq!(first.parent.as_deref(), Some("host"));
+        let first_mesh = first.component::<MeshRef>().expect("the child renders");
+        assert_eq!(first_mesh.tint, dome_math::Vec3::new(1.0, 0.0, 0.0));
+        assert!(first_mesh.instances.is_empty());
+        assert_eq!(first.transform().translation.x, 1.0);
+        assert_eq!(first.transform().scale.x, 2.0);
+        let second = by_id("host_i1");
+        let second_mesh = second.component::<MeshRef>().expect("the child renders");
+        assert_eq!(second_mesh.tint, dome_math::Vec3::new(0.0, 1.0, 0.0));
+        assert_eq!(second.transform(), dome_math::Transform::IDENTITY);
     }
 }

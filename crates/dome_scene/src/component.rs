@@ -106,6 +106,10 @@ pub trait Schema: Send + Sync {
 
     fn create(&self, scene: &Scene, name: &str) -> Result<Box<dyn Component>, String>;
 
+    fn expand_nodes(&self, nodes: Vec<Node>) -> Result<Vec<Node>, String> {
+        Ok(nodes)
+    }
+
     fn expand_model(
         &self,
         _instance: &Node,
