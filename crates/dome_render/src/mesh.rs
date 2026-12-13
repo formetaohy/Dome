@@ -555,9 +555,11 @@ impl MeshLibrary {
                     &[u32],
                     Option<&[SkinVertexRecord]>,
                 ) = match &current {
-                    Some((held_vertices, held_indices, held_skins)) => {
-                        (held_vertices, held_indices, Some(held_skins))
-                    }
+                    Some((held_vertices, held_indices, held_skins)) => (
+                        held_vertices,
+                        held_indices,
+                        skin.map(|_| held_skins.as_slice()),
+                    ),
                     None => (vertices, indices, skin),
                 };
                 let source_morphs: &[MorphTarget] = match levels.last() {
@@ -1148,6 +1150,15 @@ fn simplify(
     if radius <= 0.0 || !radius.is_finite() {
         return None;
     }
+    if let Some(skins) = skin {
+        assert_eq!(
+            skins.len(),
+            vertices.len(),
+            "a mesh of {} vertices holds {} skin weights",
+            vertices.len(),
+            skins.len()
+        );
+    }
     let cell = 2.0 * radius / cells;
     if cell <= 0.0 || !cell.is_finite() {
         return None;
@@ -1508,6 +1519,21 @@ mod tests {
         );
         let covered: u32 = lod.clusters.iter().map(|cluster| cluster.index_count).sum();
         assert_eq!(covered as usize, lod.indices.len());
+    }
+
+    #[test]
+    fn rigid_simplification_chains_without_skins() {
+        let (vertices, indices) = grid(30);
+        let (center, radius) = MeshLibrary::bounds(&vertices);
+        let mut current = (vertices, indices);
+        for level in 0..3u32 {
+            let cells = LOD_CELLS / (1u32 << level) as f32;
+            let held = simplify(&current.0, &current.1, center, radius, cells, &[], None)
+                .expect("a rigid level simplifies");
+            assert!(held.skins.is_empty(), "a rigid level holds no skin weights");
+            current = (held.vertices, held.indices);
+        }
+        assert!(!current.1.is_empty(), "chained levels keep triangles");
     }
 
     #[test]
