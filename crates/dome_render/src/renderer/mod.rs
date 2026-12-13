@@ -331,6 +331,7 @@ impl Renderer {
             clip: view.clip,
             eye,
             forward,
+            frame: drawn as u32,
         };
         self.temporality.begin(
             &self.queue,

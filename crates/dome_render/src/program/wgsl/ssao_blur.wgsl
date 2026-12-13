@@ -9,6 +9,7 @@ struct Ssao {
     clip3: vec4<f32>,
     eye: vec4<f32>,
     params: vec4<f32>,
+    frame: vec4<u32>,
 };
 
 @group(0) @binding(SSAO_FRAME) var<storage, read> frame: Ssao;

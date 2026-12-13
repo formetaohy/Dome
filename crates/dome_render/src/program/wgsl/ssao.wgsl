@@ -9,6 +9,7 @@ struct Ssao {
     clip3: vec4<f32>,
     eye: vec4<f32>,
     params: vec4<f32>,
+    frame: vec4<u32>,
 };
 
 @group(0) @binding(SSAO_FRAME) var<storage, read> frame: Ssao;
@@ -70,7 +71,8 @@ fn occlusion(@builtin(global_invocation_id) global: vec3<u32>) {
     let bitangent = cross(view_dir, tangent);
     let radius = clamp(-position.z * 0.06, 0.05, 1.2);
     let hash = fract(sin(dot(vec2<f32>(at), vec2<f32>(127.1, 311.7))) * 43758.5453);
-    let rotation = hash * 6.2831853;
+    let frame_angle = fract(f32(frame.frame.x) * 0.6180339887) * 6.2831853;
+    let rotation = hash * 6.2831853 + frame_angle;
     let rot_cos = cos(rotation);
     let rot_sin = sin(rotation);
     var occluded = 0.0;

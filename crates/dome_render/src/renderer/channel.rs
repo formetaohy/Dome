@@ -350,7 +350,10 @@ impl Renderer {
         let group = self.ssao.bind_group(
             0,
             &[
-                Binding::buffer(program::SSAO_FRAME, self.ssao_record.binding(0, 160)),
+                Binding::buffer(
+                    program::SSAO_FRAME,
+                    self.ssao_record.binding(0, crate::temporality::SSAO_BYTES),
+                ),
                 Binding::texture(program::SSAO_DEPTH, &frame.depth),
                 Binding::texture(program::SSAO_DEST, self.temporality.ao_raw()),
             ],
@@ -376,7 +379,10 @@ impl Renderer {
         let group = self.ssao_blur.bind_group(
             0,
             &[
-                Binding::buffer(program::SSAO_FRAME, self.ssao_record.binding(0, 160)),
+                Binding::buffer(
+                    program::SSAO_FRAME,
+                    self.ssao_record.binding(0, crate::temporality::SSAO_BYTES),
+                ),
                 Binding::texture(program::SSAO_DEPTH, &frame.depth),
                 Binding::texture(program::SSAO_BLUR_SOURCE, self.temporality.ao_raw()),
             ],

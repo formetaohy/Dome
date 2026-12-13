@@ -1,4 +1,4 @@
-use crate::abi::Fvec4;
+use crate::abi::{Fvec4, Uvec4};
 use crate::abi::{
     MotionRecord, TEMPORAL_HISTORY_MAX, TEMPORAL_HISTORY_MIN, TEMPORAL_MOTION_PIXELS,
     TEMPORAL_SEARCH_TEXELS, TEMPORAL_VARIANCE, TemporalRecord,
@@ -25,6 +25,7 @@ pub(crate) struct Pose {
     pub(crate) clip: Mat4,
     pub(crate) eye: Vec3,
     pub(crate) forward: Vec3,
+    pub(crate) frame: u32,
 }
 
 pub(crate) struct Frame<'a> {
@@ -57,7 +58,15 @@ pub(crate) struct SsaoRecord {
     pub clip3: Fvec4,
     pub eye: Fvec4,
     pub params: Fvec4,
+    pub frame: Uvec4,
 }
+
+pub(crate) const SSAO_BYTES: u64 = size_of::<SsaoRecord>() as u64;
+
+const _: () = assert!(
+    SSAO_BYTES == 176,
+    "the ssao record keeps the layout its shaders read",
+);
 
 impl SsaoRecord {
     pub(crate) fn new(pose: Pose, near: f32, far: f32, width: u32, height: u32) -> Self {
@@ -77,6 +86,12 @@ impl SsaoRecord {
                 y: far,
                 z: width as f32,
                 w: height as f32,
+            },
+            frame: Uvec4 {
+                x: pose.frame,
+                y: 0,
+                z: 0,
+                w: 0,
             },
         }
     }

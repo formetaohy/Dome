@@ -47,7 +47,7 @@ impl Renderer {
         let ssao_record = GpuBuffer::new(
             &device,
             "dome ambient occlusion record",
-            160,
+            crate::temporality::SSAO_BYTES,
             BufferUsages::STORAGE | BufferUsages::COPY_DST,
         );
         let shadow_sampler = Sampler::new(
