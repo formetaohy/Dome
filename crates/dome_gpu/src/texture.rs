@@ -68,6 +68,53 @@ impl TextureRegion {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn region_within_bounds() {
+        TextureRegion::new(0, 0, 128, 128).assert_within(128, 128);
+        TextureRegion::new(64, 32, 64, 96).assert_within(128, 128);
+    }
+
+    #[test]
+    #[should_panic]
+    fn region_past_the_edge_fails() {
+        TextureRegion::new(64, 0, 65, 128).assert_within(128, 128);
+    }
+
+    #[test]
+    #[should_panic]
+    fn region_past_the_address_space_fails() {
+        TextureRegion::new(u32::MAX, 0, 2, 128).assert_within(128, 128);
+    }
+
+    #[test]
+    #[should_panic]
+    fn empty_region_fails() {
+        let _ = TextureRegion::new(0, 0, 0, 128);
+    }
+
+    #[test]
+    fn format_texel_sizes() {
+        assert_eq!(TextureFormat::R8Unorm.bytes_per_texel(), 1);
+        assert_eq!(TextureFormat::Rg8Unorm.bytes_per_texel(), 2);
+        assert_eq!(TextureFormat::Rgba8Unorm.bytes_per_texel(), 4);
+        assert_eq!(TextureFormat::Rgba8UnormSrgb.bytes_per_texel(), 4);
+        assert_eq!(TextureFormat::Rgba16Float.bytes_per_texel(), 8);
+        assert_eq!(TextureFormat::Rgba32Float.bytes_per_texel(), 16);
+    }
+
+    #[test]
+    fn format_classification() {
+        assert!(TextureFormat::Rgba8UnormSrgb.is_srgb());
+        assert!(!TextureFormat::Rgba8Unorm.is_srgb());
+        assert!(TextureFormat::Depth32Float.is_depth());
+        assert!(!TextureFormat::Rgba8Unorm.is_depth());
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TextureRange {
     pub identity: ResourceId,

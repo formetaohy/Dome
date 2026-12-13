@@ -96,9 +96,31 @@ jobs:
       - name: Build release library and binaries
         run: cargo build --workspace --lib --bins --examples --all-features --release --locked
 
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install nextest
+        uses: taiki-e/install-action@nextest
+
+      - name: Run tests
+        run: cargo nextest run --workspace --all-features --locked
+
   check:
     name: Check
-    needs: [quality, backend, build]
+    needs: [quality, backend, build, test]
     if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -108,3 +130,4 @@ jobs:
           test "${{ needs.quality.result }}" = success
           test "${{ needs.backend.result }}" = success
           test "${{ needs.build.result }}" = success
+          test "${{ needs.test.result }}" = success

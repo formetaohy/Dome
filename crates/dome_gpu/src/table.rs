@@ -391,3 +391,41 @@ impl SamplerTable {
         self.retire();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn limits(textures: u32, samplers: u32) -> wgpu::Limits {
+        wgpu::Limits {
+            max_binding_array_elements_per_shader_stage: textures,
+            max_binding_array_sampler_elements_per_shader_stage: samplers,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn capacity_rejects_zero_tables() {
+        assert!(TableCapacity::of(&limits(1024, 64), 0, 1).is_none());
+        assert!(TableCapacity::of(&limits(1024, 64), 1, 0).is_none());
+    }
+
+    #[test]
+    fn capacity_rejects_limits_below_one_table() {
+        assert!(TableCapacity::of(&limits(2, 64), 3, 1).is_none());
+        assert!(TableCapacity::of(&limits(1024, 0), 1, 1).is_none());
+    }
+
+    #[test]
+    fn capacity_clamps_to_the_table_maxima() {
+        let held = TableCapacity::of(&limits(1_000_000, 1_000_000), 1, 1).unwrap();
+        assert_eq!(held.textures, TEXTURE_TABLE_CAPACITY);
+        assert_eq!(held.samplers, SAMPLER_TABLE_CAPACITY);
+    }
+
+    #[test]
+    fn capacity_divides_the_limit_by_the_tables() {
+        let held = TableCapacity::of(&limits(100, 90), 3, 4).unwrap();
+        assert_eq!((held.textures, held.samplers), (33, 22));
+    }
+}

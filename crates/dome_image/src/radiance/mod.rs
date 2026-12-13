@@ -73,3 +73,55 @@ pub(crate) fn value(texel: [u8; 4]) -> [f32; 3] {
         texel[2] as f32 * scale,
     ]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tiny_hdr() -> Vec<u8> {
+        let mut held = Vec::new();
+        held.extend_from_slice(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2\n");
+        held.extend_from_slice(&[255, 0, 0, 136, 0, 255, 0, 136]);
+        held
+    }
+
+    #[test]
+    fn tiny_picture_decodes() {
+        let decoded = Radiance::decode(&tiny_hdr(), "the picture", DecodeLimit::of(4096)).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (2, 1));
+        assert_eq!(decoded.rgb(), [255.0, 0.0, 0.0, 0.0, 255.0, 0.0]);
+    }
+
+    #[test]
+    fn truncated_body_fails() {
+        let mut held = tiny_hdr();
+        held.truncate(held.len() - 4);
+        assert!(Radiance::decode(&held, "the picture", DecodeLimit::of(4096)).is_err());
+    }
+
+    #[test]
+    fn wrong_format_fails() {
+        let mut held = tiny_hdr();
+        held.splice(11..34, b"FORMAT=16-bit_rle_rgbe\n".iter().copied());
+        let error = Radiance::decode(&held, "the picture", DecodeLimit::of(4096))
+            .err()
+            .unwrap();
+        assert!(error.contains("rgbe"), "{error}");
+    }
+
+    #[test]
+    fn bad_signature_fails() {
+        let mut held = tiny_hdr();
+        held[2] = b'X';
+        assert!(Radiance::decode(&held, "the picture", DecodeLimit::of(4096)).is_err());
+    }
+
+    #[test]
+    fn oversized_header_fails_before_the_body() {
+        let held = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 100000 +X 100000\n";
+        let error = Radiance::decode(held, "the picture", DecodeLimit::of(4096))
+            .err()
+            .unwrap();
+        assert!(error.contains("texels"), "{error}");
+    }
+}

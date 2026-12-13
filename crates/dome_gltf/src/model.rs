@@ -864,6 +864,33 @@ mod tests {
     }
 
     #[test]
+    fn truncated_container_fails() {
+        let mut bytes = compressed(120);
+        bytes.pop();
+        assert!(Model::open(&bytes, Path::new("compressed.glb"), &crate::blobs::Files).is_err());
+        assert!(
+            Model::open(
+                &[0x67, 0x6C, 0x54, 0x46],
+                Path::new("short.glb"),
+                &crate::blobs::Files
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn unreadable_document_fails() {
+        assert!(
+            Model::open(
+                b"not a gltf document",
+                Path::new("junk.gltf"),
+                &crate::blobs::Files
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn wrong_version_fails_despite_optional_extension() {
         let bytes = bare(serde_json::json!({
             "asset": {"version": "1.0"},

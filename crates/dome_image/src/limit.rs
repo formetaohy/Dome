@@ -96,3 +96,39 @@ fn budget() -> u64 {
 fn budget_texels() -> u64 {
     (RESIDENT_TEXELS * DECODE_MULTIPLE) as u64
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn span_boundary() {
+        let limit = DecodeLimit::of(4096);
+        assert!(limit.span(8192, 8192, "the picture").is_ok());
+        let error = limit.span(8192, 8193, "the picture").err().unwrap();
+        assert!(error.contains("10") || error.contains("texels"), "{error}");
+        assert!(limit.span(0, 4, "the picture").is_err());
+        assert!(limit.span(4, 0, "the picture").is_err());
+    }
+
+    #[test]
+    fn plane_boundary() {
+        let limit = DecodeLimit::of(4096);
+        assert!(limit.plane(4096, 4096, 4, "the picture").is_ok());
+        assert!(limit.plane(4096, 4096, 5, "the picture").is_err());
+    }
+
+    #[test]
+    fn line_boundary() {
+        let limit = DecodeLimit::of(4096);
+        assert!(limit.line(16_777_216, 4, "the picture").is_ok());
+        assert!(limit.line(16_777_217, 4, "the picture").is_err());
+    }
+
+    #[test]
+    fn resident_reduces_until_it_fits() {
+        assert_eq!(DecodeLimit::of(64).resident(1024, 1024, 1, 4), (64, 64));
+        assert_eq!(DecodeLimit::of(4096).resident(32, 16, 1, 4), (32, 16));
+        assert_eq!(DecodeLimit::of(4096).resident(1, 1, 1, 4), (1, 1));
+    }
+}
