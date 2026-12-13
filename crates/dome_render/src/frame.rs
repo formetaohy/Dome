@@ -112,6 +112,7 @@ pub(crate) fn record_of_view(
     eye: Vec3,
     forward: Vec3,
     palette_base: u32,
+    frame: u32,
 ) -> ViewRecord {
     ViewRecord {
         clip0: vector(view.clip.col(0)),
@@ -141,7 +142,7 @@ pub(crate) fn record_of_view(
         point_lights: 0,
         cluster_offset: 0,
         highlight: NO_HIGHLIGHT,
-        frame: 0,
+        frame,
     }
 }
 
@@ -167,8 +168,7 @@ pub(crate) fn record_of_main_view(
         point_lights: screen.point_lights,
         cluster_offset: screen.cluster_offset,
         highlight: screen.highlight,
-        frame: screen.frame,
-        ..record_of_view(view, instances, eye, forward, palette_base)
+        ..record_of_view(view, instances, eye, forward, palette_base, screen.frame)
     }
 }
 

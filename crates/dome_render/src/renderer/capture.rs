@@ -130,6 +130,7 @@ impl Renderer {
             instances: inputs.instances,
             slots: inputs.slots,
             points: inputs.points,
+            frame: inputs.frame,
         });
         let argument_bytes = (inputs.records.len().max(1) as u64) * ARGUMENT_BYTES;
         if inputs.instances > 0 {
@@ -201,11 +202,14 @@ impl Renderer {
             if at == 0 {
                 self.vsm.prepare_probe(
                     &self.queue,
-                    slot as u32,
-                    &shadow,
-                    self.capture_statistics + crate::capture::SHADOW_VIEW,
-                    self.palettes.posed(),
-                    inputs.instances,
+                    ProbePrepare {
+                        slot: slot as u32,
+                        cascade: &shadow,
+                        statistics: self.capture_statistics + crate::capture::SHADOW_VIEW,
+                        palette_base: self.palettes.posed(),
+                        total: inputs.instances,
+                        frame: inputs.frame,
+                    },
                 );
             }
             let instances = super::groups::instances_binding(&self.instance_buffer);

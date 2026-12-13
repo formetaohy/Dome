@@ -94,6 +94,16 @@ pub(crate) struct ShadowPrepare<'a> {
     pub(crate) palette_base: u32,
     pub(crate) total: u32,
     pub(crate) lost: bool,
+    pub(crate) frame: u32,
+}
+
+pub(crate) struct ProbePrepare<'a> {
+    pub(crate) slot: u32,
+    pub(crate) cascade: &'a Cascade,
+    pub(crate) statistics: u32,
+    pub(crate) palette_base: u32,
+    pub(crate) total: u32,
+    pub(crate) frame: u32,
 }
 
 pub(crate) struct PageTask {
@@ -307,6 +317,7 @@ impl VirtualShadows {
             palette_base,
             total,
             lost,
+            frame,
         } = frame;
         if lost {
             self.table.iter_mut().for_each(|entry| *entry = 0);
@@ -414,8 +425,18 @@ impl VirtualShadows {
                         self.alloc(vpage, generation)
                     };
                     if !valid || self.dirty[vpage] {
-                        self.tasks
-                            .push(task(cascade, at, px, py, phys, palette_base, total));
+                        self.tasks.push(PageTask {
+                            phys,
+                            statistics: STATISTICS_CASCADE + at as u32,
+                            view: record_of_view(
+                                &View::of(squeezed(cascade.clip, px, py, cascade.pages_x)),
+                                total,
+                                Vec3::ZERO,
+                                Vec3::Z,
+                                palette_base,
+                                frame,
+                            ),
+                        });
                     }
                 }
             }
@@ -448,6 +469,7 @@ impl VirtualShadows {
                                     Vec3::ZERO,
                                     Vec3::Z,
                                     palette_base,
+                                    frame,
                                 ),
                             });
                         }
@@ -516,15 +538,15 @@ impl VirtualShadows {
             .collect()
     }
 
-    pub(crate) fn prepare_probe(
-        &mut self,
-        queue: &Queue,
-        slot: u32,
-        cascade: &Cascade,
-        statistics: u32,
-        palette_base: u32,
-        total: u32,
-    ) {
+    pub(crate) fn prepare_probe(&mut self, queue: &Queue, ready: ProbePrepare<'_>) {
+        let ProbePrepare {
+            slot,
+            cascade,
+            statistics,
+            palette_base,
+            total,
+            frame,
+        } = ready;
         self.probe_tasks.clear();
         let generation = cascade.generation & 0xFFFF;
         self.probe_gens[slot as usize] = generation;
@@ -549,6 +571,7 @@ impl VirtualShadows {
                         Vec3::ZERO,
                         Vec3::Z,
                         palette_base,
+                        frame,
                     ),
                 });
             }
@@ -689,28 +712,6 @@ fn project_face(
     let uv_y = placed.y * inverse * -0.5 + 0.5;
     let span = radius / (2.0 * depth);
     Some((uv_x - span, uv_y - span, uv_x + span, uv_y + span))
-}
-
-fn task(
-    cascade: &Cascade,
-    at: usize,
-    px: u32,
-    py: u32,
-    phys: u32,
-    palette_base: u32,
-    total: u32,
-) -> PageTask {
-    PageTask {
-        phys,
-        statistics: STATISTICS_CASCADE + at as u32,
-        view: record_of_view(
-            &View::of(squeezed(cascade.clip, px, py, cascade.pages_x)),
-            total,
-            Vec3::ZERO,
-            Vec3::Z,
-            palette_base,
-        ),
-    }
 }
 
 fn squeezed(clip: Mat4, px: u32, py: u32, pages: u32) -> Mat4 {

@@ -122,6 +122,7 @@ pub(crate) struct CaptureFrame<'a> {
     pub(crate) slots: u32,
     pub(crate) instances: u32,
     pub(crate) points: &'a [PointLightRecord],
+    pub(crate) frame: u32,
 }
 
 pub(crate) struct Pending {
@@ -762,7 +763,7 @@ impl Captures {
                 point_lights: frame.points.len() as u32,
                 cluster_offset: face as u32 * (self.cluster_span / WORD_BYTES) as u32,
                 highlight: NO_HIGHLIGHT,
-                frame: 0,
+                frame: frame.frame,
             };
             self.view_records.push(record_of_main_view(
                 view,
@@ -781,6 +782,7 @@ impl Captures {
             Vec3::ZERO,
             Vec3::Z,
             frame.palette_base,
+            frame.frame,
         ));
         self.uploaded_motion.write(
             &frame.queue,

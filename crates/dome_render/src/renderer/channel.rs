@@ -28,6 +28,7 @@ pub(super) struct ChannelFrame<'a> {
     pub(super) workgroups: [u32; 3],
     pub(super) resolved: Option<Texture>,
     pub(super) bake: Option<CaptureBake>,
+    pub(super) frame: u32,
     pub(super) geometry: Option<BindGroup>,
     pub(super) draw: Option<BindGroup>,
     pub(super) depth_view: Option<BindGroup>,
@@ -94,6 +95,7 @@ impl Renderer {
                 palette_base: self.palettes.base(),
                 total,
                 lost,
+                frame: frame.frame,
             },
         );
         frame.base_bytes = (records.len().max(1) as u64) * BATCH_BYTES;

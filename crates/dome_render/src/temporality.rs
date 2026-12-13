@@ -91,7 +91,6 @@ pub(crate) struct Temporality {
     screen: Option<Screen>,
     ao: Option<Texture>,
     ao_raw: Option<Texture>,
-    frame: u32,
     previous: Option<Pose>,
     record_group: Resident,
     image_group: Resident,
@@ -144,7 +143,6 @@ impl Temporality {
             screen: None,
             ao: None,
             ao_raw: None,
-            frame: 0,
             previous: None,
             record_group: Resident::default(),
             image_group: Resident::default(),
@@ -152,9 +150,8 @@ impl Temporality {
         }
     }
 
-    pub(crate) fn jitter(&mut self) -> Vec2 {
-        let index = self.frame % SAMPLE_COUNT + 1;
-        self.frame = self.frame.wrapping_add(1);
+    pub(crate) fn jitter(&self, frame: u32) -> Vec2 {
+        let index = frame % SAMPLE_COUNT + 1;
         Vec2::new(halton(index, 2) - 0.5, halton(index, 3) - 0.5)
     }
 
@@ -220,7 +217,6 @@ impl Temporality {
             height,
         });
         self.previous = None;
-        self.frame = 0;
     }
 
     pub(crate) fn record(&self) -> BufferBinding<'_> {

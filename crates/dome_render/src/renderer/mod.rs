@@ -22,8 +22,8 @@ use record::{FrameRecord, FrameShared};
 use scene::Collection;
 use scratch::Scratch;
 use vsm::{
-    BLUR_BOUND_STRIDE, BlurBounds, POINT_SHADOW_NONE, ShadowPrepare, VirtualShadows, point_base,
-    point_generation, probe_base, probe_generation,
+    BLUR_BOUND_STRIDE, BlurBounds, POINT_SHADOW_NONE, ProbePrepare, ShadowPrepare, VirtualShadows,
+    point_base, point_generation, probe_base, probe_generation,
 };
 
 use crate::abi::Fvec4;
@@ -118,6 +118,7 @@ struct CaptureInputs<'a> {
     instances: u32,
     slots: u32,
     opaque: u32,
+    frame: u32,
 }
 pub enum Target<'a> {
     Texture(&'a Texture),
@@ -319,7 +320,7 @@ impl Renderer {
         let vertical = crate::frame::vertical();
         self.temporality
             .prepare(&self.device, &self.queue, width, height);
-        let jitter = self.temporality.jitter();
+        let jitter = self.temporality.jitter(drawn as u32);
         let aspect = width as f32 / height as f32;
         let view = camera.view_jittered(transform, aspect, jitter, width, height);
         let cluster_view = camera.view(transform, aspect);
@@ -383,6 +384,7 @@ impl Renderer {
             palette_base: self.palettes.base(),
             width: texture.width(),
             height: texture.height(),
+            frame: drawn as u32,
         });
         let blended = collection.depth_batches < collection.batches.len() as u32;
         let empty = collection.total == 0;
@@ -412,6 +414,7 @@ impl Renderer {
             workgroups: [0, 0, 0],
             resolved: None,
             bake: None,
+            frame: drawn as u32,
             geometry: None,
             draw: None,
             depth_view: None,

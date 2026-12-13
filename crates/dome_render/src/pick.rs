@@ -32,6 +32,7 @@ pub(crate) struct PickFrame {
     pub(crate) palette_base: u32,
     pub(crate) width: u32,
     pub(crate) height: u32,
+    pub(crate) frame: u32,
 }
 
 pub(crate) struct PickResources<'a> {
@@ -168,6 +169,7 @@ impl Picker {
             Vec3::ZERO,
             Vec3::Z,
             frame.palette_base,
+            frame.frame,
         );
         self.view.write(queue, bytemuck::bytes_of(&record));
         let instances = resources
