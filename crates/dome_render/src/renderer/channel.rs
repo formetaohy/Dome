@@ -573,7 +573,6 @@ impl Renderer {
             .clone()
             .expect("a bound frame holds its pool group");
         let line = self.line_group.clone();
-        let sky_groups = self.sky_groups();
         let clear = frame.clear;
         let sky = frame.sky;
         let scene_depth = frame.depth.clone();
@@ -581,6 +580,16 @@ impl Renderer {
             .all_runs
             .iter()
             .any(|run| run.transmissive || run.reflective);
+        let sky_groups = if self.shading.live() {
+            self.live_groups().to_vec()
+        } else {
+            self.sky_groups().to_vec()
+        };
+        let sky_pipeline = if self.shading.live() {
+            &self.sky_live
+        } else {
+            &self.sky_behind
+        };
         let draw_run = |render: &mut dome_gpu::Render<'_>, run: &crate::frame::Run| {
             let pipeline = match (run.blended, run.two_sided) {
                 (false, false) => &self.draw,
@@ -617,7 +626,7 @@ impl Renderer {
             .timed(timings.map(|held| held.pass("forward"))),
             |render| {
                 if sky {
-                    render.draw(Draw::new(&self.sky_behind, &sky_groups, SKY_VERTICES));
+                    render.draw(Draw::new(sky_pipeline, &sky_groups, SKY_VERTICES));
                 }
                 for run in &self.all_runs {
                     if scene && (run.transmissive || run.reflective || run.blended) {
@@ -657,7 +666,16 @@ impl Renderer {
         frame: &mut ChannelFrame<'_>,
         timings: Option<&Timestamps>,
     ) {
-        let sky_groups = self.sky_groups();
+        let sky_groups = if self.shading.live() {
+            self.live_groups().to_vec()
+        } else {
+            self.sky_groups().to_vec()
+        };
+        let sky_pipeline = if self.shading.live() {
+            &self.sky_live
+        } else {
+            &self.sky
+        };
         let line = self.line_group.clone();
         let clear = frame.clear;
         let sky = frame.sky;
@@ -669,7 +687,7 @@ impl Renderer {
                 .timed(timings.map(|held| held.pass("sky"))),
             |render| {
                 if sky {
-                    render.draw(Draw::new(&self.sky, &sky_groups, SKY_VERTICES));
+                    render.draw(Draw::new(sky_pipeline, &sky_groups, SKY_VERTICES));
                 }
                 if let Some(line_group) = &line {
                     render.draw(Draw::new(

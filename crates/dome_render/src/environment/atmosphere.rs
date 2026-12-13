@@ -138,7 +138,7 @@ impl Atmosphere {
         (held.rayleigh, held.mie, held.mie_absorption)
     }
 
-    fn record(&self, vertical: f32, disk: bool) -> AtmosphereRecord {
+    pub(crate) fn record(&self, vertical: f32, disk: bool) -> AtmosphereRecord {
         let held = self.parameters();
         AtmosphereRecord {
             rayleigh: vector(held.rayleigh),
@@ -179,6 +179,7 @@ pub(crate) struct AtmosphereBaker {
     queue: Queue,
     transmittance: Texture,
     scattering: Texture,
+    sampler: Sampler,
     transmittance_pass: GraphicsPipeline,
     scattering_pass: GraphicsPipeline,
     sky: GraphicsPipeline,
@@ -280,6 +281,7 @@ impl AtmosphereBaker {
             queue,
             transmittance,
             scattering,
+            sampler,
             transmittance_pass,
             scattering_pass,
             sky,
@@ -292,6 +294,18 @@ impl AtmosphereBaker {
             scattering_source,
             sky_source,
         }
+    }
+
+    pub(crate) fn transmittance(&self) -> &Texture {
+        &self.transmittance
+    }
+
+    pub(crate) fn scattering(&self) -> &Texture {
+        &self.scattering
+    }
+
+    pub(crate) fn sampler(&self) -> &Sampler {
+        &self.sampler
     }
 
     pub(crate) fn bake(&self, atmosphere: &Atmosphere) -> AtmospherePanorama {

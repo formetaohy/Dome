@@ -1,4 +1,5 @@
 use super::*;
+use dome_gpu::Binding;
 
 impl Renderer {
     pub fn new(context: &Gpu, format: TextureFormat) -> Result<Self, GpuUnavailable> {
@@ -146,6 +147,15 @@ impl Renderer {
             ],
             PipelineState::OVERLAY,
         );
+        let sky_live = GraphicsPipeline::new(
+            &device,
+            program::atmosphere_live_program(),
+            &[
+                ColorTarget::opaque(TextureFormat::Rgba16Float),
+                ColorTarget::silent(TextureFormat::Rgba16Float),
+            ],
+            PipelineState::OVERLAY,
+        );
         let capture_sky = GraphicsPipeline::new(
             &device,
             program::sky_program(),
@@ -278,6 +288,19 @@ impl Renderer {
             storage | BufferUsages::COPY_SRC,
         );
         let picker = Picker::new(&device, tables);
+        let atmospheres = AtmosphereBaker::new(context);
+        let live_bindings_group = sky_live.bind_group(
+            1,
+            &[
+                Binding::buffer(program::LIVE_SETUP, shading.live_setup_binding()),
+                Binding::texture(
+                    program::ATMOSPHERE_TRANSMITTANCE,
+                    atmospheres.transmittance(),
+                ),
+                Binding::texture(program::ATMOSPHERE_SCATTERING, atmospheres.scattering()),
+                Binding::sampler(program::ATMOSPHERE_SKY_SAMPLER, atmospheres.sampler()),
+            ],
+        );
         let timestamps = device.timestamps().then(|| Timestamps::new(&device));
         Ok(Self {
             cull,
@@ -295,6 +318,8 @@ impl Renderer {
             scene_depth: None,
             sky,
             sky_behind,
+            sky_live,
+            live_bindings_group,
             capture_sky,
             capture_clear,
             sky_record,
@@ -332,7 +357,7 @@ impl Renderer {
             shadow_sampler,
             shading,
             baker,
-            atmospheres: AtmosphereBaker::new(context),
+            atmospheres,
             ambient: None,
             cascades,
             instance_buffer,

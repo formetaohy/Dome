@@ -351,6 +351,10 @@ impl Renderer {
         [self.sky_view_group(), self.sky_shade_group()]
     }
 
+    pub(super) fn live_groups(&mut self) -> [BindGroup; 2] {
+        [self.sky_view_group(), self.live_bindings_group.clone()]
+    }
+
     pub(super) fn line_group(&mut self, bytes: u64) -> BindGroup {
         let entries = [
             Binding::buffer(program::LINE_VIEW, self.views.binding(0, VIEW_BYTES)),

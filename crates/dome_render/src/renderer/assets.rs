@@ -15,6 +15,11 @@ impl Renderer {
         if self.ambient == identity {
             return;
         }
+        if let Some(atmosphere) = environment.and_then(|held| held.atmosphere.as_ref()) {
+            self.atmospheres.bake(atmosphere);
+            let record = atmosphere.record(crate::frame::vertical(), true);
+            self.shading.write_live(&self.queue, &record);
+        }
         self.sky_shade = self.shading.sky(&self.sky);
         self.ambient = identity;
     }

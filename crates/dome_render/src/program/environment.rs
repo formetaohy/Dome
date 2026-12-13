@@ -103,3 +103,23 @@ pub(crate) fn atmosphere_scattering_program() -> &'static GraphicsShader {
 pub(crate) fn atmosphere_sky_program() -> &'static GraphicsShader {
     &ATMOSPHERE_SKY
 }
+
+const ATMOSPHERE_LIVE: GraphicsShader = GraphicsShader {
+    label: "atmosphere_live",
+    source: shader!(atmosphere_live),
+    vertex: "vertex",
+    fragment: "fragment",
+    bindings: &[
+        BindingSpec::storage(0, SKY_VIEW),
+        BindingSpec::storage(1, LIVE_SETUP),
+        BindingSpec::sampled_texture(1, ATMOSPHERE_TRANSMITTANCE),
+        BindingSpec::sampled_texture(1, ATMOSPHERE_SCATTERING),
+        BindingSpec::filtering_sampler(1, ATMOSPHERE_SKY_SAMPLER),
+    ],
+    targets: 2,
+    tables: None,
+};
+
+pub(crate) fn atmosphere_live_program() -> &'static GraphicsShader {
+    &ATMOSPHERE_LIVE
+}
