@@ -2,7 +2,7 @@ use dome_asset::validate_assets;
 use dome_project::Project;
 use dome_scene::{Folder, Scene, Schema};
 use dome_schema::Registry;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -37,6 +37,7 @@ pub fn validate(root: &Path) -> Result<String, String> {
     documents.sort();
     let schema: Arc<dyn Schema> = Arc::new(Registry::default());
     let mut failures = Vec::new();
+    let mut scenes = Vec::new();
     for document in &documents {
         let name = document
             .strip_prefix(&root)
@@ -46,8 +47,11 @@ pub fn validate(root: &Path) -> Result<String, String> {
             .replace('\\', "/");
         match Scene::load(document, &root, Arc::clone(&schema)) {
             Ok(scene) => {
-                if let Err(error) = validate_assets(Arc::new(scene)) {
+                let scene = Arc::new(scene);
+                if let Err(error) = validate_assets(Arc::clone(&scene)) {
                     failures.push(format!("{name}: {error}"));
+                } else {
+                    scenes.push(scene);
                 }
             }
             Err(error) => failures.push(format!("{name}: {error}")),
@@ -56,10 +60,68 @@ pub fn validate(root: &Path) -> Result<String, String> {
     if !failures.is_empty() {
         return Err(failures.join("\n"));
     }
-    Ok(match documents.len() {
+    let headline = match documents.len() {
         1 => String::from("1 scene validates"),
         count => format!("{count} scenes validate"),
-    })
+    };
+    let assets = summary(&documents, &scenes)?;
+    Ok(format!("{headline}\n{assets}"))
+}
+
+const DOCUMENT: usize = 0;
+const MODEL: usize = 1;
+const IMAGE: usize = 2;
+const SOUND: usize = 3;
+const ENVIRONMENT: usize = 4;
+
+fn summary(documents: &[PathBuf], scenes: &[Arc<Scene>]) -> Result<String, String> {
+    let mut files: HashMap<PathBuf, usize> = HashMap::new();
+    let mut add = |path: PathBuf, kind: usize| -> Result<(), String> {
+        let canonical = path
+            .canonicalize()
+            .map_err(|error| format!("the asset {} resolves: {error}", path.display()))?;
+        files.entry(canonical).or_insert(kind);
+        Ok(())
+    };
+    for document in documents {
+        add(document.clone(), DOCUMENT)?;
+    }
+    for scene in scenes {
+        for model in scene.models() {
+            add(scene.asset(&model.path), MODEL)?;
+        }
+        for image in scene.images() {
+            if let Some(path) = image.source.path() {
+                add(scene.asset(path), IMAGE)?;
+            }
+        }
+        for sound in scene.sounds() {
+            add(scene.asset(&sound.path), SOUND)?;
+        }
+        for environment in scene.environments() {
+            if let Some(path) = environment.panorama() {
+                add(scene.asset(path), ENVIRONMENT)?;
+            }
+        }
+    }
+    let mut counts = [0usize; 5];
+    let mut bytes = 0u64;
+    for (path, kind) in &files {
+        counts[*kind] += 1;
+        bytes += fs::metadata(path)
+            .map_err(|error| format!("the asset {} sizes: {error}", path.display()))?
+            .len();
+    }
+    Ok(format!(
+        "assets: {} files {} bytes (documents {}, models {}, images {}, sounds {}, environments {})",
+        files.len(),
+        bytes,
+        counts[DOCUMENT],
+        counts[MODEL],
+        counts[IMAGE],
+        counts[SOUND],
+        counts[ENVIRONMENT],
+    ))
 }
 
 fn collect(
@@ -96,4 +158,68 @@ fn collect(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summary_counts_the_document_bytes() {
+        let root =
+            std::env::temp_dir().join(format!("dome-validate-summary-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let scenes = root.join("scenes");
+        fs::create_dir_all(&scenes).unwrap();
+        let text = "\
+format = \"dome_scene\"
+models = []
+images = []
+sounds = []
+environments = []
+animations = []
+graphs = []
+
+[[meshes]]
+id = \"cube\"
+shape = \"cube\"
+
+[[materials]]
+id = \"grey\"
+base_color = [0.72, 0.72, 0.75]
+alpha = 1.0
+alpha_mode = \"opaque\"
+alpha_cutoff = 0.5
+metallic = 0.0
+roughness = 0.6
+normal_scale = 1.0
+occlusion_strength = 1.0
+emissive = [0.0, 0.0, 0.0]
+
+[[nodes]]
+id = \"camera\"
+transform = { translation = [0.0, 1.0, 4.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [1.0, 1.0, 1.0] }
+camera = { vertical_fov = 60.0, near = 0.1, far = 1000.0 }
+audio_listener = {}
+
+[[nodes]]
+id = \"master\"
+audio_bus = { gain_db = 0.0, mute = false, send_db = 0.0 }
+
+[[nodes]]
+id = \"cube\"
+mesh = { mesh = \"cube\", material = \"grey\", tint = [1.0, 1.0, 1.0] }
+";
+        let document = scenes.join("main.scene.toml");
+        fs::write(&document, text).unwrap();
+        let summary = validate(&root).unwrap();
+        let bytes = fs::metadata(&document).unwrap().len();
+        assert_eq!(
+            summary,
+            format!(
+                "1 scene validates\nassets: 1 files {bytes} bytes (documents 1, models 0, images 0, sounds 0, environments 0)"
+            )
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
 }
