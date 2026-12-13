@@ -144,6 +144,8 @@ pub struct FrameStats {
     pub point_grace: u32,
     pub ssao_step: f32,
     pub temporal_samples: u32,
+    pub irradiance_texels: u64,
+    pub irradiance_windows: u32,
     pub memory: Memory,
 }
 

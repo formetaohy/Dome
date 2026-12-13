@@ -436,6 +436,7 @@ impl Renderer {
             self.run(kind, &mut submission, &mut frame, timings);
         }
         let (cascade_grace, point_grace) = self.vsm.grace_ranges();
+        let telemetry = self.baker.telemetry();
         let queued = Queued {
             frame: drawn,
             width,
@@ -452,6 +453,8 @@ impl Renderer {
             point_grace,
             ssao_step: crate::abi::SSAO_ROTATION_STEP,
             temporal_samples: crate::temporality::SAMPLE_COUNT,
+            irradiance_texels: telemetry.texels,
+            irradiance_windows: telemetry.windows,
         };
         self.commit(submission, timings, surface, queued, drawn);
         if let Some(bake) = frame.bake {

@@ -1109,7 +1109,7 @@ impl App {
             .resource::<Audio>()
             .map_or(0, dome_audio::Audio::underruns);
         let mut line = format!(
-            "frame {} {}x{} gpu {:.2}ms batches {} starved {} | main {} | depth {} | shadow {} | capture {} | lights {} | oit {} dropped | capture overflow {} dropped | cone gap {} | refl {} | grace {}/{} | step {:.4}/{} | assets {:.1}MB resident | memory {}",
+            "frame {} {}x{} gpu {:.2}ms batches {} starved {} | main {} | depth {} | shadow {} | capture {} | lights {} | oit {} dropped | capture overflow {} dropped | cone gap {} | refl {} | grace {}/{} | step {:.4}/{} | irr {} texels {} windows | assets {:.1}MB resident | memory {}",
             stats.frame,
             stats.width,
             stats.height,
@@ -1135,6 +1135,8 @@ impl App {
             stats.point_grace,
             stats.ssao_step,
             stats.temporal_samples,
+            stats.irradiance_texels,
+            stats.irradiance_windows,
             self.live
                 .as_ref()
                 .map_or(0.0, |held| held.assets.residency().bytes as f64 / 1e6),

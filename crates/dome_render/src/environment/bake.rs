@@ -29,6 +29,19 @@ const BUDGET_TIERS: [(u64, u32); 4] = [
 pub(crate) const IRRADIANCE_FRAME_BUDGET: u32 = 262_144;
 const IRRADIANCE_MIN_WINDOW: u32 = 65_536;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WindowTelemetry {
+    pub(crate) texels: u64,
+    pub(crate) windows: u32,
+}
+
+impl WindowTelemetry {
+    fn record(&mut self, span: u32) {
+        self.texels = self.texels.saturating_add(u64::from(span));
+        self.windows = self.windows.saturating_add(1);
+    }
+}
+
 fn irradiance_window(texels: u64) -> u32 {
     texels.clamp(1, u64::from(IRRADIANCE_FRAME_BUDGET)) as u32
 }
@@ -78,6 +91,7 @@ pub(crate) struct Baker {
     prefilter: GraphicsPipeline,
     integration: GraphicsPipeline,
     reduction: ComputePipeline,
+    telemetry: std::cell::Cell<WindowTelemetry>,
 }
 
 impl Baker {
@@ -98,6 +112,7 @@ impl Baker {
             ),
             reduction: ComputePipeline::new(&device, program::irradiance_reduction_program()),
             queue: Queue::of(&device),
+            telemetry: std::cell::Cell::new(WindowTelemetry::default()),
             device,
         }
     }
@@ -208,6 +223,10 @@ impl Baker {
         }
     }
 
+    pub(crate) fn telemetry(&self) -> WindowTelemetry {
+        self.telemetry.get()
+    }
+
     pub(crate) fn advance(&self, job: &mut BakeJob) -> bool {
         self.advance_capped(job, u32::MAX).0
     }
@@ -300,6 +319,9 @@ impl Baker {
                 submission
                     .submit(&self.queue)
                     .unwrap_or_else(|failure| panic!("{failure}"));
+                let mut held = self.telemetry.get();
+                held.record(span);
+                self.telemetry.set(held);
                 job.stage = if end < job.texels {
                     Stage::Irradiance(end)
                 } else {
@@ -448,6 +470,17 @@ mod tests {
             begin = end;
         }
         assert_eq!(covered, texels);
+    }
+
+    #[test]
+    fn window_telemetry_accumulates_spans_and_windows() {
+        let mut held = WindowTelemetry::default();
+        assert_eq!(held.texels, 0);
+        assert_eq!(held.windows, 0);
+        held.record(262_144);
+        held.record(100_000);
+        assert_eq!(held.texels, 362_144);
+        assert_eq!(held.windows, 2);
     }
 
     #[test]
