@@ -274,6 +274,78 @@ impl AnimationMachine {
         self.player.cleared_dispersions()
     }
 
+    pub fn posed_iors(&self) -> &[(Entity, (f32, f32))] {
+        self.player.posed_iors()
+    }
+
+    pub fn cleared_iors(&self) -> &[Entity] {
+        self.player.cleared_iors()
+    }
+
+    pub fn posed_iridescence_iors(&self) -> &[(Entity, (f32, f32))] {
+        self.player.posed_iridescence_iors()
+    }
+
+    pub fn cleared_iridescence_iors(&self) -> &[Entity] {
+        self.player.cleared_iridescence_iors()
+    }
+
+    pub fn posed_iridescence_thickness_minimums(&self) -> &[(Entity, (f32, f32))] {
+        self.player.posed_iridescence_thickness_minimums()
+    }
+
+    pub fn cleared_iridescence_thickness_minimums(&self) -> &[Entity] {
+        self.player.cleared_iridescence_thickness_minimums()
+    }
+
+    pub fn posed_iridescence_thickness_maximums(&self) -> &[(Entity, (f32, f32))] {
+        self.player.posed_iridescence_thickness_maximums()
+    }
+
+    pub fn cleared_iridescence_thickness_maximums(&self) -> &[Entity] {
+        self.player.cleared_iridescence_thickness_maximums()
+    }
+
+    pub fn posed_transmissions(&self) -> &[(Entity, (f32, f32))] {
+        self.player.posed_transmissions()
+    }
+
+    pub fn cleared_transmissions(&self) -> &[Entity] {
+        self.player.cleared_transmissions()
+    }
+
+    pub fn posed_speculars(&self) -> &[(Entity, (f32, f32))] {
+        self.player.posed_speculars()
+    }
+
+    pub fn cleared_speculars(&self) -> &[Entity] {
+        self.player.cleared_speculars()
+    }
+
+    pub fn posed_attenuation_colors(&self) -> &[(Entity, (dome_math::Vec3, f32))] {
+        self.player.posed_attenuation_colors()
+    }
+
+    pub fn cleared_attenuation_colors(&self) -> &[Entity] {
+        self.player.cleared_attenuation_colors()
+    }
+
+    pub fn posed_attenuation_distances(&self) -> &[(Entity, (f32, f32))] {
+        self.player.posed_attenuation_distances()
+    }
+
+    pub fn cleared_attenuation_distances(&self) -> &[Entity] {
+        self.player.cleared_attenuation_distances()
+    }
+
+    pub fn posed_thicknesses(&self) -> &[(Entity, (f32, f32))] {
+        self.player.posed_thicknesses()
+    }
+
+    pub fn cleared_thicknesses(&self) -> &[Entity] {
+        self.player.cleared_thicknesses()
+    }
+
     pub fn posed_sheen_colors(&self) -> &[(Entity, (dome_math::Vec3, f32))] {
         self.player.posed_sheen_colors()
     }

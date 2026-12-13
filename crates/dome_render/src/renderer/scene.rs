@@ -49,6 +49,17 @@ impl Renderer {
             let clearcoats = world.column::<ClearcoatOverride>();
             let clearcoat_roughnesses = world.column::<ClearcoatRoughnessOverride>();
             let iridescences = world.column::<IridescenceOverride>();
+            let iors = world.column::<IorOverride>();
+            let iridescence_iors = world.column::<IridescenceIorOverride>();
+            let iridescence_thickness_minimums =
+                world.column::<IridescenceThicknessMinimumOverride>();
+            let iridescence_thickness_maximums =
+                world.column::<IridescenceThicknessMaximumOverride>();
+            let transmissions = world.column::<TransmissionOverride>();
+            let speculars = world.column::<SpecularOverride>();
+            let attenuation_colors = world.column::<AttenuationColorOverride>();
+            let attenuation_distances = world.column::<AttenuationDistanceOverride>();
+            let thicknesses = world.column::<ThicknessOverride>();
             for (entity, binding) in bindings.iter() {
                 let value = overrides
                     .and_then(|column| column.get(entity))
@@ -94,6 +105,48 @@ impl Renderer {
                     .and_then(|column| column.get(entity))
                     .map(|held| (held.value, held.weight));
                 self.set_iridescence_override(binding.0, iridescence);
+                let ior = iors
+                    .and_then(|column| column.get(entity))
+                    .map(|held| (held.value, held.weight));
+                self.set_ior_override(binding.0, ior);
+                let iridescence_ior = iridescence_iors
+                    .and_then(|column| column.get(entity))
+                    .map(|held| (held.value, held.weight));
+                self.set_iridescence_ior_override(binding.0, iridescence_ior);
+                let iridescence_thickness_minimum = iridescence_thickness_minimums
+                    .and_then(|column| column.get(entity))
+                    .map(|held| (held.value, held.weight));
+                self.set_iridescence_thickness_minimum_override(
+                    binding.0,
+                    iridescence_thickness_minimum,
+                );
+                let iridescence_thickness_maximum = iridescence_thickness_maximums
+                    .and_then(|column| column.get(entity))
+                    .map(|held| (held.value, held.weight));
+                self.set_iridescence_thickness_maximum_override(
+                    binding.0,
+                    iridescence_thickness_maximum,
+                );
+                let transmission = transmissions
+                    .and_then(|column| column.get(entity))
+                    .map(|held| (held.value, held.weight));
+                self.set_transmission_override(binding.0, transmission);
+                let specular = speculars
+                    .and_then(|column| column.get(entity))
+                    .map(|held| (held.value, held.weight));
+                self.set_specular_override(binding.0, specular);
+                let attenuation_color = attenuation_colors
+                    .and_then(|column| column.get(entity))
+                    .map(|held| (held.value, held.weight));
+                self.set_attenuation_color_override(binding.0, attenuation_color);
+                let attenuation_distance = attenuation_distances
+                    .and_then(|column| column.get(entity))
+                    .map(|held| (held.value, held.weight));
+                self.set_attenuation_distance_override(binding.0, attenuation_distance);
+                let thickness = thicknesses
+                    .and_then(|column| column.get(entity))
+                    .map(|held| (held.value, held.weight));
+                self.set_thickness_override(binding.0, thickness);
             }
         }
         let Renderer {

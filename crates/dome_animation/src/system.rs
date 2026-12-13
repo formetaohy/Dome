@@ -1,10 +1,12 @@
 use crate::AnimationMachine;
 use dome_ecs::{
-    BaseColorOverride, ClearcoatOverride, ClearcoatRoughnessOverride, ColorOverride,
-    DispersionOverride, EmissiveOverride, EmissiveStrengthOverride, Entity, IntensityOverride,
-    IridescenceOverride, LocalTransform, MetallicOverride, MorphWeights, RangeOverride,
-    RoughnessOverride, SheenColorOverride, SheenRoughnessOverride, SpotInnerOverride,
-    SpotOuterOverride, World,
+    AttenuationColorOverride, AttenuationDistanceOverride, BaseColorOverride, ClearcoatOverride,
+    ClearcoatRoughnessOverride, ColorOverride, DispersionOverride, EmissiveOverride,
+    EmissiveStrengthOverride, Entity, IntensityOverride, IorOverride, IridescenceIorOverride,
+    IridescenceOverride, IridescenceThicknessMaximumOverride, IridescenceThicknessMinimumOverride,
+    LocalTransform, MetallicOverride, MorphWeights, RangeOverride, RoughnessOverride,
+    SheenColorOverride, SheenRoughnessOverride, SpecularOverride, SpotInnerOverride,
+    SpotOuterOverride, ThicknessOverride, TransmissionOverride, World,
 };
 use dome_math::{Transform, Vec3, Vec4};
 
@@ -34,6 +36,31 @@ pub fn apply(world: &mut World, machine: &mut AnimationMachine) {
     let cleared_spot_outers: Vec<Entity> = machine.cleared_spot_outers().to_vec();
     let dispersions: Vec<(Entity, (f32, f32))> = machine.posed_dispersions().to_vec();
     let cleared_dispersions: Vec<Entity> = machine.cleared_dispersions().to_vec();
+    let iors: Vec<(Entity, (f32, f32))> = machine.posed_iors().to_vec();
+    let cleared_iors: Vec<Entity> = machine.cleared_iors().to_vec();
+    let iridescence_iors: Vec<(Entity, (f32, f32))> = machine.posed_iridescence_iors().to_vec();
+    let cleared_iridescence_iors: Vec<Entity> = machine.cleared_iridescence_iors().to_vec();
+    let iridescence_thickness_minimums: Vec<(Entity, (f32, f32))> =
+        machine.posed_iridescence_thickness_minimums().to_vec();
+    let cleared_iridescence_thickness_minimums: Vec<Entity> =
+        machine.cleared_iridescence_thickness_minimums().to_vec();
+    let iridescence_thickness_maximums: Vec<(Entity, (f32, f32))> =
+        machine.posed_iridescence_thickness_maximums().to_vec();
+    let cleared_iridescence_thickness_maximums: Vec<Entity> =
+        machine.cleared_iridescence_thickness_maximums().to_vec();
+    let transmissions: Vec<(Entity, (f32, f32))> = machine.posed_transmissions().to_vec();
+    let cleared_transmissions: Vec<Entity> = machine.cleared_transmissions().to_vec();
+    let speculars: Vec<(Entity, (f32, f32))> = machine.posed_speculars().to_vec();
+    let cleared_speculars: Vec<Entity> = machine.cleared_speculars().to_vec();
+    let attenuation_colors: Vec<(Entity, (Vec3, f32))> =
+        machine.posed_attenuation_colors().to_vec();
+    let cleared_attenuation_colors: Vec<Entity> = machine.cleared_attenuation_colors().to_vec();
+    let attenuation_distances: Vec<(Entity, (f32, f32))> =
+        machine.posed_attenuation_distances().to_vec();
+    let cleared_attenuation_distances: Vec<Entity> =
+        machine.cleared_attenuation_distances().to_vec();
+    let thicknesses: Vec<(Entity, (f32, f32))> = machine.posed_thicknesses().to_vec();
+    let cleared_thicknesses: Vec<Entity> = machine.cleared_thicknesses().to_vec();
     let sheen_colors: Vec<(Entity, (Vec3, f32))> = machine.posed_sheen_colors().to_vec();
     let cleared_sheen_colors: Vec<Entity> = machine.cleared_sheen_colors().to_vec();
     let sheen_roughnesses: Vec<(Entity, (f32, f32))> = machine.posed_sheen_roughnesses().to_vec();
@@ -210,6 +237,87 @@ pub fn apply(world: &mut World, machine: &mut AnimationMachine) {
     }
     for target in cleared_iridescences {
         world.remove::<IridescenceOverride>(target);
+    }
+    for (target, (value, weight)) in iors {
+        let held = IorOverride { value, weight };
+        if world.get::<IorOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_iors {
+        world.remove::<IorOverride>(target);
+    }
+    for (target, (value, weight)) in iridescence_iors {
+        let held = IridescenceIorOverride { value, weight };
+        if world.get::<IridescenceIorOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_iridescence_iors {
+        world.remove::<IridescenceIorOverride>(target);
+    }
+    for (target, (value, weight)) in iridescence_thickness_minimums {
+        let held = IridescenceThicknessMinimumOverride { value, weight };
+        if world.get::<IridescenceThicknessMinimumOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_iridescence_thickness_minimums {
+        world.remove::<IridescenceThicknessMinimumOverride>(target);
+    }
+    for (target, (value, weight)) in iridescence_thickness_maximums {
+        let held = IridescenceThicknessMaximumOverride { value, weight };
+        if world.get::<IridescenceThicknessMaximumOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_iridescence_thickness_maximums {
+        world.remove::<IridescenceThicknessMaximumOverride>(target);
+    }
+    for (target, (value, weight)) in transmissions {
+        let held = TransmissionOverride { value, weight };
+        if world.get::<TransmissionOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_transmissions {
+        world.remove::<TransmissionOverride>(target);
+    }
+    for (target, (value, weight)) in speculars {
+        let held = SpecularOverride { value, weight };
+        if world.get::<SpecularOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_speculars {
+        world.remove::<SpecularOverride>(target);
+    }
+    for (target, (value, weight)) in attenuation_colors {
+        let held = AttenuationColorOverride { value, weight };
+        if world.get::<AttenuationColorOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_attenuation_colors {
+        world.remove::<AttenuationColorOverride>(target);
+    }
+    for (target, (value, weight)) in attenuation_distances {
+        let held = AttenuationDistanceOverride { value, weight };
+        if world.get::<AttenuationDistanceOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_attenuation_distances {
+        world.remove::<AttenuationDistanceOverride>(target);
+    }
+    for (target, (value, weight)) in thicknesses {
+        let held = ThicknessOverride { value, weight };
+        if world.get::<ThicknessOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_thicknesses {
+        world.remove::<ThicknessOverride>(target);
     }
 }
 

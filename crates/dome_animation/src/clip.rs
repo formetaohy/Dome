@@ -22,13 +22,27 @@ pub enum Property {
     Clearcoat,
     ClearcoatRoughness,
     Iridescence,
+    Ior,
+    IridescenceIor,
+    IridescenceThicknessMinimum,
+    IridescenceThicknessMaximum,
+    Transmission,
+    Specular,
+    AttenuationColor,
+    AttenuationDistance,
+    Thickness,
 }
 
 impl Property {
     pub fn components(self) -> usize {
         match self {
             Self::Rotation | Self::Weights | Self::BaseColor => 4,
-            Self::Translation | Self::Scale | Self::Emissive | Self::Color | Self::SheenColor => 3,
+            Self::Translation
+            | Self::Scale
+            | Self::Emissive
+            | Self::Color
+            | Self::SheenColor
+            | Self::AttenuationColor => 3,
             Self::Intensity
             | Self::EmissiveStrength
             | Self::Metallic
@@ -40,7 +54,15 @@ impl Property {
             | Self::SheenRoughness
             | Self::Clearcoat
             | Self::ClearcoatRoughness
-            | Self::Iridescence => 1,
+            | Self::Iridescence
+            | Self::Ior
+            | Self::IridescenceIor
+            | Self::IridescenceThicknessMinimum
+            | Self::IridescenceThicknessMaximum
+            | Self::Transmission
+            | Self::Specular
+            | Self::AttenuationDistance
+            | Self::Thickness => 1,
         }
     }
 
@@ -66,6 +88,15 @@ impl Property {
             Self::Clearcoat => "clearcoatFactor",
             Self::ClearcoatRoughness => "clearcoatRoughnessFactor",
             Self::Iridescence => "iridescenceFactor",
+            Self::Ior => "ior",
+            Self::IridescenceIor => "iridescenceIor",
+            Self::IridescenceThicknessMinimum => "iridescenceThicknessMinimum",
+            Self::IridescenceThicknessMaximum => "iridescenceThicknessMaximum",
+            Self::Transmission => "transmissionFactor",
+            Self::Specular => "specularFactor",
+            Self::AttenuationColor => "attenuationColor",
+            Self::AttenuationDistance => "attenuationDistance",
+            Self::Thickness => "thicknessFactor",
         }
     }
 }
@@ -232,6 +263,15 @@ impl Track {
                 | Property::SheenRoughness
                 | Property::Clearcoat
                 | Property::ClearcoatRoughness
+                | Property::Ior
+                | Property::IridescenceIor
+                | Property::IridescenceThicknessMinimum
+                | Property::IridescenceThicknessMaximum
+                | Property::Transmission
+                | Property::Specular
+                | Property::AttenuationColor
+                | Property::AttenuationDistance
+                | Property::Thickness
                 | Property::Iridescence => {}
             }
         }
@@ -332,6 +372,14 @@ impl Track {
                 | Property::Clearcoat
                 | Property::ClearcoatRoughness
                 | Property::Iridescence
+                | Property::Ior
+                | Property::IridescenceIor
+                | Property::IridescenceThicknessMinimum
+                | Property::IridescenceThicknessMaximum
+                | Property::Transmission
+                | Property::Specular
+                | Property::AttenuationDistance
+                | Property::Thickness
         ) {
             return Sample::Scalar(self.values[a] * (1.0 - phase) + self.values[b] * phase);
         }
@@ -390,6 +438,14 @@ impl Track {
                 | Property::Clearcoat
                 | Property::ClearcoatRoughness
                 | Property::Iridescence
+                | Property::Ior
+                | Property::IridescenceIor
+                | Property::IridescenceThicknessMinimum
+                | Property::IridescenceThicknessMaximum
+                | Property::Transmission
+                | Property::Specular
+                | Property::AttenuationDistance
+                | Property::Thickness
         ) {
             return Sample::Scalar(mix(0));
         }
@@ -419,6 +475,14 @@ impl Track {
                 | Property::Clearcoat
                 | Property::ClearcoatRoughness
                 | Property::Iridescence
+                | Property::Ior
+                | Property::IridescenceIor
+                | Property::IridescenceThicknessMinimum
+                | Property::IridescenceThicknessMaximum
+                | Property::Transmission
+                | Property::Specular
+                | Property::AttenuationDistance
+                | Property::Thickness
         ) {
             Sample::Scalar(self.values[at])
         } else if self.property == Property::BaseColor {

@@ -13,9 +13,10 @@ const CLEARCOAT: &str = "KHR_materials_clearcoat";
 const SHEEN: &str = "KHR_materials_sheen";
 const ANISOTROPY: &str = "KHR_materials_anisotropy";
 const TRANSMISSION: &str = "KHR_materials_transmission";
+const VOLUME: &str = "KHR_materials_volume";
 const IRIDESCENCE: &str = "KHR_materials_iridescence";
 const DISPERSION: &str = "KHR_materials_dispersion";
-const MATERIAL_EXTENSIONS: [&str; 10] = [
+const MATERIAL_EXTENSIONS: [&str; 11] = [
     EMISSIVE_STRENGTH,
     SPECULAR,
     IOR,
@@ -24,6 +25,7 @@ const MATERIAL_EXTENSIONS: [&str; 10] = [
     SHEEN,
     ANISOTROPY,
     TRANSMISSION,
+    VOLUME,
     IRIDESCENCE,
     DISPERSION,
 ];
@@ -71,6 +73,11 @@ struct Sheen {
 struct Transmission {
     transmission_factor: Option<f32>,
     transmission_texture: Option<TextureInfo>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Volume {
     thickness_factor: Option<f32>,
     thickness_texture: Option<TextureInfo>,
     attenuation_distance: Option<f32>,
@@ -597,31 +604,36 @@ fn extensions(
             what,
             "transmission",
         )?;
-        held.thickness = transmission.thickness_factor.unwrap_or(0.0);
+        held.transmission_texture = transmission
+            .transmission_texture
+            .as_ref()
+            .map(|info| slot(info, textures, what))
+            .transpose()?;
+    }
+    if let Some(volume) = extensions
+        .parse::<Volume>(VOLUME)
+        .map_err(|error| format!("{what} holds the volume extension {error}"))?
+    {
+        held.thickness = volume.thickness_factor.unwrap_or(0.0);
         if !held.thickness.is_finite() || held.thickness < 0.0 {
             return Err(format!(
                 "{what} holds the thickness factor {}",
                 held.thickness
             ));
         }
-        held.attenuation_distance = transmission.attenuation_distance.unwrap_or(f32::INFINITY);
+        held.attenuation_distance = volume.attenuation_distance.unwrap_or(f32::INFINITY);
         if held.attenuation_distance.is_nan() || held.attenuation_distance <= 0.0 {
             return Err(format!(
                 "{what} holds the attenuation distance {}",
                 held.attenuation_distance
             ));
         }
-        let color = transmission.attenuation_color.unwrap_or([1.0; 3]);
+        let color = volume.attenuation_color.unwrap_or([1.0; 3]);
         if !color.iter().all(|value| (0.0..=1.0).contains(value)) {
             return Err(format!("{what} holds the attenuation color {color:?}"));
         }
         held.attenuation_color = Vec3::new(color[0], color[1], color[2]);
-        held.transmission_texture = transmission
-            .transmission_texture
-            .as_ref()
-            .map(|info| slot(info, textures, what))
-            .transpose()?;
-        held.thickness_texture = transmission
+        held.thickness_texture = volume
             .thickness_texture
             .as_ref()
             .map(|info| slot(info, textures, what))

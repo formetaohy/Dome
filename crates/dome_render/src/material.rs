@@ -951,7 +951,7 @@ struct Held {
     page: u32,
     mode: AlphaMode,
     sided: bool,
-    transmissive: bool,
+    transmission_effective: f32,
     unlit: bool,
     metallic_authored: f32,
     roughness_authored: f32,
@@ -964,6 +964,15 @@ struct Held {
     clearcoat: f32,
     clearcoat_roughness: f32,
     iridescence: f32,
+    ior: f32,
+    transmission: f32,
+    specular: f32,
+    attenuation_color: Vec3,
+    attenuation_distance: f32,
+    thickness: f32,
+    iridescence_ior: f32,
+    iridescence_thickness_minimum: f32,
+    iridescence_thickness_maximum: f32,
     base_color: Vec3,
     alpha: f32,
     shadow: ShadowMaterial,
@@ -1358,7 +1367,8 @@ impl MaterialLibrary {
     }
 
     pub(crate) fn transmissive(&self, material: Material) -> bool {
-        self.held(material).transmissive
+        let held = self.held(material);
+        held.transmission_effective > 0.0 && held.mode != AlphaMode::Blend
     }
 
     pub(crate) fn reflective(&self, material: Material) -> bool {
@@ -1613,6 +1623,226 @@ impl MaterialLibrary {
         }
     }
 
+    pub(crate) fn set_ior_override(
+        &mut self,
+        material: Material,
+        value: Option<(f32, f32)>,
+    ) -> bool {
+        let authored = self.held(material).ior;
+        let ior = value.map_or(authored, |(held, weight)| {
+            authored + (held - authored) * weight
+        });
+        assert!(
+            ior >= 1.0 && ior.is_finite(),
+            "a material index of refraction {ior} lies outside the range from 1.0",
+        );
+        let record = &mut self.records[material.index as usize];
+        if record.ior != ior {
+            record.ior = ior;
+            self.touch(material.index);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn set_iridescence_ior_override(
+        &mut self,
+        material: Material,
+        value: Option<(f32, f32)>,
+    ) -> bool {
+        let authored = self.held(material).iridescence_ior;
+        let iridescence_ior = value.map_or(authored, |(held, weight)| {
+            authored + (held - authored) * weight
+        });
+        assert!(
+            iridescence_ior >= 1.0 && iridescence_ior.is_finite(),
+            "a material iridescence index of refraction {iridescence_ior} lies outside the range from 1.0",
+        );
+        let record = &mut self.records[material.index as usize];
+        if record.iridescence_ior != iridescence_ior {
+            record.iridescence_ior = iridescence_ior;
+            self.touch(material.index);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn set_iridescence_thickness_minimum_override(
+        &mut self,
+        material: Material,
+        value: Option<(f32, f32)>,
+    ) -> bool {
+        let authored = self.held(material).iridescence_thickness_minimum;
+        let iridescence_thickness_minimum = value.map_or(authored, |(held, weight)| {
+            authored + (held - authored) * weight
+        });
+        assert!(
+            iridescence_thickness_minimum >= 0.0 && iridescence_thickness_minimum.is_finite(),
+            "a material iridescence thickness minimum {iridescence_thickness_minimum} lies outside the non-negative range",
+        );
+        let record = &mut self.records[material.index as usize];
+        if record.iridescence_thickness_minimum != iridescence_thickness_minimum {
+            record.iridescence_thickness_minimum = iridescence_thickness_minimum;
+            self.touch(material.index);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn set_iridescence_thickness_maximum_override(
+        &mut self,
+        material: Material,
+        value: Option<(f32, f32)>,
+    ) -> bool {
+        let authored = self.held(material).iridescence_thickness_maximum;
+        let iridescence_thickness_maximum = value.map_or(authored, |(held, weight)| {
+            authored + (held - authored) * weight
+        });
+        assert!(
+            iridescence_thickness_maximum >= 0.0 && iridescence_thickness_maximum.is_finite(),
+            "a material iridescence thickness maximum {iridescence_thickness_maximum} lies outside the non-negative range",
+        );
+        let record = &mut self.records[material.index as usize];
+        if record.iridescence_thickness_maximum != iridescence_thickness_maximum {
+            record.iridescence_thickness_maximum = iridescence_thickness_maximum;
+            self.touch(material.index);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn set_transmission_override(
+        &mut self,
+        material: Material,
+        value: Option<(f32, f32)>,
+    ) -> bool {
+        let authored = self.held(material).transmission;
+        let transmission = value.map_or(authored, |(held, weight)| {
+            authored + (held - authored) * weight
+        });
+        assert!(
+            (0.0..=1.0).contains(&transmission),
+            "a material transmission factor {transmission} lies outside the unit range",
+        );
+        let held = self
+            .slots
+            .get_mut(material.index as usize)
+            .and_then(|slot| slot.held.as_mut())
+            .expect("a held material slot holds its state");
+        held.transmission_effective = transmission;
+        let record = &mut self.records[material.index as usize];
+        if record.transmission != transmission {
+            record.transmission = transmission;
+            self.touch(material.index);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn set_specular_override(
+        &mut self,
+        material: Material,
+        value: Option<(f32, f32)>,
+    ) -> bool {
+        let authored = self.held(material).specular;
+        let specular = value.map_or(authored, |(held, weight)| {
+            authored + (held - authored) * weight
+        });
+        assert!(
+            (0.0..=1.0).contains(&specular),
+            "a material specular factor {specular} lies outside the unit range",
+        );
+        let record = &mut self.records[material.index as usize];
+        if record.specular != specular {
+            record.specular = specular;
+            self.touch(material.index);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn set_attenuation_color_override(
+        &mut self,
+        material: Material,
+        value: Option<(Vec3, f32)>,
+    ) -> bool {
+        let authored = self.held(material).attenuation_color;
+        let factor = value.map_or(authored, |(held, weight)| {
+            authored + (held - authored) * weight
+        });
+        assert!(
+            (0.0..=1.0).contains(&factor.x)
+                && (0.0..=1.0).contains(&factor.y)
+                && (0.0..=1.0).contains(&factor.z),
+            "a material attenuation color {factor:?} lies outside the unit cube",
+        );
+        let record = &mut self.records[material.index as usize];
+        let patched = vector(factor);
+        if record.attenuation_color != patched {
+            record.attenuation_color = patched;
+            self.touch(material.index);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn set_attenuation_distance_override(
+        &mut self,
+        material: Material,
+        value: Option<(f32, f32)>,
+    ) -> bool {
+        let authored = self.held(material).attenuation_distance;
+        let distance = value.map_or(authored, |(held, weight)| {
+            if weight >= 1.0 || !authored.is_finite() {
+                held
+            } else {
+                authored + (held - authored) * weight
+            }
+        });
+        assert!(
+            distance > 0.0,
+            "a material attenuation distance {distance} lies outside the positive range",
+        );
+        let record = &mut self.records[material.index as usize];
+        if record.attenuation_distance != distance {
+            record.attenuation_distance = distance;
+            self.touch(material.index);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn set_thickness_override(
+        &mut self,
+        material: Material,
+        value: Option<(f32, f32)>,
+    ) -> bool {
+        let authored = self.held(material).thickness;
+        let thickness = value.map_or(authored, |(held, weight)| {
+            authored + (held - authored) * weight
+        });
+        assert!(
+            thickness >= 0.0 && thickness.is_finite(),
+            "a material thickness {thickness} lies outside the non-negative range",
+        );
+        let record = &mut self.records[material.index as usize];
+        if record.thickness != thickness {
+            record.thickness = thickness;
+            self.touch(material.index);
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) fn set_base_color_override(
         &mut self,
         material: Material,
@@ -1704,7 +1934,7 @@ fn held_of(page: u32, desc: &MaterialDesc) -> Held {
         page,
         mode: desc.alpha_mode,
         sided: desc.double_sided,
-        transmissive: desc.transmission > 0.0 && desc.alpha_mode != AlphaMode::Blend,
+        transmission_effective: desc.transmission,
         unlit: desc.unlit,
         metallic_authored: desc.metallic,
         roughness_authored: desc.roughness,
@@ -1717,6 +1947,15 @@ fn held_of(page: u32, desc: &MaterialDesc) -> Held {
         clearcoat: desc.clearcoat,
         clearcoat_roughness: desc.clearcoat_roughness,
         iridescence: desc.iridescence,
+        ior: desc.ior,
+        transmission: desc.transmission,
+        specular: desc.specular,
+        attenuation_color: desc.attenuation_color,
+        attenuation_distance: desc.attenuation_distance,
+        thickness: desc.thickness,
+        iridescence_ior: desc.iridescence_ior,
+        iridescence_thickness_minimum: desc.iridescence_thickness_minimum,
+        iridescence_thickness_maximum: desc.iridescence_thickness_maximum,
         base_color: desc.base_color,
         alpha: desc.alpha,
         shadow: ShadowMaterial::of(desc),

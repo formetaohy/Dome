@@ -322,6 +322,96 @@ impl Renderer {
         }
     }
 
+    pub(crate) fn set_ior_override(&mut self, material: Material, value: Option<(f32, f32)>) {
+        if self.materials.set_ior_override(material, value) {
+            self.pick_frame = None;
+        }
+    }
+
+    pub(crate) fn set_iridescence_ior_override(
+        &mut self,
+        material: Material,
+        value: Option<(f32, f32)>,
+    ) {
+        if self.materials.set_iridescence_ior_override(material, value) {
+            self.pick_frame = None;
+        }
+    }
+
+    pub(crate) fn set_iridescence_thickness_minimum_override(
+        &mut self,
+        material: Material,
+        value: Option<(f32, f32)>,
+    ) {
+        if self
+            .materials
+            .set_iridescence_thickness_minimum_override(material, value)
+        {
+            self.pick_frame = None;
+        }
+    }
+
+    pub(crate) fn set_iridescence_thickness_maximum_override(
+        &mut self,
+        material: Material,
+        value: Option<(f32, f32)>,
+    ) {
+        if self
+            .materials
+            .set_iridescence_thickness_maximum_override(material, value)
+        {
+            self.pick_frame = None;
+        }
+    }
+
+    pub(crate) fn set_transmission_override(
+        &mut self,
+        material: Material,
+        value: Option<(f32, f32)>,
+    ) {
+        if self.materials.set_transmission_override(material, value) {
+            self.pick_frame = None;
+        }
+    }
+
+    pub(crate) fn set_specular_override(&mut self, material: Material, value: Option<(f32, f32)>) {
+        if self.materials.set_specular_override(material, value) {
+            self.pick_frame = None;
+        }
+    }
+
+    pub(crate) fn set_attenuation_color_override(
+        &mut self,
+        material: Material,
+        value: Option<(dome_math::Vec3, f32)>,
+    ) {
+        if self
+            .materials
+            .set_attenuation_color_override(material, value)
+        {
+            self.pick_frame = None;
+        }
+    }
+
+    pub(crate) fn set_attenuation_distance_override(
+        &mut self,
+        material: Material,
+        value: Option<(f32, f32)>,
+    ) {
+        if self
+            .materials
+            .set_attenuation_distance_override(material, value)
+        {
+            self.pick_frame = None;
+        }
+    }
+
+    pub(crate) fn set_thickness_override(&mut self, material: Material, value: Option<(f32, f32)>) {
+        if self.materials.set_thickness_override(material, value) {
+            self.pick_frame = None;
+        }
+    }
+
     pub(crate) fn set_base_color_override(
         &mut self,
         material: Material,

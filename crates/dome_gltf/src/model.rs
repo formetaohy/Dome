@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const SUPPORTED_EXTENSIONS: [&str; 15] = [
+const SUPPORTED_EXTENSIONS: [&str; 17] = [
     "KHR_texture_transform",
     "KHR_materials_emissive_strength",
     "KHR_materials_specular",
@@ -22,7 +22,9 @@ const SUPPORTED_EXTENSIONS: [&str; 15] = [
     "KHR_materials_sheen",
     "KHR_materials_anisotropy",
     "KHR_materials_transmission",
+    "KHR_materials_volume",
     "KHR_materials_iridescence",
+    "KHR_materials_dispersion",
     "KHR_lights_punctual",
     "EXT_meshopt_compression",
     "EXT_texture_webp",
@@ -521,7 +523,22 @@ fn pointer_target(
                     || (parts[4] == "KHR_materials_clearcoat"
                         && matches!(parts[5], "clearcoatFactor" | "clearcoatRoughnessFactor"))
                     || (parts[4] == "KHR_materials_iridescence"
-                        && parts[5] == "iridescenceFactor"))));
+                        && matches!(
+                            parts[5],
+                            "iridescenceFactor"
+                                | "iridescenceIor"
+                                | "iridescenceThicknessMinimum"
+                                | "iridescenceThicknessMaximum"
+                        ))
+                    || (parts[4] == "KHR_materials_ior" && parts[5] == "ior")
+                    || (parts[4] == "KHR_materials_specular" && parts[5] == "specularFactor")
+                    || (parts[4] == "KHR_materials_transmission"
+                        && parts[5] == "transmissionFactor")
+                    || (parts[4] == "KHR_materials_volume"
+                        && matches!(
+                            parts[5],
+                            "attenuationColor" | "attenuationDistance" | "thicknessFactor"
+                        )))));
     if !well_formed {
         return Err(format!("{what} animates the pointer {}", pointed.pointer));
     }
@@ -578,6 +595,15 @@ fn animations(
                     "clearcoatFactor" => Property::Clearcoat,
                     "clearcoatRoughnessFactor" => Property::ClearcoatRoughness,
                     "iridescenceFactor" => Property::Iridescence,
+                    "ior" => Property::Ior,
+                    "iridescenceIor" => Property::IridescenceIor,
+                    "iridescenceThicknessMinimum" => Property::IridescenceThicknessMinimum,
+                    "iridescenceThicknessMaximum" => Property::IridescenceThicknessMaximum,
+                    "transmissionFactor" => Property::Transmission,
+                    "specularFactor" => Property::Specular,
+                    "attenuationColor" => Property::AttenuationColor,
+                    "attenuationDistance" => Property::AttenuationDistance,
+                    "thicknessFactor" => Property::Thickness,
                     "baseColorFactor" => Property::BaseColor,
                     "metallicFactor" => Property::Metallic,
                     "roughnessFactor" => Property::Roughness,
@@ -628,6 +654,15 @@ fn animations(
                                 | Property::Clearcoat
                                 | Property::ClearcoatRoughness
                                 | Property::Iridescence
+                                | Property::Ior
+                                | Property::IridescenceIor
+                                | Property::IridescenceThicknessMinimum
+                                | Property::IridescenceThicknessMaximum
+                                | Property::Transmission
+                                | Property::Specular
+                                | Property::AttenuationColor
+                                | Property::AttenuationDistance
+                                | Property::Thickness
                         ) {
                             return Err(format!(
                                 "{channel_what} animates the {} of material {index}",
@@ -760,7 +795,15 @@ fn animations(
                     | Property::SheenRoughness
                     | Property::Clearcoat
                     | Property::ClearcoatRoughness
-                    | Property::Iridescence => (0.0..=1.0).contains(&value),
+                    | Property::Iridescence
+                    | Property::Transmission
+                    | Property::Specular
+                    | Property::AttenuationColor => (0.0..=1.0).contains(&value),
+                    Property::Ior | Property::IridescenceIor => value >= 1.0,
+                    Property::AttenuationDistance => value > 0.0,
+                    Property::Thickness
+                    | Property::IridescenceThicknessMinimum
+                    | Property::IridescenceThicknessMaximum => value >= 0.0,
                     Property::Range => value > 0.0,
                     Property::SpotInner => {
                         (0.0..=std::f32::consts::FRAC_PI_2).contains(&value)
@@ -1322,6 +1365,7 @@ mod tests {
                 "KHR_materials_sheen",
                 "KHR_materials_anisotropy",
                 "KHR_materials_transmission",
+                "KHR_materials_volume",
                 "KHR_materials_iridescence",
                 "KHR_materials_ior"
             ],
@@ -1355,7 +1399,9 @@ mod tests {
                     "KHR_materials_ior": {"ior": 1.33},
                     "KHR_materials_transmission": {
                         "transmissionFactor": 0.9,
-                        "transmissionTexture": {"index": 0},
+                        "transmissionTexture": {"index": 0}
+                    },
+                    "KHR_materials_volume": {
                         "thicknessFactor": 0.25,
                         "thicknessTexture": {"index": 0},
                         "attenuationDistance": 0.5,
@@ -1640,6 +1686,102 @@ mod tests {
             assert_eq!(channel.property, property);
         }
         assert_eq!(channels[0].values, vec![0.0, 0.0, 0.0, 1.0, 0.6, 0.3]);
+    }
+
+    #[test]
+    fn remaining_factor_pointers_load() {
+        fn document(ior_values: &[f32]) -> Vec<u8> {
+            let mut bin = Vec::new();
+            let mut views = Vec::new();
+            let mut accessors = Vec::new();
+            let mut push = |values: &[f32], kind: &str| {
+                let offset = bin.len() as u32;
+                for value in values {
+                    bin.extend_from_slice(&value.to_le_bytes());
+                }
+                views.push(serde_json::json!({
+                    "buffer": 0, "byteOffset": offset, "byteLength": values.len() * 4
+                }));
+                accessors.push(serde_json::json!({
+                    "bufferView": views.len() - 1, "componentType": 5126,
+                    "count": if kind == "VEC3" { values.len() / 3 } else { values.len() },
+                    "type": kind
+                }));
+            };
+            push(&[0.0, 1.0], "SCALAR");
+            push(ior_values, "SCALAR");
+            push(&[1.1, 1.9], "SCALAR");
+            push(&[50.0, 120.0], "SCALAR");
+            push(&[200.0, 500.0], "SCALAR");
+            push(&[0.2, 0.9], "SCALAR");
+            push(&[0.3, 1.0], "SCALAR");
+            push(&[0.1, 0.2, 0.3, 0.9, 0.8, 0.7], "VEC3");
+            push(&[0.5, 2.5], "SCALAR");
+            push(&[0.0, 1.5], "SCALAR");
+            let pointers = [
+                "/materials/0/extensions/KHR_materials_ior/ior",
+                "/materials/0/extensions/KHR_materials_iridescence/iridescenceIor",
+                "/materials/0/extensions/KHR_materials_iridescence/iridescenceThicknessMinimum",
+                "/materials/0/extensions/KHR_materials_iridescence/iridescenceThicknessMaximum",
+                "/materials/0/extensions/KHR_materials_transmission/transmissionFactor",
+                "/materials/0/extensions/KHR_materials_specular/specularFactor",
+                "/materials/0/extensions/KHR_materials_volume/attenuationColor",
+                "/materials/0/extensions/KHR_materials_volume/attenuationDistance",
+                "/materials/0/extensions/KHR_materials_volume/thicknessFactor",
+            ];
+            let channels: Vec<_> = pointers
+                .iter()
+                .enumerate()
+                .map(|(at, pointer)| {
+                    serde_json::json!({
+                        "sampler": at, "target": {"extensions": {
+                            "KHR_animation_pointer": {"pointer": pointer}
+                        }}
+                    })
+                })
+                .collect();
+            let samplers: Vec<_> = (0..9)
+                .map(|at| serde_json::json!({"input": 0, "output": at + 1}))
+                .collect();
+            let document = serde_json::json!({
+                "asset": {"version": "2.0"},
+                "extensionsUsed": ["KHR_animation_pointer", "KHR_materials_ior", "KHR_materials_iridescence", "KHR_materials_transmission", "KHR_materials_specular", "KHR_materials_volume"],
+                "scene": 0,
+                "scenes": [{"nodes": [0]}],
+                "nodes": [{}],
+                "materials": [{}],
+                "buffers": [{"byteLength": bin.len()}],
+                "bufferViews": views,
+                "accessors": accessors,
+                "animations": [{"channels": channels, "samplers": samplers}]
+            });
+            container(&document, &bin)
+        }
+        let bytes = document(&[1.2, 1.8]);
+        let model = Model::open(&bytes, Path::new("animated.glb"), &crate::blobs::Files).unwrap();
+        let channels = &model.animations[0].channels;
+        let expected = [
+            dome_animation::Property::Ior,
+            dome_animation::Property::IridescenceIor,
+            dome_animation::Property::IridescenceThicknessMinimum,
+            dome_animation::Property::IridescenceThicknessMaximum,
+            dome_animation::Property::Transmission,
+            dome_animation::Property::Specular,
+            dome_animation::Property::AttenuationColor,
+            dome_animation::Property::AttenuationDistance,
+            dome_animation::Property::Thickness,
+        ];
+        for (channel, property) in channels.iter().zip(expected) {
+            assert_eq!(channel.target, ChannelTarget::Material(0));
+            assert_eq!(channel.property, property);
+        }
+        assert_eq!(channels[0].values, vec![1.2, 1.8]);
+        assert_eq!(channels[6].values, vec![0.1, 0.2, 0.3, 0.9, 0.8, 0.7]);
+        let below = document(&[0.5, 1.8]);
+        let error = Model::open(&below, Path::new("animated.glb"), &crate::blobs::Files)
+            .err()
+            .unwrap();
+        assert!(error.contains("ior"), "{error}");
     }
 
     #[test]

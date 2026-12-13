@@ -46,6 +46,33 @@ pub(crate) struct Pose {
     dispersions: Vec<(Entity, (f32, f32))>,
     cleared_dispersions: Vec<Entity>,
     held_dispersions: Vec<Entity>,
+    iors: Vec<(Entity, (f32, f32))>,
+    cleared_iors: Vec<Entity>,
+    held_iors: Vec<Entity>,
+    iridescence_iors: Vec<(Entity, (f32, f32))>,
+    cleared_iridescence_iors: Vec<Entity>,
+    held_iridescence_iors: Vec<Entity>,
+    iridescence_thickness_minimums: Vec<(Entity, (f32, f32))>,
+    cleared_iridescence_thickness_minimums: Vec<Entity>,
+    held_iridescence_thickness_minimums: Vec<Entity>,
+    iridescence_thickness_maximums: Vec<(Entity, (f32, f32))>,
+    cleared_iridescence_thickness_maximums: Vec<Entity>,
+    held_iridescence_thickness_maximums: Vec<Entity>,
+    transmissions: Vec<(Entity, (f32, f32))>,
+    cleared_transmissions: Vec<Entity>,
+    held_transmissions: Vec<Entity>,
+    speculars: Vec<(Entity, (f32, f32))>,
+    cleared_speculars: Vec<Entity>,
+    held_speculars: Vec<Entity>,
+    attenuation_colors: Vec<(Entity, (Vec3, f32))>,
+    cleared_attenuation_colors: Vec<Entity>,
+    held_attenuation_colors: Vec<Entity>,
+    attenuation_distances: Vec<(Entity, (f32, f32))>,
+    cleared_attenuation_distances: Vec<Entity>,
+    held_attenuation_distances: Vec<Entity>,
+    thicknesses: Vec<(Entity, (f32, f32))>,
+    cleared_thicknesses: Vec<Entity>,
+    held_thicknesses: Vec<Entity>,
     sheen_colors: Vec<(Entity, (Vec3, f32))>,
     cleared_sheen_colors: Vec<Entity>,
     held_sheen_colors: Vec<Entity>,
@@ -93,6 +120,15 @@ struct Entry {
     spot_inner: Blend<f32>,
     spot_outer: Blend<f32>,
     dispersion: Blend<f32>,
+    ior: Blend<f32>,
+    iridescence_ior: Blend<f32>,
+    iridescence_thickness_minimum: Blend<f32>,
+    iridescence_thickness_maximum: Blend<f32>,
+    transmission: Blend<f32>,
+    specular: Blend<f32>,
+    attenuation_color: Blend<Vec3>,
+    attenuation_distance: Blend<f32>,
+    thickness: Blend<f32>,
     sheen_color: Blend<Vec3>,
     sheen_roughness: Blend<f32>,
     clearcoat: Blend<f32>,
@@ -210,6 +246,15 @@ impl Entry {
             spot_inner: Blend::new(),
             spot_outer: Blend::new(),
             dispersion: Blend::new(),
+            ior: Blend::new(),
+            iridescence_ior: Blend::new(),
+            iridescence_thickness_minimum: Blend::new(),
+            iridescence_thickness_maximum: Blend::new(),
+            transmission: Blend::new(),
+            specular: Blend::new(),
+            attenuation_color: Blend::new(),
+            attenuation_distance: Blend::new(),
+            thickness: Blend::new(),
             sheen_color: Blend::new(),
             sheen_roughness: Blend::new(),
             clearcoat: Blend::new(),
@@ -261,6 +306,33 @@ impl Pose {
             dispersions: Vec::new(),
             cleared_dispersions: Vec::new(),
             held_dispersions: Vec::new(),
+            iors: Vec::new(),
+            cleared_iors: Vec::new(),
+            held_iors: Vec::new(),
+            iridescence_iors: Vec::new(),
+            cleared_iridescence_iors: Vec::new(),
+            held_iridescence_iors: Vec::new(),
+            iridescence_thickness_minimums: Vec::new(),
+            cleared_iridescence_thickness_minimums: Vec::new(),
+            held_iridescence_thickness_minimums: Vec::new(),
+            iridescence_thickness_maximums: Vec::new(),
+            cleared_iridescence_thickness_maximums: Vec::new(),
+            held_iridescence_thickness_maximums: Vec::new(),
+            transmissions: Vec::new(),
+            cleared_transmissions: Vec::new(),
+            held_transmissions: Vec::new(),
+            speculars: Vec::new(),
+            cleared_speculars: Vec::new(),
+            held_speculars: Vec::new(),
+            attenuation_colors: Vec::new(),
+            cleared_attenuation_colors: Vec::new(),
+            held_attenuation_colors: Vec::new(),
+            attenuation_distances: Vec::new(),
+            cleared_attenuation_distances: Vec::new(),
+            held_attenuation_distances: Vec::new(),
+            thicknesses: Vec::new(),
+            cleared_thicknesses: Vec::new(),
+            held_thicknesses: Vec::new(),
             sheen_colors: Vec::new(),
             cleared_sheen_colors: Vec::new(),
             held_sheen_colors: Vec::new(),
@@ -390,6 +462,78 @@ impl Pose {
 
     pub(crate) fn cleared_dispersions(&self) -> &[Entity] {
         &self.cleared_dispersions
+    }
+
+    pub(crate) fn posed_iors(&self) -> &[(Entity, (f32, f32))] {
+        &self.iors
+    }
+
+    pub(crate) fn cleared_iors(&self) -> &[Entity] {
+        &self.cleared_iors
+    }
+
+    pub(crate) fn posed_iridescence_iors(&self) -> &[(Entity, (f32, f32))] {
+        &self.iridescence_iors
+    }
+
+    pub(crate) fn cleared_iridescence_iors(&self) -> &[Entity] {
+        &self.cleared_iridescence_iors
+    }
+
+    pub(crate) fn posed_iridescence_thickness_minimums(&self) -> &[(Entity, (f32, f32))] {
+        &self.iridescence_thickness_minimums
+    }
+
+    pub(crate) fn cleared_iridescence_thickness_minimums(&self) -> &[Entity] {
+        &self.cleared_iridescence_thickness_minimums
+    }
+
+    pub(crate) fn posed_iridescence_thickness_maximums(&self) -> &[(Entity, (f32, f32))] {
+        &self.iridescence_thickness_maximums
+    }
+
+    pub(crate) fn cleared_iridescence_thickness_maximums(&self) -> &[Entity] {
+        &self.cleared_iridescence_thickness_maximums
+    }
+
+    pub(crate) fn posed_transmissions(&self) -> &[(Entity, (f32, f32))] {
+        &self.transmissions
+    }
+
+    pub(crate) fn cleared_transmissions(&self) -> &[Entity] {
+        &self.cleared_transmissions
+    }
+
+    pub(crate) fn posed_speculars(&self) -> &[(Entity, (f32, f32))] {
+        &self.speculars
+    }
+
+    pub(crate) fn cleared_speculars(&self) -> &[Entity] {
+        &self.cleared_speculars
+    }
+
+    pub(crate) fn posed_attenuation_colors(&self) -> &[(Entity, (Vec3, f32))] {
+        &self.attenuation_colors
+    }
+
+    pub(crate) fn cleared_attenuation_colors(&self) -> &[Entity] {
+        &self.cleared_attenuation_colors
+    }
+
+    pub(crate) fn posed_attenuation_distances(&self) -> &[(Entity, (f32, f32))] {
+        &self.attenuation_distances
+    }
+
+    pub(crate) fn cleared_attenuation_distances(&self) -> &[Entity] {
+        &self.cleared_attenuation_distances
+    }
+
+    pub(crate) fn posed_thicknesses(&self) -> &[(Entity, (f32, f32))] {
+        &self.thicknesses
+    }
+
+    pub(crate) fn cleared_thicknesses(&self) -> &[Entity] {
+        &self.cleared_thicknesses
     }
 
     pub(crate) fn posed_sheen_colors(&self) -> &[(Entity, (Vec3, f32))] {
@@ -530,6 +674,15 @@ impl Pose {
             entry.spot_inner = Blend::new();
             entry.spot_outer = Blend::new();
             entry.dispersion = Blend::new();
+            entry.ior = Blend::new();
+            entry.iridescence_ior = Blend::new();
+            entry.iridescence_thickness_minimum = Blend::new();
+            entry.iridescence_thickness_maximum = Blend::new();
+            entry.transmission = Blend::new();
+            entry.specular = Blend::new();
+            entry.attenuation_color = Blend::new();
+            entry.attenuation_distance = Blend::new();
+            entry.thickness = Blend::new();
             entry.sheen_color = Blend::new();
             entry.sheen_roughness = Blend::new();
             entry.clearcoat = Blend::new();
@@ -564,6 +717,7 @@ impl Pose {
                         Property::Emissive => entry.emissive.add(vector, weight),
                         Property::Color => entry.color.add(vector, weight),
                         Property::SheenColor => entry.sheen_color.add(vector, weight),
+                        Property::AttenuationColor => entry.attenuation_color.add(vector, weight),
                         Property::Rotation
                         | Property::Weights
                         | Property::Intensity
@@ -578,6 +732,14 @@ impl Pose {
                         | Property::Clearcoat
                         | Property::ClearcoatRoughness
                         | Property::Iridescence
+                        | Property::Ior
+                        | Property::IridescenceIor
+                        | Property::IridescenceThicknessMinimum
+                        | Property::IridescenceThicknessMaximum
+                        | Property::Transmission
+                        | Property::Specular
+                        | Property::AttenuationDistance
+                        | Property::Thickness
                         | Property::BaseColor => {
                             unreachable!(
                                 "a rotation, weights, intensity, strength, metallic, roughness or base color track samples a vector"
@@ -593,6 +755,20 @@ impl Pose {
                         Property::SpotInner => entry.spot_inner.add(value, weight),
                         Property::SpotOuter => entry.spot_outer.add(value, weight),
                         Property::Dispersion => entry.dispersion.add(value, weight),
+                        Property::Ior => entry.ior.add(value, weight),
+                        Property::IridescenceIor => entry.iridescence_ior.add(value, weight),
+                        Property::IridescenceThicknessMinimum => {
+                            entry.iridescence_thickness_minimum.add(value, weight)
+                        }
+                        Property::IridescenceThicknessMaximum => {
+                            entry.iridescence_thickness_maximum.add(value, weight)
+                        }
+                        Property::Transmission => entry.transmission.add(value, weight),
+                        Property::Specular => entry.specular.add(value, weight),
+                        Property::AttenuationDistance => {
+                            entry.attenuation_distance.add(value, weight)
+                        }
+                        Property::Thickness => entry.thickness.add(value, weight),
                         Property::SheenRoughness => entry.sheen_roughness.add(value, weight),
                         Property::Clearcoat => entry.clearcoat.add(value, weight),
                         Property::ClearcoatRoughness => {
@@ -665,6 +841,24 @@ impl Pose {
         self.cleared_spot_outers.clear();
         self.dispersions.clear();
         self.cleared_dispersions.clear();
+        self.iors.clear();
+        self.cleared_iors.clear();
+        self.iridescence_iors.clear();
+        self.cleared_iridescence_iors.clear();
+        self.iridescence_thickness_minimums.clear();
+        self.cleared_iridescence_thickness_minimums.clear();
+        self.iridescence_thickness_maximums.clear();
+        self.cleared_iridescence_thickness_maximums.clear();
+        self.transmissions.clear();
+        self.cleared_transmissions.clear();
+        self.speculars.clear();
+        self.cleared_speculars.clear();
+        self.attenuation_colors.clear();
+        self.cleared_attenuation_colors.clear();
+        self.attenuation_distances.clear();
+        self.cleared_attenuation_distances.clear();
+        self.thicknesses.clear();
+        self.cleared_thicknesses.clear();
         self.sheen_colors.clear();
         self.cleared_sheen_colors.clear();
         self.sheen_roughnesses.clear();
@@ -727,6 +921,35 @@ impl Pose {
             }
             if let Some(value) = entry.dispersion.weighted() {
                 self.dispersions.push((entry.entity, value));
+            }
+            if let Some(value) = entry.ior.weighted() {
+                self.iors.push((entry.entity, value));
+            }
+            if let Some(value) = entry.iridescence_ior.weighted() {
+                self.iridescence_iors.push((entry.entity, value));
+            }
+            if let Some(value) = entry.iridescence_thickness_minimum.weighted() {
+                self.iridescence_thickness_minimums
+                    .push((entry.entity, value));
+            }
+            if let Some(value) = entry.iridescence_thickness_maximum.weighted() {
+                self.iridescence_thickness_maximums
+                    .push((entry.entity, value));
+            }
+            if let Some(value) = entry.transmission.weighted() {
+                self.transmissions.push((entry.entity, value));
+            }
+            if let Some(value) = entry.specular.weighted() {
+                self.speculars.push((entry.entity, value));
+            }
+            if let Some(value) = entry.attenuation_color.weighted() {
+                self.attenuation_colors.push((entry.entity, value));
+            }
+            if let Some(value) = entry.attenuation_distance.weighted() {
+                self.attenuation_distances.push((entry.entity, value));
+            }
+            if let Some(value) = entry.thickness.weighted() {
+                self.thicknesses.push((entry.entity, value));
             }
             if let Some(value) = entry.sheen_color.weighted() {
                 self.sheen_colors.push((entry.entity, value));
@@ -805,6 +1028,47 @@ impl Pose {
             &mut self.held_dispersions,
             &self.dispersions,
             &mut self.cleared_dispersions,
+        );
+        settle(&mut self.held_iors, &self.iors, &mut self.cleared_iors);
+        settle(
+            &mut self.held_iridescence_iors,
+            &self.iridescence_iors,
+            &mut self.cleared_iridescence_iors,
+        );
+        settle(
+            &mut self.held_iridescence_thickness_minimums,
+            &self.iridescence_thickness_minimums,
+            &mut self.cleared_iridescence_thickness_minimums,
+        );
+        settle(
+            &mut self.held_iridescence_thickness_maximums,
+            &self.iridescence_thickness_maximums,
+            &mut self.cleared_iridescence_thickness_maximums,
+        );
+        settle(
+            &mut self.held_transmissions,
+            &self.transmissions,
+            &mut self.cleared_transmissions,
+        );
+        settle(
+            &mut self.held_speculars,
+            &self.speculars,
+            &mut self.cleared_speculars,
+        );
+        settle(
+            &mut self.held_attenuation_colors,
+            &self.attenuation_colors,
+            &mut self.cleared_attenuation_colors,
+        );
+        settle(
+            &mut self.held_attenuation_distances,
+            &self.attenuation_distances,
+            &mut self.cleared_attenuation_distances,
+        );
+        settle(
+            &mut self.held_thicknesses,
+            &self.thicknesses,
+            &mut self.cleared_thicknesses,
         );
         settle(
             &mut self.held_sheen_colors,

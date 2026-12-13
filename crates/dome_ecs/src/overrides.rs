@@ -95,3 +95,57 @@ pub struct IridescenceOverride {
     pub value: f32,
     pub weight: f32,
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct IorOverride {
+    pub value: f32,
+    pub weight: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct IridescenceIorOverride {
+    pub value: f32,
+    pub weight: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct IridescenceThicknessMinimumOverride {
+    pub value: f32,
+    pub weight: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct IridescenceThicknessMaximumOverride {
+    pub value: f32,
+    pub weight: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TransmissionOverride {
+    pub value: f32,
+    pub weight: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpecularOverride {
+    pub value: f32,
+    pub weight: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AttenuationColorOverride {
+    pub value: Vec3,
+    pub weight: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AttenuationDistanceOverride {
+    pub value: f32,
+    pub weight: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThicknessOverride {
+    pub value: f32,
+    pub weight: f32,
+}

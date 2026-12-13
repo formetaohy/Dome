@@ -20,10 +20,13 @@ pub use hierarchy::{
 };
 pub use morph::MorphWeights;
 pub use overrides::{
-    BaseColorOverride, ClearcoatOverride, ClearcoatRoughnessOverride, ColorOverride,
-    DispersionOverride, EmissiveOverride, EmissiveStrengthOverride, IntensityOverride,
-    IridescenceOverride, MetallicOverride, RangeOverride, RoughnessOverride, SheenColorOverride,
-    SheenRoughnessOverride, SpotInnerOverride, SpotOuterOverride,
+    AttenuationColorOverride, AttenuationDistanceOverride, BaseColorOverride, ClearcoatOverride,
+    ClearcoatRoughnessOverride, ColorOverride, DispersionOverride, EmissiveOverride,
+    EmissiveStrengthOverride, IntensityOverride, IorOverride, IridescenceIorOverride,
+    IridescenceOverride, IridescenceThicknessMaximumOverride, IridescenceThicknessMinimumOverride,
+    MetallicOverride, RangeOverride, RoughnessOverride, SheenColorOverride, SheenRoughnessOverride,
+    SpecularOverride, SpotInnerOverride, SpotOuterOverride, ThicknessOverride,
+    TransmissionOverride,
 };
 pub use resource::Resource;
 pub use schedule::Schedule;

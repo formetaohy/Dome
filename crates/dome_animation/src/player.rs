@@ -256,6 +256,78 @@ impl AnimationPlayer {
         self.pose.cleared_dispersions()
     }
 
+    pub(crate) fn posed_iors(&self) -> &[(Entity, (f32, f32))] {
+        self.pose.posed_iors()
+    }
+
+    pub(crate) fn cleared_iors(&self) -> &[Entity] {
+        self.pose.cleared_iors()
+    }
+
+    pub(crate) fn posed_iridescence_iors(&self) -> &[(Entity, (f32, f32))] {
+        self.pose.posed_iridescence_iors()
+    }
+
+    pub(crate) fn cleared_iridescence_iors(&self) -> &[Entity] {
+        self.pose.cleared_iridescence_iors()
+    }
+
+    pub(crate) fn posed_iridescence_thickness_minimums(&self) -> &[(Entity, (f32, f32))] {
+        self.pose.posed_iridescence_thickness_minimums()
+    }
+
+    pub(crate) fn cleared_iridescence_thickness_minimums(&self) -> &[Entity] {
+        self.pose.cleared_iridescence_thickness_minimums()
+    }
+
+    pub(crate) fn posed_iridescence_thickness_maximums(&self) -> &[(Entity, (f32, f32))] {
+        self.pose.posed_iridescence_thickness_maximums()
+    }
+
+    pub(crate) fn cleared_iridescence_thickness_maximums(&self) -> &[Entity] {
+        self.pose.cleared_iridescence_thickness_maximums()
+    }
+
+    pub(crate) fn posed_transmissions(&self) -> &[(Entity, (f32, f32))] {
+        self.pose.posed_transmissions()
+    }
+
+    pub(crate) fn cleared_transmissions(&self) -> &[Entity] {
+        self.pose.cleared_transmissions()
+    }
+
+    pub(crate) fn posed_speculars(&self) -> &[(Entity, (f32, f32))] {
+        self.pose.posed_speculars()
+    }
+
+    pub(crate) fn cleared_speculars(&self) -> &[Entity] {
+        self.pose.cleared_speculars()
+    }
+
+    pub(crate) fn posed_attenuation_colors(&self) -> &[(Entity, (dome_math::Vec3, f32))] {
+        self.pose.posed_attenuation_colors()
+    }
+
+    pub(crate) fn cleared_attenuation_colors(&self) -> &[Entity] {
+        self.pose.cleared_attenuation_colors()
+    }
+
+    pub(crate) fn posed_attenuation_distances(&self) -> &[(Entity, (f32, f32))] {
+        self.pose.posed_attenuation_distances()
+    }
+
+    pub(crate) fn cleared_attenuation_distances(&self) -> &[Entity] {
+        self.pose.cleared_attenuation_distances()
+    }
+
+    pub(crate) fn posed_thicknesses(&self) -> &[(Entity, (f32, f32))] {
+        self.pose.posed_thicknesses()
+    }
+
+    pub(crate) fn cleared_thicknesses(&self) -> &[Entity] {
+        self.pose.cleared_thicknesses()
+    }
+
     pub(crate) fn posed_sheen_colors(&self) -> &[(Entity, (dome_math::Vec3, f32))] {
         self.pose.posed_sheen_colors()
     }
