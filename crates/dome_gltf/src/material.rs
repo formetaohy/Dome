@@ -1,4 +1,6 @@
-use crate::document::{Document, Extensions, TextureInfo, TextureTransform as Spec};
+use crate::document::{
+    Document, Extensions, NormalTextureInfo, TextureInfo, TextureTransform as Spec,
+};
 use crate::texture::Texture;
 use dome_math::{Vec2, Vec3};
 
@@ -8,7 +10,17 @@ const SPECULAR: &str = "KHR_materials_specular";
 const IOR: &str = "KHR_materials_ior";
 const UNLIT: &str = "KHR_materials_unlit";
 const CLEARCOAT: &str = "KHR_materials_clearcoat";
-const MATERIAL_EXTENSIONS: [&str; 5] = [EMISSIVE_STRENGTH, SPECULAR, IOR, UNLIT, CLEARCOAT];
+const SHEEN: &str = "KHR_materials_sheen";
+const ANISOTROPY: &str = "KHR_materials_anisotropy";
+const MATERIAL_EXTENSIONS: [&str; 7] = [
+    EMISSIVE_STRENGTH,
+    SPECULAR,
+    IOR,
+    UNLIT,
+    CLEARCOAT,
+    SHEEN,
+    ANISOTROPY,
+];
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,7 +32,8 @@ struct EmissiveStrength {
 #[serde(rename_all = "camelCase")]
 struct Specular {
     specular_factor: Option<f32>,
-    specular_texture: Option<serde_json::Value>,
+    specular_texture: Option<TextureInfo>,
+    dielectric_factor: Option<f32>,
 }
 
 #[derive(serde::Deserialize)]
@@ -33,8 +46,26 @@ struct Ior {
 struct Clearcoat {
     clearcoat_factor: Option<f32>,
     clearcoat_roughness_factor: Option<f32>,
-    clearcoat_texture: Option<serde_json::Value>,
-    clearcoat_roughness_texture: Option<serde_json::Value>,
+    clearcoat_texture: Option<TextureInfo>,
+    clearcoat_roughness_texture: Option<TextureInfo>,
+    clearcoat_normal_texture: Option<NormalTextureInfo>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Sheen {
+    sheen_color_factor: Option<[f32; 3]>,
+    sheen_color_texture: Option<TextureInfo>,
+    sheen_roughness_factor: Option<f32>,
+    sheen_roughness_texture: Option<TextureInfo>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Anisotropy {
+    anisotropy_strength: Option<f32>,
+    anisotropy_rotation: Option<f32>,
+    anisotropy_texture: Option<TextureInfo>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,19 +138,39 @@ pub struct Material {
     pub emissive_texture: Option<TextureSlot>,
     pub emissive_strength: f32,
     pub dielectric: f32,
+    pub specular: f32,
+    pub specular_texture: Option<TextureSlot>,
     pub unlit: bool,
     pub clearcoat: f32,
     pub clearcoat_roughness: f32,
+    pub clearcoat_texture: Option<TextureSlot>,
+    pub clearcoat_roughness_texture: Option<TextureSlot>,
+    pub clearcoat_normal_texture: Option<TextureSlot>,
+    pub clearcoat_normal_scale: f32,
+    pub sheen_color: Vec3,
+    pub sheen_roughness: f32,
+    pub sheen_color_texture: Option<TextureSlot>,
+    pub sheen_roughness_texture: Option<TextureSlot>,
+    pub anisotropy: f32,
+    pub anisotropy_rotation: f32,
+    pub anisotropy_texture: Option<TextureSlot>,
 }
 
 impl Material {
-    pub fn slots(&self) -> [Option<TextureSlot>; 5] {
+    pub fn slots(&self) -> [Option<TextureSlot>; 12] {
         [
             self.base_color_texture,
             self.metallic_roughness_texture,
             self.normal_texture,
             self.occlusion_texture,
             self.emissive_texture,
+            self.specular_texture,
+            self.clearcoat_texture,
+            self.clearcoat_roughness_texture,
+            self.clearcoat_normal_texture,
+            self.sheen_color_texture,
+            self.sheen_roughness_texture,
+            self.anisotropy_texture,
         ]
     }
 
@@ -213,8 +264,7 @@ pub(crate) fn build(
                 .as_ref()
                 .map(|info| slot(info, textures, &held))
                 .transpose()?;
-            let (strength, dielectric, unlit, clearcoat, clearcoat_roughness) =
-                extensions(material, &held)?;
+            let held_ext = extensions(material, textures, &held)?;
             Ok(Material {
                 base_color: Vec3::new(base_color[0], base_color[1], base_color[2]),
                 alpha: base_color[3],
@@ -231,22 +281,90 @@ pub(crate) fn build(
                 occlusion_strength,
                 emissive: Vec3::new(emissive[0], emissive[1], emissive[2]),
                 emissive_texture,
-                emissive_strength: strength,
-                dielectric,
-                unlit,
-                clearcoat,
-                clearcoat_roughness,
+                emissive_strength: held_ext.strength,
+                dielectric: held_ext.dielectric,
+                specular: held_ext.specular,
+                specular_texture: held_ext.specular_texture,
+                unlit: held_ext.unlit,
+                clearcoat: held_ext.clearcoat,
+                clearcoat_roughness: held_ext.clearcoat_roughness,
+                clearcoat_texture: held_ext.clearcoat_texture,
+                clearcoat_roughness_texture: held_ext.clearcoat_roughness_texture,
+                clearcoat_normal_texture: held_ext.clearcoat_normal_texture,
+                clearcoat_normal_scale: held_ext.clearcoat_normal_scale,
+                sheen_color: held_ext.sheen_color,
+                sheen_roughness: held_ext.sheen_roughness,
+                sheen_color_texture: held_ext.sheen_color_texture,
+                sheen_roughness_texture: held_ext.sheen_roughness_texture,
+                anisotropy: held_ext.anisotropy,
+                anisotropy_rotation: held_ext.anisotropy_rotation,
+                anisotropy_texture: held_ext.anisotropy_texture,
             })
         })
         .collect()
 }
 
+struct Resolved {
+    strength: f32,
+    dielectric: f32,
+    specular: f32,
+    unlit: bool,
+    clearcoat: f32,
+    clearcoat_roughness: f32,
+    clearcoat_normal_scale: f32,
+    sheen_color: Vec3,
+    sheen_roughness: f32,
+    anisotropy: f32,
+    anisotropy_rotation: f32,
+    specular_texture: Option<TextureSlot>,
+    clearcoat_texture: Option<TextureSlot>,
+    clearcoat_roughness_texture: Option<TextureSlot>,
+    clearcoat_normal_texture: Option<TextureSlot>,
+    sheen_color_texture: Option<TextureSlot>,
+    sheen_roughness_texture: Option<TextureSlot>,
+    anisotropy_texture: Option<TextureSlot>,
+}
+
+impl Default for Resolved {
+    fn default() -> Self {
+        Self {
+            strength: 1.0,
+            dielectric: 0.04,
+            specular: 1.0,
+            unlit: false,
+            clearcoat: 0.0,
+            clearcoat_roughness: 0.0,
+            clearcoat_normal_scale: 1.0,
+            sheen_color: Vec3::ZERO,
+            sheen_roughness: 0.0,
+            anisotropy: 0.0,
+            anisotropy_rotation: 0.0,
+            specular_texture: None,
+            clearcoat_texture: None,
+            clearcoat_roughness_texture: None,
+            clearcoat_normal_texture: None,
+            sheen_color_texture: None,
+            sheen_roughness_texture: None,
+            anisotropy_texture: None,
+        }
+    }
+}
+
+fn unit(value: f32, what: &str, name: &str) -> Result<f32, String> {
+    if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+        return Err(format!("{what} holds the {name} factor {value}"));
+    }
+    Ok(value)
+}
+
 fn extensions(
     material: &crate::document::Material,
+    textures: &[Texture],
     what: &str,
-) -> Result<(f32, f32, bool, f32, f32), String> {
+) -> Result<Resolved, String> {
+    let mut held = Resolved::default();
     let Some(extensions) = &material.extensions else {
-        return Ok((1.0, 0.04, false, 0.0, 0.0));
+        return Ok(held);
     };
     if let Some(name) = extensions
         .names()
@@ -254,67 +372,130 @@ fn extensions(
     {
         return Err(format!("{what} uses the extension {name}"));
     }
-    let strength = extensions
+    held.strength = extensions
         .parse::<EmissiveStrength>(EMISSIVE_STRENGTH)
         .map_err(|error| format!("{what} holds the emissive strength {error}"))?
-        .and_then(|held| held.emissive_strength)
+        .and_then(|item| item.emissive_strength)
         .unwrap_or(1.0);
-    if !strength.is_finite() || strength < 0.0 {
-        return Err(format!("{what} holds the emissive strength {strength}"));
-    }
-    let specular = extensions
-        .parse::<Specular>(SPECULAR)
-        .map_err(|error| format!("{what} holds the specular extension {error}"))?;
-    let factor = specular
-        .as_ref()
-        .and_then(|held| held.specular_factor)
-        .unwrap_or(1.0);
-    if !factor.is_finite() || !(0.0..=1.0).contains(&factor) {
-        return Err(format!("{what} holds the specular factor {factor}"));
-    }
-    if specular.is_some_and(|held| held.specular_texture.is_some()) {
-        return Err(format!("{what} holds a specular texture of {SPECULAR}"));
+    if !held.strength.is_finite() || held.strength < 0.0 {
+        return Err(format!(
+            "{what} holds the emissive strength {}",
+            held.strength
+        ));
     }
     let ior = extensions
         .parse::<Ior>(IOR)
         .map_err(|error| format!("{what} holds the index of refraction {error}"))?
-        .and_then(|held| held.ior)
+        .and_then(|item| item.ior)
         .unwrap_or(1.5);
     if !ior.is_finite() || ior < 1.0 {
         return Err(format!("{what} holds the index of refraction {ior}"));
     }
-    let clearcoat = extensions
-        .parse::<Clearcoat>(CLEARCOAT)
-        .map_err(|error| format!("{what} holds the clearcoat extension {error}"))?;
-    let coat = clearcoat
-        .as_ref()
-        .and_then(|held| held.clearcoat_factor)
-        .unwrap_or(0.0);
-    let coat_roughness = clearcoat
-        .as_ref()
-        .and_then(|held| held.clearcoat_roughness_factor)
-        .unwrap_or(0.0);
-    if !coat.is_finite() || !(0.0..=1.0).contains(&coat) {
-        return Err(format!("{what} holds the clearcoat factor {coat}"));
-    }
-    if !coat_roughness.is_finite() || !(0.0..=1.0).contains(&coat_roughness) {
-        return Err(format!(
-            "{what} holds the clearcoat roughness factor {coat_roughness}"
-        ));
-    }
-    if clearcoat.is_some_and(|held| {
-        held.clearcoat_texture.is_some() || held.clearcoat_roughness_texture.is_some()
-    }) {
-        return Err(format!("{what} holds a clearcoat texture of {CLEARCOAT}"));
-    }
     let ratio = (ior - 1.0) / (ior + 1.0);
-    Ok((
-        strength,
-        ratio * ratio * factor,
-        extensions.contains(UNLIT),
-        coat,
-        coat_roughness,
-    ))
+    held.dielectric = ratio * ratio;
+    if let Some(specular) = extensions
+        .parse::<Specular>(SPECULAR)
+        .map_err(|error| format!("{what} holds the specular extension {error}"))?
+    {
+        held.specular = unit(specular.specular_factor.unwrap_or(1.0), what, "specular")?;
+        let dielectric_factor = unit(
+            specular.dielectric_factor.unwrap_or(1.0),
+            what,
+            "dielectric",
+        )?;
+        held.dielectric = ratio * ratio * dielectric_factor;
+        held.specular_texture = specular
+            .specular_texture
+            .as_ref()
+            .map(|info| slot(info, textures, what))
+            .transpose()?;
+    }
+    if let Some(clearcoat) = extensions
+        .parse::<Clearcoat>(CLEARCOAT)
+        .map_err(|error| format!("{what} holds the clearcoat extension {error}"))?
+    {
+        held.clearcoat = unit(clearcoat.clearcoat_factor.unwrap_or(0.0), what, "clearcoat")?;
+        held.clearcoat_roughness = unit(
+            clearcoat.clearcoat_roughness_factor.unwrap_or(0.0),
+            what,
+            "clearcoat roughness",
+        )?;
+        held.clearcoat_normal_scale = clearcoat
+            .clearcoat_normal_texture
+            .as_ref()
+            .and_then(|info| info.scale)
+            .unwrap_or(1.0);
+        if !held.clearcoat_normal_scale.is_finite() {
+            return Err(format!(
+                "{what} holds the clearcoat normal scale {}",
+                held.clearcoat_normal_scale
+            ));
+        }
+        held.clearcoat_texture = clearcoat
+            .clearcoat_texture
+            .as_ref()
+            .map(|info| slot(info, textures, what))
+            .transpose()?;
+        held.clearcoat_roughness_texture = clearcoat
+            .clearcoat_roughness_texture
+            .as_ref()
+            .map(|info| slot(info, textures, what))
+            .transpose()?;
+        held.clearcoat_normal_texture = clearcoat
+            .clearcoat_normal_texture
+            .as_ref()
+            .map(|info| slot(&info.info, textures, what))
+            .transpose()?;
+    }
+    if let Some(sheen) = extensions
+        .parse::<Sheen>(SHEEN)
+        .map_err(|error| format!("{what} holds the sheen extension {error}"))?
+    {
+        let color = sheen.sheen_color_factor.unwrap_or([0.0; 3]);
+        if !color.iter().all(|value| (0.0..=1.0).contains(value)) {
+            return Err(format!("{what} holds the sheen color {color:?}"));
+        }
+        held.sheen_color = Vec3::new(color[0], color[1], color[2]);
+        held.sheen_roughness = unit(
+            sheen.sheen_roughness_factor.unwrap_or(0.0),
+            what,
+            "sheen roughness",
+        )?;
+        held.sheen_color_texture = sheen
+            .sheen_color_texture
+            .as_ref()
+            .map(|info| slot(info, textures, what))
+            .transpose()?;
+        held.sheen_roughness_texture = sheen
+            .sheen_roughness_texture
+            .as_ref()
+            .map(|info| slot(info, textures, what))
+            .transpose()?;
+    }
+    if let Some(anisotropy) = extensions
+        .parse::<Anisotropy>(ANISOTROPY)
+        .map_err(|error| format!("{what} holds the anisotropy extension {error}"))?
+    {
+        held.anisotropy = unit(
+            anisotropy.anisotropy_strength.unwrap_or(0.0),
+            what,
+            "anisotropy strength",
+        )?;
+        held.anisotropy_rotation = anisotropy.anisotropy_rotation.unwrap_or(0.0);
+        if !held.anisotropy_rotation.is_finite() {
+            return Err(format!(
+                "{what} holds the anisotropy rotation {}",
+                held.anisotropy_rotation
+            ));
+        }
+        held.anisotropy_texture = anisotropy
+            .anisotropy_texture
+            .as_ref()
+            .map(|info| slot(info, textures, what))
+            .transpose()?;
+    }
+    held.unlit = extensions.contains(UNLIT);
+    Ok(held)
 }
 
 fn slot(info: &TextureInfo, textures: &[Texture], what: &str) -> Result<TextureSlot, String> {

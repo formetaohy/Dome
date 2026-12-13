@@ -410,7 +410,7 @@ pub(super) fn texture_key(id: &str, color: ColorSpace) -> TextureKey {
     (String::from(id), format_of(color), color)
 }
 
-pub(super) fn image_modes(entry: &MaterialEntry) -> [(Option<&str>, ColorSpace); 5] {
+pub(super) fn image_modes(entry: &MaterialEntry) -> [(Option<&str>, ColorSpace); 12] {
     let asset = &entry.asset;
     [
         (
@@ -444,6 +444,55 @@ pub(super) fn image_modes(entry: &MaterialEntry) -> [(Option<&str>, ColorSpace);
                 .as_ref()
                 .map(|held| held.image.as_str()),
             ColorSpace::Srgb,
+        ),
+        (
+            asset
+                .specular_image
+                .as_ref()
+                .map(|held| held.image.as_str()),
+            ColorSpace::Linear,
+        ),
+        (
+            asset
+                .clearcoat_image
+                .as_ref()
+                .map(|held| held.image.as_str()),
+            ColorSpace::Linear,
+        ),
+        (
+            asset
+                .clearcoat_roughness_image
+                .as_ref()
+                .map(|held| held.image.as_str()),
+            ColorSpace::Linear,
+        ),
+        (
+            asset
+                .clearcoat_normal_image
+                .as_ref()
+                .map(|held| held.image.as_str()),
+            ColorSpace::Linear,
+        ),
+        (
+            asset
+                .sheen_color_image
+                .as_ref()
+                .map(|held| held.image.as_str()),
+            ColorSpace::Srgb,
+        ),
+        (
+            asset
+                .sheen_roughness_image
+                .as_ref()
+                .map(|held| held.image.as_str()),
+            ColorSpace::Linear,
+        ),
+        (
+            asset
+                .anisotropy_image
+                .as_ref()
+                .map(|held| held.image.as_str()),
+            ColorSpace::Linear,
         ),
     ]
 }

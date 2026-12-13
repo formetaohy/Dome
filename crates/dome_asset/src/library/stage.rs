@@ -744,8 +744,12 @@ impl Staging {
             .normal_scale(asset.normal_scale)
             .occlusion_strength(asset.occlusion_strength)
             .dielectric(asset.dielectric)
+            .specular(asset.specular)
             .unlit(asset.unlit)
             .clearcoat(asset.clearcoat, asset.clearcoat_roughness)
+            .clearcoat_normal_scale(asset.clearcoat_normal_scale)
+            .sheen(asset.sheen_color, asset.sheen_roughness)
+            .anisotropy(asset.anisotropy, asset.anisotropy_rotation)
             .emissive(asset.emissive * asset.emissive_strength);
         if let Some(image) = self.material_texture(
             library,
@@ -786,6 +790,62 @@ impl Staging {
             ColorSpace::Srgb,
         )? {
             desc = desc.emissive_image(image);
+        }
+        if let Some(image) = self.material_texture(
+            library,
+            renderer,
+            asset.specular_image.as_ref(),
+            ColorSpace::Linear,
+        )? {
+            desc = desc.specular_image(image);
+        }
+        if let Some(image) = self.material_texture(
+            library,
+            renderer,
+            asset.clearcoat_image.as_ref(),
+            ColorSpace::Linear,
+        )? {
+            desc = desc.clearcoat_image(image);
+        }
+        if let Some(image) = self.material_texture(
+            library,
+            renderer,
+            asset.clearcoat_roughness_image.as_ref(),
+            ColorSpace::Linear,
+        )? {
+            desc = desc.clearcoat_roughness_image(image);
+        }
+        if let Some(image) = self.material_texture(
+            library,
+            renderer,
+            asset.clearcoat_normal_image.as_ref(),
+            ColorSpace::Linear,
+        )? {
+            desc = desc.clearcoat_normal_image(image);
+        }
+        if let Some(image) = self.material_texture(
+            library,
+            renderer,
+            asset.sheen_color_image.as_ref(),
+            ColorSpace::Srgb,
+        )? {
+            desc = desc.sheen_color_image(image);
+        }
+        if let Some(image) = self.material_texture(
+            library,
+            renderer,
+            asset.sheen_roughness_image.as_ref(),
+            ColorSpace::Linear,
+        )? {
+            desc = desc.sheen_roughness_image(image);
+        }
+        if let Some(image) = self.material_texture(
+            library,
+            renderer,
+            asset.anisotropy_image.as_ref(),
+            ColorSpace::Linear,
+        )? {
+            desc = desc.anisotropy_image(image);
         }
         Ok(desc)
     }

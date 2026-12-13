@@ -12,13 +12,15 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const SUPPORTED_EXTENSIONS: [&str; 8] = [
+const SUPPORTED_EXTENSIONS: [&str; 10] = [
     "KHR_texture_transform",
     "KHR_materials_emissive_strength",
     "KHR_materials_specular",
     "KHR_materials_ior",
     "KHR_materials_unlit",
     "KHR_materials_clearcoat",
+    "KHR_materials_sheen",
+    "KHR_materials_anisotropy",
     "KHR_lights_punctual",
     "EXT_meshopt_compression",
 ];
@@ -875,6 +877,74 @@ mod tests {
                 &crate::blobs::Files
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn extended_materials_parse() {
+        let png = dome_image::encode(1, 1, &[255, 255, 255, 255]);
+        let document = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": [
+                "KHR_materials_specular",
+                "KHR_materials_clearcoat",
+                "KHR_materials_sheen",
+                "KHR_materials_anisotropy"
+            ],
+            "buffers": [{"byteLength": png.len()}],
+            "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": png.len()}],
+            "images": [{"bufferView": 0}],
+            "textures": [{"source": 0}],
+            "materials": [{
+                "extensions": {
+                    "KHR_materials_specular": {
+                        "specularFactor": 0.5,
+                        "dielectricFactor": 0.5,
+                        "specularTexture": {"index": 0}
+                    },
+                    "KHR_materials_clearcoat": {
+                        "clearcoatFactor": 0.8,
+                        "clearcoatRoughnessFactor": 0.3,
+                        "clearcoatTexture": {"index": 0},
+                        "clearcoatNormalTexture": {"index": 0, "scale": 2.0}
+                    },
+                    "KHR_materials_sheen": {
+                        "sheenColorFactor": [0.9, 0.8, 0.7],
+                        "sheenRoughnessFactor": 0.4,
+                        "sheenColorTexture": {"index": 0}
+                    },
+                    "KHR_materials_anisotropy": {
+                        "anisotropyStrength": 0.6,
+                        "anisotropyRotation": 1.5,
+                        "anisotropyTexture": {"index": 0}
+                    }
+                }
+            }]
+        });
+        let bytes = container(&document, &png);
+        let model = Model::open(&bytes, Path::new("extended.glb"), &crate::blobs::Files).unwrap();
+        let material = &model.materials[0];
+        assert!((material.dielectric - 0.02).abs() < 0.001);
+        assert_eq!(material.specular, 0.5);
+        assert!(material.specular_texture.is_some());
+        assert_eq!(material.clearcoat, 0.8);
+        assert_eq!(material.clearcoat_roughness, 0.3);
+        assert!(material.clearcoat_texture.is_some());
+        assert!(material.clearcoat_normal_texture.is_some());
+        assert_eq!(material.clearcoat_normal_scale, 2.0);
+        assert_eq!(material.sheen_color.y, 0.8);
+        assert_eq!(material.sheen_roughness, 0.4);
+        assert!(material.sheen_color_texture.is_some());
+        assert_eq!(material.anisotropy, 0.6);
+        assert_eq!(material.anisotropy_rotation, 1.5);
+        assert!(material.anisotropy_texture.is_some());
+        assert_eq!(
+            material
+                .slots()
+                .iter()
+                .filter(|slot| slot.is_some())
+                .count(),
+            5
         );
     }
 

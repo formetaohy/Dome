@@ -497,6 +497,14 @@ pub(super) fn material_fingerprint(entry: &MaterialEntry, images: &[Digest]) -> 
         .number(u64::from(asset.unlit))
         .number(asset.clearcoat.to_bits() as u64)
         .number(asset.clearcoat_roughness.to_bits() as u64)
+        .number(asset.specular.to_bits() as u64)
+        .number(asset.clearcoat_normal_scale.to_bits() as u64)
+        .number(asset.sheen_color.x.to_bits() as u64)
+        .number(asset.sheen_color.y.to_bits() as u64)
+        .number(asset.sheen_color.z.to_bits() as u64)
+        .number(asset.sheen_roughness.to_bits() as u64)
+        .number(asset.anisotropy.to_bits() as u64)
+        .number(asset.anisotropy_rotation.to_bits() as u64)
         .number(u64::from(asset.double_sided));
     for held in asset.textures() {
         match held {

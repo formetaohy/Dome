@@ -11,10 +11,11 @@ use dome_math::{Vec2, Vec3};
 const UNWATCHED: u32 = u32::MAX;
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 const FLAT_NORMAL: [u8; 4] = [128, 128, 255, 255];
+const ANISOTROPY_DEFAULT: [u8; 4] = [255, 128, 255, 255];
 
-pub(crate) const DEFAULT_TEXTURES: u32 = 3;
+pub(crate) const DEFAULT_TEXTURES: u32 = 4;
 pub(crate) const DEFAULT_SAMPLERS: u32 = 1;
-pub(crate) const IMAGE_SLOTS: u32 = 5;
+pub(crate) const IMAGE_SLOTS: u32 = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AlphaMode {
@@ -168,9 +169,22 @@ pub struct MaterialDesc {
     emissive: Vec3,
     emissive_image: Option<MaterialImage>,
     dielectric: f32,
+    specular: f32,
+    specular_image: Option<MaterialImage>,
     unlit: bool,
     clearcoat: f32,
     clearcoat_roughness: f32,
+    clearcoat_image: Option<MaterialImage>,
+    clearcoat_roughness_image: Option<MaterialImage>,
+    clearcoat_normal_image: Option<MaterialImage>,
+    clearcoat_normal_scale: f32,
+    sheen_color: Vec3,
+    sheen_roughness: f32,
+    sheen_color_image: Option<MaterialImage>,
+    sheen_roughness_image: Option<MaterialImage>,
+    anisotropy: f32,
+    anisotropy_rotation: f32,
+    anisotropy_image: Option<MaterialImage>,
 }
 
 impl MaterialDesc {
@@ -198,9 +212,22 @@ impl MaterialDesc {
             emissive: Vec3::ZERO,
             emissive_image: None,
             dielectric: 0.04,
+            specular: 1.0,
+            specular_image: None,
             unlit: false,
             clearcoat: 0.0,
             clearcoat_roughness: 0.0,
+            clearcoat_image: None,
+            clearcoat_roughness_image: None,
+            clearcoat_normal_image: None,
+            clearcoat_normal_scale: 1.0,
+            sheen_color: Vec3::ZERO,
+            sheen_roughness: 0.0,
+            sheen_color_image: None,
+            sheen_roughness_image: None,
+            anisotropy: 0.0,
+            anisotropy_rotation: 0.0,
+            anisotropy_image: None,
         }
     }
 
@@ -317,6 +344,82 @@ impl MaterialDesc {
         self
     }
 
+    pub fn specular(mut self, specular: f32) -> Self {
+        assert!(
+            (0.0..=1.0).contains(&specular),
+            "a material specular factor {specular} lies outside the unit range",
+        );
+        self.specular = specular;
+        self
+    }
+
+    pub fn specular_image(mut self, image: MaterialImage) -> Self {
+        self.specular_image = Some(image);
+        self
+    }
+
+    pub fn clearcoat_image(mut self, image: MaterialImage) -> Self {
+        self.clearcoat_image = Some(image);
+        self
+    }
+
+    pub fn clearcoat_roughness_image(mut self, image: MaterialImage) -> Self {
+        self.clearcoat_roughness_image = Some(image);
+        self
+    }
+
+    pub fn clearcoat_normal_image(mut self, image: MaterialImage) -> Self {
+        self.clearcoat_normal_image = Some(image);
+        self
+    }
+
+    pub fn clearcoat_normal_scale(mut self, scale: f32) -> Self {
+        assert!(
+            scale.is_finite(),
+            "a material clearcoat normal scale {scale} scales no normal",
+        );
+        self.clearcoat_normal_scale = scale;
+        self
+    }
+
+    pub fn sheen(mut self, color: Vec3, roughness: f32) -> Self {
+        assert!(
+            (0.0..=1.0).contains(&color.x)
+                && (0.0..=1.0).contains(&color.y)
+                && (0.0..=1.0).contains(&color.z)
+                && (0.0..=1.0).contains(&roughness),
+            "a material sheen of {color:?} and roughness {roughness} lies outside the unit cube",
+        );
+        self.sheen_color = color;
+        self.sheen_roughness = roughness;
+        self
+    }
+
+    pub fn sheen_color_image(mut self, image: MaterialImage) -> Self {
+        self.sheen_color_image = Some(image);
+        self
+    }
+
+    pub fn sheen_roughness_image(mut self, image: MaterialImage) -> Self {
+        self.sheen_roughness_image = Some(image);
+        self
+    }
+
+    pub fn anisotropy(mut self, strength: f32, rotation: f32) -> Self {
+        assert!(
+            (0.0..=1.0).contains(&strength) && rotation.is_finite(),
+            "a material anisotropy of {strength} at rotation {rotation} lies outside its range",
+        );
+        self.anisotropy = strength;
+        self.anisotropy_rotation = rotation;
+        self
+    }
+
+    pub fn anisotropy_image(mut self, image: MaterialImage) -> Self {
+        self.anisotropy_image = Some(image);
+        self
+    }
+
     pub fn dielectric(mut self, dielectric: f32) -> Self {
         assert!(
             (0.0..=1.0).contains(&dielectric),
@@ -333,6 +436,13 @@ impl MaterialDesc {
             self.normal_image.as_ref(),
             self.occlusion_image.as_ref(),
             self.emissive_image.as_ref(),
+            self.specular_image.as_ref(),
+            self.clearcoat_image.as_ref(),
+            self.clearcoat_roughness_image.as_ref(),
+            self.clearcoat_normal_image.as_ref(),
+            self.sheen_color_image.as_ref(),
+            self.sheen_roughness_image.as_ref(),
+            self.anisotropy_image.as_ref(),
         ]
     }
 }
@@ -342,6 +452,7 @@ struct Defaults {
     white_srgb: Texture,
     white_linear: Texture,
     flat_normal: Texture,
+    anisotropy: Texture,
     clamp: Sampler,
 }
 
@@ -360,6 +471,7 @@ struct Page {
     white_srgb_index: u32,
     white_linear_index: u32,
     flat_normal_index: u32,
+    anisotropy_index: u32,
     clamp_index: u32,
 }
 
@@ -378,7 +490,13 @@ impl Page {
         let white_srgb_index = textures.add(&defaults.white_srgb);
         let white_linear_index = textures.add(&defaults.white_linear);
         let flat_normal_index = textures.add(&defaults.flat_normal);
-        for index in [white_srgb_index, white_linear_index, flat_normal_index] {
+        let anisotropy_index = textures.add(&defaults.anisotropy);
+        for index in [
+            white_srgb_index,
+            white_linear_index,
+            flat_normal_index,
+            anisotropy_index,
+        ] {
             texture_counts[index as usize] = 1;
         }
         let mut sampler_counts = vec![0; capacity.samplers as usize];
@@ -393,6 +511,7 @@ impl Page {
             white_srgb_index,
             white_linear_index,
             flat_normal_index,
+            anisotropy_index,
             clamp_index,
         }
     }
@@ -426,10 +545,11 @@ impl Page {
     }
 
     fn record(&mut self, desc: &MaterialDesc) -> MaterialRecord {
-        let (white_srgb, white_linear, flat_normal, clamp) = (
+        let (white_srgb, white_linear, flat_normal, anisotropy_default, clamp) = (
             self.white_srgb_index,
             self.white_linear_index,
             self.flat_normal_index,
+            self.anisotropy_index,
             self.clamp_index,
         );
         MaterialRecord {
@@ -449,6 +569,29 @@ impl Page {
             normal_texture: self.texture(desc.normal_image.as_ref(), flat_normal, clamp),
             occlusion_texture: self.texture(desc.occlusion_image.as_ref(), white_linear, clamp),
             emissive_texture: self.texture(desc.emissive_image.as_ref(), white_srgb, clamp),
+            specular_texture: self.texture(desc.specular_image.as_ref(), white_linear, clamp),
+            clearcoat_texture: self.texture(desc.clearcoat_image.as_ref(), white_linear, clamp),
+            clearcoat_roughness_texture: self.texture(
+                desc.clearcoat_roughness_image.as_ref(),
+                white_linear,
+                clamp,
+            ),
+            clearcoat_normal_texture: self.texture(
+                desc.clearcoat_normal_image.as_ref(),
+                flat_normal,
+                clamp,
+            ),
+            sheen_color_texture: self.texture(desc.sheen_color_image.as_ref(), white_srgb, clamp),
+            sheen_roughness_texture: self.texture(
+                desc.sheen_roughness_image.as_ref(),
+                white_linear,
+                clamp,
+            ),
+            anisotropy_texture: self.texture(
+                desc.anisotropy_image.as_ref(),
+                anisotropy_default,
+                clamp,
+            ),
             metallic: desc.metallic,
             roughness: desc.roughness,
             normal_scale: desc.normal_scale,
@@ -460,7 +603,16 @@ impl Page {
             unlit: u32::from(desc.unlit),
             clearcoat: desc.clearcoat,
             clearcoat_roughness: desc.clearcoat_roughness,
+            specular: desc.specular,
+            clearcoat_normal_scale: desc.clearcoat_normal_scale,
+            sheen_color: vector(desc.sheen_color),
+            sheen_roughness: desc.sheen_roughness,
+            anisotropy: desc.anisotropy,
+            anisotropy_rotation: desc.anisotropy_rotation,
             pad0: 0,
+            pad1: 0,
+            pad2: 0,
+            pad3: 0,
         }
     }
 
@@ -559,6 +711,13 @@ impl Page {
             record.normal_texture,
             record.occlusion_texture,
             record.emissive_texture,
+            record.specular_texture,
+            record.clearcoat_texture,
+            record.clearcoat_roughness_texture,
+            record.clearcoat_normal_texture,
+            record.sheen_color_texture,
+            record.sheen_roughness_texture,
+            record.anisotropy_texture,
         ] {
             self.release_texture(held.image);
             self.release_sampler(held.sampler);
@@ -706,6 +865,16 @@ impl MaterialLibrary {
             TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
         );
         flat_normal.write(queue, &FLAT_NORMAL);
+        let anisotropy = Texture::new(
+            device,
+            "dome material anisotropy direction",
+            1,
+            1,
+            1,
+            TextureFormat::Rgba8Unorm,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        );
+        anisotropy.write(queue, &ANISOTROPY_DEFAULT);
         let clamp = Sampler::new(
             device,
             SamplerDesc {
@@ -724,6 +893,7 @@ impl MaterialLibrary {
                 white_srgb,
                 white_linear,
                 flat_normal,
+                anisotropy,
                 clamp,
             },
             pages: Vec::new(),
@@ -944,6 +1114,45 @@ impl MaterialLibrary {
                 .is_none_or(|image| image.texture.format() == TextureFormat::Rgba8Unorm),
             "a material samples an occlusion image of another format",
         );
+        assert!(
+            desc.sheen_color_image
+                .as_ref()
+                .is_none_or(|image| image.texture.format() == TextureFormat::Rgba8UnormSrgb),
+            "a material samples a sheen color image of another format",
+        );
+        for (image, name) in [
+            (
+                &desc.specular_image,
+                "a material samples a specular image of another format",
+            ),
+            (
+                &desc.clearcoat_image,
+                "a material samples a clearcoat image of another format",
+            ),
+            (
+                &desc.clearcoat_roughness_image,
+                "a material samples a clearcoat roughness image of another format",
+            ),
+            (
+                &desc.clearcoat_normal_image,
+                "a material samples a clearcoat normal image of another format",
+            ),
+            (
+                &desc.sheen_roughness_image,
+                "a material samples a sheen roughness image of another format",
+            ),
+            (
+                &desc.anisotropy_image,
+                "a material samples an anisotropy image of another format",
+            ),
+        ] {
+            assert!(
+                image
+                    .as_ref()
+                    .is_none_or(|image| image.texture.format() == TextureFormat::Rgba8Unorm),
+                "{name}",
+            );
+        }
         assert!(
             desc.alpha.is_finite() && (0.0..=1.0).contains(&desc.alpha),
             "a material of alpha {} lies outside the unit range",

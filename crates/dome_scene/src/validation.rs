@@ -455,6 +455,30 @@ fn material_rule(scene: &Scene, material: &MaterialEntry, what: &str) -> Result<
             material.id, material.asset.dielectric,
         ));
     }
+    if !(0.0..=1.0).contains(&material.asset.specular)
+        || !(0.0..=1.0).contains(&material.asset.sheen_roughness)
+        || !(0.0..=1.0).contains(&material.asset.anisotropy)
+    {
+        return Err(format!(
+            "{what} holds the material {} of specular {} sheen roughness {} anisotropy {}",
+            material.id,
+            material.asset.specular,
+            material.asset.sheen_roughness,
+            material.asset.anisotropy,
+        ));
+    }
+    if !material.asset.clearcoat_normal_scale.is_finite() {
+        return Err(format!(
+            "{what} holds the material {} of clearcoat normal scale {}",
+            material.id, material.asset.clearcoat_normal_scale,
+        ));
+    }
+    if !material.asset.anisotropy_rotation.is_finite() {
+        return Err(format!(
+            "{what} holds the material {} of anisotropy rotation {}",
+            material.id, material.asset.anisotropy_rotation,
+        ));
+    }
     if !(0.0..=1.0).contains(&material.asset.occlusion_strength) {
         return Err(format!(
             "{what} holds the material {} of occlusion strength {}",
@@ -464,6 +488,7 @@ fn material_rule(scene: &Scene, material: &MaterialEntry, what: &str) -> Result<
     for (name, color) in [
         ("base color", material.asset.base_color),
         ("emissive", material.asset.emissive),
+        ("sheen color", material.asset.sheen_color),
     ] {
         if !(0.0..=1.0).contains(&color.x)
             || !(0.0..=1.0).contains(&color.y)

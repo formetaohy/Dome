@@ -130,6 +130,13 @@ struct Material {
     normal_texture: MaterialTexture,
     occlusion_texture: MaterialTexture,
     emissive_texture: MaterialTexture,
+    specular_texture: MaterialTexture,
+    clearcoat_texture: MaterialTexture,
+    clearcoat_roughness_texture: MaterialTexture,
+    clearcoat_normal_texture: MaterialTexture,
+    sheen_color_texture: MaterialTexture,
+    sheen_roughness_texture: MaterialTexture,
+    anisotropy_texture: MaterialTexture,
     metallic: f32,
     roughness: f32,
     normal_scale: f32,
@@ -141,6 +148,12 @@ struct Material {
     unlit: u32,
     clearcoat: f32,
     clearcoat_roughness: f32,
+    specular: f32,
+    clearcoat_normal_scale: f32,
+    sheen_color: vec4<f32>,
+    sheen_roughness: f32,
+    anisotropy: f32,
+    anisotropy_rotation: f32,
 };
 
 fn placed_uv(held: MaterialTexture, first: vec2<f32>, second: vec2<f32>) -> vec2<f32> {

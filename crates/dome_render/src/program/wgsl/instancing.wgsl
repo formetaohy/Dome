@@ -47,8 +47,15 @@ fn pbr(
     metallic: f32,
     roughness: f32,
     dielectric: f32,
+    specular_scale: f32,
     clearcoat: f32,
     clearcoat_roughness: f32,
+    clearcoat_normal: vec4<f32>,
+    sheen_color: vec3<f32>,
+    sheen_roughness: f32,
+    anisotropy: f32,
+    tangent: vec4<f32>,
+    bitangent: vec4<f32>,
 ) -> vec4<f32> {
     let pi = PI;
     let n_dot_v = max(dot3(normal, view), 0.0001);
@@ -74,12 +81,33 @@ fn pbr(
     let n_dot_h = max(dot3(normal, half), 0.0);
     let v_dot_h = max(dot3(view, half), 0.0);
     let alpha = max(roughness * roughness, 0.0025);
-    let alpha2 = alpha * alpha;
-    let denominator = n_dot_h * n_dot_h * (alpha2 - 1.0) + 1.0;
-    let distribution = alpha2 / (pi * denominator * denominator);
-    let k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
-    let geometry =
-        n_dot_v * n_dot_l / ((n_dot_v * (1.0 - k) + k) * (n_dot_l * (1.0 - k) + k) + 0.0001);
+    var distribution: f32;
+    var geometry: f32;
+    if (anisotropy > 0.0) {
+        let at_a = mix(alpha, 1.0, anisotropy * anisotropy);
+        let ab_a = alpha;
+        let a2 = at_a * ab_a;
+        let t_dot_h = dot3(tangent, half);
+        let b_dot_h = dot3(bitangent, half);
+        let f_vec = vec3<f32>(ab_a * t_dot_h, at_a * b_dot_h, a2 * n_dot_h);
+        let w2 = a2 / max(dot(f_vec, f_vec), 0.000001);
+        distribution = a2 * w2 * w2 / pi;
+        let t_dot_v = dot3(tangent, view);
+        let b_dot_v = dot3(bitangent, view);
+        let t_dot_l = dot3(tangent, light);
+        let b_dot_l = dot3(bitangent, light);
+        let ggx_v = n_dot_l * length(vec3<f32>(at_a * t_dot_v, ab_a * b_dot_v, n_dot_v));
+        let ggx_l = n_dot_v * length(vec3<f32>(at_a * t_dot_l, ab_a * b_dot_l, n_dot_l));
+        let visibility = clamp(0.5 / (ggx_v + ggx_l + 0.0001), 0.0, 1.0);
+        geometry = visibility * 4.0 * n_dot_v * n_dot_l;
+    } else {
+        let alpha2 = alpha * alpha;
+        let denominator = n_dot_h * n_dot_h * (alpha2 - 1.0) + 1.0;
+        distribution = alpha2 / (pi * denominator * denominator);
+        let k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
+        geometry =
+            n_dot_v * n_dot_l / ((n_dot_v * (1.0 - k) + k) * (n_dot_l * (1.0 - k) + k) + 0.0001);
+    }
     let fresnel_power = pow(1.0 - v_dot_h, 5.0);
     let fresnel = vec4<f32>(
         f0.x + (1.0 - f0.x) * fresnel_power,
@@ -93,16 +121,29 @@ fn pbr(
         distribution * geometry * fresnel.z / (4.0 * n_dot_v * n_dot_l + 0.0001),
         0.0,
     );
+    specular *= specular_scale;
     let cc_alpha = max(clearcoat_roughness * clearcoat_roughness, 0.0025);
     let cc_alpha2 = cc_alpha * cc_alpha;
-    let cc_denominator = n_dot_h * n_dot_h * (cc_alpha2 - 1.0) + 1.0;
+    let cc_n_dot_h = max(dot3(clearcoat_normal, half), 0.0);
+    let cc_n_dot_v = max(dot3(clearcoat_normal, view), 0.0001);
+    let cc_n_dot_l = max(dot3(clearcoat_normal, light), 0.0);
+    let cc_denominator = cc_n_dot_h * cc_n_dot_h * (cc_alpha2 - 1.0) + 1.0;
     let cc_distribution = cc_alpha2 / (pi * cc_denominator * cc_denominator);
     let cc_k = (clearcoat_roughness + 1.0) * (clearcoat_roughness + 1.0) * 0.125;
     let cc_geometry =
-        n_dot_v * n_dot_l / ((n_dot_v * (1.0 - cc_k) + cc_k) * (n_dot_l * (1.0 - cc_k) + cc_k) + 0.0001);
+        cc_n_dot_v * cc_n_dot_l / ((cc_n_dot_v * (1.0 - cc_k) + cc_k) * (cc_n_dot_l * (1.0 - cc_k) + cc_k) + 0.0001);
     let cc_fresnel = 0.04 + 0.96 * fresnel_power;
-    let cc_specular = cc_distribution * cc_geometry * cc_fresnel / (4.0 * n_dot_v * n_dot_l + 0.0001);
+    let cc_specular = cc_distribution * cc_geometry * cc_fresnel / (4.0 * cc_n_dot_v * cc_n_dot_l + 0.0001);
     specular = specular * (1.0 - clearcoat) + vec4<f32>(cc_specular * clearcoat);
+    if (sheen_color.x + sheen_color.y + sheen_color.z > 0.0) {
+        let alpha_g = max(sheen_roughness * sheen_roughness, 0.0025);
+        let inv_r = 1.0 / alpha_g;
+        let sin2_h = max(1.0 - n_dot_h * n_dot_h, 0.0);
+        let sheen_d = (2.0 + inv_r) * pow(sin2_h, inv_r * 0.5) / (2.0 * pi);
+        let sheen_v = 1.0 / (4.0 * (n_dot_l + n_dot_v - n_dot_l * n_dot_v) + 0.0001);
+        let sheen = sheen_d * sheen_v;
+        specular += vec4<f32>(sheen_color.x * sheen, sheen_color.y * sheen, sheen_color.z * sheen, 0.0);
+    }
     let diffuse = vec4<f32>(
         (1.0 - fresnel.x) * albedo.x / pi,
         (1.0 - fresnel.y) * albedo.y / pi,
@@ -658,8 +699,15 @@ fn point_term(
     metallic: f32,
     roughness: f32,
     dielectric: f32,
+    specular: f32,
     clearcoat: f32,
     clearcoat_roughness: f32,
+    clearcoat_normal: vec4<f32>,
+    sheen_color: vec3<f32>,
+    sheen_roughness: f32,
+    anisotropy: f32,
+    tangent: vec4<f32>,
+    bitangent: vec4<f32>,
     light: u32,
 ) -> vec4<f32> {
     let at = light * POINT_LIGHT_WORDS;
@@ -749,8 +797,15 @@ fn point_term(
         metallic,
         roughness,
         dielectric,
+        specular,
         clearcoat,
         clearcoat_roughness,
+        clearcoat_normal,
+        sheen_color,
+        sheen_roughness,
+        anisotropy,
+        tangent,
+        bitangent,
     );
     let shaded = n_dot_l * attenuation * visible * cone;
     return vec4<f32>(
@@ -898,9 +953,23 @@ fn shaded(input: FragmentIn) -> Shaded {
     let properties = sampled_texture(entry.metallic_roughness_texture, first, second);
     let metallic = clamped(entry.metallic * properties.z, 0.0, 1.0);
     let roughness = clamped(entry.roughness * properties.y, 0.045, 1.0);
-    let dielectric = entry.dielectric;
-    let clearcoat = entry.clearcoat;
-    let clearcoat_roughness = entry.clearcoat_roughness;
+    let specular_tex = sampled_texture(entry.specular_texture, first, second);
+    let dielectric = entry.dielectric * specular_tex.y;
+    let specular = entry.specular * specular_tex.z;
+    let clearcoat_tex = sampled_texture(entry.clearcoat_texture, first, second);
+    let clearcoat = entry.clearcoat * clearcoat_tex.x;
+    let cc_rough_tex = sampled_texture(entry.clearcoat_roughness_texture, first, second);
+    let clearcoat_roughness = clamped(entry.clearcoat_roughness * cc_rough_tex.y, 0.0, 1.0);
+    let sheen_tex = sampled_texture(entry.sheen_color_texture, first, second);
+    let sheen_color = vec3<f32>(
+        entry.sheen_color.x * sheen_tex.x,
+        entry.sheen_color.y * sheen_tex.y,
+        entry.sheen_color.z * sheen_tex.z,
+    );
+    let sheen_rough_tex = sampled_texture(entry.sheen_roughness_texture, first, second);
+    let sheen_roughness = clamped(entry.sheen_roughness * sheen_rough_tex.w, 0.0, 1.0);
+    let anisotropy_tex = sampled_texture(entry.anisotropy_texture, first, second);
+    let anisotropy = clamped(entry.anisotropy * anisotropy_tex.z, 0.0, 1.0);
     let position_dx = dpdx(position);
     let position_dy = dpdy(position);
     let uv_dx = dpdx(placed_uv(entry.normal_texture, first, second));
@@ -925,6 +994,30 @@ fn shaded(input: FragmentIn) -> Shaded {
     let flipped = entry.double_sided != 0u && input.facing == (input.mirrored != 0u);
     let unit = select(geometric, -geometric, flipped);
     let normal = normalized(tangent * scaled.x + bitangent * scaled.y + unit * scaled.z);
+    let cc_mapped = sampled_texture(entry.clearcoat_normal_texture, first, second);
+    let cc_scaled = vec3<f32>(
+        (cc_mapped.x * 2.0 - 1.0) * entry.clearcoat_normal_scale,
+        (cc_mapped.y * 2.0 - 1.0) * entry.clearcoat_normal_scale,
+        cc_mapped.z * 2.0 - 1.0,
+    );
+    let cc_flat = cc_scaled.x == 0.0 && cc_scaled.y == 0.0 && cc_scaled.z == 1.0;
+    let clearcoat_normal = select(
+        normalized(tangent * cc_scaled.x + bitangent * cc_scaled.y + unit * cc_scaled.z),
+        normal,
+        cc_flat,
+    );
+    let aniso_dir = vec2<f32>(anisotropy_tex.x * 2.0 - 1.0, anisotropy_tex.y * 2.0 - 1.0);
+    let rot_cos = cos(entry.anisotropy_rotation);
+    let rot_sin = sin(entry.anisotropy_rotation);
+    var rotated = vec2<f32>(
+        aniso_dir.x * rot_cos - aniso_dir.y * rot_sin,
+        aniso_dir.x * rot_sin + aniso_dir.y * rot_cos,
+    );
+    if dot(rotated, rotated) < 0.000001 {
+        rotated = vec2<f32>(rot_cos, rot_sin);
+    }
+    let aniso_tangent = normalized(tangent * rotated.x + bitangent * rotated.y);
+    let aniso_bitangent = normalized(cross3(unit, aniso_tangent));
     if masked(entry, sampled) {
         discard;
     }
@@ -935,9 +1028,9 @@ fn shaded(input: FragmentIn) -> Shaded {
         1.0,
     );
     let f0 = vec4<f32>(
-        entry.dielectric + (base.x - entry.dielectric) * metallic,
-        entry.dielectric + (base.y - entry.dielectric) * metallic,
-        entry.dielectric + (base.z - entry.dielectric) * metallic,
+        dielectric + (base.x - dielectric) * metallic,
+        dielectric + (base.y - dielectric) * metallic,
+        dielectric + (base.z - dielectric) * metallic,
         1.0,
     );
     let travel = lamp.direction;
@@ -953,9 +1046,16 @@ fn shaded(input: FragmentIn) -> Shaded {
             base,
             metallic,
             roughness,
-            entry.dielectric,
-            entry.clearcoat,
-            entry.clearcoat_roughness,
+            dielectric,
+            specular,
+            clearcoat,
+            clearcoat_roughness,
+            clearcoat_normal,
+            sheen_color,
+            sheen_roughness,
+            anisotropy,
+            aniso_tangent,
+            aniso_bitangent,
         );
         sun = vec4<f32>(
             direct.x * lamp.radiance.x * incidence * visibility,
@@ -1022,7 +1122,7 @@ fn shaded(input: FragmentIn) -> Shaded {
         vec4<f32>(0.0),
     );
     let global_diffuse = environment_diffuse * (lamp.intensity * openness);
-    let global_specular = environment_specular * (lamp.intensity * glint);
+    let global_specular = environment_specular * (lamp.intensity * glint * specular);
     let grid = grid_irradiance(position, normal, 0.0, true);
     let grid_specular = grid_irradiance(position, reflected, roughness, false);
     let grid_diffuse = vec4<f32>(grid.rgb, 0.0) * albedo * (1.0 / PI);
@@ -1030,9 +1130,9 @@ fn shaded(input: FragmentIn) -> Shaded {
     var local_green = grid_diffuse.y * openness;
     var local_blue = grid_diffuse.z * openness;
     let local_specular = vec4<f32>(
-        grid_specular.x * split_sum(f0.x, split),
-        grid_specular.y * split_sum(f0.y, split),
-        grid_specular.z * split_sum(f0.z, split),
+        grid_specular.x * split_sum(f0.x, split) * specular,
+        grid_specular.y * split_sum(f0.y, split) * specular,
+        grid_specular.z * split_sum(f0.z, split) * specular,
         0.0,
     );
     let local_weight = grid.w;
@@ -1097,8 +1197,15 @@ fn shaded(input: FragmentIn) -> Shaded {
                 metallic,
                 roughness,
                 dielectric,
+                specular,
                 clearcoat,
                 clearcoat_roughness,
+                clearcoat_normal,
+                sheen_color,
+                sheen_roughness,
+                anisotropy,
+                aniso_tangent,
+                aniso_bitangent,
                 light_ids[entry * 2u],
             );
             link = light_ids[entry * 2u + 1u];

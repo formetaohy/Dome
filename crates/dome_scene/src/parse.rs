@@ -508,6 +508,37 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
         Some(value) => value.f32_value(&format!("the clearcoat roughness factor of {what}"))?,
         None => 0.0,
     };
+    let specular = match fields.take("specular") {
+        Some(value) => value.f32_value(&format!("the specular factor of {what}"))?,
+        None => 1.0,
+    };
+    let specular_image = material_texture(&mut fields, "specular", what)?;
+    let clearcoat_image = material_texture(&mut fields, "clearcoat", what)?;
+    let clearcoat_roughness_image = material_texture(&mut fields, "clearcoat_roughness", what)?;
+    let clearcoat_normal_image = material_texture(&mut fields, "clearcoat_normal", what)?;
+    let clearcoat_normal_scale = match fields.take("clearcoat_normal_scale") {
+        Some(value) => value.f32_value(&format!("the clearcoat normal scale of {what}"))?,
+        None => 1.0,
+    };
+    let sheen_color = match fields.take("sheen_color") {
+        Some(value) => color(value, &format!("the sheen color of {what}"))?,
+        None => dome_math::Vec3::ZERO,
+    };
+    let sheen_roughness = match fields.take("sheen_roughness") {
+        Some(value) => value.f32_value(&format!("the sheen roughness factor of {what}"))?,
+        None => 0.0,
+    };
+    let sheen_color_image = material_texture(&mut fields, "sheen_color", what)?;
+    let sheen_roughness_image = material_texture(&mut fields, "sheen_roughness", what)?;
+    let anisotropy = match fields.take("anisotropy") {
+        Some(value) => value.f32_value(&format!("the anisotropy strength of {what}"))?,
+        None => 0.0,
+    };
+    let anisotropy_rotation = match fields.take("anisotropy_rotation") {
+        Some(value) => value.f32_value(&format!("the anisotropy rotation of {what}"))?,
+        None => 0.0,
+    };
+    let anisotropy_image = material_texture(&mut fields, "anisotropy", what)?;
     fields.done()?;
     Ok(MaterialEntry::new(
         id,
@@ -529,9 +560,22 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
             emissive_image,
             emissive_strength,
             dielectric,
+            specular,
+            specular_image,
             unlit,
             clearcoat,
             clearcoat_roughness,
+            clearcoat_image,
+            clearcoat_roughness_image,
+            clearcoat_normal_image,
+            clearcoat_normal_scale,
+            sheen_color,
+            sheen_roughness,
+            sheen_color_image,
+            sheen_roughness_image,
+            anisotropy,
+            anisotropy_rotation,
+            anisotropy_image,
         },
     ))
 }
@@ -752,4 +796,26 @@ fn instance_overrides(value: Toml, what: &str) -> Result<Vec<InstanceOverride>, 
 
 fn vec3(value: Toml, what: &str) -> Result<Vec3, String> {
     Ok(Vec3::from_array(floats(value, what)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extended_material_fields_parse() {
+        let text = "id = \"m\"\nbase_color = [1, 1, 1]\nalpha = 1\nalpha_mode = \"opaque\"\nalpha_cutoff = 0.5\nmetallic = 0\nroughness = 0.5\nnormal_scale = 1\nocclusion_strength = 1\nemissive = [0, 0, 0]\nspecular = 0.5\nspecular_image = \"img\"\nclearcoat = 0.8\nclearcoat_image = \"img\"\nclearcoat_normal_scale = 2\nsheen_color = [0.9, 0.8, 0.7]\nsheen_roughness = 0.4\nanisotropy = 0.6\nanisotropy_rotation = 1.5\nanisotropy_image = \"img\"\n";
+        let entry = material(Toml::parse(text, "the material").unwrap(), "the material").unwrap();
+        let asset = &entry.asset;
+        assert_eq!(asset.specular, 0.5);
+        assert!(asset.specular_image.is_some());
+        assert_eq!(asset.clearcoat, 0.8);
+        assert!(asset.clearcoat_image.is_some());
+        assert_eq!(asset.clearcoat_normal_scale, 2.0);
+        assert_eq!(asset.sheen_color.y, 0.8);
+        assert_eq!(asset.sheen_roughness, 0.4);
+        assert_eq!(asset.anisotropy, 0.6);
+        assert_eq!(asset.anisotropy_rotation, 1.5);
+        assert!(asset.anisotropy_image.is_some());
+    }
 }

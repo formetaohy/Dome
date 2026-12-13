@@ -48,9 +48,22 @@ pub struct MaterialAsset {
     pub emissive_image: Option<MaterialTexture>,
     pub emissive_strength: f32,
     pub dielectric: f32,
+    pub specular: f32,
+    pub specular_image: Option<MaterialTexture>,
     pub unlit: bool,
     pub clearcoat: f32,
     pub clearcoat_roughness: f32,
+    pub clearcoat_image: Option<MaterialTexture>,
+    pub clearcoat_roughness_image: Option<MaterialTexture>,
+    pub clearcoat_normal_image: Option<MaterialTexture>,
+    pub clearcoat_normal_scale: f32,
+    pub sheen_color: Vec3,
+    pub sheen_roughness: f32,
+    pub sheen_color_image: Option<MaterialTexture>,
+    pub sheen_roughness_image: Option<MaterialTexture>,
+    pub anisotropy: f32,
+    pub anisotropy_rotation: f32,
+    pub anisotropy_image: Option<MaterialTexture>,
 }
 
 impl MaterialAsset {
@@ -73,9 +86,22 @@ impl MaterialAsset {
             emissive_image: None,
             emissive_strength: 1.0,
             dielectric: 0.04,
+            specular: 1.0,
+            specular_image: None,
             unlit: false,
             clearcoat: 0.0,
             clearcoat_roughness: 0.0,
+            clearcoat_image: None,
+            clearcoat_roughness_image: None,
+            clearcoat_normal_image: None,
+            clearcoat_normal_scale: 1.0,
+            sheen_color: Vec3::ZERO,
+            sheen_roughness: 0.0,
+            sheen_color_image: None,
+            sheen_roughness_image: None,
+            anisotropy: 0.0,
+            anisotropy_rotation: 0.0,
+            anisotropy_image: None,
         }
     }
 
@@ -86,13 +112,20 @@ impl MaterialAsset {
             .any(|held| held.image.as_str() == id)
     }
 
-    pub fn textures(&self) -> [&Option<MaterialTexture>; 5] {
+    pub fn textures(&self) -> [&Option<MaterialTexture>; 12] {
         [
             &self.base_color_image,
             &self.metallic_roughness_image,
             &self.normal_image,
             &self.occlusion_image,
             &self.emissive_image,
+            &self.specular_image,
+            &self.clearcoat_image,
+            &self.clearcoat_roughness_image,
+            &self.clearcoat_normal_image,
+            &self.sheen_color_image,
+            &self.sheen_roughness_image,
+            &self.anisotropy_image,
         ]
     }
 }
