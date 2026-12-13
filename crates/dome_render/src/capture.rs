@@ -130,6 +130,7 @@ pub(crate) struct Pending {
     pub(crate) panorama: Texture,
     pub(crate) reach: Texture,
     pub(crate) face: u32,
+    pub(crate) shadow_at: u32,
     pub(crate) damage: u64,
     pub(crate) request: Option<BakeRequest>,
 }
@@ -430,6 +431,7 @@ impl Captures {
             panorama: self.slots[slot].panorama.clone(),
             reach: self.slots[slot].reach.clone(),
             face: 0,
+            shadow_at: 0,
             damage,
             request: None,
         });
@@ -480,6 +482,22 @@ impl Captures {
             .pending
             .as_ref()
             .is_some_and(Pending::shadowed)
+    }
+
+    pub(crate) fn shadow_at(&self, slot: usize) -> u32 {
+        self.slots[slot]
+            .pending
+            .as_ref()
+            .expect("a shadowed capture holds its pending probe")
+            .shadow_at
+    }
+
+    pub(crate) fn advance_shadow(&mut self, slot: usize, at: u32) {
+        self.slots[slot]
+            .pending
+            .as_mut()
+            .expect("a shadowed capture holds its pending probe")
+            .shadow_at = at;
     }
 
     pub(crate) fn drawn_face(&mut self, slot: usize) {

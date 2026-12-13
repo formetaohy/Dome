@@ -197,22 +197,27 @@ impl Renderer {
         crate::frame::runs(inputs.batches, |at, _| at < opaque, &mut self.opaque_runs);
         crate::frame::runs(inputs.batches, |at, _| at >= opaque, &mut self.all_runs);
         if shadowed {
-            self.vsm.prepare_probe(
-                &self.queue,
-                slot as u32,
-                &shadow,
-                self.capture_statistics + crate::capture::SHADOW_VIEW,
-                self.palettes.posed(),
-                inputs.instances,
-            );
+            let at = self.captures.shadow_at(slot) as usize;
+            if at == 0 {
+                self.vsm.prepare_probe(
+                    &self.queue,
+                    slot as u32,
+                    &shadow,
+                    self.capture_statistics + crate::capture::SHADOW_VIEW,
+                    self.palettes.posed(),
+                    inputs.instances,
+                );
+            }
             let instances = super::groups::instances_binding(&self.instance_buffer);
             let workgroups = [inputs.instances.div_ceil(WORKGROUP), 1, 1];
-            submission.clear(
-                self.captures.arguments_buffer(),
-                u64::from(crate::capture::SHADOW_VIEW) * self.captures.argument_span_of(),
-                argument_bytes,
-            );
-            {
+            if at == 0 {
+                submission.clear(
+                    self.captures.arguments_buffer(),
+                    u64::from(crate::capture::SHADOW_VIEW) * self.captures.argument_span_of(),
+                    argument_bytes,
+                );
+            }
+            if at == 0 {
                 let hzb = self
                     .hzb
                     .as_mut()
@@ -237,10 +242,12 @@ impl Renderer {
                 compute.dispatch(&self.shadow_occluder, &group, workgroups);
             }
             let clear_draw = Draw::new(&self.shadow_clear, &[], CLEAR_VERTICES);
+            let tasks = self.vsm.probe_tasks();
+            let end = (at + crate::abi::CAPTURE_SHADOW_BUDGET as usize).min(tasks.len());
             submission.render(
                 Pass::depth_keep("capture shadow", self.vsm.depth()),
                 |render| {
-                    for (at, task) in self.vsm.probe_tasks().iter().enumerate() {
+                    for (offset, task) in tasks[at..end].iter().enumerate() {
                         let (origin_x, origin_y) = self.vsm.page_viewport(task.phys);
                         let viewport = Viewport::new(
                             origin_x,
@@ -251,7 +258,7 @@ impl Renderer {
                         let view_group = self.shadow.bind_group(
                             2,
                             &crate::batch::view_entries(
-                                self.vsm.page_view_binding(at),
+                                self.vsm.page_view_binding(at + offset),
                                 self.captures.visible_view(crate::capture::SHADOW_VIEW),
                             ),
                         );
@@ -283,6 +290,10 @@ impl Renderer {
                     }
                 },
             );
+            self.captures.advance_shadow(slot, end as u32);
+            if end < tasks.len() {
+                return None;
+            }
             let blur = self.vsm.blur_tasks(self.vsm.probe_tasks());
             if !blur.is_empty() {
                 self.write_blur_bounds(&blur);
