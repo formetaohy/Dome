@@ -315,6 +315,41 @@ impl Renderer {
         }
     }
 
+    pub(super) fn ssao_stage(
+        &mut self,
+        submission: &mut Submission,
+        frame: &mut ChannelFrame<'_>,
+        timings: Option<&Timestamps>,
+    ) {
+        let record = crate::temporality::SsaoRecord::new(
+            frame.pose,
+            frame.near,
+            frame.far,
+            frame.texture.width(),
+            frame.texture.height(),
+        );
+        self.ssao_record
+            .write(&self.queue, bytemuck::bytes_of(&record));
+        let group = self.ssao.bind_group(
+            0,
+            &[
+                Binding::buffer(program::SSAO_FRAME, self.ssao_record.binding(0, 160)),
+                Binding::texture(program::SSAO_DEPTH, &frame.depth),
+                Binding::texture(program::SSAO_DEST, self.temporality.ao()),
+            ],
+        );
+        let mut compute = submission.timed_compute("ssao", timings.map(|held| held.pass("ssao")));
+        compute.dispatch(
+            &self.ssao,
+            &group,
+            [
+                frame.texture.width().div_ceil(16),
+                frame.texture.height().div_ceil(16),
+                1,
+            ],
+        );
+    }
+
     pub(super) fn shadow_stage(
         &mut self,
         submission: &mut Submission,

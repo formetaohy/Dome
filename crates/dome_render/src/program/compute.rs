@@ -94,6 +94,22 @@ pub(crate) fn octa_blending() -> &'static ComputeShader {
     &OCTA_BLEND
 }
 
+const SSAO: ComputeShader = ComputeShader {
+    label: "ssao",
+    source: shader!(ssao),
+    entry: "occlusion",
+    bindings: &[
+        BindingSpec::storage(0, SSAO_FRAME),
+        BindingSpec::depth_texture(0, SSAO_DEPTH),
+        BindingSpec::storage_texture_rgba16(0, SSAO_DEST),
+    ],
+    workgroup: WORKGROUP,
+};
+
+pub(crate) fn ssao() -> &'static ComputeShader {
+    &SSAO
+}
+
 pub(crate) fn vsm_blur_horizontal() -> &'static ComputeShader {
     &VSM_BLUR_HORIZONTAL
 }

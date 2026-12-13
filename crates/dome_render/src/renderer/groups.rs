@@ -124,6 +124,7 @@ impl Renderer {
             control: self.transparency.control(),
             moments: self.vsm.moments_b(),
             pages: self.vsm.table_binding(),
+            ao: self.temporality.ao(),
         };
         let entries = scene.entries(&self.shading, (self.vsm.depth(), &self.shadow_sampler));
         let layout = self.draw.group_layout(0);
@@ -153,6 +154,7 @@ impl Renderer {
             control: self.captures.control(),
             moments: self.vsm.moments_b(),
             pages: self.vsm.table_binding(),
+            ao: self.temporality.ao(),
         };
         let entries = scene.entries(&self.shading, (self.vsm.depth(), &self.shadow_sampler));
         let layout = self.capture_draw.group_layout(0);

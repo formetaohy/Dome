@@ -44,6 +44,44 @@ struct Screen {
     height: u32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct SsaoRecord {
+    pub inverse0: Fvec4,
+    pub inverse1: Fvec4,
+    pub inverse2: Fvec4,
+    pub inverse3: Fvec4,
+    pub clip0: Fvec4,
+    pub clip1: Fvec4,
+    pub clip2: Fvec4,
+    pub clip3: Fvec4,
+    pub eye: Fvec4,
+    pub params: Fvec4,
+}
+
+impl SsaoRecord {
+    pub(crate) fn new(pose: Pose, near: f32, far: f32, width: u32, height: u32) -> Self {
+        let inverse = pose.clip.inverse();
+        Self {
+            inverse0: column(inverse, 0),
+            inverse1: column(inverse, 1),
+            inverse2: column(inverse, 2),
+            inverse3: column(inverse, 3),
+            clip0: column(pose.clip, 0),
+            clip1: column(pose.clip, 1),
+            clip2: column(pose.clip, 2),
+            clip3: column(pose.clip, 3),
+            eye: direction(pose.eye),
+            params: Fvec4 {
+                x: near,
+                y: far,
+                z: width as f32,
+                w: height as f32,
+            },
+        }
+    }
+}
+
 pub(crate) struct Temporality {
     temporal_pipeline: GraphicsPipeline,
     filter: Sampler,
@@ -51,6 +89,7 @@ pub(crate) struct Temporality {
     motion_record: GpuBuffer,
     temporal_record: GpuBuffer,
     screen: Option<Screen>,
+    ao: Option<Texture>,
     frame: u32,
     previous: Option<Pose>,
     record_group: Resident,
@@ -102,6 +141,7 @@ impl Temporality {
                 BufferUsages::STORAGE | BufferUsages::COPY_DST,
             ),
             screen: None,
+            ao: None,
             frame: 0,
             previous: None,
             record_group: Resident::default(),
@@ -133,10 +173,26 @@ impl Temporality {
             Texture::new(device, "dome motion", width, height, 1, FORMAT, usage),
             Texture::new(device, "dome motion", width, height, 1, FORMAT, usage),
         ];
+        let ao = Texture::new(
+            device,
+            "dome ambient occlusion",
+            (width / 2).max(1),
+            (height / 2).max(1),
+            1,
+            FORMAT,
+            TextureUsages::TEXTURE_BINDING
+                | TextureUsages::STORAGE_BINDING
+                | TextureUsages::RENDER_ATTACHMENT,
+        );
         let mut submission = Submission::new(device, "dome history clear");
         for texture in history.iter().chain(motion.iter()) {
             submission.render(Pass::new("history clear", texture, CLEAR), |_| {});
         }
+        submission.render(
+            Pass::new("ambient occlusion clear", &ao, [1.0, 1.0, 1.0, 1.0]),
+            |_| {},
+        );
+        self.ao = Some(ao);
         submission
             .submit(queue)
             .unwrap_or_else(|failure| panic!("{failure}"));
@@ -154,6 +210,12 @@ impl Temporality {
 
     pub(crate) fn record(&self) -> BufferBinding<'_> {
         self.motion_record.binding(0, MOTION_BYTES)
+    }
+
+    pub(crate) fn ao(&self) -> &Texture {
+        self.ao
+            .as_ref()
+            .expect("a prepared frame holds its ambient occlusion target")
     }
 
     pub(crate) fn target(&self) -> &Texture {

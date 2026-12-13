@@ -42,6 +42,7 @@ enum Resource {
     CapturePanorama,
     CaptureDepth,
     CaptureShadow,
+    AmbientOcclusion,
 }
 
 impl Resource {
@@ -86,10 +87,11 @@ impl Resource {
             Resource::CapturePanorama => 36,
             Resource::CaptureDepth => 37,
             Resource::CaptureShadow => 38,
+            Resource::AmbientOcclusion => 39,
         }
     }
 
-    const COUNT: usize = 39;
+    const COUNT: usize = 40;
 }
 
 const INPUT: &[Resource] = &[
@@ -143,6 +145,7 @@ pub(super) enum Kind {
     Depth,
     Hzb,
     Visibility,
+    Ssao,
     Shadow,
     TransparencyPrepare,
     Forward,
@@ -262,6 +265,13 @@ impl Graph {
                 &[(Resource::SceneDepth, Read), (Resource::Hzb, Write)],
             );
             self.step(
+                Kind::Ssao,
+                &[
+                    (Resource::SceneDepth, Read),
+                    (Resource::AmbientOcclusion, Write),
+                ],
+            );
+            self.step(
                 Kind::Visibility,
                 &[
                     (Resource::Instances, Read),
@@ -305,6 +315,7 @@ impl Graph {
                     (Resource::MainVisible, Read),
                     (Resource::MainArguments, Read),
                     (Resource::ShadowMap, Read),
+                    (Resource::AmbientOcclusion, Read),
                     (Resource::Hdr, Write),
                     (Resource::Motion, Write),
                     (Resource::TransparencyPool, ReadWrite),
@@ -508,6 +519,7 @@ impl Renderer {
             Kind::Depth => self.depth_stage(submission, frame, timings),
             Kind::Hzb => self.hzb_stage(submission, frame, timings),
             Kind::Visibility => self.visibility_stage(submission, frame, timings),
+            Kind::Ssao => self.ssao_stage(submission, frame, timings),
             Kind::Shadow => self.shadow_stage(submission, frame, timings),
             Kind::TransparencyPrepare => self.transparency.prepare(submission),
             Kind::Forward => self.forward_stage(submission, frame, timings),

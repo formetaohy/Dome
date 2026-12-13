@@ -35,6 +35,13 @@ impl Renderer {
             16,
             BufferUsages::STORAGE | BufferUsages::COPY_DST,
         );
+        let ssao = ComputePipeline::new(&device, program::ssao());
+        let ssao_record = GpuBuffer::new(
+            &device,
+            "dome ambient occlusion record",
+            160,
+            BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        );
         let shadow_sampler = Sampler::new(
             &device,
             SamplerDesc {
@@ -301,6 +308,8 @@ impl Renderer {
             blur_horizontal,
             blur_vertical,
             blur_bounds,
+            ssao,
+            ssao_record,
             views,
             light,
             shadow_sampler,

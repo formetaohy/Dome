@@ -984,12 +984,18 @@ fn shaded(input: FragmentIn) -> Shaded {
     let local_scale = local_coverage / max(local_weight, 0.00001);
     let spec_scale = local_coverage / max(grid_specular.w, 0.00001);
     let global_scale = 1.0 - local_coverage;
+    let ao_factor = textureSampleLevel(
+        ambient_occlusion,
+        radiance_sampler,
+        input.position.xy / vec2<f32>(camera.view_width, camera.view_height),
+        0.0,
+    ).x;
     let ambient = vec4<f32>(
-        global_diffuse.x * global_scale + local_red * local_scale
+        (global_diffuse.x * global_scale + local_red * local_scale) * ao_factor
             + global_specular.x * global_scale + local_specular.x * spec_scale,
-        global_diffuse.y * global_scale + local_green * local_scale
+        (global_diffuse.y * global_scale + local_green * local_scale) * ao_factor
             + global_specular.y * global_scale + local_specular.y * spec_scale,
-        global_diffuse.z * global_scale + local_blue * local_scale
+        (global_diffuse.z * global_scale + local_blue * local_scale) * ao_factor
             + global_specular.z * global_scale + local_specular.z * spec_scale,
         0.0,
     );
