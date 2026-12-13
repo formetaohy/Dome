@@ -37,16 +37,16 @@ fn fragment(input: FragmentIn) -> @location(0) vec4<f32> {
     let width_f = f32(width);
     let height_f = f32(height);
     let solid = (TAU / width_f) * (PI / height_f);
-    var first = vec4<f32>(0.0, 0.0, 0.0, 0.0);
-    var second = vec4<f32>(0.0, 0.0, 0.0, 0.0);
-    var third = vec4<f32>(0.0, 0.0, 0.0, 0.0);
-    var fourth = vec4<f32>(0.0, 0.0, 0.0, 0.0);
-    var fifth = vec4<f32>(0.0, 0.0, 0.0, 0.0);
-    var sixth = vec4<f32>(0.0, 0.0, 0.0, 0.0);
-    var seventh = vec4<f32>(0.0, 0.0, 0.0, 0.0);
-    var eighth = vec4<f32>(0.0, 0.0, 0.0, 0.0);
-    var ninth = vec4<f32>(0.0, 0.0, 0.0, 0.0);
-    for (var texel = index; texel < held.texels; texel = texel + held.partials) {
+    var first = partials[index].coefficient0;
+    var second = partials[index].coefficient1;
+    var third = partials[index].coefficient2;
+    var fourth = partials[index].coefficient3;
+    var fifth = partials[index].coefficient4;
+    var sixth = partials[index].coefficient5;
+    var seventh = partials[index].coefficient6;
+    var eighth = partials[index].coefficient7;
+    var ninth = partials[index].coefficient8;
+    for (var texel = held.window_begin + index; texel < held.window_end; texel = texel + held.partials) {
         let column = texel % width;
         let row = texel / width;
         let u = (f32(column) + 0.5) / width_f;

@@ -316,6 +316,8 @@ struct IrradianceSetup {
     height: u32,
     texels: u32,
     partials: u32,
+    window_begin: u32,
+    window_end: u32,
 };
 
 struct Irradiance {

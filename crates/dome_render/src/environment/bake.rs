@@ -26,6 +26,18 @@ const BUDGET_TIERS: [(u64, u32); 4] = [
     (u64::MAX, 1),
 ];
 
+fn irradiance_windows(texels: u64) -> u32 {
+    if texels <= 262_144 {
+        1
+    } else if texels <= 1_048_576 {
+        2
+    } else if texels <= 4_194_304 {
+        4
+    } else {
+        8
+    }
+}
+
 fn level_budget(texels: u64) -> u32 {
     BUDGET_TIERS
         .iter()
@@ -43,7 +55,7 @@ pub struct Baked {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     Prefilter(u32),
-    Irradiance,
+    Irradiance(u32),
     Reduce,
     Submitted,
 }
@@ -61,6 +73,8 @@ pub(crate) struct BakeJob {
     accumulation: Texture,
     stage: Stage,
     budget: u32,
+    texels: u32,
+    window: u32,
 }
 
 pub(crate) struct Baker {
@@ -149,6 +163,7 @@ impl Baker {
             SETUP_BYTES,
             storage | BufferUsages::COPY_DST,
         );
+        let window = texels.div_ceil(u64::from(irradiance_windows(texels))) as u32;
         setup.write(
             &self.queue,
             bytemuck::bytes_of(&IrradianceSetupRecord {
@@ -156,8 +171,17 @@ impl Baker {
                 height,
                 texels: texels as u32,
                 partials: IRRADIANCE_PARTIALS,
+                window_begin: 0,
+                window_end: window.min(texels as u32),
             }),
         );
+        let partials = GpuBuffer::new(
+            &self.device,
+            "dome bake partials",
+            PARTIALS_BYTES,
+            storage | BufferUsages::COPY_DST,
+        );
+        partials.write(&self.queue, &vec![0u8; PARTIALS_BYTES as usize]);
         BakeJob {
             radiance,
             readback: Readback::new(&self.device, "dome bake readback", IRRADIANCE_TOTAL_BYTES),
@@ -166,7 +190,7 @@ impl Baker {
             levels: levels_buffer,
             level_span,
             setup,
-            partials: GpuBuffer::new(&self.device, "dome bake partials", PARTIALS_BYTES, storage),
+            partials,
             total: GpuBuffer::new(
                 &self.device,
                 "dome bake irradiance",
@@ -184,6 +208,8 @@ impl Baker {
             ),
             stage: Stage::Prefilter(0),
             budget: level_budget(texels),
+            texels: texels as u32,
+            window,
         }
     }
 
@@ -224,11 +250,23 @@ impl Baker {
                 job.stage = if next < SPECULAR_LEVELS {
                     Stage::Prefilter(next)
                 } else {
-                    Stage::Irradiance
+                    Stage::Irradiance(0)
                 };
                 false
             }
-            Stage::Irradiance => {
+            Stage::Irradiance(begin) => {
+                let end = begin.saturating_add(job.window).min(job.texels);
+                job.setup.write(
+                    &self.queue,
+                    bytemuck::bytes_of(&IrradianceSetupRecord {
+                        width: job.panorama.width(),
+                        height: job.panorama.height(),
+                        texels: job.texels,
+                        partials: IRRADIANCE_PARTIALS,
+                        window_begin: begin,
+                        window_end: end,
+                    }),
+                );
                 let source = [
                     Binding::texture(program::INTEGRATION_PANORAMA, &job.panorama),
                     Binding::sampler(program::INTEGRATION_SAMPLER, &job.sampler),
@@ -259,7 +297,11 @@ impl Baker {
                 submission
                     .submit(&self.queue)
                     .unwrap_or_else(|failure| panic!("{failure}"));
-                job.stage = Stage::Reduce;
+                job.stage = if end < job.texels {
+                    Stage::Irradiance(end)
+                } else {
+                    Stage::Reduce
+                };
                 false
             }
             Stage::Reduce => {
@@ -344,8 +386,8 @@ const _: () = assert!(
     "a bake partial spans the nine padded coefficients its shader writes",
 );
 const _: () = assert!(
-    SETUP_BYTES == 16 && LEVEL_BYTES == 16,
-    "a bake setup and level record sit on a storage binding word",
+    SETUP_BYTES == 24 && LEVEL_BYTES == 16,
+    "a bake setup and level record sit on storage binding words",
 );
 
 #[cfg(test)]
@@ -362,6 +404,34 @@ mod tests {
         assert_eq!(level_budget(1_048_576), 2);
         assert_eq!(level_budget(1_048_577), 1);
         assert_eq!(level_budget(u64::MAX), 1);
+    }
+
+    #[test]
+    fn irradiance_windows_tier_by_texels() {
+        assert_eq!(irradiance_windows(0), 1);
+        assert_eq!(irradiance_windows(262_144), 1);
+        assert_eq!(irradiance_windows(262_145), 2);
+        assert_eq!(irradiance_windows(1_048_576), 2);
+        assert_eq!(irradiance_windows(1_048_577), 4);
+        assert_eq!(irradiance_windows(4_194_304), 4);
+        assert_eq!(irradiance_windows(4_194_305), 8);
+        assert_eq!(irradiance_windows(u64::MAX), 8);
+    }
+
+    #[test]
+    fn irradiance_windows_partition_every_texel_once() {
+        for texels in [1u64, 100, 262_144, 524_288, 1_048_577, 33_554_432] {
+            let windows = irradiance_windows(texels);
+            let window = texels.div_ceil(u64::from(windows));
+            let mut covered = 0u64;
+            let mut begin = 0u64;
+            while begin < texels {
+                let end = (begin + window).min(texels);
+                covered += end - begin;
+                begin = end;
+            }
+            assert_eq!(covered, texels, "texels {texels}");
+        }
     }
 
     #[test]
