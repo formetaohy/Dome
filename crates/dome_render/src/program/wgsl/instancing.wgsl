@@ -1073,12 +1073,26 @@ fn shaded(input: FragmentIn) -> Shaded {
         0.0,
         1.0,
     );
-    let reflected = normalized(vec4<f32>(
+    var reflected = normalized(vec4<f32>(
         normal.x * 2.0 * view_dot - eye_direction.x,
         normal.y * 2.0 * view_dot - eye_direction.y,
         normal.z * 2.0 * view_dot - eye_direction.z,
         0.0,
     ));
+    if (anisotropy > 0.0) {
+        var bent = normalized(cross3(aniso_bitangent, eye_direction));
+        bent = normalized(cross3(bent, aniso_bitangent));
+        let blend = pow(1.0 - anisotropy * (1.0 - roughness), 4.0);
+        bent = normalized(mix(bent, normal, blend));
+        let bent_dot = dot3(bent, eye_direction);
+        let bent_reflected = normalized(vec4<f32>(
+            bent.x * 2.0 * bent_dot - eye_direction.x,
+            bent.y * 2.0 * bent_dot - eye_direction.y,
+            bent.z * 2.0 * bent_dot - eye_direction.z,
+            0.0,
+        ));
+        reflected = normalized(mix(bent_reflected, bent, roughness * roughness));
+    }
     let environment_normal = turned(
         lamp.environment0,
         lamp.environment1,
