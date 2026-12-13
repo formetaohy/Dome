@@ -19,6 +19,20 @@ const PARTIAL_BYTES: u64 = size_of::<IrradianceRecord>() as u64;
 const PARTIALS_BYTES: u64 = PARTIAL_BYTES * IRRADIANCE_PARTIALS as u64;
 const FULLSCREEN_VERTICES: u32 = 3;
 const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+const BUDGET_TIERS: [(u64, u32); 4] = [
+    (65_536, SPECULAR_LEVELS),
+    (262_144, 4),
+    (1_048_576, 2),
+    (u64::MAX, 1),
+];
+
+fn level_budget(texels: u64) -> u32 {
+    BUDGET_TIERS
+        .iter()
+        .find(|(limit, _)| texels <= *limit)
+        .map(|(_, budget)| *budget)
+        .unwrap()
+}
 
 pub struct Baked {
     pub radiance: Texture,
@@ -46,6 +60,7 @@ pub(crate) struct BakeJob {
     total: GpuBuffer,
     accumulation: Texture,
     stage: Stage,
+    budget: u32,
 }
 
 pub(crate) struct Baker {
@@ -168,6 +183,7 @@ impl Baker {
                 TextureUsages::RENDER_ATTACHMENT,
             ),
             stage: Stage::Prefilter(0),
+            budget: level_budget(texels),
         }
     }
 
@@ -179,27 +195,34 @@ impl Baker {
                     Binding::sampler(program::PREFILTER_SAMPLER, &job.sampler),
                 ];
                 let source = self.prefilter.bind_group(1, &source);
-                let level_group = self.prefilter.bind_group(
-                    0,
-                    &[Binding::buffer(
-                        program::PREFILTER_LEVEL,
-                        job.levels
-                            .binding(u64::from(level) * job.level_span, LEVEL_BYTES),
-                    )],
-                );
-                let groups = [level_group, source];
                 let mut submission = Submission::new(&self.device, "dome environment");
-                submission.render(
-                    Pass::new("environment radiance", &job.radiance, CLEAR).level(level),
-                    |render| {
-                        render.draw(Draw::new(&self.prefilter, &groups, FULLSCREEN_VERTICES));
-                    },
-                );
+                let mut next = level;
+                for _ in 0..job.budget {
+                    let level_group = self.prefilter.bind_group(
+                        0,
+                        &[Binding::buffer(
+                            program::PREFILTER_LEVEL,
+                            job.levels
+                                .binding(u64::from(next) * job.level_span, LEVEL_BYTES),
+                        )],
+                    );
+                    let groups = [level_group, source.clone()];
+                    submission.render(
+                        Pass::new("environment radiance", &job.radiance, CLEAR).level(next),
+                        |render| {
+                            render.draw(Draw::new(&self.prefilter, &groups, FULLSCREEN_VERTICES));
+                        },
+                    );
+                    next += 1;
+                    if next >= SPECULAR_LEVELS {
+                        break;
+                    }
+                }
                 submission
                     .submit(&self.queue)
                     .unwrap_or_else(|failure| panic!("{failure}"));
-                job.stage = if level + 1 < SPECULAR_LEVELS {
-                    Stage::Prefilter(level + 1)
+                job.stage = if next < SPECULAR_LEVELS {
+                    Stage::Prefilter(next)
                 } else {
                     Stage::Irradiance
                 };
@@ -324,3 +347,28 @@ const _: () = assert!(
     SETUP_BYTES == 16 && LEVEL_BYTES == 16,
     "a bake setup and level record sit on a storage binding word",
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn level_budget_tiers_by_panorama_texels() {
+        assert_eq!(level_budget(0), SPECULAR_LEVELS);
+        assert_eq!(level_budget(65_536), SPECULAR_LEVELS);
+        assert_eq!(level_budget(65_537), 4);
+        assert_eq!(level_budget(262_144), 4);
+        assert_eq!(level_budget(262_145), 2);
+        assert_eq!(level_budget(1_048_576), 2);
+        assert_eq!(level_budget(1_048_577), 1);
+        assert_eq!(level_budget(u64::MAX), 1);
+    }
+
+    #[test]
+    fn level_budget_never_exceeds_the_level_count() {
+        for texels in [0, 1, 65_536, 1_000_000, u64::MAX] {
+            assert!(level_budget(texels) <= SPECULAR_LEVELS);
+            assert!(level_budget(texels) >= 1);
+        }
+    }
+}
