@@ -494,6 +494,7 @@ pub(super) fn material_fingerprint(entry: &MaterialEntry, images: &[Digest]) -> 
         .number(asset.emissive.z.to_bits() as u64)
         .number(asset.emissive_strength.to_bits() as u64)
         .number(asset.dielectric.to_bits() as u64)
+        .number(u64::from(asset.unlit))
         .number(u64::from(asset.double_sided));
     for held in asset.textures() {
         match held {

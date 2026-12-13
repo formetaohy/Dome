@@ -918,12 +918,13 @@ fn shaded(input: FragmentIn) -> Shaded {
             link = light_ids[entry * 2u + 1u];
         }
     }
-    let lit = vec4<f32>(
+    var lit = vec4<f32>(
         sun.x + emitted.x + ambient.x + emissive.x,
         sun.y + emitted.y + ambient.y + emissive.y,
         sun.z + emitted.z + ambient.z + emissive.z,
         coverage,
     );
+    lit = select(lit, vec4<f32>(base.x, base.y, base.z, coverage), entry.unlit != 0u);
     let fog_travel = vec4<f32>(
         position.x - camera.eye.x,
         position.y - camera.eye.y,

@@ -129,6 +129,10 @@ impl Extensions {
     pub(crate) fn names(&self) -> impl Iterator<Item = &String> {
         self.0.keys()
     }
+
+    pub(crate) fn contains(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
 }
 
 #[derive(Clone, Deserialize)]

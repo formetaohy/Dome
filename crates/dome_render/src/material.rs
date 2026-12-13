@@ -168,6 +168,7 @@ pub struct MaterialDesc {
     emissive: Vec3,
     emissive_image: Option<MaterialImage>,
     dielectric: f32,
+    unlit: bool,
 }
 
 impl MaterialDesc {
@@ -195,6 +196,7 @@ impl MaterialDesc {
             emissive: Vec3::ZERO,
             emissive_image: None,
             dielectric: 0.04,
+            unlit: false,
         }
     }
 
@@ -293,6 +295,11 @@ impl MaterialDesc {
 
     pub fn emissive_image(mut self, image: MaterialImage) -> Self {
         self.emissive_image = Some(image);
+        self
+    }
+
+    pub fn unlit(mut self, unlit: bool) -> Self {
+        self.unlit = unlit;
         self
     }
 
@@ -436,6 +443,10 @@ impl Page {
             alpha_cutoff: desc.alpha_cutoff,
             double_sided: u32::from(desc.double_sided),
             dielectric: desc.dielectric,
+            unlit: u32::from(desc.unlit),
+            pad0: 0,
+            pad1: 0,
+            pad2: 0,
         }
     }
 

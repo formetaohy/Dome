@@ -48,6 +48,7 @@ pub struct MaterialAsset {
     pub emissive_image: Option<MaterialTexture>,
     pub emissive_strength: f32,
     pub dielectric: f32,
+    pub unlit: bool,
 }
 
 impl MaterialAsset {
@@ -70,6 +71,7 @@ impl MaterialAsset {
             emissive_image: None,
             emissive_strength: 1.0,
             dielectric: 0.04,
+            unlit: false,
         }
     }
 

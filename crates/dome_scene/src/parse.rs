@@ -496,6 +496,10 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
         Some(value) => value.f32_value(&format!("the dielectric reflectance of {what}"))?,
         None => 0.04,
     };
+    let unlit = match fields.take("unlit") {
+        Some(value) => value.boolean_value(&format!("the unlit flag of {what}"))?,
+        None => false,
+    };
     fields.done()?;
     Ok(MaterialEntry::new(
         id,
@@ -517,6 +521,7 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
             emissive_image,
             emissive_strength,
             dielectric,
+            unlit,
         },
     ))
 }

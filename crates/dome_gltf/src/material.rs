@@ -6,7 +6,8 @@ const TEXTURE_TRANSFORM: &str = "KHR_texture_transform";
 const EMISSIVE_STRENGTH: &str = "KHR_materials_emissive_strength";
 const SPECULAR: &str = "KHR_materials_specular";
 const IOR: &str = "KHR_materials_ior";
-const MATERIAL_EXTENSIONS: [&str; 3] = [EMISSIVE_STRENGTH, SPECULAR, IOR];
+const UNLIT: &str = "KHR_materials_unlit";
+const MATERIAL_EXTENSIONS: [&str; 4] = [EMISSIVE_STRENGTH, SPECULAR, IOR, UNLIT];
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -96,6 +97,7 @@ pub struct Material {
     pub emissive_texture: Option<TextureSlot>,
     pub emissive_strength: f32,
     pub dielectric: f32,
+    pub unlit: bool,
 }
 
 impl Material {
@@ -199,7 +201,7 @@ pub(crate) fn build(
                 .as_ref()
                 .map(|info| slot(info, textures, &held))
                 .transpose()?;
-            let (strength, dielectric) = extensions(material, &held)?;
+            let (strength, dielectric, unlit) = extensions(material, &held)?;
             Ok(Material {
                 base_color: Vec3::new(base_color[0], base_color[1], base_color[2]),
                 alpha: base_color[3],
@@ -218,14 +220,18 @@ pub(crate) fn build(
                 emissive_texture,
                 emissive_strength: strength,
                 dielectric,
+                unlit,
             })
         })
         .collect()
 }
 
-fn extensions(material: &crate::document::Material, what: &str) -> Result<(f32, f32), String> {
+fn extensions(
+    material: &crate::document::Material,
+    what: &str,
+) -> Result<(f32, f32, bool), String> {
     let Some(extensions) = &material.extensions else {
-        return Ok((1.0, 0.04));
+        return Ok((1.0, 0.04, false));
     };
     if let Some(name) = extensions
         .names()
@@ -263,7 +269,7 @@ fn extensions(material: &crate::document::Material, what: &str) -> Result<(f32, 
         return Err(format!("{what} holds the index of refraction {ior}"));
     }
     let ratio = (ior - 1.0) / (ior + 1.0);
-    Ok((strength, ratio * ratio * factor))
+    Ok((strength, ratio * ratio * factor, extensions.contains(UNLIT)))
 }
 
 fn slot(info: &TextureInfo, textures: &[Texture], what: &str) -> Result<TextureSlot, String> {
