@@ -145,6 +145,7 @@ pub struct Renderer {
     transparent_draw_two_sided: GraphicsPipeline,
     scene_depth: Option<Texture>,
     sky: GraphicsPipeline,
+    sky_behind: GraphicsPipeline,
     capture_sky: GraphicsPipeline,
     capture_clear: GraphicsPipeline,
     sky_record: GpuBuffer,

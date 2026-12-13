@@ -137,6 +137,15 @@ impl Renderer {
             ],
             PipelineState::COVERED,
         );
+        let sky_behind = GraphicsPipeline::new(
+            &device,
+            program::sky_program(),
+            &[
+                ColorTarget::opaque(TextureFormat::Rgba16Float),
+                ColorTarget::silent(TextureFormat::Rgba16Float),
+            ],
+            PipelineState::OVERLAY,
+        );
         let capture_sky = GraphicsPipeline::new(
             &device,
             program::sky_program(),
@@ -285,6 +294,7 @@ impl Renderer {
             transparent_draw_two_sided,
             scene_depth: None,
             sky,
+            sky_behind,
             capture_sky,
             capture_clear,
             sky_record,

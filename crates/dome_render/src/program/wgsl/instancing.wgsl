@@ -1035,7 +1035,7 @@ fn ray_hits(origin: vec4<f32>, direction: vec4<f32>, travel: f32, camera_view: V
     let texel = vec2<i32>(min(at.xy * size, size - vec2<f32>(1.0)));
     let scene_ndc = textureLoad(prior_depth, texel, 0).x;
     let scene_dist = linear_depth(camera_view, scene_ndc);
-    return at.z >= scene_dist - scene_dist * 0.01;
+    return at.z >= scene_dist - scene_dist * 0.002;
 }
 
 fn shaded(input: FragmentIn, backed: bool) -> Shaded {
@@ -1377,12 +1377,14 @@ fn shaded(input: FragmentIn, backed: bool) -> Shaded {
         && entry.alpha_mode != ALPHA_BLEND)
     {
         let origin = vec4<f32>(
-            position.x + normal.x * reach * 0.002,
-            position.y + normal.y * reach * 0.002,
-            position.z + normal.z * reach * 0.002,
+            position.x + normal.x * reach * 0.004,
+            position.y + normal.y * reach * 0.004,
+            position.z + normal.z * reach * 0.004,
             0.0,
         );
-        let max_travel = reach * 4.0;
+        let budget = clamp(1.0 - roughness, 0.2, 1.0);
+        let max_travel = reach * 4.0 * budget;
+        let growth = mix(1.15, 1.6, roughness * 2.0);
         var travel = reach * 0.004;
         var previous = travel;
         var hit_travel = 0.0;
@@ -1411,7 +1413,7 @@ fn shaded(input: FragmentIn, backed: bool) -> Shaded {
                 break;
             }
             previous = travel;
-            travel = travel * 1.4 + reach * 0.002;
+            travel = travel * growth + reach * 0.002;
         }
         if (found) {
             let hit_at = ray_at(origin, reflected, hit_travel, camera);

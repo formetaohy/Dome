@@ -616,14 +616,14 @@ impl Renderer {
             .depth(&scene_depth, DepthOps::KEEP)
             .timed(timings.map(|held| held.pass("forward"))),
             |render| {
+                if sky {
+                    render.draw(Draw::new(&self.sky_behind, &sky_groups, SKY_VERTICES));
+                }
                 for run in &self.all_runs {
                     if scene && (run.transmissive || run.reflective || run.blended) {
                         continue;
                     }
                     draw_run(render, run);
-                }
-                if sky {
-                    render.draw(Draw::new(&self.sky, &sky_groups, SKY_VERTICES));
                 }
                 if let Some(line_group) = &line {
                     render.draw(Draw::new(

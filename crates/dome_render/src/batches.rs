@@ -22,8 +22,10 @@ pub(crate) struct Identity {
 impl Identity {
     fn phase(&self) -> u8 {
         if self.blended {
+            3
+        } else if self.transmissive {
             2
-        } else if self.transmissive || self.reflective {
+        } else if self.reflective {
             1
         } else {
             0
@@ -372,7 +374,7 @@ impl Batches {
                 two_sided: slot.identity.two_sided,
                 page: slot.identity.page,
             });
-            if slot.identity.phase() == 0 {
+            if slot.identity.phase() <= 1 {
                 self.depth = position as u32 + 1;
             }
         }
@@ -601,12 +603,12 @@ mod tests {
         assert!(batches.settle(1));
         let table = batches.table();
         assert_eq!(table[0].mesh, opaque.mesh);
-        assert_eq!(table[1].mesh, glass.mesh);
-        assert!(table[1].transmissive && !table[1].reflective);
-        assert_eq!(table[2].mesh, mirror.mesh);
-        assert!(table[2].reflective && !table[2].transmissive);
+        assert_eq!(table[1].mesh, mirror.mesh);
+        assert!(table[1].reflective && !table[1].transmissive);
+        assert_eq!(table[2].mesh, glass.mesh);
+        assert!(table[2].transmissive && !table[2].reflective);
         assert_eq!(table[3].mesh, blended.mesh);
-        assert_eq!(batches.depth(), 1);
+        assert_eq!(batches.depth(), 2);
     }
 
     #[test]
