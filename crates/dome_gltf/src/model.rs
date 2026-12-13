@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const SUPPORTED_EXTENSIONS: [&str; 7] = [
+const SUPPORTED_EXTENSIONS: [&str; 8] = [
     "KHR_texture_transform",
     "KHR_materials_emissive_strength",
     "KHR_materials_specular",
@@ -20,6 +20,7 @@ const SUPPORTED_EXTENSIONS: [&str; 7] = [
     "KHR_materials_unlit",
     "KHR_materials_clearcoat",
     "KHR_lights_punctual",
+    "EXT_meshopt_compression",
 ];
 
 pub(crate) const LIGHTS_PUNCTUAL: &str = "KHR_lights_punctual";
@@ -167,11 +168,11 @@ impl Model {
             .map_err(|error| format!("{what} holds no glTF text: {error}"))?;
         check_version(&document, &what)?;
         let base = base_of(path);
-        let store = Store::new(&document, base, container.binary, blobs, &what)?;
+        let mut budget = DECODE_BUDGET;
+        let store = Store::new(&document, base, container.binary, blobs, &what, &mut budget)?;
         let images = crate::image::sources(&container, bytes, &document, base, &what)?;
         let textures = crate::texture::build(&document, &what)?;
         let materials = material::build(&document, &textures, &what)?;
-        let mut budget = DECODE_BUDGET;
         let meshes = meshes(&document, &store, &materials, &what, &mut budget)?;
         let skins = skins(&document, &store, &what)?;
         let animations = animations(&document, &store, &what)?;
@@ -728,4 +729,108 @@ fn roots(document: &Document, nodes: &[Node]) -> Result<Vec<usize>, String> {
         }
     }
     Ok((0..nodes.len()).filter(|index| !held[*index]).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ENC_V: &[u8] = &[
+        161, 218, 90, 90, 0, 84, 3, 255, 255, 255, 255, 255, 0, 127, 126, 127, 126, 127, 126, 127,
+        0, 254, 0, 16, 1, 255, 255, 0, 84, 3, 127, 126, 127, 1, 3, 0, 0, 1, 127, 0, 16, 2, 127, 2,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1,
+    ];
+    const ENC_I: &[u8] = &[
+        225, 240, 16, 240, 16, 254, 255, 255, 255, 8, 98, 6, 38, 3, 99, 2, 0, 118, 135, 86, 103,
+        120, 169, 134, 101, 137, 104, 152, 1, 105, 0, 0,
+    ];
+    const POSITIONS: [[f32; 3]; 10] = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 1.0],
+        [0.0, 1.0, 1.0],
+        [1.0, 1.0, 1.0],
+        [0.5, 0.25, 0.75],
+        [-1.0, 2.0, 3.0],
+    ];
+    const INDICES: [u32; 24] = [
+        0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7, 8, 9, 0, 3, 4, 8, 1, 9, 5, 2, 6, 9,
+    ];
+
+    fn container(document: &serde_json::Value, bin: &[u8]) -> Vec<u8> {
+        let mut json = serde_json::to_vec(document).unwrap();
+        while !json.len().is_multiple_of(4) {
+            json.push(b' ');
+        }
+        let mut chunk = bin.to_vec();
+        while !chunk.len().is_multiple_of(4) {
+            chunk.push(0);
+        }
+        let total = 12 + 8 + json.len() + 8 + chunk.len();
+        let mut held = Vec::with_capacity(total);
+        held.extend_from_slice(&0x4654_6C67u32.to_le_bytes());
+        held.extend_from_slice(&2u32.to_le_bytes());
+        held.extend_from_slice(&(total as u32).to_le_bytes());
+        held.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        held.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+        held.extend_from_slice(&json);
+        held.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+        held.extend_from_slice(&0x004E_4942u32.to_le_bytes());
+        held.extend_from_slice(&chunk);
+        held
+    }
+
+    fn compressed(position_bytes: usize) -> Vec<u8> {
+        let mut bin = ENC_V.to_vec();
+        bin.extend_from_slice(ENC_I);
+        let document = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": ["EXT_meshopt_compression"],
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+            "buffers": [
+                {"byteLength": bin.len()},
+                {"byteLength": 1048576, "extensions": {"EXT_meshopt_compression": {"fallback": true}}}
+            ],
+            "bufferViews": [
+                {"buffer": 1, "byteOffset": 0, "byteLength": position_bytes,
+                 "extensions": {"EXT_meshopt_compression": {
+                     "buffer": 0, "byteOffset": 0, "byteLength": ENC_V.len(),
+                     "byteStride": 12, "count": 10, "mode": "ATTRIBUTES"}}},
+                {"buffer": 1, "byteOffset": 120, "byteLength": 48,
+                 "extensions": {"EXT_meshopt_compression": {
+                     "buffer": 0, "byteOffset": ENC_V.len(), "byteLength": ENC_I.len(),
+                     "byteStride": 2, "count": 24, "mode": "TRIANGLES"}}}
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 10, "type": "VEC3"},
+                {"bufferView": 1, "componentType": 5123, "count": 24, "type": "SCALAR"}
+            ]
+        });
+        container(&document, &bin)
+    }
+
+    #[test]
+    fn compressed_model_loads() {
+        let bytes = compressed(120);
+        let model = Model::open(&bytes, Path::new("compressed.glb"), &crate::blobs::Files).unwrap();
+        let primitive = &model.meshes[0].primitives[0];
+        assert_eq!(primitive.indices.len(), INDICES.len());
+        assert_eq!(primitive.vertices.len(), INDICES.len());
+        for (slot, vertex) in primitive.vertices.iter().enumerate() {
+            assert_eq!(vertex.position, POSITIONS[INDICES[slot] as usize]);
+            assert_eq!(primitive.indices[slot], slot as u32);
+        }
+    }
+
+    #[test]
+    fn compressed_view_of_the_wrong_length_fails() {
+        let bytes = compressed(119);
+        assert!(Model::open(&bytes, Path::new("compressed.glb"), &crate::blobs::Files).is_err());
+    }
 }

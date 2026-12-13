@@ -222,6 +222,7 @@ pub(crate) struct AnimationSampler {
 pub(crate) struct Buffer {
     pub(crate) uri: Option<String>,
     pub(crate) byte_length: usize,
+    pub(crate) extensions: Option<Extensions>,
 }
 
 #[derive(Deserialize)]
@@ -231,6 +232,7 @@ pub(crate) struct BufferView {
     pub(crate) byte_offset: Option<usize>,
     pub(crate) byte_length: usize,
     pub(crate) byte_stride: Option<usize>,
+    pub(crate) extensions: Option<Extensions>,
 }
 
 #[derive(Deserialize)]

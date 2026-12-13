@@ -87,11 +87,21 @@ pub(crate) fn sources(
                     }
                 }
                 (None, Some(view)) => {
+                    let view_index = view;
                     let view = document.buffer_views.get(view).ok_or_else(|| {
                         format!(
                             "{held} names the buffer view {view}, which the model does not hold"
                         )
                     })?;
+                    if view
+                        .extensions
+                        .as_ref()
+                        .is_some_and(crate::meshopt::compressed)
+                    {
+                        return Err(format!(
+                            "{held} reads the compressed buffer view {view_index}"
+                        ));
+                    }
                     let source = document.buffers.get(view.buffer).ok_or_else(|| {
                         format!(
                             "{held} names the buffer {} of its view, which the model does not hold",

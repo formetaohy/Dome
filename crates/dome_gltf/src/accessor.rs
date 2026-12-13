@@ -7,6 +7,7 @@ use std::path::Path;
 
 pub(crate) struct Store<'a> {
     buffers: Vec<Cow<'a, [u8]>>,
+    decoded: Vec<Option<(usize, Vec<u8>)>>,
     views: &'a [BufferView],
     accessors: &'a [AccessorDef],
     what: &'a str,
@@ -19,12 +20,40 @@ impl<'a> Store<'a> {
         binary: Option<&'a [u8]>,
         blobs: &'a impl Blobs,
         what: &'a str,
+        budget: &mut u64,
     ) -> Result<Self, String> {
+        let specs = document
+            .buffer_views
+            .iter()
+            .enumerate()
+            .map(|(index, view)| {
+                view.extensions
+                    .as_ref()
+                    .map_or(Ok(None), crate::meshopt::view_spec)
+                    .map_err(|error| format!("{what} holds the buffer view {index} {error}"))
+            })
+            .collect::<Result<Vec<Option<crate::meshopt::ViewSpec>>, String>>()?;
+        let marked = document
+            .buffers
+            .iter()
+            .enumerate()
+            .map(|(index, buffer)| {
+                buffer
+                    .extensions
+                    .as_ref()
+                    .map_or(Ok(false), crate::meshopt::fallback)
+                    .map_err(|error| format!("{what} holds the buffer {index} {error}"))
+            })
+            .collect::<Result<Vec<bool>, String>>()?;
+        let fallback = fallback_buffers(document, &specs, &marked, what)?;
         let buffers = document
             .buffers
             .iter()
             .enumerate()
             .map(|(index, buffer)| {
+                if fallback[index] {
+                    return Ok(Cow::Owned(Vec::new()));
+                }
                 let bytes = match &buffer.uri {
                     Some(uri) => uri::read(uri, base, blobs, what)?,
                     None if index == 0 => {
@@ -52,34 +81,51 @@ impl<'a> Store<'a> {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
+        let mut decoded = Vec::with_capacity(document.buffer_views.len());
+        for (index, view) in document.buffer_views.iter().enumerate() {
+            match specs[index] {
+                None => decoded.push(None),
+                Some(spec) => {
+                    let held = decode_view(&buffers, &fallback, view, &spec, index, what, budget)?;
+                    decoded.push(Some((spec.byte_stride, held)));
+                }
+            }
+        }
         Ok(Self {
             buffers,
+            decoded,
             views: &document.buffer_views,
             accessors: &document.accessors,
             what,
         })
     }
 
-    pub(crate) fn view(&self, index: usize) -> Result<(usize, usize), String> {
+    pub(crate) fn held(&self, index: usize) -> Result<&[u8], String> {
         let view = self
             .views
             .get(index)
             .ok_or_else(|| format!("{} holds no buffer view {index}", self.what))?;
+        if let Some(Some((_, decoded))) = self.decoded.get(index) {
+            return Ok(decoded);
+        }
         let buffer = self
             .buffers
             .get(view.buffer)
             .ok_or_else(|| format!("{} holds no buffer {}", self.what, view.buffer))?;
         let offset = view.byte_offset.unwrap_or(0);
-        if offset
-            .checked_add(view.byte_length)
-            .is_none_or(|end| end > buffer.len())
-        {
+        let end = offset.checked_add(view.byte_length).ok_or_else(|| {
+            format!(
+                "{} holds the buffer view {index} beyond its buffer",
+                self.what
+            )
+        })?;
+        if end > buffer.len() {
             return Err(format!(
                 "{} holds the buffer view {index} beyond its buffer",
                 self.what,
             ));
         }
-        Ok((offset, view.byte_length))
+        Ok(&buffer[offset..end])
     }
 
     pub(crate) fn accessor(&self, index: usize) -> Result<Accessor<'_>, String> {
@@ -108,7 +154,10 @@ impl<'a> Store<'a> {
                     .views
                     .get(view_index)
                     .ok_or_else(|| format!("{} holds no buffer view {view_index}", self.what))?;
-                let stride = view.byte_stride.unwrap_or(element);
+                let stride = match self.decoded.get(view_index) {
+                    Some(Some((held, _))) => *held,
+                    _ => view.byte_stride.unwrap_or(element),
+                };
                 if stride < element {
                     return Err(format!(
                         "{} holds the buffer view {view_index} of stride {stride} below {element}",
@@ -129,19 +178,18 @@ impl<'a> Store<'a> {
                             )
                         })?
                 };
-                let (start, held_length) = self.view(view_index)?;
+                let held = self.held(view_index)?;
                 if offset
                     .checked_add(length)
-                    .is_none_or(|end| end > held_length)
+                    .is_none_or(|end| end > held.len())
                 {
                     return Err(format!(
                         "{} holds the accessor {index} beyond its buffer view",
                         self.what,
                     ));
                 }
-                let source = &self.buffers[view.buffer];
                 Base::Bytes {
-                    bytes: &source[start + offset..start + offset + length],
+                    bytes: &held[offset..offset + length],
                     stride,
                 }
             }
@@ -198,6 +246,10 @@ impl<'a> Store<'a> {
         }
         if let Some(view) = held.buffer_view
             && self
+                .decoded
+                .get(view)
+                .is_none_or(|decoded| decoded.is_none())
+            && self
                 .views
                 .get(view)
                 .is_some_and(|view| view.byte_stride.is_some())
@@ -206,6 +258,17 @@ impl<'a> Store<'a> {
                 "{} holds the accessor {index} of indices in the strided buffer view {view}",
                 self.what,
             ));
+        }
+        if let Some(view) = held.buffer_view
+            && let Some(Some((stride, _))) = self.decoded.get(view)
+        {
+            let size = Component::of(held.component_type, self.what)?.size();
+            if *stride != size {
+                return Err(format!(
+                    "{} holds the accessor {index} of indices in a decoded stride of {stride}",
+                    self.what,
+                ));
+            }
         }
         self.accessor(index)
     }
@@ -242,6 +305,7 @@ impl<'a> Store<'a> {
             sparse.indices.buffer_view,
             indices_offset,
             indices_length,
+            index_size,
             index_size,
             &format!(
                 "the sparse indices of the accessor {index} of {}",
@@ -284,6 +348,7 @@ impl<'a> Store<'a> {
             values_offset,
             values_length,
             component.size(),
+            element,
             &format!("the sparse values of the accessor {index} of {}", self.what),
         )?;
         Ok(Sparse { indices, values })
@@ -295,14 +360,24 @@ impl<'a> Store<'a> {
         offset: usize,
         length: usize,
         alignment: usize,
+        element: usize,
         what: &str,
     ) -> Result<&[u8], String> {
         let view = self
             .views
             .get(view_index)
             .ok_or_else(|| format!("{what} names no buffer view {view_index}"))?;
-        if view.byte_stride.is_some() {
-            return Err(format!("{what} strides the buffer view {view_index}"));
+        match self.decoded.get(view_index) {
+            Some(Some((stride, _))) => {
+                if *stride != element {
+                    return Err(format!("{what} strides the buffer view {view_index}"));
+                }
+            }
+            _ => {
+                if view.byte_stride.is_some() {
+                    return Err(format!("{what} strides the buffer view {view_index}"));
+                }
+            }
         }
         if !offset.is_multiple_of(alignment)
             || !view.byte_offset.unwrap_or(0).is_multiple_of(alignment)
@@ -311,16 +386,198 @@ impl<'a> Store<'a> {
                 "{what} reads the buffer view {view_index} off its {alignment} byte alignment",
             ));
         }
-        let (start, held_length) = self.view(view_index)?;
+        let held = self.held(view_index)?;
         if offset
             .checked_add(length)
-            .is_none_or(|end| end > held_length)
+            .is_none_or(|end| end > held.len())
         {
             return Err(format!("{what} reads beyond the buffer view {view_index}"));
         }
-        let source = &self.buffers[view.buffer];
-        Ok(&source[start + offset..start + offset + length])
+        Ok(&held[offset..offset + length])
     }
+}
+
+fn fallback_buffers(
+    document: &Document,
+    specs: &[Option<crate::meshopt::ViewSpec>],
+    marked: &[bool],
+    what: &str,
+) -> Result<Vec<bool>, String> {
+    let mut held = marked.to_vec();
+    for (index, buffer) in document.buffers.iter().enumerate() {
+        let plain = document
+            .buffer_views
+            .iter()
+            .enumerate()
+            .find(|(view, held_view)| held_view.buffer == index && specs[*view].is_none());
+        let compressed = document
+            .buffer_views
+            .iter()
+            .enumerate()
+            .find(|(view, held_view)| held_view.buffer == index && specs[*view].is_some());
+        let source = specs
+            .iter()
+            .enumerate()
+            .find(|(_, spec)| spec.is_some_and(|spec| spec.buffer == index));
+        if held[index] {
+            if let Some((view, _)) = plain {
+                return Err(format!(
+                    "{what} holds the fallback buffer {index} beneath the uncompressed buffer view {view}"
+                ));
+            }
+            if let Some((view, _)) = source {
+                return Err(format!(
+                    "{what} holds the fallback buffer {index} as compressed data of the buffer view {view}"
+                ));
+            }
+            continue;
+        }
+        if buffer.uri.is_none()
+            && index != 0
+            && plain.is_none()
+            && compressed.is_some()
+            && source.is_none()
+        {
+            held[index] = true;
+        }
+    }
+    Ok(held)
+}
+
+fn decode_view(
+    buffers: &[Cow<'_, [u8]>],
+    fallback: &[bool],
+    view: &BufferView,
+    spec: &crate::meshopt::ViewSpec,
+    index: usize,
+    what: &str,
+    budget: &mut u64,
+) -> Result<Vec<u8>, String> {
+    use crate::meshopt::{Filter, Mode};
+    let length = spec.byte_stride.checked_mul(spec.count).ok_or_else(|| {
+        format!("{what} holds the buffer view {index} spanning past the address space")
+    })?;
+    if length != view.byte_length {
+        return Err(format!(
+            "{what} holds the buffer view {index} of {} bytes for {} elements of {}",
+            view.byte_length, spec.count, spec.byte_stride
+        ));
+    }
+    if view
+        .byte_stride
+        .is_some_and(|stride| stride != spec.byte_stride)
+    {
+        return Err(format!(
+            "{what} holds the buffer view {index} of a stride beneath a compression stride of {}",
+            spec.byte_stride
+        ));
+    }
+    let stride = spec.byte_stride;
+    match spec.mode {
+        Mode::Attributes => {
+            if stride == 0 || stride > 256 || !stride.is_multiple_of(4) {
+                return Err(format!(
+                    "{what} holds the buffer view {index} of a compression stride of {stride}"
+                ));
+            }
+        }
+        Mode::Triangles => {
+            if !spec.count.is_multiple_of(3) {
+                return Err(format!(
+                    "{what} holds the buffer view {index} of {} indices in a triangle compression",
+                    spec.count
+                ));
+            }
+            if stride != 2 && stride != 4 {
+                return Err(format!(
+                    "{what} holds the buffer view {index} of a compression stride of {stride}"
+                ));
+            }
+            if spec.filter != Filter::None {
+                return Err(format!(
+                    "{what} holds the buffer view {index} with a filtered triangle compression"
+                ));
+            }
+        }
+        Mode::Indices => {
+            if stride != 2 && stride != 4 {
+                return Err(format!(
+                    "{what} holds the buffer view {index} of a compression stride of {stride}"
+                ));
+            }
+            if spec.filter != Filter::None {
+                return Err(format!(
+                    "{what} holds the buffer view {index} with a filtered index compression"
+                ));
+            }
+        }
+    }
+    match spec.filter {
+        Filter::None => {}
+        Filter::Octahedral => {
+            if spec.mode != Mode::Attributes || (stride != 4 && stride != 8) {
+                return Err(format!(
+                    "{what} holds the buffer view {index} of an octahedral filter over a stride of {stride}"
+                ));
+            }
+        }
+        Filter::Quaternion => {
+            if spec.mode != Mode::Attributes || stride != 8 {
+                return Err(format!(
+                    "{what} holds the buffer view {index} of a quaternion filter over a stride of {stride}"
+                ));
+            }
+        }
+        Filter::Exponential => {
+            if spec.mode != Mode::Attributes || !stride.is_multiple_of(4) {
+                return Err(format!(
+                    "{what} holds the buffer view {index} of an exponential filter over a stride of {stride}"
+                ));
+            }
+        }
+    }
+    let charge = length as u64;
+    if charge > *budget {
+        return Err(format!(
+            "{what} holds the buffer view {index} spanning {length} bytes where a decode holds at most {budget}"
+        ));
+    }
+    *budget -= charge;
+    let source = buffers.get(spec.buffer).ok_or_else(|| {
+        format!(
+            "{what} holds the buffer view {index} naming the buffer {}, which the model does not hold",
+            spec.buffer
+        )
+    })?;
+    if fallback[spec.buffer] {
+        return Err(format!(
+            "{what} holds the buffer view {index} compressing into the fallback buffer {}",
+            spec.buffer
+        ));
+    }
+    let end = spec
+        .byte_offset
+        .checked_add(spec.byte_length)
+        .ok_or_else(|| {
+            format!(
+                "{what} holds the compressed data of the buffer view {index} beyond its buffer {}",
+                spec.buffer
+            )
+        })?;
+    if end > source.len() {
+        return Err(format!(
+            "{what} holds the compressed data of the buffer view {index} beyond its buffer {}",
+            spec.buffer
+        ));
+    }
+    crate::meshopt::decode(
+        &source[spec.byte_offset..end],
+        spec.count,
+        stride,
+        spec.mode,
+        spec.filter,
+    )
+    .map_err(|error| format!("{what} holds the buffer view {index} {error}"))
 }
 
 enum Base<'a> {

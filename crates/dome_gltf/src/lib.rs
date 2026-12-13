@@ -5,6 +5,7 @@ mod document;
 mod image;
 mod material;
 mod mesh;
+mod meshopt;
 mod model;
 mod node;
 mod sampler;
