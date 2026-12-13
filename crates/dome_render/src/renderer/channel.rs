@@ -554,6 +554,39 @@ impl Renderer {
         self.blur_bounds.write(&self.queue, &padded);
     }
 
+    fn draw_run(
+        &self,
+        render: &mut dome_gpu::Render<'_>,
+        run: &crate::frame::Run,
+        draw: &BindGroup,
+        main_view: &BindGroup,
+        pool: &BindGroup,
+    ) {
+        let pipeline = match (run.blended, run.two_sided) {
+            (false, false) => &self.draw,
+            (false, true) => &self.draw_two_sided,
+            (true, false) => &self.transparent_draw,
+            (true, true) => &self.transparent_draw_two_sided,
+        };
+        render.draw(Draw::indirect(
+            pipeline,
+            &[
+                draw.clone(),
+                self.page_tables[run.page as usize]
+                    .clone()
+                    .expect("a drawn run names a page its tables hold"),
+                main_view.clone(),
+                pool.clone(),
+            ],
+            self.meshes.index_binding(),
+            self.main_arguments.buffer().binding(
+                u64::from(run.start) * ARGUMENT_BYTES,
+                u64::from(run.count) * ARGUMENT_BYTES,
+            ),
+            run.count,
+        ));
+    }
+
     pub(super) fn forward_stage(
         &mut self,
         submission: &mut Submission,
@@ -590,31 +623,6 @@ impl Renderer {
         } else {
             &self.sky_behind
         };
-        let draw_run = |render: &mut dome_gpu::Render<'_>, run: &crate::frame::Run| {
-            let pipeline = match (run.blended, run.two_sided) {
-                (false, false) => &self.draw,
-                (false, true) => &self.draw_two_sided,
-                (true, false) => &self.transparent_draw,
-                (true, true) => &self.transparent_draw_two_sided,
-            };
-            render.draw(Draw::indirect(
-                pipeline,
-                &[
-                    draw.clone(),
-                    self.page_tables[run.page as usize]
-                        .clone()
-                        .expect("a drawn run names a page its tables hold"),
-                    main_view.clone(),
-                    pool.clone(),
-                ],
-                self.meshes.index_binding(),
-                self.main_arguments.buffer().binding(
-                    u64::from(run.start) * ARGUMENT_BYTES,
-                    u64::from(run.count) * ARGUMENT_BYTES,
-                ),
-                run.count,
-            ));
-        };
         submission.render(
             Pass::new(
                 "forward",
@@ -632,7 +640,7 @@ impl Renderer {
                     if scene && (run.transmissive || run.reflective || run.blended) {
                         continue;
                     }
-                    draw_run(render, run);
+                    self.draw_run(render, run, &draw, &main_view, &pool);
                 }
                 if let Some(line_group) = &line {
                     render.draw(Draw::new(
@@ -644,15 +652,46 @@ impl Renderer {
             },
         );
         if scene {
+            let reflective = self
+                .all_runs
+                .iter()
+                .any(|run| run.reflective && !run.transmissive);
             self.post.transmit(submission, &scene_depth);
+            if reflective {
+                submission.render(
+                    Pass::keep("reflection", self.post.hdr())
+                        .kept(self.temporality.target())
+                        .depth(&scene_depth, DepthOps::KEEP),
+                    |render| {
+                        for run in &self.all_runs {
+                            if run.reflective && !run.transmissive {
+                                self.draw_run(render, run, &draw, &main_view, &pool);
+                            }
+                        }
+                    },
+                );
+                self.post.transmit(submission, &scene_depth);
+                submission.render(
+                    Pass::keep("reflection", self.post.hdr())
+                        .kept(self.temporality.target())
+                        .depth(&scene_depth, DepthOps::KEEP),
+                    |render| {
+                        for run in &self.all_runs {
+                            if run.reflective && !run.transmissive {
+                                self.draw_run(render, run, &draw, &main_view, &pool);
+                            }
+                        }
+                    },
+                );
+            }
             submission.render(
                 Pass::keep("transmission", self.post.hdr())
                     .kept(self.temporality.target())
                     .depth(&scene_depth, DepthOps::KEEP),
                 |render| {
                     for run in &self.all_runs {
-                        if run.transmissive || run.reflective || run.blended {
-                            draw_run(render, run);
+                        if run.transmissive || run.blended {
+                            self.draw_run(render, run, &draw, &main_view, &pool);
                         }
                     }
                 },
