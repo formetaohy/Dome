@@ -160,7 +160,7 @@ impl AnimationPlayer {
         self.pose.resolve(world, &self.layers)
     }
 
-    pub(crate) fn posed_weights(&self) -> &[(Entity, [f32; 4])] {
+    pub(crate) fn posed_weights(&self) -> &[(Entity, ([f32; 4], f32))] {
         self.pose.posed_weights()
     }
 

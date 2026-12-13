@@ -8,7 +8,7 @@ use dome_math::{Transform, Vec3, Vec4};
 
 pub fn apply(world: &mut World, machine: &mut AnimationMachine) {
     let transforms: Vec<(Entity, Transform)> = machine.pose(world).to_vec();
-    let weights: Vec<(Entity, [f32; 4])> = machine.posed_weights().to_vec();
+    let weights: Vec<(Entity, ([f32; 4], f32))> = machine.posed_weights().to_vec();
     let cleared: Vec<Entity> = machine.cleared_weights().to_vec();
     let emissives: Vec<(Entity, (Vec3, f32))> = machine.posed_emissives().to_vec();
     let cleared_emissives: Vec<Entity> = machine.cleared_emissives().to_vec();
@@ -36,8 +36,11 @@ pub fn apply(world: &mut World, machine: &mut AnimationMachine) {
             world.insert(target, held);
         }
     }
-    for (target, values) in weights {
-        let held = MorphWeights(values);
+    for (target, (values, weight)) in weights {
+        let held = MorphWeights {
+            value: values,
+            weight,
+        };
         if world.get::<MorphWeights>(target) != Some(&held) {
             world.insert(target, held);
         }

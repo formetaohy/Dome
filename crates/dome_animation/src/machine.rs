@@ -178,7 +178,7 @@ impl AnimationMachine {
         self.player.pose(world)
     }
 
-    pub fn posed_weights(&self) -> &[(Entity, [f32; 4])] {
+    pub fn posed_weights(&self) -> &[(Entity, ([f32; 4], f32))] {
         self.player.posed_weights()
     }
 

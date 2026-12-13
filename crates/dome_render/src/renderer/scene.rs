@@ -197,9 +197,10 @@ impl Renderer {
                 None => instances.insert(entity),
             };
             let geometry = meshes.geometry(source.mesh);
-            let morph_weights = morph_column
-                .and_then(|column| column.get(entity))
-                .map_or(geometry.morph_weights, |held| held.0);
+            let morph_weights = morph_blend(
+                geometry.morph_weights,
+                morph_column.and_then(|column| column.get(entity)),
+            );
             let (skinning, pose_stamp, skin_bounds) = match skins
                 .and_then(|column| column.get(entity))
             {
@@ -805,6 +806,15 @@ fn fill_lights(
     moving
 }
 
+fn morph_blend(authored: [f32; 4], held: Option<&MorphWeights>) -> [f32; 4] {
+    match held {
+        Some(held) => std::array::from_fn(|channel| {
+            authored[channel] + (held.value[channel] - authored[channel]) * held.weight
+        }),
+        None => authored,
+    }
+}
+
 fn adjust_group(
     batches: &mut crate::batches::Batches,
     template: Identity,
@@ -851,6 +861,27 @@ mod tests {
             },
         );
         cache
+    }
+
+    #[test]
+    fn morph_blend_runs_from_authored_to_override() {
+        let authored = [1.0, 0.5, 0.0, 0.25];
+        assert_eq!(morph_blend(authored, None), authored);
+        let full = MorphWeights {
+            value: [0.0; 4],
+            weight: 1.0,
+        };
+        assert_eq!(morph_blend(authored, Some(&full)), [0.0; 4]);
+        let half = MorphWeights {
+            value: [0.0; 4],
+            weight: 0.5,
+        };
+        assert_eq!(morph_blend(authored, Some(&half)), [0.5, 0.25, 0.0, 0.125]);
+        let none_weight = MorphWeights {
+            value: [0.0; 4],
+            weight: 0.0,
+        };
+        assert_eq!(morph_blend(authored, Some(&none_weight)), authored);
     }
 
     #[test]

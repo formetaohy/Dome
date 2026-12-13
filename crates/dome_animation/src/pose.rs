@@ -10,7 +10,7 @@ pub(crate) struct Pose {
     entries: Vec<Entry>,
     restoring: Vec<(Entity, Transform)>,
     output: Vec<(Entity, Transform)>,
-    weights: Vec<(Entity, [f32; 4])>,
+    weights: Vec<(Entity, ([f32; 4], f32))>,
     cleared_weights: Vec<Entity>,
     held_weights: Vec<Entity>,
     emissives: Vec<(Entity, (Vec3, f32))>,
@@ -146,13 +146,6 @@ impl Blend<[f32; 4]> {
     fn weighted(&self) -> Option<([f32; 4], f32)> {
         self.value.map(|value| (value, self.weight.min(1.0)))
     }
-
-    fn blended(&self) -> Option<[f32; 4]> {
-        self.value.map(|value| {
-            let held = self.weight.min(1.0);
-            std::array::from_fn(|index| value[index] * held)
-        })
-    }
 }
 
 impl Blend<Quat> {
@@ -255,7 +248,7 @@ impl Pose {
         &self.posed
     }
 
-    pub(crate) fn posed_weights(&self) -> &[(Entity, [f32; 4])] {
+    pub(crate) fn posed_weights(&self) -> &[(Entity, ([f32; 4], f32))] {
         &self.weights
     }
 
@@ -572,7 +565,7 @@ impl Pose {
                     scale: entry.scale.blended(entry.authored.scale),
                 },
             ));
-            if let Some(values) = entry.weights.blended() {
+            if let Some(values) = entry.weights.weighted() {
                 self.weights.push((entry.entity, values));
             }
             if let Some(value) = entry.emissive.weighted() {

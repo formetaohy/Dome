@@ -146,7 +146,13 @@ impl SceneComponent for MeshRef {
             world.insert(animated, MaterialBinding(material));
         }
         if let Some(weights) = &self.morph_weights {
-            world.insert(entity, MorphWeights(*weights));
+            world.insert(
+                entity,
+                MorphWeights {
+                    value: *weights,
+                    weight: 1.0,
+                },
+            );
         }
     }
 
@@ -283,7 +289,7 @@ impl SceneComponent for MeshRef {
             mesh: MeshId::default(),
             material: MaterialId::default(),
             tint: instance.tint,
-            morph_weights: world.get::<MorphWeights>(entity).map(|held| held.0),
+            morph_weights: world.get::<MorphWeights>(entity).map(|held| held.value),
             instances: Vec::new(),
         })
     }
