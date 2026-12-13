@@ -43,6 +43,7 @@ impl Renderer {
             materials,
             palettes,
             point_slot,
+            light_cache,
             batches,
             material_shadow,
             journal_reader,
@@ -411,18 +412,36 @@ impl Renderer {
             batch_runs.clear();
             batch_runs.extend_from_slice(batches.record_runs());
         }
-        fill_lights(
-            world,
-            phase,
-            eye,
-            point_slot,
-            Lights {
-                gathered: gathered_lights,
-                entities: light_entities,
-                records: lights,
-                casting,
-            },
-        );
+        if light_cache.stale(world, candidates, eye, phase) {
+            let moving = fill_lights(
+                world,
+                phase,
+                eye,
+                point_slot,
+                Lights {
+                    gathered: gathered_lights,
+                    entities: light_entities,
+                    records: lights,
+                    casting,
+                },
+            );
+            light_cache.store(
+                world,
+                phase,
+                eye,
+                moving,
+                Stored {
+                    entities: light_entities,
+                    lights,
+                    casting,
+                },
+            );
+        } else {
+            lights.clear();
+            lights.extend_from_slice(&light_cache.lights);
+            casting.clear();
+            casting.extend_from_slice(&light_cache.casting);
+        }
         Collection {
             entities,
             batches: held_batches,
@@ -444,6 +463,58 @@ impl Renderer {
     }
 }
 
+const LIGHT_EYE_SPAN_SQUARED: f32 = 1.0;
+
+struct Stored<'a> {
+    entities: &'a [Entity],
+    lights: &'a [PointLightRecord],
+    casting: &'a [(u32, PointLightRecord)],
+}
+
+#[derive(Default)]
+pub(super) struct LightCache {
+    lights: Vec<PointLightRecord>,
+    casting: Vec<(u32, PointLightRecord)>,
+    entities: std::collections::HashSet<Entity>,
+    point_generation: u64,
+    spot_generation: u64,
+    hidden_generation: u64,
+    eye: Vec3,
+    phase: f32,
+    moving: bool,
+    ready: bool,
+}
+
+impl LightCache {
+    fn stale(&self, world: &World, candidates: &[Entity], eye: Vec3, phase: f32) -> bool {
+        !self.ready
+            || self.point_generation != world.generation::<PointLight>()
+            || self.spot_generation != world.generation::<SpotLight>()
+            || self.hidden_generation != world.generation::<EffectiveHidden>()
+            || (self.moving && phase != self.phase)
+            || (eye - self.eye).length_squared() > LIGHT_EYE_SPAN_SQUARED
+            || candidates
+                .iter()
+                .any(|entity| self.entities.contains(entity))
+    }
+
+    fn store(&mut self, world: &World, phase: f32, eye: Vec3, moving: bool, held: Stored<'_>) {
+        self.lights.clear();
+        self.lights.extend_from_slice(held.lights);
+        self.casting.clear();
+        self.casting.extend_from_slice(held.casting);
+        self.entities.clear();
+        self.entities.extend(held.entities.iter().copied());
+        self.point_generation = world.generation::<PointLight>();
+        self.spot_generation = world.generation::<SpotLight>();
+        self.hidden_generation = world.generation::<EffectiveHidden>();
+        self.eye = eye;
+        self.phase = phase;
+        self.moving = moving;
+        self.ready = true;
+    }
+}
+
 struct Lights<'a> {
     gathered: &'a mut Vec<(Entity, PointLightRecord)>,
     entities: &'a mut Vec<Entity>,
@@ -451,7 +522,13 @@ struct Lights<'a> {
     casting: &'a mut Vec<(u32, PointLightRecord)>,
 }
 
-fn fill_lights(world: &World, phase: f32, eye: Vec3, slot: &mut PointSlot, out: Lights<'_>) {
+fn fill_lights(
+    world: &World,
+    phase: f32,
+    eye: Vec3,
+    slot: &mut PointSlot,
+    out: Lights<'_>,
+) -> bool {
     let Lights {
         gathered,
         entities,
@@ -459,6 +536,7 @@ fn fill_lights(world: &World, phase: f32, eye: Vec3, slot: &mut PointSlot, out: 
         casting,
     } = out;
     gathered.clear();
+    let mut moving = false;
     let (transforms, previous_transforms, light_column, hidden) = world.columns::<(
         WorldTransform,
         PreviousTransform,
@@ -475,6 +553,15 @@ fn fill_lights(world: &World, phase: f32, eye: Vec3, slot: &mut PointSlot, out: 
             else {
                 continue;
             };
+            let current = transforms.get(entity).map(|held| held.0);
+            let previous = previous_transforms
+                .and_then(|column| column.get(entity))
+                .map(|held| held.0);
+            if let (Some(current), Some(previous)) = (current, previous)
+                && current != previous
+            {
+                moving = true;
+            }
             gathered.push((
                 entity,
                 PointLightRecord {
@@ -528,6 +615,15 @@ fn fill_lights(world: &World, phase: f32, eye: Vec3, slot: &mut PointSlot, out: 
             else {
                 continue;
             };
+            let current = transforms.get(entity).map(|held| held.0);
+            let previous = previous_transforms
+                .and_then(|column| column.get(entity))
+                .map(|held| held.0);
+            if let (Some(current), Some(previous)) = (current, previous)
+                && current != previous
+            {
+                moving = true;
+            }
             let rotated = transform * dome_math::Vec4::new(0.0, 0.0, -1.0, 0.0);
             let forward = Vec3::new(rotated.x, rotated.y, rotated.z).normalize();
             let (right, up) = crate::light::spot_basis(forward);
@@ -611,6 +707,7 @@ fn fill_lights(world: &World, phase: f32, eye: Vec3, slot: &mut PointSlot, out: 
         lights.push(*record);
     }
     casting.sort_unstable_by_key(|(slot, _)| *slot);
+    moving
 }
 
 fn adjust_group(
@@ -630,5 +727,92 @@ fn adjust_group(
                 delta,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dome_math::Vec3 as MathVec3;
+
+    fn world_with_light() -> (World, Entity) {
+        let mut world = World::new();
+        let entity = world.spawn();
+        world.insert(entity, PointLight::new(MathVec3::ONE, 1.0, 10.0));
+        (world, entity)
+    }
+
+    fn stored(world: &World, entity: Entity, moving: bool) -> LightCache {
+        let mut cache = LightCache::default();
+        cache.store(
+            world,
+            0.5,
+            Vec3::ZERO,
+            moving,
+            Stored {
+                entities: &[entity],
+                lights: &[],
+                casting: &[],
+            },
+        );
+        cache
+    }
+
+    #[test]
+    fn fresh_cache_is_stale() {
+        let (world, entity) = world_with_light();
+        let cache = LightCache::default();
+        assert!(cache.stale(&world, &[], Vec3::ZERO, 0.5));
+        let cache = stored(&world, entity, false);
+        assert!(!cache.stale(&world, &[], Vec3::ZERO, 0.5));
+    }
+
+    #[test]
+    fn light_column_change_is_stale() {
+        let (mut world, entity) = world_with_light();
+        let cache = stored(&world, entity, false);
+        let other = world.spawn();
+        world.insert(other, PointLight::new(MathVec3::ONE, 2.0, 10.0));
+        assert!(cache.stale(&world, &[], Vec3::ZERO, 0.5));
+    }
+
+    #[test]
+    fn spot_and_hidden_changes_are_stale() {
+        let (mut world, entity) = world_with_light();
+        let cache = stored(&world, entity, false);
+        let spot = world.spawn();
+        world.insert(spot, SpotLight::new(MathVec3::ONE, 1.0, 10.0, 0.1, 0.5));
+        assert!(cache.stale(&world, &[], Vec3::ZERO, 0.5));
+        let (mut world, entity) = world_with_light();
+        let cache = stored(&world, entity, false);
+        world.insert(entity, EffectiveHidden);
+        assert!(cache.stale(&world, &[], Vec3::ZERO, 0.5));
+    }
+
+    #[test]
+    fn mutated_light_entity_is_stale() {
+        let (mut world, entity) = world_with_light();
+        let cache = stored(&world, entity, false);
+        let other = world.spawn();
+        assert!(!cache.stale(&world, &[other], Vec3::ZERO, 0.5));
+        assert!(cache.stale(&world, &[entity], Vec3::ZERO, 0.5));
+    }
+
+    #[test]
+    fn eye_displacement_past_the_span_is_stale() {
+        let (world, entity) = world_with_light();
+        let cache = stored(&world, entity, false);
+        assert!(!cache.stale(&world, &[], Vec3::new(0.5, 0.0, 0.0), 0.5));
+        assert!(cache.stale(&world, &[], Vec3::new(2.0, 0.0, 0.0), 0.5));
+    }
+
+    #[test]
+    fn moving_lights_depend_on_the_phase() {
+        let (world, entity) = world_with_light();
+        let still = stored(&world, entity, false);
+        assert!(!still.stale(&world, &[], Vec3::ZERO, 0.9));
+        let moving = stored(&world, entity, true);
+        assert!(!moving.stale(&world, &[], Vec3::ZERO, 0.5));
+        assert!(moving.stale(&world, &[], Vec3::ZERO, 0.9));
     }
 }

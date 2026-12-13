@@ -357,6 +357,7 @@ impl Renderer {
             pick_result: None,
             pick_queued: None,
             point_slot: PointSlot::new(point_rows),
+            light_cache: scene::LightCache::default(),
             transparency: Transparency::new(&device),
             temporality: Temporality::new(&device),
             scratch: Scratch::default(),

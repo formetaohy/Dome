@@ -216,6 +216,7 @@ pub struct Renderer {
     pick_result: Option<Pick>,
     pick_queued: Option<Vec2>,
     point_slot: PointSlot,
+    light_cache: scene::LightCache,
     transparency: Transparency,
     temporality: Temporality,
     scratch: Scratch,
