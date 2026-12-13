@@ -18,7 +18,7 @@ pub use image::{BufferSource, ImageSource};
 pub use material::AlphaMode;
 pub use material::Material;
 pub use material::{TextureCoordinate, TextureSlot, TextureTransform};
-pub use model::{Light, LightKind, Mesh, Model, ModelSources, MorphTarget, Primitive};
+pub use model::{Camera, Light, LightKind, Mesh, Model, ModelSources, MorphTarget, Primitive};
 pub use node::Node;
 pub use sampler::{Filter, Sampler, Wrap};
 pub use texture::Texture;

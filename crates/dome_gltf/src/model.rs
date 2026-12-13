@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const SUPPORTED_EXTENSIONS: [&str; 11] = [
+const SUPPORTED_EXTENSIONS: [&str; 12] = [
     "KHR_texture_transform",
     "KHR_materials_emissive_strength",
     "KHR_materials_specular",
@@ -24,9 +24,27 @@ const SUPPORTED_EXTENSIONS: [&str; 11] = [
     "KHR_lights_punctual",
     "EXT_meshopt_compression",
     "EXT_texture_webp",
+    "KHR_animation_pointer",
 ];
 
 pub(crate) const LIGHTS_PUNCTUAL: &str = "KHR_lights_punctual";
+const ANIMATION_POINTER: &str = "KHR_animation_pointer";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Camera {
+    Perspective {
+        yfov: f32,
+        aspect_ratio: Option<f32>,
+        znear: f32,
+        zfar: Option<f32>,
+    },
+    Orthographic {
+        xmag: f32,
+        ymag: f32,
+        znear: f32,
+        zfar: f32,
+    },
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LightKind {
@@ -89,6 +107,7 @@ pub struct Model {
     pub animations: Vec<Animation>,
     pub nodes: Vec<Node>,
     pub lights: Vec<Light>,
+    pub cameras: Vec<Camera>,
     pub roots: Vec<usize>,
 }
 
@@ -184,7 +203,8 @@ impl Model {
         validate_nodes(&nodes, &document, &skins, &what)?;
         validate_skins(&nodes, &meshes, &skins, &what)?;
         let roots = roots(&document, &nodes)?;
-        check_cameras(&document, &nodes, &roots, &what)?;
+        let cameras = cameras(&document, &what)?;
+        validate_camera_refs(&document, &what)?;
         Ok(Self {
             images,
             textures,
@@ -194,6 +214,7 @@ impl Model {
             animations,
             nodes,
             lights,
+            cameras,
             roots,
         })
     }
@@ -427,6 +448,51 @@ fn skins(document: &Document, store: &Store<'_>, what: &str) -> Result<Vec<Skin>
         .collect()
 }
 
+#[derive(serde::Deserialize)]
+struct AnimationPointer {
+    pointer: String,
+}
+
+fn pointer_target(
+    target: &crate::document::AnimationTarget,
+    what: &str,
+) -> Result<(usize, String), String> {
+    let pointed = target
+        .extensions
+        .as_ref()
+        .map(|extensions| extensions.parse::<AnimationPointer>(ANIMATION_POINTER))
+        .transpose()
+        .map_err(|error| format!("{what} holds its animation pointer {error}"))?
+        .flatten();
+    let Some(pointed) = pointed else {
+        let node = target
+            .node
+            .ok_or_else(|| format!("{what} animates no node"))?;
+        let path = target
+            .path
+            .clone()
+            .ok_or_else(|| format!("{what} animates no property"))?;
+        return Ok((node, path));
+    };
+    if target.node.is_some() || target.path.is_some() {
+        return Err(format!("{what} holds both a pointer and a target"));
+    }
+    let parts: Vec<&str> = pointed.pointer.split('/').collect();
+    let well_formed = parts.len() == 4
+        && parts[0].is_empty()
+        && parts[1] == "nodes"
+        && !parts[2].is_empty()
+        && parts[2].bytes().all(|byte| byte.is_ascii_digit())
+        && matches!(parts[3], "translation" | "rotation" | "scale" | "weights");
+    if !well_formed {
+        return Err(format!("{what} animates the pointer {}", pointed.pointer));
+    }
+    let node: usize = parts[2]
+        .parse()
+        .map_err(|_| format!("{what} animates the pointer {}", pointed.pointer))?;
+    Ok((node, String::from(parts[3])))
+}
+
 fn animations(
     document: &Document,
     store: &Store<'_>,
@@ -451,16 +517,13 @@ fn animations(
                         channel.sampler,
                     )
                 })?;
-                let node = channel
-                    .target
-                    .node
-                    .ok_or_else(|| format!("{channel_what} animates no node"))?;
+                let (node, path) = pointer_target(&channel.target, &channel_what)?;
                 if node >= document.nodes.len() {
                     return Err(format!(
                         "{channel_what} animates the node {node}, which the model does not hold"
                     ));
                 }
-                let property = match channel.target.path.as_str() {
+                let property = match path.as_str() {
                     "translation" => Property::Translation,
                     "rotation" => Property::Rotation,
                     "scale" => Property::Scale,
@@ -673,30 +736,89 @@ fn visit(nodes: &[Node], index: usize, state: &mut [u8], what: &str) -> Result<(
     Ok(())
 }
 
-fn check_cameras(
-    document: &Document,
-    nodes: &[Node],
-    roots: &[usize],
-    what: &str,
-) -> Result<(), String> {
-    let mut seen = vec![false; nodes.len()];
-    let mut stack: Vec<usize> = roots.to_vec();
-    while let Some(at) = stack.pop() {
-        if seen[at] {
-            continue;
-        }
-        seen[at] = true;
-        if let Some(camera) = document.nodes[at].camera {
-            if camera >= document.cameras.len() {
-                return Err(format!(
-                    "{what} names the camera {camera} on node {at} of its scene, which the model does not hold"
-                ));
+fn cameras(document: &Document, what: &str) -> Result<Vec<Camera>, String> {
+    document
+        .cameras
+        .iter()
+        .enumerate()
+        .map(|(index, def)| {
+            let held = format!("camera {index} of {what}");
+            match def.kind.as_str() {
+                "perspective" => {
+                    let perspective = def
+                        .perspective
+                        .as_ref()
+                        .ok_or_else(|| format!("{held} holds no perspective"))?;
+                    if !(perspective.yfov.is_finite()
+                        && perspective.yfov > 0.0
+                        && perspective.yfov < std::f32::consts::PI)
+                    {
+                        return Err(format!("{held} holds the yfov {}", perspective.yfov));
+                    }
+                    if !(perspective.znear.is_finite() && perspective.znear > 0.0) {
+                        return Err(format!("{held} holds the near {}", perspective.znear));
+                    }
+                    if let Some(zfar) = perspective.zfar
+                        && !(zfar.is_finite() && zfar > perspective.znear)
+                    {
+                        return Err(format!("{held} holds the far {zfar}"));
+                    }
+                    if let Some(aspect) = perspective.aspect_ratio
+                        && !(aspect.is_finite() && aspect > 0.0)
+                    {
+                        return Err(format!("{held} holds the aspect ratio {aspect}"));
+                    }
+                    Ok(Camera::Perspective {
+                        yfov: perspective.yfov,
+                        aspect_ratio: perspective.aspect_ratio,
+                        znear: perspective.znear,
+                        zfar: perspective.zfar,
+                    })
+                }
+                "orthographic" => {
+                    let orthographic = def
+                        .orthographic
+                        .as_ref()
+                        .ok_or_else(|| format!("{held} holds no orthographic"))?;
+                    if !(orthographic.xmag.is_finite()
+                        && orthographic.xmag != 0.0
+                        && orthographic.ymag.is_finite()
+                        && orthographic.ymag != 0.0)
+                    {
+                        return Err(format!("{held} holds no extent"));
+                    }
+                    if !(orthographic.znear.is_finite()
+                        && orthographic.znear > 0.0
+                        && orthographic.zfar.is_finite()
+                        && orthographic.zfar > orthographic.znear)
+                    {
+                        return Err(format!(
+                            "{held} holds the near {} and far {}",
+                            orthographic.znear, orthographic.zfar
+                        ));
+                    }
+                    Ok(Camera::Orthographic {
+                        xmag: orthographic.xmag,
+                        ymag: orthographic.ymag,
+                        znear: orthographic.znear,
+                        zfar: orthographic.zfar,
+                    })
+                }
+                other => Err(format!("{held} is the camera type {other}")),
             }
+        })
+        .collect()
+}
+
+fn validate_camera_refs(document: &Document, what: &str) -> Result<(), String> {
+    for (index, node) in document.nodes.iter().enumerate() {
+        if let Some(camera) = node.camera
+            && camera >= document.cameras.len()
+        {
             return Err(format!(
-                "{what} holds the camera {camera} on node {at} of its scene"
+                "{what} names the camera {camera} on node {index}, which the model does not hold"
             ));
         }
-        stack.extend(&nodes[at].children);
     }
     Ok(())
 }
@@ -1052,6 +1174,95 @@ mod tests {
         assert_eq!(model.lights[0].kind, LightKind::Point);
         assert_eq!(model.lights[0].intensity, 2.0);
         assert_eq!(model.nodes[0].light, Some(0));
+    }
+
+    #[test]
+    fn perspective_camera_loads() {
+        let bytes = bare(serde_json::json!({
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"camera": 0}],
+            "cameras": [{"type": "perspective", "perspective": {
+                "yfov": 0.9, "znear": 0.1, "zfar": 100.0, "aspectRatio": 1.5
+            }}]
+        }));
+        let model = Model::open(&bytes, Path::new("camera.glb"), &crate::blobs::Files).unwrap();
+        assert_eq!(model.nodes[0].camera, Some(0));
+        assert_eq!(
+            model.cameras[0],
+            Camera::Perspective {
+                yfov: 0.9,
+                aspect_ratio: Some(1.5),
+                znear: 0.1,
+                zfar: Some(100.0),
+            }
+        );
+    }
+
+    #[test]
+    fn dangling_camera_reference_fails() {
+        let bytes = bare(serde_json::json!({
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"camera": 3}],
+            "cameras": []
+        }));
+        let error = Model::open(&bytes, Path::new("camera.glb"), &crate::blobs::Files)
+            .err()
+            .unwrap();
+        assert!(error.contains("names the camera 3"), "{error}");
+    }
+
+    fn animated(pointer: &str) -> Vec<u8> {
+        let mut bin = Vec::new();
+        for value in [0.0f32, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0] {
+            bin.extend_from_slice(&value.to_le_bytes());
+        }
+        let document = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": ["KHR_animation_pointer"],
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{}],
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 8},
+                {"buffer": 0, "byteOffset": 8, "byteLength": 24}
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR"},
+                {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3"}
+            ],
+            "animations": [{
+                "channels": [{"sampler": 0, "target": {"extensions": {
+                    "KHR_animation_pointer": {"pointer": pointer}
+                }}}],
+                "samplers": [{"input": 0, "output": 1}]
+            }]
+        });
+        container(&document, &bin)
+    }
+
+    #[test]
+    fn animation_pointer_loads() {
+        let bytes = animated("/nodes/0/translation");
+        let model = Model::open(&bytes, Path::new("animated.glb"), &crate::blobs::Files).unwrap();
+        assert_eq!(model.animations[0].channels[0].node, 0);
+        assert_eq!(
+            model.animations[0].channels[0].property,
+            dome_animation::Property::Translation
+        );
+    }
+
+    #[test]
+    fn unsupported_pointer_fails() {
+        let bytes = animated("/materials/0/emissiveFactor");
+        let error = Model::open(&bytes, Path::new("animated.glb"), &crate::blobs::Files)
+            .err()
+            .unwrap();
+        assert!(error.contains("/materials/0/emissiveFactor"), "{error}");
     }
 
     #[test]

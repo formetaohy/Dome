@@ -305,6 +305,27 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
                 }
             }
         }
+        if let Some(camera) = source.camera {
+            match &held.cameras[camera] {
+                dome_gltf::Camera::Perspective {
+                    yfov, znear, zfar, ..
+                } => {
+                    let zfar = zfar.ok_or_else(|| {
+                        format!(
+                            "the model {} holds the camera {camera} of no far plane",
+                            model.path.display()
+                        )
+                    })?;
+                    node.insert(dome_render::Camera::new(*yfov, *znear, zfar));
+                }
+                dome_gltf::Camera::Orthographic { .. } => {
+                    return Err(format!(
+                        "the model {} holds the orthographic camera {camera}",
+                        model.path.display()
+                    ));
+                }
+            }
+        }
         let parent = node.id.clone();
         nodes.push(node);
         if let Some(mesh) = source.mesh {
@@ -566,5 +587,76 @@ impl Walk<'_> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dome_gltf::Camera as GltfCamera;
+    use dome_math::Transform;
+
+    fn model_with(camera: GltfCamera) -> Model {
+        Model {
+            images: Vec::new(),
+            textures: Vec::new(),
+            materials: Vec::new(),
+            meshes: Vec::new(),
+            skins: Vec::new(),
+            animations: Vec::new(),
+            nodes: vec![dome_gltf::Node {
+                name: None,
+                transform: Transform::IDENTITY,
+                mesh: None,
+                skin: None,
+                camera: Some(0),
+                weights: None,
+                light: None,
+                children: Vec::new(),
+            }],
+            lights: Vec::new(),
+            cameras: vec![camera],
+            roots: vec![0],
+        }
+    }
+
+    #[test]
+    fn perspective_camera_expands_to_a_component() {
+        let held = model_with(GltfCamera::Perspective {
+            yfov: 0.9,
+            aspect_ratio: None,
+            znear: 0.1,
+            zfar: Some(100.0),
+        });
+        let instance = Node::new("inst");
+        let entry = ModelEntry::new("m", "m.glb");
+        let expansion = expand(&instance, &entry, &held).unwrap();
+        let camera = expansion.nodes[0]
+            .component::<dome_render::Camera>()
+            .unwrap();
+        assert!((camera.vertical_fov - 0.9).abs() < 0.0001);
+        assert_eq!((camera.near, camera.far), (0.1, 100.0));
+    }
+
+    #[test]
+    fn orthographic_and_open_ended_cameras_fail_expansion() {
+        let instance = Node::new("inst");
+        let entry = ModelEntry::new("m", "m.glb");
+        let ortho = model_with(GltfCamera::Orthographic {
+            xmag: 1.0,
+            ymag: 1.0,
+            znear: 0.1,
+            zfar: 100.0,
+        });
+        let error = expand(&instance, &entry, &ortho).err().unwrap();
+        assert!(error.contains("orthographic"), "{error}");
+        let open = model_with(GltfCamera::Perspective {
+            yfov: 0.9,
+            aspect_ratio: None,
+            znear: 0.1,
+            zfar: None,
+        });
+        let error = expand(&instance, &entry, &open).err().unwrap();
+        assert!(error.contains("no far plane"), "{error}");
     }
 }

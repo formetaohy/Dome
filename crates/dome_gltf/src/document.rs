@@ -111,7 +111,31 @@ pub(crate) struct TextureInfo {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct Camera {}
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Camera {
+    #[serde(rename = "type")]
+    pub(crate) kind: String,
+    pub(crate) perspective: Option<Perspective>,
+    pub(crate) orthographic: Option<Orthographic>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Perspective {
+    pub(crate) aspect_ratio: Option<f32>,
+    pub(crate) yfov: f32,
+    pub(crate) zfar: Option<f32>,
+    pub(crate) znear: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Orthographic {
+    pub(crate) xmag: f32,
+    pub(crate) ymag: f32,
+    pub(crate) zfar: f32,
+    pub(crate) znear: f32,
+}
 
 #[derive(Clone, Deserialize)]
 pub(crate) struct Extensions(BTreeMap<String, Box<serde_json::value::RawValue>>);
@@ -208,7 +232,8 @@ pub(crate) struct AnimationChannel {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AnimationTarget {
     pub(crate) node: Option<usize>,
-    pub(crate) path: String,
+    pub(crate) path: Option<String>,
+    pub(crate) extensions: Option<Extensions>,
 }
 
 #[derive(Deserialize)]
