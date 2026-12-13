@@ -67,16 +67,22 @@ impl Renderer {
                 bytemuck::cast_slice(&records[run.start as usize..run.end as usize]),
             );
         }
+        let alignment = self.device.binding_alignment().max(WORD_BYTES);
+        let visible_span = (u64::from(slots.max(1)) * INDEX_BYTES).next_multiple_of(alignment);
+        self.shadow_visible_span = visible_span;
         let visible = self.shadow_visible.fit(
             &self.device,
             &self.queue,
-            u64::from(slots.max(1)) * INDEX_BYTES,
+            visible_span * crate::renderer::vsm::SHADOW_BATCH as u64,
         );
-        let alignment = self.device.binding_alignment().max(WORD_BYTES);
         let span = argument_bytes.next_multiple_of(alignment);
         let relaid = self.shadow_span != 0 && self.shadow_span != span;
         self.shadow_span = span;
-        let arguments = self.shadow_arguments.fit(&self.device, &self.queue, span);
+        let arguments = self.shadow_arguments.fit(
+            &self.device,
+            &self.queue,
+            span * crate::renderer::vsm::SHADOW_BATCH as u64,
+        );
         visible || arguments || relaid
     }
 }

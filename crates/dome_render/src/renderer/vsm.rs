@@ -23,6 +23,7 @@ pub(crate) const PROBE_SLOTS: usize = CAPTURE_SLOTS as usize;
 pub(crate) const POINT_SLOTS: usize = POINT_SHADOW_CASTERS as usize;
 
 pub(crate) const POOL_PAGES: u32 = (POOL_SIZE / PAGE_TEXELS) * (POOL_SIZE / PAGE_TEXELS);
+pub(crate) const SHADOW_BATCH: usize = 8;
 const TOTAL_VPAGES: usize = PROBE_BASE + PROBE_SLOTS * PROBE_PAGES_PER_SLOT;
 const VIEW_BYTES: u64 = std::mem::size_of::<ViewRecord>() as u64;
 const WIDE: f32 = std::f32::consts::FRAC_PI_2;

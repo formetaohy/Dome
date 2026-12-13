@@ -249,9 +249,7 @@ impl Renderer {
                     2,
                     &crate::batch::view_entries(
                         self.vsm.page_view_binding(at),
-                        self.shadow_visible
-                            .buffer()
-                            .binding(0, u64::from(inputs.slots.max(1)) * INDEX_BYTES),
+                        self.captures.visible_view(crate::capture::SHADOW_VIEW),
                     ),
                 );
                 submission.render(

@@ -398,81 +398,108 @@ impl Renderer {
         let slots = frame.collection.slots;
         let instances = groups::instances_binding(&self.instance_buffer);
         let clear_draw = Draw::new(&self.shadow_clear, &[], CLEAR_VERTICES);
-        for (at, task) in self.vsm.tasks().iter().enumerate() {
-            let (origin_x, origin_y) = self.vsm.page_viewport(task.phys);
-            let viewport = Viewport::new(
-                origin_x,
-                origin_y,
-                crate::abi::PAGE_TEXELS as f32,
-                crate::abi::PAGE_TEXELS as f32,
+        let segment_bytes = if self.shadow_span > 0 {
+            self.shadow_span
+        } else {
+            frame
+                .argument_bytes
+                .next_multiple_of(self.device.binding_alignment().max(WORD_BYTES))
+        };
+        let visible_segment = if self.shadow_visible_span > 0 {
+            self.shadow_visible_span
+        } else {
+            (u64::from(slots.max(1)) * INDEX_BYTES)
+                .next_multiple_of(self.device.binding_alignment().max(WORD_BYTES))
+        };
+        let tasks = self.vsm.tasks();
+        for (chunk_at, chunk) in tasks.chunks(crate::renderer::vsm::SHADOW_BATCH).enumerate() {
+            let base = chunk_at * crate::renderer::vsm::SHADOW_BATCH;
+            submission.clear(
+                self.shadow_arguments.buffer(),
+                0,
+                chunk.len() as u64 * segment_bytes,
             );
-            submission.clear(self.shadow_arguments.buffer(), 0, frame.argument_bytes);
             {
                 let mut compute = submission.timed_compute("shadow cull", None);
                 let hzb = self
                     .hzb
                     .as_mut()
                     .expect("a rendered frame owns its depth pyramid");
-                let target = CullTarget {
-                    view: self.vsm.page_view_binding(at),
-                    visible: self
-                        .shadow_visible
-                        .buffer()
-                        .binding(0, u64::from(slots.max(1)) * INDEX_BYTES),
-                    arguments: self
-                        .shadow_arguments
-                        .buffer()
-                        .binding(0, frame.argument_bytes),
-                    statistics: self.statistics.region(task.statistics),
-                    lod: self.vsm.table_binding(),
-                    palette: self.palettes.binding(),
-                };
-                let group = hzb.current_cull(
-                    &self.shadow_occluder,
-                    &self.hzb_sampler,
-                    instances,
-                    groups::bases_binding(&self.batch_bases, frame.base_bytes),
-                    target,
-                );
-                compute.dispatch(&self.shadow_occluder, &group, frame.workgroups);
-            }
-            let view_group = self.shadow.bind_group(
-                2,
-                &crate::batch::view_entries(
-                    self.vsm.page_view_binding(at),
-                    self.shadow_visible
-                        .buffer()
-                        .binding(0, u64::from(slots.max(1)) * INDEX_BYTES),
-                ),
-            );
-            submission.render(Pass::depth_keep("shadow", self.vsm.depth()), |render| {
-                render.draw(clear_draw.viewport(viewport));
-                for run in &self.opaque_runs {
-                    let pipeline = if run.two_sided {
-                        &self.shadow_two_sided
-                    } else {
-                        &self.shadow
+                for (offset, task) in chunk.iter().enumerate() {
+                    let at = base + offset;
+                    let target = CullTarget {
+                        view: self.vsm.page_view_binding(at),
+                        visible: self
+                            .shadow_visible
+                            .buffer()
+                            .binding(u64::from(offset as u32) * visible_segment, visible_segment),
+                        arguments: self
+                            .shadow_arguments
+                            .buffer()
+                            .binding(u64::from(offset as u32) * segment_bytes, segment_bytes),
+                        statistics: self.statistics.region(task.statistics),
+                        lod: self.vsm.table_binding(),
+                        palette: self.palettes.binding(),
                     };
-                    render.draw(
-                        Draw::indirect(
-                            pipeline,
-                            &[
-                                geometry.clone(),
-                                self.page_tables[run.page as usize]
-                                    .clone()
-                                    .expect("a drawn run names a page its tables hold"),
-                                view_group.clone(),
-                                pool.clone(),
-                            ],
-                            self.meshes.index_binding(),
-                            self.shadow_arguments.buffer().binding(
-                                u64::from(run.start) * ARGUMENT_BYTES,
-                                u64::from(run.count) * ARGUMENT_BYTES,
-                            ),
-                            run.count,
-                        )
-                        .viewport(viewport),
+                    let group = hzb.current_cull(
+                        &self.shadow_occluder,
+                        &self.hzb_sampler,
+                        instances,
+                        groups::bases_binding(&self.batch_bases, frame.base_bytes),
+                        target,
                     );
+                    compute.dispatch(&self.shadow_occluder, &group, frame.workgroups);
+                }
+            }
+            submission.render(Pass::depth_keep("shadow", self.vsm.depth()), |render| {
+                for (offset, task) in chunk.iter().enumerate() {
+                    let at = base + offset;
+                    let (origin_x, origin_y) = self.vsm.page_viewport(task.phys);
+                    let viewport = Viewport::new(
+                        origin_x,
+                        origin_y,
+                        crate::abi::PAGE_TEXELS as f32,
+                        crate::abi::PAGE_TEXELS as f32,
+                    );
+                    let view_group = self.shadow.bind_group(
+                        2,
+                        &crate::batch::view_entries(
+                            self.vsm.page_view_binding(at),
+                            self.shadow_visible.buffer().binding(
+                                u64::from(offset as u32) * visible_segment,
+                                visible_segment,
+                            ),
+                        ),
+                    );
+                    render.draw(clear_draw.viewport(viewport));
+                    for run in &self.opaque_runs {
+                        let pipeline = if run.two_sided {
+                            &self.shadow_two_sided
+                        } else {
+                            &self.shadow
+                        };
+                        render.draw(
+                            Draw::indirect(
+                                pipeline,
+                                &[
+                                    geometry.clone(),
+                                    self.page_tables[run.page as usize]
+                                        .clone()
+                                        .expect("a drawn run names a page its tables hold"),
+                                    view_group.clone(),
+                                    pool.clone(),
+                                ],
+                                self.meshes.index_binding(),
+                                self.shadow_arguments.buffer().binding(
+                                    u64::from(offset as u32) * segment_bytes
+                                        + u64::from(run.start) * ARGUMENT_BYTES,
+                                    u64::from(run.count) * ARGUMENT_BYTES,
+                                ),
+                                run.count,
+                            )
+                            .viewport(viewport),
+                        );
+                    }
                 }
             });
         }

@@ -333,6 +333,7 @@ impl Renderer {
             shadow_visible,
             shadow_arguments,
             shadow_span: 0,
+            shadow_visible_span: 0,
             point_light,
             cluster_ranges,
             cluster_ids,

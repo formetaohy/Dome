@@ -191,6 +191,7 @@ pub struct Renderer {
     shadow_visible: Growing,
     shadow_arguments: Growing,
     shadow_span: u64,
+    shadow_visible_span: u64,
     point_light: Growing,
     cluster_ranges: Growing,
     cluster_ids: GpuBuffer,
