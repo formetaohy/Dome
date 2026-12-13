@@ -263,10 +263,12 @@ fn select_lod(index: u32, instance: Instance, held: View) -> u32 {
     if distance < 0.0001 {
         return 0u;
     }
+    let enter_pixels = select(LOD_ENTER_PIXELS, LOD_SKIN_ENTER_PIXELS, instance.joints > 0u);
+    let exit_pixels = select(LOD_EXIT_PIXELS, LOD_SKIN_EXIT_PIXELS, instance.joints > 0u);
     var desired = 0u;
     for (var level = 1u; level < 4u; level = level + 1u) {
         if instance.lod_batches[level] != 0u
-            && level_pixels(level, instance, held, distance) < LOD_ENTER_PIXELS
+            && level_pixels(level, instance, held, distance) < enter_pixels
         {
             desired = level;
         }
@@ -276,7 +278,7 @@ fn select_lod(index: u32, instance: Instance, held: View) -> u32 {
     if desired > current {
         next = desired;
     } else if desired < current
-        && level_pixels(current, instance, held, distance) >= LOD_EXIT_PIXELS
+        && level_pixels(current, instance, held, distance) >= exit_pixels
     {
         next = current - 1u;
     }
