@@ -19,7 +19,8 @@ pub use material::AlphaMode;
 pub use material::Material;
 pub use material::{TextureCoordinate, TextureSlot, TextureTransform};
 pub use model::{
-    Animation, Camera, Channel, Light, LightKind, Mesh, Model, ModelSources, MorphTarget, Primitive,
+    Animation, Camera, Channel, ChannelTarget, Light, LightKind, Mesh, Model, ModelSources,
+    MorphTarget, Primitive,
 };
 pub use node::{Instance, Node};
 pub use sampler::{Filter, Sampler, Wrap};

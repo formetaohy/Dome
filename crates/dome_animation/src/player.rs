@@ -168,6 +168,30 @@ impl AnimationPlayer {
         self.pose.cleared_weights()
     }
 
+    pub(crate) fn posed_emissives(&self) -> &[(Entity, dome_math::Vec3)] {
+        self.pose.posed_emissives()
+    }
+
+    pub(crate) fn cleared_emissives(&self) -> &[Entity] {
+        self.pose.cleared_emissives()
+    }
+
+    pub(crate) fn posed_intensities(&self) -> &[(Entity, f32)] {
+        self.pose.posed_intensities()
+    }
+
+    pub(crate) fn cleared_intensities(&self) -> &[Entity] {
+        self.pose.cleared_intensities()
+    }
+
+    pub(crate) fn posed_colors(&self) -> &[(Entity, dome_math::Vec3)] {
+        self.pose.posed_colors()
+    }
+
+    pub(crate) fn cleared_colors(&self) -> &[Entity] {
+        self.pose.cleared_colors()
+    }
+
     pub(crate) fn stale(&self) -> bool {
         self.pose.stale()
     }

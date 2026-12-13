@@ -186,6 +186,30 @@ impl AnimationMachine {
         self.player.cleared_weights()
     }
 
+    pub fn posed_emissives(&self) -> &[(Entity, dome_math::Vec3)] {
+        self.player.posed_emissives()
+    }
+
+    pub fn cleared_emissives(&self) -> &[Entity] {
+        self.player.cleared_emissives()
+    }
+
+    pub fn posed_intensities(&self) -> &[(Entity, f32)] {
+        self.player.posed_intensities()
+    }
+
+    pub fn cleared_intensities(&self) -> &[Entity] {
+        self.player.cleared_intensities()
+    }
+
+    pub fn posed_colors(&self) -> &[(Entity, dome_math::Vec3)] {
+        self.player.posed_colors()
+    }
+
+    pub fn cleared_colors(&self) -> &[Entity] {
+        self.player.cleared_colors()
+    }
+
     pub fn stale(&self) -> bool {
         self.player.stale()
     }

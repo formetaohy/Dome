@@ -214,6 +214,9 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
             ))
         })
         .collect::<Result<Vec<_>, String>>()?;
+    let light_holders = (0..held.lights.len())
+        .map(|light| held.nodes.iter().position(|node| node.light == Some(light)))
+        .collect::<Vec<_>>();
     let animations = held
         .animations
         .iter()
@@ -222,18 +225,41 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
             let targets = held
                 .channels
                 .iter()
-                .map(|channel| {
-                    node_ids
-                        .get(&channel.node)
+                .map(|channel| match channel.target {
+                    dome_gltf::ChannelTarget::Node(node) => node_ids
+                        .get(&node)
                         .cloned()
                         .map(NodeId::new)
                         .ok_or_else(|| {
                             format!(
-                                "the model {} holds an animation on node {} outside its scene",
+                                "the model {} holds an animation on node {node} outside its scene",
                                 model.path.display(),
-                                channel.node,
+                            )
+                        }),
+                    dome_gltf::ChannelTarget::Material(material) => {
+                        if used_materials.contains(&material) {
+                            Ok(NodeId::new(material_id(material)))
+                        } else {
+                            Err(format!(
+                                "the model {} animates the material {material}, which no primitive uses",
+                                model.path.display(),
+                            ))
+                        }
+                    }
+                    dome_gltf::ChannelTarget::Light(light) => {
+                        let node = light_holders[light].ok_or_else(|| {
+                                format!(
+                                    "the model {} animates the light {light}, which no node holds",
+                                    model.path.display(),
+                                )
+                            })?;
+                        node_ids.get(&node).cloned().map(NodeId::new).ok_or_else(|| {
+                            format!(
+                                "the model {} holds an animation on the light {light} outside its scene",
+                                model.path.display(),
                             )
                         })
+                    }
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             if targets.is_empty() {
@@ -761,7 +787,7 @@ mod tests {
             animations: vec![dome_gltf::Animation {
                 name: None,
                 channels: vec![dome_gltf::Channel {
-                    node: 1,
+                    target: dome_gltf::ChannelTarget::Node(1),
                     property: Property::Translation,
                     interpolation: Interpolation::Linear,
                     times: vec![0.0, 1.0],

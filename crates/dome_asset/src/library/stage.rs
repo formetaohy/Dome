@@ -758,7 +758,8 @@ impl Staging {
                 asset.attenuation_color,
                 asset.attenuation_distance,
             )
-            .emissive(asset.emissive * asset.emissive_strength);
+            .emissive(asset.emissive)
+            .emissive_strength(asset.emissive_strength);
         if let Some(image) = self.material_texture(
             library,
             renderer,

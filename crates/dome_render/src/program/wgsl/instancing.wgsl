@@ -1336,9 +1336,9 @@ fn shaded(input: FragmentIn, backed: bool) -> Shaded {
     );
     let glow = sampled_texture(entry.emissive_texture, first, second);
     let emissive = vec4<f32>(
-        glow.x * entry.emissive.x,
-        glow.y * entry.emissive.y,
-        glow.z * entry.emissive.z,
+        glow.x * entry.emissive.x * entry.emissive_strength,
+        glow.y * entry.emissive.y * entry.emissive_strength,
+        glow.z * entry.emissive.z * entry.emissive_strength,
         0.0,
     );
     var emitted = vec4<f32>(0.0);

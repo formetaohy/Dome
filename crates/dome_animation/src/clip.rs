@@ -6,13 +6,17 @@ pub enum Property {
     Rotation,
     Scale,
     Weights,
+    Emissive,
+    Intensity,
+    Color,
 }
 
 impl Property {
     pub fn components(self) -> usize {
         match self {
             Self::Rotation | Self::Weights => 4,
-            Self::Translation | Self::Scale => 3,
+            Self::Translation | Self::Scale | Self::Emissive | Self::Color => 3,
+            Self::Intensity => 1,
         }
     }
 
@@ -22,6 +26,9 @@ impl Property {
             Self::Rotation => "rotation",
             Self::Scale => "scale",
             Self::Weights => "weights",
+            Self::Emissive => "emissiveFactor",
+            Self::Intensity => "intensity",
+            Self::Color => "color",
         }
     }
 }
@@ -79,6 +86,7 @@ pub enum Sample {
     Vector(Vec3),
     Rotation(Quat),
     Weights([f32; 4]),
+    Scalar(f32),
 }
 
 impl Track {
@@ -169,7 +177,11 @@ impl Track {
                         }
                     }
                 }
-                Property::Translation | Property::Weights => {}
+                Property::Translation
+                | Property::Weights
+                | Property::Emissive
+                | Property::Intensity
+                | Property::Color => {}
             }
         }
         Ok(())
@@ -255,6 +267,9 @@ impl Track {
                 first[index] * (1.0 - phase) + second[index] * phase
             }));
         }
+        if self.property == Property::Intensity {
+            return Sample::Scalar(self.values[a] * (1.0 - phase) + self.values[b] * phase);
+        }
         let first = self.vector(a);
         let second = self.vector(b);
         Sample::Vector(first * (1.0 - phase) + second * phase)
@@ -289,6 +304,9 @@ impl Track {
         if self.property == Property::Weights {
             return Sample::Weights([mix(0), mix(1), mix(2), mix(3)]);
         }
+        if self.property == Property::Intensity {
+            return Sample::Scalar(mix(0));
+        }
         let values = [mix(0), mix(1), mix(2)];
         Sample::Vector(Vec3::new(values[0], values[1], values[2]))
     }
@@ -298,6 +316,8 @@ impl Track {
             Sample::Rotation(self.quaternion(at))
         } else if self.property == Property::Weights {
             Sample::Weights(self.weights4(at))
+        } else if self.property == Property::Intensity {
+            Sample::Scalar(self.values[at])
         } else {
             Sample::Vector(self.vector(at))
         }
@@ -369,5 +389,45 @@ impl Clip {
 
     pub fn is_empty(&self) -> bool {
         self.tracks.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn intensity_and_emissive_tracks_sample() {
+        let intensity = Track::new(
+            "lamp",
+            Property::Intensity,
+            Interpolation::Linear,
+            vec![0.0, 2.0],
+            vec![0.0, 40.0],
+        )
+        .unwrap();
+        assert_eq!(intensity.sample(1.0), Sample::Scalar(20.0));
+        assert_eq!(intensity.sample(4.0), Sample::Scalar(40.0));
+        let emissive = Track::new(
+            "m",
+            Property::Emissive,
+            Interpolation::Linear,
+            vec![0.0, 2.0],
+            vec![0.0, 0.0, 0.0, 1.0, 0.5, 0.25],
+        )
+        .unwrap();
+        assert_eq!(
+            emissive.sample(1.0),
+            Sample::Vector(Vec3::new(0.5, 0.25, 0.125))
+        );
+        let color = Track::new(
+            "lamp",
+            Property::Color,
+            Interpolation::Step,
+            vec![0.0, 1.0],
+            vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        )
+        .unwrap();
+        assert_eq!(color.sample(0.5), Sample::Vector(Vec3::new(1.0, 0.0, 0.0)));
     }
 }

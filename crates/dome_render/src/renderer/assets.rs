@@ -226,6 +226,12 @@ impl Renderer {
         self.materials.set(material, desc);
     }
 
+    pub(crate) fn set_emissive_override(&mut self, material: Material, value: Option<Vec3>) {
+        if self.materials.set_emissive_override(material, value) {
+            self.pick_frame = None;
+        }
+    }
+
     pub(super) fn scene_depth(&mut self, width: u32, height: u32) -> Texture {
         if let Some(held) = &self.scene_depth
             && held.width() == width

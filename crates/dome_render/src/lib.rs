@@ -46,7 +46,7 @@ pub use dome_gpu::{
     TextureFormatExt, TextureUsages,
 };
 pub use environment::{Baked, Environment};
-pub use instance::MeshInstance;
+pub use instance::{MaterialBinding, MeshInstance};
 pub use light::{DirectionalLight, PointLight, SpotLight};
 pub use line::{Line, Lines};
 pub use material::{

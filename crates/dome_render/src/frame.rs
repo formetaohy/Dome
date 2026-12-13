@@ -59,7 +59,15 @@ pub(crate) fn light_of(world: &World, phase: f32) -> (DirectionalLight, Mat4) {
             pose(world, entity, phase).map(|transform| (entity, *light, transform))
         })
         .min_by_key(|(entity, ..)| *entity)
-        .map(|(_, light, transform)| (light, transform))
+        .map(|(entity, mut light, transform)| {
+            if let Some(held) = world.get::<dome_ecs::IntensityOverride>(entity) {
+                light.intensity = held.0;
+            }
+            if let Some(held) = world.get::<dome_ecs::ColorOverride>(entity) {
+                light.color = held.0;
+            }
+            (light, transform)
+        })
         .unwrap_or((
             DirectionalLight {
                 color: Vec3::ZERO,

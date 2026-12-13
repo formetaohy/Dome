@@ -37,6 +37,15 @@ impl Renderer {
         materials_changed: bool,
         scratch: &'a mut Scratch,
     ) -> Collection<'a> {
+        if let Some(bindings) = world.column::<MaterialBinding>() {
+            let overrides = world.column::<EmissiveOverride>();
+            for (entity, binding) in bindings.iter() {
+                let value = overrides
+                    .and_then(|column| column.get(entity))
+                    .map(|held| held.0);
+                self.set_emissive_override(binding.0, value);
+            }
+        }
         let Renderer {
             instances,
             meshes,
@@ -481,6 +490,8 @@ pub(super) struct LightCache {
     point_generation: u64,
     spot_generation: u64,
     hidden_generation: u64,
+    intensity_generation: u64,
+    color_generation: u64,
     eye: Vec3,
     phase: f32,
     moving: bool,
@@ -493,6 +504,8 @@ impl LightCache {
             || self.point_generation != world.generation::<PointLight>()
             || self.spot_generation != world.generation::<SpotLight>()
             || self.hidden_generation != world.generation::<EffectiveHidden>()
+            || self.intensity_generation != world.generation::<IntensityOverride>()
+            || self.color_generation != world.generation::<ColorOverride>()
             || (self.moving && phase != self.phase)
             || (eye - self.eye).length_squared() > LIGHT_EYE_SPAN_SQUARED
             || candidates
@@ -510,6 +523,8 @@ impl LightCache {
         self.point_generation = world.generation::<PointLight>();
         self.spot_generation = world.generation::<SpotLight>();
         self.hidden_generation = world.generation::<EffectiveHidden>();
+        self.intensity_generation = world.generation::<IntensityOverride>();
+        self.color_generation = world.generation::<ColorOverride>();
         self.eye = eye;
         self.phase = phase;
         self.moving = moving;
@@ -545,6 +560,18 @@ fn fill_lights(
         PointLight,
         EffectiveHidden,
     )>();
+    let intensities = world.column::<IntensityOverride>();
+    let colors = world.column::<ColorOverride>();
+    let effective = |entity: Entity, color: Vec3, intensity: f32| {
+        (
+            colors
+                .and_then(|column| column.get(entity))
+                .map_or(color, |held| held.0),
+            intensities
+                .and_then(|column| column.get(entity))
+                .map_or(intensity, |held| held.0),
+        )
+    };
     if let (Some(transforms), Some(light_column)) = (transforms, light_column) {
         for (entity, light) in light_column.iter() {
             if hidden.is_some_and(|column| column.contains(entity)) {
@@ -564,6 +591,7 @@ fn fill_lights(
             {
                 moving = true;
             }
+            let (color, intensity) = effective(entity, light.color, light.intensity);
             gathered.push((
                 entity,
                 PointLightRecord {
@@ -574,9 +602,9 @@ fn fill_lights(
                         w: light.range,
                     },
                     radiance: Fvec4 {
-                        x: light.color.x * light.intensity,
-                        y: light.color.y * light.intensity,
-                        z: light.color.z * light.intensity,
+                        x: color.x * intensity,
+                        y: color.y * intensity,
+                        z: color.z * intensity,
                         w: 0.0,
                     },
                     shadow: Fvec4 {
@@ -629,6 +657,7 @@ fn fill_lights(
             let rotated = transform * dome_math::Vec4::new(0.0, 0.0, -1.0, 0.0);
             let forward = Vec3::new(rotated.x, rotated.y, rotated.z).normalize();
             let (right, up) = crate::light::spot_basis(forward);
+            let (color, intensity) = effective(entity, light.color, light.intensity);
             gathered.push((
                 entity,
                 PointLightRecord {
@@ -639,9 +668,9 @@ fn fill_lights(
                         w: light.range,
                     },
                     radiance: Fvec4 {
-                        x: light.color.x * light.intensity,
-                        y: light.color.y * light.intensity,
-                        z: light.color.z * light.intensity,
+                        x: color.x * intensity,
+                        y: color.y * intensity,
+                        z: color.z * intensity,
                         w: light.inner.cos(),
                     },
                     shadow: Fvec4 {

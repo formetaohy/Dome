@@ -13,6 +13,15 @@ pub(crate) struct Pose {
     weights: Vec<(Entity, [f32; 4])>,
     cleared_weights: Vec<Entity>,
     held_weights: Vec<Entity>,
+    emissives: Vec<(Entity, Vec3)>,
+    cleared_emissives: Vec<Entity>,
+    held_emissives: Vec<Entity>,
+    intensities: Vec<(Entity, f32)>,
+    cleared_intensities: Vec<Entity>,
+    held_intensities: Vec<Entity>,
+    colors: Vec<(Entity, Vec3)>,
+    cleared_colors: Vec<Entity>,
+    held_colors: Vec<Entity>,
     posed: Vec<Entity>,
     target: Vec<Entity>,
     slot: Vec<usize>,
@@ -34,6 +43,9 @@ struct Entry {
     rotation: Blend<Quat>,
     scale: Blend<Vec3>,
     weights: Blend<[f32; 4]>,
+    emissive: Blend<Vec3>,
+    intensity: Blend<f32>,
+    color: Blend<Vec3>,
 }
 
 #[derive(Clone, Debug)]
@@ -69,6 +81,25 @@ impl Blend<Vec3> {
             }
             None => authored,
         }
+    }
+
+    fn posed(&self) -> Option<Vec3> {
+        self.value.map(|value| value * self.weight.min(1.0))
+    }
+}
+
+impl Blend<f32> {
+    fn add(&mut self, value: f32, weight: f32) {
+        let total = self.weight + weight;
+        self.value = Some(match self.value {
+            Some(held) => held * (self.weight / total) + value * (weight / total),
+            None => value,
+        });
+        self.weight = total;
+    }
+
+    fn posed(&self) -> Option<f32> {
+        self.value.map(|value| value * self.weight.min(1.0))
     }
 }
 
@@ -119,6 +150,9 @@ impl Entry {
             rotation: Blend::new(),
             scale: Blend::new(),
             weights: Blend::new(),
+            emissive: Blend::new(),
+            intensity: Blend::new(),
+            color: Blend::new(),
         }
     }
 }
@@ -132,6 +166,15 @@ impl Pose {
             weights: Vec::new(),
             cleared_weights: Vec::new(),
             held_weights: Vec::new(),
+            emissives: Vec::new(),
+            cleared_emissives: Vec::new(),
+            held_emissives: Vec::new(),
+            intensities: Vec::new(),
+            cleared_intensities: Vec::new(),
+            held_intensities: Vec::new(),
+            colors: Vec::new(),
+            cleared_colors: Vec::new(),
+            held_colors: Vec::new(),
             posed: Vec::new(),
             target: Vec::new(),
             slot: Vec::new(),
@@ -158,6 +201,30 @@ impl Pose {
 
     pub(crate) fn cleared_weights(&self) -> &[Entity] {
         &self.cleared_weights
+    }
+
+    pub(crate) fn posed_emissives(&self) -> &[(Entity, Vec3)] {
+        &self.emissives
+    }
+
+    pub(crate) fn cleared_emissives(&self) -> &[Entity] {
+        &self.cleared_emissives
+    }
+
+    pub(crate) fn posed_intensities(&self) -> &[(Entity, f32)] {
+        &self.intensities
+    }
+
+    pub(crate) fn cleared_intensities(&self) -> &[Entity] {
+        &self.cleared_intensities
+    }
+
+    pub(crate) fn posed_colors(&self) -> &[(Entity, Vec3)] {
+        &self.colors
+    }
+
+    pub(crate) fn cleared_colors(&self) -> &[Entity] {
+        &self.cleared_colors
     }
 
     pub(crate) fn resolve(
@@ -247,6 +314,9 @@ impl Pose {
             entry.rotation = Blend::new();
             entry.scale = Blend::new();
             entry.weights = Blend::new();
+            entry.emissive = Blend::new();
+            entry.intensity = Blend::new();
+            entry.color = Blend::new();
         }
     }
 
@@ -273,10 +343,21 @@ impl Pose {
                     Sample::Vector(vector) => match track.property() {
                         Property::Translation => entry.translation.add(vector, weight),
                         Property::Scale => entry.scale.add(vector, weight),
-                        Property::Rotation | Property::Weights => {
-                            unreachable!("a rotation or weights track samples a vector")
+                        Property::Emissive => entry.emissive.add(vector, weight),
+                        Property::Color => entry.color.add(vector, weight),
+                        Property::Rotation | Property::Weights | Property::Intensity => {
+                            unreachable!("a rotation, weights or intensity track samples a vector")
                         }
                     },
+                    Sample::Scalar(value) => {
+                        assert_eq!(
+                            track.property(),
+                            Property::Intensity,
+                            "the track of {} samples an intensity",
+                            track.target(),
+                        );
+                        entry.intensity.add(value, weight);
+                    }
                     Sample::Weights(values) => {
                         assert_eq!(
                             track.property(),
@@ -310,6 +391,12 @@ impl Pose {
         self.output.clear();
         self.weights.clear();
         self.cleared_weights.clear();
+        self.emissives.clear();
+        self.cleared_emissives.clear();
+        self.intensities.clear();
+        self.cleared_intensities.clear();
+        self.colors.clear();
+        self.cleared_colors.clear();
         let mut restoring = self.restoring.iter().peekable();
         for entry in &self.entries {
             while let Some(held) = restoring.peek() {
@@ -330,21 +417,53 @@ impl Pose {
             if let Some(values) = entry.weights.blended() {
                 self.weights.push((entry.entity, values));
             }
+            if let Some(value) = entry.emissive.posed() {
+                self.emissives.push((entry.entity, value));
+            }
+            if let Some(value) = entry.intensity.posed() {
+                self.intensities.push((entry.entity, value));
+            }
+            if let Some(value) = entry.color.posed() {
+                self.colors.push((entry.entity, value));
+            }
         }
         self.output.extend(restoring.copied());
         self.restoring.clear();
-        let mut held = std::mem::take(&mut self.held_weights);
-        held.retain(|entity| {
-            if self.weights.iter().any(|(held, _)| held == entity) {
-                true
-            } else {
-                self.cleared_weights.push(*entity);
-                false
-            }
-        });
-        held.extend(self.weights.iter().map(|(entity, _)| *entity));
-        held.sort_unstable();
-        held.dedup();
-        self.held_weights = held;
+        settle(
+            &mut self.held_weights,
+            &self.weights,
+            &mut self.cleared_weights,
+        );
+        settle(
+            &mut self.held_emissives,
+            &self.emissives,
+            &mut self.cleared_emissives,
+        );
+        settle(
+            &mut self.held_intensities,
+            &self.intensities,
+            &mut self.cleared_intensities,
+        );
+        settle(
+            &mut self.held_colors,
+            &self.colors,
+            &mut self.cleared_colors,
+        );
     }
+}
+
+fn settle<T>(held: &mut Vec<Entity>, values: &[(Entity, T)], cleared: &mut Vec<Entity>) {
+    let mut retained = std::mem::take(held);
+    retained.retain(|entity| {
+        if values.iter().any(|(held, _)| held == entity) {
+            true
+        } else {
+            cleared.push(*entity);
+            false
+        }
+    });
+    retained.extend(values.iter().map(|(entity, _)| *entity));
+    retained.sort_unstable();
+    retained.dedup();
+    *held = retained;
 }

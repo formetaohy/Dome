@@ -6,16 +6,25 @@ use std::sync::Arc;
 pub struct NodeMap {
     scene: Arc<Scene>,
     entities: Arc<[Entity]>,
+    materials: Arc<[(String, Entity)]>,
 }
 
 impl NodeMap {
-    pub(crate) fn new(scene: Arc<Scene>, entities: Arc<[Entity]>) -> Self {
+    pub(crate) fn new(
+        scene: Arc<Scene>,
+        entities: Arc<[Entity]>,
+        materials: Arc<[(String, Entity)]>,
+    ) -> Self {
         assert_eq!(
             scene.nodes().len(),
             entities.len(),
             "a node map answers one entity for every node of its scene",
         );
-        Self { scene, entities }
+        Self {
+            scene,
+            entities,
+            materials,
+        }
     }
 
     pub fn id(&self, id: &str) -> Option<Entity> {
@@ -24,6 +33,14 @@ impl NodeMap {
 
     pub(crate) fn entity(&self, id: &str) -> Entity {
         self.id(id)
-            .unwrap_or_else(|| panic!("the scene holds no node {id}"))
+            .or_else(|| self.material_entity(id))
+            .unwrap_or_else(|| panic!("the scene holds no node or material {id}"))
+    }
+
+    pub(crate) fn material_entity(&self, id: &str) -> Option<Entity> {
+        self.materials
+            .iter()
+            .find(|(held, _)| held == id)
+            .map(|(_, entity)| *entity)
     }
 }

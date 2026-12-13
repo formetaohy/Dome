@@ -1,11 +1,19 @@
 use crate::AnimationMachine;
-use dome_ecs::{Entity, LocalTransform, MorphWeights, World};
-use dome_math::Transform;
+use dome_ecs::{
+    ColorOverride, EmissiveOverride, Entity, IntensityOverride, LocalTransform, MorphWeights, World,
+};
+use dome_math::{Transform, Vec3};
 
 pub fn apply(world: &mut World, machine: &mut AnimationMachine) {
     let transforms: Vec<(Entity, Transform)> = machine.pose(world).to_vec();
     let weights: Vec<(Entity, [f32; 4])> = machine.posed_weights().to_vec();
     let cleared: Vec<Entity> = machine.cleared_weights().to_vec();
+    let emissives: Vec<(Entity, Vec3)> = machine.posed_emissives().to_vec();
+    let cleared_emissives: Vec<Entity> = machine.cleared_emissives().to_vec();
+    let intensities: Vec<(Entity, f32)> = machine.posed_intensities().to_vec();
+    let cleared_intensities: Vec<Entity> = machine.cleared_intensities().to_vec();
+    let colors: Vec<(Entity, Vec3)> = machine.posed_colors().to_vec();
+    let cleared_colors: Vec<Entity> = machine.cleared_colors().to_vec();
     for (target, transform) in transforms {
         let held = LocalTransform(transform);
         if world.get::<LocalTransform>(target) != Some(&held) {
@@ -20,6 +28,33 @@ pub fn apply(world: &mut World, machine: &mut AnimationMachine) {
     }
     for target in cleared {
         world.remove::<MorphWeights>(target);
+    }
+    for (target, value) in emissives {
+        let held = EmissiveOverride(value);
+        if world.get::<EmissiveOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_emissives {
+        world.remove::<EmissiveOverride>(target);
+    }
+    for (target, value) in intensities {
+        let held = IntensityOverride(value);
+        if world.get::<IntensityOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_intensities {
+        world.remove::<IntensityOverride>(target);
+    }
+    for (target, value) in colors {
+        let held = ColorOverride(value);
+        if world.get::<ColorOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_colors {
+        world.remove::<ColorOverride>(target);
     }
 }
 

@@ -167,6 +167,7 @@ pub struct MaterialDesc {
     occlusion_image: Option<MaterialImage>,
     occlusion_strength: f32,
     emissive: Vec3,
+    emissive_strength: f32,
     emissive_image: Option<MaterialImage>,
     dielectric: f32,
     specular: f32,
@@ -217,6 +218,7 @@ impl MaterialDesc {
             occlusion_image: None,
             occlusion_strength: 1.0,
             emissive: Vec3::ZERO,
+            emissive_strength: 1.0,
             emissive_image: None,
             dielectric: 0.04,
             specular: 1.0,
@@ -335,6 +337,15 @@ impl MaterialDesc {
             "a material emits the light {emissive:?}",
         );
         self.emissive = emissive;
+        self
+    }
+
+    pub fn emissive_strength(mut self, strength: f32) -> Self {
+        assert!(
+            strength.is_finite() && strength >= 0.0,
+            "a material emissive strength {strength} lies below zero",
+        );
+        self.emissive_strength = strength;
         self
     }
 
@@ -670,6 +681,7 @@ impl Page {
             anisotropy: desc.anisotropy,
             anisotropy_rotation: desc.anisotropy_rotation,
             attenuation_color: vector(desc.attenuation_color),
+            emissive_strength: desc.emissive_strength,
             transmission: desc.transmission,
             ior: desc.ior,
             thickness: desc.thickness,
@@ -678,6 +690,9 @@ impl Page {
             pad1: 0,
             pad2: 0,
             pad3: 0,
+            pad4: 0,
+            pad5: 0,
+            pad6: 0,
         }
     }
 
@@ -867,6 +882,7 @@ struct Held {
     sided: bool,
     transmissive: bool,
     reflective: bool,
+    emissive: Vec3,
     shadow: ShadowMaterial,
     shadow_texture: Option<(Texture, u64)>,
 }
@@ -1258,6 +1274,33 @@ impl MaterialLibrary {
         self.held(material).reflective
     }
 
+    pub(crate) fn set_emissive_override(
+        &mut self,
+        material: Material,
+        value: Option<Vec3>,
+    ) -> bool {
+        let authored = self.held(material).emissive;
+        let factor = value.unwrap_or(authored);
+        assert!(
+            factor.x.is_finite()
+                && factor.y.is_finite()
+                && factor.z.is_finite()
+                && factor.x >= 0.0
+                && factor.y >= 0.0
+                && factor.z >= 0.0,
+            "a material emissive of {factor:?} lies outside the non-negative range",
+        );
+        let record = &mut self.records[material.index as usize];
+        let patched = vector(factor);
+        if record.emissive != patched {
+            record.emissive = patched;
+            self.touch(material.index);
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) fn page(&self, material: Material) -> u32 {
         self.held(material).page
     }
@@ -1317,6 +1360,7 @@ fn held_of(page: u32, desc: &MaterialDesc) -> Held {
         reflective: desc.roughness < crate::abi::SSR_ROUGHNESS_MAX
             && !desc.unlit
             && desc.alpha_mode != AlphaMode::Blend,
+        emissive: desc.emissive,
         shadow: ShadowMaterial::of(desc),
         shadow_texture: shadow_texture_of(desc),
     }

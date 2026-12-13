@@ -379,7 +379,9 @@ fn animation_rule(scene: &Scene, animation: &AnimationEntry, what: &str) -> Resu
         ));
     }
     for target in animation.asset.targets() {
-        if scene.node_index(target.as_str()).is_none() {
+        if scene.node_index(target.as_str()).is_none()
+            && scene.material_index(target.as_str()).is_none()
+        {
             return Err(format!(
                 "{what} holds the animation {} of target {target}, which it does not hold",
                 animation.id,

@@ -161,6 +161,7 @@ struct Material {
     transmission_texture: MaterialTexture,
     thickness_texture: MaterialTexture,
     attenuation_color: vec4<f32>,
+    emissive_strength: f32,
     transmission: f32,
     ior: f32,
     thickness: f32,

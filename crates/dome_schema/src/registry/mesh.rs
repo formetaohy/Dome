@@ -3,7 +3,7 @@ use crate::component::SceneComponent;
 use crate::node::MeshRef;
 use dome_ecs::{Entity, MorphWeights, World};
 use dome_math::Vec3;
-use dome_render::MeshInstance;
+use dome_render::{MaterialBinding, MeshInstance};
 use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::field::{Axis, non_negative, vector_toml, with_axis};
@@ -99,6 +99,12 @@ impl SceneComponent for MeshRef {
                 tint: self.tint,
             },
         );
+        let animated = world
+            .resource::<crate::install::NodeMap>()
+            .and_then(|nodes| nodes.material_entity(self.material.as_str()));
+        if let Some(animated) = animated {
+            world.insert(animated, MaterialBinding(material));
+        }
         if let Some(weights) = &self.morph_weights {
             world.insert(entity, MorphWeights(*weights));
         }

@@ -124,8 +124,15 @@ pub struct Animation {
     pub channels: Vec<Channel>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ChannelTarget {
+    Node(usize),
+    Material(usize),
+    Light(usize),
+}
+
 pub struct Channel {
-    pub node: usize,
+    pub target: ChannelTarget,
     pub property: Property,
     pub interpolation: Interpolation,
     pub times: Vec<f32>,
@@ -200,8 +207,8 @@ impl Model {
         let materials = material::build(&document, &textures, &what)?;
         let meshes = meshes(&document, &store, &materials, &what, &mut budget)?;
         let skins = skins(&document, &store, &what)?;
-        let animations = animations(&document, &store, &what)?;
         let lights = lights(&document, &what)?;
+        let animations = animations(&document, &store, lights.len(), &what)?;
         let nodes = node::build(&document, &store, lights.len(), &what)?;
         validate_nodes(&nodes, &document, &skins, &what)?;
         validate_skins(&nodes, &meshes, &skins, &what)?;
@@ -459,7 +466,7 @@ struct AnimationPointer {
 fn pointer_target(
     target: &crate::document::AnimationTarget,
     what: &str,
-) -> Result<(usize, String), String> {
+) -> Result<(ChannelTarget, String), String> {
     let pointed = target
         .extensions
         .as_ref()
@@ -475,7 +482,7 @@ fn pointer_target(
             .path
             .clone()
             .ok_or_else(|| format!("{what} animates no property"))?;
-        return Ok((node, path));
+        return Ok((ChannelTarget::Node(node), path));
     };
     if target.node.is_some() || target.path.is_some() {
         return Err(format!("{what} holds both a pointer and a target"));
@@ -483,22 +490,31 @@ fn pointer_target(
     let parts: Vec<&str> = pointed.pointer.split('/').collect();
     let well_formed = parts.len() == 4
         && parts[0].is_empty()
-        && parts[1] == "nodes"
+        && matches!(parts[1], "nodes" | "materials" | "lights")
         && !parts[2].is_empty()
         && parts[2].bytes().all(|byte| byte.is_ascii_digit())
-        && matches!(parts[3], "translation" | "rotation" | "scale" | "weights");
+        && ((parts[1] == "nodes"
+            && matches!(parts[3], "translation" | "rotation" | "scale" | "weights"))
+            || (parts[1] == "materials" && parts[3] == "emissiveFactor")
+            || (parts[1] == "lights" && matches!(parts[3], "intensity" | "color")));
     if !well_formed {
         return Err(format!("{what} animates the pointer {}", pointed.pointer));
     }
-    let node: usize = parts[2]
+    let index: usize = parts[2]
         .parse()
         .map_err(|_| format!("{what} animates the pointer {}", pointed.pointer))?;
-    Ok((node, String::from(parts[3])))
+    let target = match parts[1] {
+        "nodes" => ChannelTarget::Node(index),
+        "materials" => ChannelTarget::Material(index),
+        _ => ChannelTarget::Light(index),
+    };
+    Ok((target, String::from(parts[3])))
 }
 
 fn animations(
     document: &Document,
     store: &Store<'_>,
+    light_count: usize,
     what: &str,
 ) -> Result<Vec<Animation>, String> {
     document
@@ -520,22 +536,70 @@ fn animations(
                         channel.sampler,
                     )
                 })?;
-                let (node, path) = pointer_target(&channel.target, &channel_what)?;
-                if node >= document.nodes.len() {
-                    return Err(format!(
-                        "{channel_what} animates the node {node}, which the model does not hold"
-                    ));
-                }
+                let (target, path) = pointer_target(&channel.target, &channel_what)?;
                 let property = match path.as_str() {
                     "translation" => Property::Translation,
                     "rotation" => Property::Rotation,
                     "scale" => Property::Scale,
                     "weights" => Property::Weights,
+                    "emissiveFactor" => Property::Emissive,
+                    "intensity" => Property::Intensity,
+                    "color" => Property::Color,
                     other => return Err(format!("{channel_what} animates the property {other}")),
                 };
-                if !seen.insert((node, property)) {
+                let named = match target {
+                    ChannelTarget::Node(node) => {
+                        if node >= document.nodes.len() {
+                            return Err(format!(
+                                "{channel_what} animates the node {node}, which the model does not hold"
+                            ));
+                        }
+                        if !matches!(
+                            property,
+                            Property::Translation
+                                | Property::Rotation
+                                | Property::Scale
+                                | Property::Weights
+                        ) {
+                            return Err(format!(
+                                "{channel_what} animates the {} of node {node}",
+                                property.name(),
+                            ));
+                        }
+                        format!("node {node}")
+                    }
+                    ChannelTarget::Material(index) => {
+                        if index >= document.materials.len() {
+                            return Err(format!(
+                                "{channel_what} animates the material {index}, which the model does not hold"
+                            ));
+                        }
+                        if property != Property::Emissive {
+                            return Err(format!(
+                                "{channel_what} animates the {} of material {index}",
+                                property.name(),
+                            ));
+                        }
+                        format!("material {index}")
+                    }
+                    ChannelTarget::Light(index) => {
+                        if index >= light_count {
+                            return Err(format!(
+                                "{channel_what} animates the light {index}, which the model does not hold"
+                            ));
+                        }
+                        if !matches!(property, Property::Intensity | Property::Color) {
+                            return Err(format!(
+                                "{channel_what} animates the {} of light {index}",
+                                property.name(),
+                            ));
+                        }
+                        format!("light {index}")
+                    }
+                };
+                if !seen.insert((target, property)) {
                     return Err(format!(
-                        "{channel_what} animates the {} of node {node} twice",
+                        "{channel_what} animates the {} of {named} twice",
                         property.name(),
                     ));
                 }
@@ -566,6 +630,9 @@ fn animations(
                 };
                 let groups = times.len() * stride;
                 let targets = if property == Property::Weights {
+                    let ChannelTarget::Node(node) = target else {
+                        unreachable!("only a node animates morph weights")
+                    };
                     let mesh = document.nodes[node].mesh.ok_or_else(|| {
                         format!("{channel_what} animates the morph weights of node {node} of no mesh")
                     })?;
@@ -601,6 +668,10 @@ fn animations(
                         }
                         values.extend(held);
                     }
+                } else if components == 1 {
+                    for key in 0..output.count() {
+                        values.push(output.scalar_at(key)?);
+                    }
                 } else {
                     for key in 0..output.count() {
                         if components == 4 {
@@ -613,8 +684,24 @@ fn animations(
                 if !values.iter().all(|value| value.is_finite()) {
                     return Err(format!("{channel_what} holds a value of no finite number"));
                 }
+                let within = |value: f32| match property {
+                    Property::Emissive | Property::Intensity => value >= 0.0,
+                    Property::Color => (0.0..=1.0).contains(&value),
+                    _ => true,
+                };
+                for (at, value) in values.iter().enumerate() {
+                    if interpolation == Interpolation::CubicSpline && (at / components) % 3 != 1 {
+                        continue;
+                    }
+                    if !within(*value) {
+                        return Err(format!(
+                            "{channel_what} holds a {} of {value}",
+                            property.name(),
+                        ));
+                    }
+                }
                 channels.push(Channel {
-                    node,
+                    target,
                     property,
                     interpolation,
                     times,
@@ -1313,7 +1400,10 @@ mod tests {
     fn animation_pointer_loads() {
         let bytes = animated("/nodes/0/translation");
         let model = Model::open(&bytes, Path::new("animated.glb"), &crate::blobs::Files).unwrap();
-        assert_eq!(model.animations[0].channels[0].node, 0);
+        assert_eq!(
+            model.animations[0].channels[0].target,
+            ChannelTarget::Node(0)
+        );
         assert_eq!(
             model.animations[0].channels[0].property,
             dome_animation::Property::Translation
@@ -1322,11 +1412,76 @@ mod tests {
 
     #[test]
     fn unsupported_pointer_fails() {
-        let bytes = animated("/materials/0/emissiveFactor");
+        let bytes = animated("/materials/0/pbrMetallicRoughness/baseColorFactor");
         let error = Model::open(&bytes, Path::new("animated.glb"), &crate::blobs::Files)
             .err()
             .unwrap();
-        assert!(error.contains("/materials/0/emissiveFactor"), "{error}");
+        assert!(
+            error.contains("/materials/0/pbrMetallicRoughness/baseColorFactor"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn material_and_light_pointers_load() {
+        let mut bin = Vec::new();
+        for value in [
+            0.0f32, 1.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.25, 0.5, 2.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+        ] {
+            bin.extend_from_slice(&value.to_le_bytes());
+        }
+        let document = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": ["KHR_animation_pointer", "KHR_lights_punctual"],
+            "extensions": {"KHR_lights_punctual": {"lights": [{"type": "point", "intensity": 1.0}]}},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"extensions": {"KHR_lights_punctual": {"light": 0}}}],
+            "materials": [{}],
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 8},
+                {"buffer": 0, "byteOffset": 8, "byteLength": 24},
+                {"buffer": 0, "byteOffset": 32, "byteLength": 8},
+                {"buffer": 0, "byteOffset": 40, "byteLength": 24}
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR"},
+                {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3"},
+                {"bufferView": 2, "componentType": 5126, "count": 2, "type": "SCALAR"},
+                {"bufferView": 3, "componentType": 5126, "count": 2, "type": "VEC3"}
+            ],
+            "animations": [{
+                "channels": [
+                    {"sampler": 0, "target": {"extensions": {
+                        "KHR_animation_pointer": {"pointer": "/materials/0/emissiveFactor"}
+                    }}},
+                    {"sampler": 1, "target": {"extensions": {
+                        "KHR_animation_pointer": {"pointer": "/lights/0/intensity"}
+                    }}},
+                    {"sampler": 2, "target": {"extensions": {
+                        "KHR_animation_pointer": {"pointer": "/lights/0/color"}
+                    }}}
+                ],
+                "samplers": [
+                    {"input": 0, "output": 1},
+                    {"input": 0, "output": 2},
+                    {"input": 0, "output": 3}
+                ]
+            }]
+        });
+        let bytes = container(&document, &bin);
+        let model = Model::open(&bytes, Path::new("animated.glb"), &crate::blobs::Files).unwrap();
+        let channels = &model.animations[0].channels;
+        assert_eq!(channels[0].target, ChannelTarget::Material(0));
+        assert_eq!(channels[0].property, dome_animation::Property::Emissive);
+        assert_eq!(channels[0].values, vec![0.0, 0.0, 0.0, 1.0, 0.5, 0.25]);
+        assert_eq!(channels[1].target, ChannelTarget::Light(0));
+        assert_eq!(channels[1].property, dome_animation::Property::Intensity);
+        assert_eq!(channels[1].values, vec![0.5, 2.0]);
+        assert_eq!(channels[2].target, ChannelTarget::Light(0));
+        assert_eq!(channels[2].property, dome_animation::Property::Color);
+        assert_eq!(channels[2].values, vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
     }
 
     #[test]

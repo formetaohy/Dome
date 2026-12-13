@@ -4,7 +4,10 @@ use crate::assets::Assets;
 use crate::graph_library::GraphLibrary;
 use crate::install::NodeMap;
 use crate::registry::Registry;
-use dome_ecs::{Entity, World, clear_parent, propagate, propagate_step, set_parent};
+use dome_ecs::{
+    AuthoredTransform, Entity, World, clear_parent, propagate, propagate_step, set_parent,
+};
+use dome_math::Transform;
 use dome_render::SceneDamage;
 use dome_scene::Changed;
 use dome_scene::Node;
@@ -17,6 +20,7 @@ pub struct SceneSync {
     registry: Arc<Registry>,
     applied: Option<Arc<Scene>>,
     entities: Arc<[Entity]>,
+    material_entities: Vec<(String, Entity)>,
     despawn_generation: u64,
     stale: bool,
 }
@@ -27,6 +31,7 @@ impl SceneSync {
             registry,
             applied: None,
             entities: Arc::from(Vec::new()),
+            material_entities: Vec::new(),
             despawn_generation: 0,
             stale: false,
         }
@@ -131,6 +136,33 @@ impl SceneSync {
                 }
             }
         }
+        let mut wanted_materials: Vec<String> = Vec::new();
+        for animation in scene.animations() {
+            for target in animation.asset.targets() {
+                let id = target.as_str();
+                if scene.material_index(id).is_some()
+                    && !wanted_materials.iter().any(|held| held == id)
+                {
+                    wanted_materials.push(String::from(id));
+                }
+            }
+        }
+        self.material_entities.retain(|(id, entity)| {
+            let keep = wanted_materials.contains(id) && world.is_alive(*entity);
+            if !keep {
+                world.despawn(*entity);
+                installed.insert(id.clone());
+            }
+            keep
+        });
+        for id in &wanted_materials {
+            if !self.material_entities.iter().any(|(held, _)| held == id) {
+                let entity = world.spawn();
+                world.insert(entity, AuthoredTransform(Transform::IDENTITY));
+                installed.insert(id.clone());
+                self.material_entities.push((id.clone(), entity));
+            }
+        }
         let mut sky = changed.holds(ReferenceKind::Environment);
         for (index, entity) in self.entities.iter().enumerate() {
             if retained.contains(entity) {
@@ -162,7 +194,11 @@ impl SceneSync {
 
         let snapshot = Arc::clone(scene);
         let entities: Arc<[Entity]> = entities.into();
-        let nodes = NodeMap::new(Arc::clone(&snapshot), Arc::clone(&entities));
+        let nodes = NodeMap::new(
+            Arc::clone(&snapshot),
+            Arc::clone(&entities),
+            Arc::from(self.material_entities.clone().into_boxed_slice()),
+        );
         if scene_changed
             || world.resource::<GraphLibrary>().is_none()
             || changed.holds(ReferenceKind::Animation)
