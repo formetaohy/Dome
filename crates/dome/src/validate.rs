@@ -119,6 +119,7 @@ fn summary(
         }
     }
     let mut counts = [0usize; 5];
+    let mut kind_bytes = [0u64; 5];
     let mut bytes = 0u64;
     let mut detail = Vec::with_capacity(files.len());
     let canonical_root = root
@@ -129,6 +130,7 @@ fn summary(
         let len = fs::metadata(path)
             .map_err(|error| format!("the asset {} sizes: {error}", path.display()))?
             .len();
+        kind_bytes[*kind] += len;
         bytes += len;
         let shown = path
             .strip_prefix(&canonical_root)
@@ -163,10 +165,22 @@ fn summary(
     let mut grouped = usize::MAX;
     for (shown, len, kind) in detail {
         if sort == DetailSort::Kind && kind != grouped {
+            if grouped != usize::MAX {
+                lines.push(format!(
+                    "{} total: {} bytes",
+                    KIND_NAMES[grouped], kind_bytes[grouped]
+                ));
+            }
             grouped = kind;
             lines.push(format!("{}:", KIND_NAMES[kind]));
         }
         lines.push(format!("{shown} {len}"));
+    }
+    if sort == DetailSort::Kind && grouped != usize::MAX {
+        lines.push(format!(
+            "{} total: {} bytes",
+            KIND_NAMES[grouped], kind_bytes[grouped]
+        ));
     }
     Ok(lines.join("\n"))
 }
@@ -423,8 +437,9 @@ mesh = {{ mesh = \"cube\", material = \"big_mat\", tint = [1.0, 1.0, 1.0] }}
         assert_eq!(
             by_kind,
             format!(
-                "1 scene validates\nassets: 3 files {} bytes (documents 1, models 0, images 2, sounds 0, environments 0)\ndocuments:\nscenes/main.scene.toml {doc}\nimages:\nassets/big.png {big}\nassets/small.png {small}",
-                big + doc + small
+                "1 scene validates\nassets: 3 files {} bytes (documents 1, models 0, images 2, sounds 0, environments 0)\ndocuments:\nscenes/main.scene.toml {doc}\ndocuments total: {doc} bytes\nimages:\nassets/big.png {big}\nassets/small.png {small}\nimages total: {} bytes",
+                big + doc + small,
+                big + small
             )
         );
         fs::remove_dir_all(&root).unwrap();
