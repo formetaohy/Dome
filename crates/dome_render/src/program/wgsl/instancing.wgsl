@@ -1188,26 +1188,6 @@ fn shaded(input: FragmentIn, backed: bool) -> Shaded {
             bent = -eye_direction;
         }
         let ray = bent * thickness;
-        let hit = vec4<f32>(
-            position.x + ray.x,
-            position.y + ray.y,
-            position.z + ray.z,
-            0.0,
-        );
-        let hclip = camera.clip0 * hit.x + camera.clip1 * hit.y + camera.clip2 * hit.z + camera.clip3;
-        let huv = clamp(
-            vec2<f32>(hclip.x / hclip.w * 0.5 + 0.5, hclip.y / hclip.w * camera.vertical + 0.5),
-            vec2<f32>(0.0),
-            vec2<f32>(1.0),
-        );
-        let dims = vec2<f32>(textureDimensions(scene_transmission));
-        let levels = floor(log2(max(dims.x, dims.y))) + 1.0;
-        let behind = textureSampleLevel(
-            scene_transmission,
-            transmission_sampler,
-            huv,
-            roughness * clamp(entry.ior * 2.0 - 2.0, 0.0, 1.0) * max(levels - 1.0, 0.0),
-        );
         let shelter = pow(
             vec3<f32>(
                 max(entry.attenuation_color.x, 0.00001),
@@ -1216,6 +1196,52 @@ fn shaded(input: FragmentIn, backed: bool) -> Shaded {
             ),
             vec3<f32>(length3(ray) / entry.attenuation_distance),
         );
+        let dims = vec2<f32>(textureDimensions(scene_transmission));
+        let levels = floor(log2(max(dims.x, dims.y))) + 1.0;
+        let lod = roughness * clamp(entry.ior * 2.0 - 2.0, 0.0, 1.0) * max(levels - 1.0, 0.0);
+        let spread = max(entry.ior - 1.0, 0.0);
+        let channel_iors = array<f32, 3>(
+            entry.ior - spread * 0.01,
+            entry.ior,
+            entry.ior + spread * 0.016,
+        );
+        var samples = array<vec4<f32>, 3>();
+        for (var channel = 0u; channel < 3u; channel = channel + 1u) {
+            var channel_bent = refract(
+                -eye_direction,
+                normal,
+                1.0 / max(channel_iors[channel], 1.0),
+            );
+            if (dot3(channel_bent, channel_bent) < 0.000001) {
+                channel_bent = -eye_direction;
+            }
+            let channel_ray = channel_bent * thickness;
+            let channel_hit = vec4<f32>(
+                position.x + channel_ray.x,
+                position.y + channel_ray.y,
+                position.z + channel_ray.z,
+                0.0,
+            );
+            let channel_clip = camera.clip0 * channel_hit.x
+                + camera.clip1 * channel_hit.y
+                + camera.clip2 * channel_hit.z
+                + camera.clip3;
+            let channel_uv = clamp(
+                vec2<f32>(
+                    channel_clip.x / channel_clip.w * 0.5 + 0.5,
+                    channel_clip.y / channel_clip.w * camera.vertical + 0.5,
+                ),
+                vec2<f32>(0.0),
+                vec2<f32>(1.0),
+            );
+            samples[channel] = textureSampleLevel(
+                scene_transmission,
+                transmission_sampler,
+                channel_uv,
+                lod,
+            );
+        }
+        let behind = vec3<f32>(samples[0].x, samples[1].y, samples[2].z);
         transmitted = vec4<f32>(
             behind.x * shelter.x * base.x,
             behind.y * shelter.y * base.y,
