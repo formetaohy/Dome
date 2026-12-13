@@ -1,7 +1,8 @@
 use super::*;
 use crate::abi::{
-    PAGE_TEXELS, POINT_PAGE_BASE, POINT_PAGES_X, POINT_SHADOW_CASTERS, POINT_SHADOW_FACES,
-    POINT_SHADOW_SIDE, POINT_SLOT_PAGES, POOL_SIZE, PointLightRecord,
+    CAPTURE_SLOTS, PAGE_TEXELS, POINT_PAGE_BASE, POINT_PAGES_X, POINT_SHADOW_CASTERS,
+    POINT_SHADOW_FACES, POINT_SHADOW_SIDE, POINT_SLOT_PAGES, POOL_SIZE, PROBE_PAGES_X,
+    PointLightRecord,
 };
 use crate::frame::record_of_view;
 use crate::instances::Instances;
@@ -16,10 +17,13 @@ pub(crate) const POINT_SHADOW_NONE: f32 = -1.0;
 pub(crate) const POINT_BASE: usize = POINT_PAGE_BASE as usize;
 pub(crate) const POINT_PAGES_PER_FACE: usize = (POINT_PAGES_X * POINT_PAGES_X) as usize;
 pub(crate) const POINT_SLOT_PAGE_COUNT: usize = POINT_SLOT_PAGES as usize;
+pub(crate) const PROBE_BASE: usize = POINT_BASE + POINT_SLOTS * POINT_SLOT_PAGE_COUNT;
+pub(crate) const PROBE_PAGES_PER_SLOT: usize = (PROBE_PAGES_X * PROBE_PAGES_X) as usize;
+pub(crate) const PROBE_SLOTS: usize = CAPTURE_SLOTS as usize;
 pub(crate) const POINT_SLOTS: usize = POINT_SHADOW_CASTERS as usize;
 
 pub(crate) const POOL_PAGES: u32 = (POOL_SIZE / PAGE_TEXELS) * (POOL_SIZE / PAGE_TEXELS);
-const TOTAL_VPAGES: usize = POINT_BASE + POINT_SLOTS * POINT_SLOT_PAGE_COUNT;
+const TOTAL_VPAGES: usize = PROBE_BASE + PROBE_SLOTS * PROBE_PAGES_PER_SLOT;
 const VIEW_BYTES: u64 = std::mem::size_of::<ViewRecord>() as u64;
 const WIDE: f32 = std::f32::consts::FRAC_PI_2;
 
@@ -44,6 +48,24 @@ pub(crate) fn point_generation(record: &PointLightRecord) -> u32 {
 pub(crate) fn point_base(slot: u32) -> u32 {
     POINT_PAGE_BASE + slot * POINT_SLOT_PAGES
 }
+
+pub(crate) fn probe_base(slot: u32) -> u32 {
+    PROBE_BASE as u32 + slot * PROBE_PAGES_PER_SLOT_U32
+}
+
+pub(crate) fn probe_generation(key: &CascadeKey) -> u32 {
+    let mut hash = 0u32;
+    for axis in 0..3u32 {
+        hash ^= (key.direction[axis as usize] as u32).rotate_left(axis * 7);
+        hash ^= (key.cells[axis as usize] as u32).rotate_left(axis * 11 + 3);
+    }
+    hash ^= (key.radius_log2 as u32).rotate_left(21);
+    hash ^= key.side.rotate_left(27);
+    let folded = (hash ^ (hash >> 16)) & 0xFFFF;
+    if folded == 0 { 1 } else { folded }
+}
+
+const PROBE_PAGES_PER_SLOT_U32: u32 = PROBE_PAGES_X * PROBE_PAGES_X;
 
 const _: () = assert!(
     POINT_PAGE_BASE == CASCADE_PAGE_STRIDE * 4,
@@ -84,6 +106,7 @@ pub(crate) struct VirtualShadows {
     demanded: Vec<bool>,
     dirty: Vec<bool>,
     tasks: Vec<PageTask>,
+    probe_tasks: Vec<PageTask>,
 }
 
 impl VirtualShadows {
@@ -131,6 +154,7 @@ impl VirtualShadows {
             demanded: vec![false; TOTAL_VPAGES],
             dirty: vec![false; TOTAL_VPAGES],
             tasks: Vec::new(),
+            probe_tasks: Vec::new(),
         }
     }
 
@@ -303,6 +327,54 @@ impl VirtualShadows {
 
     pub(crate) fn tasks(&self) -> &[PageTask] {
         &self.tasks
+    }
+
+    pub(crate) fn probe_tasks(&self) -> &[PageTask] {
+        &self.probe_tasks
+    }
+
+    pub(crate) fn prepare_probe(
+        &mut self,
+        queue: &Queue,
+        slot: u32,
+        cascade: &Cascade,
+        statistics: u32,
+        palette_base: u32,
+        total: u32,
+    ) {
+        self.probe_tasks.clear();
+        let generation = cascade.generation & 0xFFFF;
+        let base = PROBE_BASE + slot as usize * PROBE_PAGES_PER_SLOT;
+        let pages = cascade.pages_x;
+        for py in 0..pages {
+            for px in 0..pages {
+                let vpage = base + (py * pages + px) as usize;
+                let entry = self.table[vpage];
+                let valid = entry & 0xFFFF != 0 && (entry >> 16) == generation;
+                let phys = if valid {
+                    (entry & 0xFFFF) - 1
+                } else {
+                    self.alloc(vpage, generation)
+                };
+                self.probe_tasks.push(PageTask {
+                    phys,
+                    statistics,
+                    view: record_of_view(
+                        &View::of(squeezed(cascade.clip, px, py, pages)),
+                        total,
+                        Vec3::ZERO,
+                        Vec3::Z,
+                        palette_base,
+                    ),
+                });
+            }
+        }
+        self.table_buffer
+            .write(queue, bytemuck::cast_slice(&self.table));
+        let views: Vec<ViewRecord> = self.probe_tasks.iter().map(|task| task.view).collect();
+        if !views.is_empty() {
+            self.page_views.write(queue, bytemuck::cast_slice(&views));
+        }
     }
 
     pub(crate) fn depth(&self) -> &Texture {

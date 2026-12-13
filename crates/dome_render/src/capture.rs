@@ -1,15 +1,13 @@
 pub(crate) use crate::abi::CUBE_FACES;
 pub use crate::abi::PROBE_RESOLUTION;
 use crate::abi::{
-    ARGUMENT_WORDS, AtlasRecord, BatchRecord, CAPTURE_SHADOW_SIDE, CLUSTER_ARENA_WORDS,
-    CLUSTER_RANGE_WORDS, CascadeRecord, LIGHT_SLICES, LIGHT_TILE, MotionRecord, NO_HIGHLIGHT,
-    PointLightRecord, SHADOW_CASCADES, SkyRecord, TransparentSetupRecord, ViewRecord,
+    ARGUMENT_WORDS, AtlasRecord, BatchRecord, CLUSTER_ARENA_WORDS, CLUSTER_RANGE_WORDS,
+    CascadeRecord, LIGHT_SLICES, LIGHT_TILE, MotionRecord, NO_HIGHLIGHT, PointLightRecord,
+    SHADOW_CASCADES, SkyRecord, TransparentSetupRecord, ViewRecord,
 };
 use crate::camera::Camera;
 use crate::environment::{BakeRequest, Baked, Environment};
-use crate::frame::{
-    Screen, direction_record, record_of_cascade, record_of_main_view, record_of_view, vector,
-};
+use crate::frame::{Screen, direction_record, record_of_cascade, record_of_main_view, vector};
 use crate::growing::Growing;
 use crate::program;
 use crate::shadow::Cascade;
@@ -17,8 +15,8 @@ use crate::upload::Upload;
 use crate::view::View;
 use dome_ecs::{Entity, World, WorldTransform};
 use dome_gpu::{
-    AddressMode, BufferBinding, BufferUsages, ColorTarget, ColorWrites, Committed, CompareFunction,
-    Device, FilterMode, Gpu, GpuBuffer, GraphicsPipeline, MipFilter, PipelineState, Queue, Sampler,
+    AddressMode, BufferBinding, BufferUsages, ColorTarget, ColorWrites, Committed, Device,
+    FilterMode, Gpu, GpuBuffer, GraphicsPipeline, MipFilter, PipelineState, Queue, Sampler,
     SamplerDesc, Scissor, Submission, Texture, TextureFormat, TextureUsages, Viewport,
 };
 use dome_math::{Mat4, Quat, Vec3};
@@ -159,8 +157,6 @@ pub(crate) struct Captures {
     pub(crate) atlas: Texture,
     pub(crate) resolved: Texture,
     pub(crate) depth: Texture,
-    pub(crate) shadow: Texture,
-    pub(crate) shadow_sampler: Sampler,
     pub(crate) views: GpuBuffer,
     pub(crate) skies: GpuBuffer,
     pub(crate) cascades: GpuBuffer,
@@ -272,26 +268,6 @@ impl Captures {
                 1,
                 TextureFormat::Depth32Float,
                 depth_attachment,
-            ),
-            shadow: Texture::new(
-                device,
-                "dome capture shadow",
-                CAPTURE_SHADOW_SIDE,
-                CAPTURE_SHADOW_SIDE,
-                1,
-                TextureFormat::Depth32Float,
-                depth_attachment,
-            ),
-            shadow_sampler: Sampler::new(
-                device,
-                SamplerDesc {
-                    min_filter: FilterMode::Nearest,
-                    mag_filter: FilterMode::Nearest,
-                    mip_filter: MipFilter::Nearest,
-                    address_mode_u: AddressMode::ClampToEdge,
-                    address_mode_v: AddressMode::ClampToEdge,
-                    compare: Some(CompareFunction::LessEqual),
-                },
             ),
             views: GpuBuffer::new(
                 device,
@@ -773,14 +749,6 @@ impl Captures {
                 screen,
             ));
         }
-        let shadow = View::of(frame.shadow.clip);
-        self.view_records.push(record_of_view(
-            &shadow,
-            instances,
-            Vec3::ZERO,
-            Vec3::Z,
-            frame.palette_base,
-        ));
         self.uploaded_motion.write(
             &frame.queue,
             &self.motion,
@@ -833,10 +801,6 @@ impl Captures {
             &frame.queue,
             u64::from(VIEWS) * self.visible_span,
         );
-    }
-
-    pub(crate) fn shadow_arguments(&self, position: u32, draws: u32) -> BufferBinding<'_> {
-        self.arguments(SHADOW_VIEW, position, draws)
     }
 
     pub(crate) fn feedback(&mut self, submission: &mut Submission) {

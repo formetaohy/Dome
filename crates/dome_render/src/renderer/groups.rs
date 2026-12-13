@@ -154,10 +154,7 @@ impl Renderer {
             moments: self.vsm.moments_b(),
             pages: self.vsm.table_binding(),
         };
-        let entries = scene.entries(
-            &self.shading,
-            (&self.captures.shadow, &self.captures.shadow_sampler),
-        );
+        let entries = scene.entries(&self.shading, (self.vsm.depth(), &self.shadow_sampler));
         let layout = self.capture_draw.group_layout(0);
         self.groups.captured.resolve(layout, &entries, || {
             self.capture_draw.bind_group(0, &entries)

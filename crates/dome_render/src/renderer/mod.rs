@@ -21,7 +21,10 @@ use present::Queued;
 use record::{FrameRecord, FrameShared};
 use scene::Collection;
 use scratch::Scratch;
-use vsm::{POINT_SHADOW_NONE, ShadowPrepare, VirtualShadows, point_base, point_generation};
+use vsm::{
+    POINT_SHADOW_NONE, ShadowPrepare, VirtualShadows, point_base, point_generation, probe_base,
+    probe_generation,
+};
 
 use crate::abi::Fvec4;
 use crate::abi::{

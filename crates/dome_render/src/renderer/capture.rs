@@ -1,4 +1,5 @@
 use super::*;
+use dome_gpu::Binding;
 
 pub(super) struct CaptureBake {
     entity: Entity,
@@ -112,7 +113,10 @@ impl Renderer {
             (probe.entity, probe.transform)
         };
         let radius = transform.extents().length();
-        let shadow = shadow::probe(transform.translation(), radius, travel, radius);
+        let mut shadow = shadow::probe(transform.translation(), radius, travel, radius);
+        shadow.pages_x = crate::abi::PROBE_PAGES_X;
+        shadow.base = probe_base(slot as u32);
+        shadow.generation = probe_generation(&shadow.key);
         self.captures.prepare(&CaptureFrame {
             device: self.device.clone(),
             queue: self.queue.clone(),
@@ -135,10 +139,8 @@ impl Renderer {
                 .hzb
                 .as_mut()
                 .expect("a captured scene culls against the depth pyramid of its frame");
-            for view in [face, crate::capture::SHADOW_VIEW] {
-                if view == crate::capture::SHADOW_VIEW && !shadowed {
-                    continue;
-                }
+            {
+                let view = face;
                 submission.clear(
                     self.captures.arguments_buffer(),
                     u64::from(view) * self.captures.argument_span_of(),
@@ -190,37 +192,125 @@ impl Renderer {
         }
         let face_view_group = self.capture_view_group(face);
         let face_sky_group = self.capture_sky_group(face);
-        let shadow_view_group = self.capture_view_group(crate::capture::SHADOW_VIEW);
         let opaque = inputs.batches.len().min(inputs.opaque as usize);
         let pool_group = self.pool_group();
         crate::frame::runs(inputs.batches, |at, _| at < opaque, &mut self.opaque_runs);
         crate::frame::runs(inputs.batches, |at, _| at >= opaque, &mut self.all_runs);
         if shadowed {
-            submission.render(
-                Pass::depth_only("capture shadow", &self.captures.shadow),
-                |render| {
-                    for run in &self.opaque_runs {
-                        let pipeline = if run.two_sided {
-                            &self.shadow_two_sided
-                        } else {
-                            &self.shadow
-                        };
-                        render.draw(Draw::indirect(
-                            pipeline,
-                            &[
-                                geometry_scene.clone(),
-                                self.page_tables[run.page as usize]
-                                    .clone()
-                                    .expect("a captured run names a page its tables hold"),
-                                shadow_view_group.clone(),
-                                pool_group.clone(),
-                            ],
-                            self.meshes.index_binding(),
-                            self.captures.shadow_arguments(run.start, run.count),
-                            run.count,
-                        ));
-                    }
-                },
+            self.vsm.prepare_probe(
+                &self.queue,
+                slot as u32,
+                &shadow,
+                self.capture_statistics + crate::capture::SHADOW_VIEW,
+                self.palettes.posed(),
+                inputs.instances,
+            );
+            let instances = super::groups::instances_binding(&self.instance_buffer);
+            let base_bytes = (inputs.records.len().max(1) as u64) * BATCH_BYTES;
+            let workgroups = [inputs.instances.div_ceil(WORKGROUP), 1, 1];
+            let clear_draw = Draw::new(&self.shadow_clear, &[], CLEAR_VERTICES);
+            for (at, task) in self.vsm.probe_tasks().iter().enumerate() {
+                let (origin_x, origin_y) = self.vsm.page_viewport(task.phys);
+                let viewport = Viewport::new(
+                    origin_x,
+                    origin_y,
+                    crate::abi::PAGE_TEXELS as f32,
+                    crate::abi::PAGE_TEXELS as f32,
+                );
+                submission.clear(self.shadow_arguments.buffer(), 0, argument_bytes);
+                {
+                    let mut compute = submission.timed_compute("capture shadow cull", None);
+                    let hzb = self
+                        .hzb
+                        .as_mut()
+                        .expect("a captured scene culls against the depth pyramid of its frame");
+                    let target = CullTarget {
+                        view: self.vsm.page_view_binding(at),
+                        visible: self
+                            .shadow_visible
+                            .buffer()
+                            .binding(0, u64::from(inputs.slots.max(1)) * INDEX_BYTES),
+                        arguments: self.shadow_arguments.buffer().binding(0, argument_bytes),
+                        statistics: self.statistics.region(task.statistics),
+                        lod: self.vsm.table_binding(),
+                        palette: self.palettes.binding(),
+                    };
+                    let group = hzb.current_cull(
+                        &self.shadow_occluder,
+                        &self.hzb_sampler,
+                        instances,
+                        groups::bases_binding(&self.batch_bases, base_bytes),
+                        target,
+                    );
+                    compute.dispatch(&self.shadow_occluder, &group, workgroups);
+                }
+                let view_group = self.shadow.bind_group(
+                    2,
+                    &crate::batch::view_entries(
+                        self.vsm.page_view_binding(at),
+                        self.shadow_visible
+                            .buffer()
+                            .binding(0, u64::from(inputs.slots.max(1)) * INDEX_BYTES),
+                    ),
+                );
+                submission.render(
+                    Pass::depth_keep("capture shadow", self.vsm.depth()),
+                    |render| {
+                        render.draw(clear_draw.viewport(viewport));
+                        for run in &self.opaque_runs {
+                            let pipeline = if run.two_sided {
+                                &self.shadow_two_sided
+                            } else {
+                                &self.shadow
+                            };
+                            render.draw(
+                                Draw::indirect(
+                                    pipeline,
+                                    &[
+                                        geometry_scene.clone(),
+                                        self.page_tables[run.page as usize]
+                                            .clone()
+                                            .expect("a captured run names a page its tables hold"),
+                                        view_group.clone(),
+                                        pool_group.clone(),
+                                    ],
+                                    self.meshes.index_binding(),
+                                    self.shadow_arguments.buffer().binding(
+                                        u64::from(run.start) * ARGUMENT_BYTES,
+                                        u64::from(run.count) * ARGUMENT_BYTES,
+                                    ),
+                                    run.count,
+                                )
+                                .viewport(viewport),
+                            );
+                        }
+                    },
+                );
+            }
+            let mut compute = submission.timed_compute("capture shadow blur", None);
+            let horizontal = self.blur_horizontal.bind_group(
+                0,
+                &[
+                    Binding::texture(program::VSM_SOURCE, self.vsm.depth()),
+                    Binding::texture(program::VSM_DEST, self.vsm.moments_a()),
+                ],
+            );
+            compute.dispatch(
+                &self.blur_horizontal,
+                &horizontal,
+                [crate::abi::POOL_SIZE / 16, crate::abi::POOL_SIZE / 16, 1],
+            );
+            let vertical = self.blur_vertical.bind_group(
+                0,
+                &[
+                    Binding::texture(program::VSM_SOURCE, self.vsm.moments_a()),
+                    Binding::texture(program::VSM_DEST, self.vsm.moments_b()),
+                ],
+            );
+            compute.dispatch(
+                &self.blur_vertical,
+                &vertical,
+                [crate::abi::POOL_SIZE / 16, crate::abi::POOL_SIZE / 16, 1],
             );
         }
         submission.clear(&self.captures.heads, 0, self.captures.heads.size());

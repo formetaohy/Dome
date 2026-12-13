@@ -17,7 +17,7 @@
 @group(0) @binding(SHADOW_SHADOW) var shadows: texture_depth_2d;
 @group(0) @binding(SHADOW_SAMPLER) var shadower: sampler_comparison;
 @group(0) @binding(DRAW_MOMENTS) var moments: texture_2d<f32>;
-@group(0) @binding(DRAW_SHADOW_PAGES) var<storage, read> shadow_pages: array<u32, POINT_PAGE_BASE + POINT_SLOT_PAGES * POINT_SHADOW_CASTERS>;
+@group(0) @binding(DRAW_SHADOW_PAGES) var<storage, read> shadow_pages: array<u32, POINT_PAGE_BASE + POINT_SLOT_PAGES * POINT_SHADOW_CASTERS + CAPTURE_SLOTS * PROBE_PAGES_X * PROBE_PAGES_X>;
 @group(0) @binding(SHADE_RADIANCE) var radiance: texture_2d<f32>;
 @group(0) @binding(SHADE_RADIANCE_SAMPLER) var radiance_sampler: sampler;
 @group(0) @binding(SHADE_BRDF) var brdf: texture_2d<f32>;
