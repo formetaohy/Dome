@@ -515,6 +515,12 @@ fn material_rule(scene: &Scene, material: &MaterialEntry, what: &str) -> Result<
             material.asset.iridescence_thickness_maximum,
         ));
     }
+    if !material.asset.dispersion.is_finite() || material.asset.dispersion < 0.0 {
+        return Err(format!(
+            "{what} holds the material {} of dispersion {}",
+            material.id, material.asset.dispersion,
+        ));
+    }
     if !(0.0..=1.0).contains(&material.asset.occlusion_strength) {
         return Err(format!(
             "{what} holds the material {} of occlusion strength {}",

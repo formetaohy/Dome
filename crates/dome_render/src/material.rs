@@ -199,6 +199,7 @@ pub struct MaterialDesc {
     iridescence_thickness_maximum: f32,
     iridescence_image: Option<MaterialImage>,
     iridescence_thickness_image: Option<MaterialImage>,
+    dispersion: f32,
 }
 
 impl MaterialDesc {
@@ -256,7 +257,17 @@ impl MaterialDesc {
             iridescence_thickness_maximum: 400.0,
             iridescence_image: None,
             iridescence_thickness_image: None,
+            dispersion: 0.0,
         }
+    }
+
+    pub fn dispersion(mut self, dispersion: f32) -> Self {
+        assert!(
+            dispersion.is_finite() && dispersion >= 0.0,
+            "a material dispersion of {dispersion} is no finite non-negative number",
+        );
+        self.dispersion = dispersion;
+        self
     }
 
     pub fn double_sided(mut self, double_sided: bool) -> Self {
@@ -744,13 +755,13 @@ impl Page {
             iridescence_ior: desc.iridescence_ior,
             iridescence_thickness_minimum: desc.iridescence_thickness_minimum,
             iridescence_thickness_maximum: desc.iridescence_thickness_maximum,
+            dispersion: desc.dispersion,
             pad0: 0,
             pad1: 0,
             pad2: 0,
             pad3: 0,
             pad4: 0,
             pad5: 0,
-            pad6: 0,
         }
     }
 

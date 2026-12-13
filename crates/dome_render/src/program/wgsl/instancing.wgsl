@@ -1199,11 +1199,11 @@ fn shaded(input: FragmentIn, backed: bool) -> Shaded {
         let dims = vec2<f32>(textureDimensions(scene_transmission));
         let levels = floor(log2(max(dims.x, dims.y))) + 1.0;
         let lod = roughness * clamp(entry.ior * 2.0 - 2.0, 0.0, 1.0) * max(levels - 1.0, 0.0);
-        let spread = max(entry.ior - 1.0, 0.0);
+        let half_spread = max(entry.ior - 1.0, 0.0) * 0.025 * entry.dispersion;
         let channel_iors = array<f32, 3>(
-            entry.ior - spread * 0.01,
+            entry.ior - half_spread,
             entry.ior,
-            entry.ior + spread * 0.016,
+            entry.ior + half_spread,
         );
         var samples = array<vec4<f32>, 3>();
         for (var channel = 0u; channel < 3u; channel = channel + 1u) {

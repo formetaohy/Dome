@@ -170,6 +170,7 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
                     iridescence_thickness_image: material
                         .iridescence_thickness_texture
                         .map(&texture),
+                    dispersion: material.dispersion,
                 },
             )
         })

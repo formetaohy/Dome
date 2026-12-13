@@ -764,6 +764,7 @@ impl Staging {
                 asset.iridescence_thickness_minimum,
                 asset.iridescence_thickness_maximum,
             )
+            .dispersion(asset.dispersion)
             .emissive(asset.emissive)
             .emissive_strength(asset.emissive_strength);
         if let Some(image) = self.material_texture(

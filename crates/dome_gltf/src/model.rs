@@ -1467,6 +1467,35 @@ mod tests {
     }
 
     #[test]
+    fn dispersion_extension_parses() {
+        let document = |dispersion: f32| {
+            serde_json::json!({
+                "asset": {"version": "2.0"},
+                "extensionsUsed": ["KHR_materials_dispersion", "KHR_materials_transmission"],
+                "scene": 0,
+                "scenes": [{"nodes": [0]}],
+                "nodes": [{}],
+                "materials": [{
+                    "extensions": {
+                        "KHR_materials_dispersion": {"dispersion": dispersion},
+                        "KHR_materials_transmission": {"transmissionFactor": 1.0}
+                    }
+                }],
+                "buffers": [{"byteLength": 4}]
+            })
+        };
+        let bytes = container(&document(0.625), &[0u8; 4]);
+        let model = Model::open(&bytes, Path::new("dispersed.glb"), &crate::blobs::Files).unwrap();
+        assert_eq!(model.materials[0].dispersion, 0.625);
+        assert_eq!(model.materials[0].transmission, 1.0);
+        let bytes = container(&document(-0.5), &[0u8; 4]);
+        let error = Model::open(&bytes, Path::new("dispersed.glb"), &crate::blobs::Files)
+            .err()
+            .unwrap();
+        assert!(error.contains("dispersion"), "{error}");
+    }
+
+    #[test]
     fn punctual_lights_parse() {
         let document = serde_json::json!({
             "asset": {"version": "2.0"},

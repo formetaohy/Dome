@@ -14,7 +14,8 @@ const SHEEN: &str = "KHR_materials_sheen";
 const ANISOTROPY: &str = "KHR_materials_anisotropy";
 const TRANSMISSION: &str = "KHR_materials_transmission";
 const IRIDESCENCE: &str = "KHR_materials_iridescence";
-const MATERIAL_EXTENSIONS: [&str; 9] = [
+const DISPERSION: &str = "KHR_materials_dispersion";
+const MATERIAL_EXTENSIONS: [&str; 10] = [
     EMISSIVE_STRENGTH,
     SPECULAR,
     IOR,
@@ -24,6 +25,7 @@ const MATERIAL_EXTENSIONS: [&str; 9] = [
     ANISOTROPY,
     TRANSMISSION,
     IRIDESCENCE,
+    DISPERSION,
 ];
 
 #[derive(serde::Deserialize)]
@@ -84,6 +86,11 @@ struct Iridescence {
     iridescence_thickness_minimum: Option<f32>,
     iridescence_thickness_maximum: Option<f32>,
     iridescence_thickness_texture: Option<TextureInfo>,
+}
+
+#[derive(serde::Deserialize)]
+struct Dispersion {
+    dispersion: Option<f32>,
 }
 
 #[derive(serde::Deserialize)]
@@ -193,6 +200,7 @@ pub struct Material {
     pub iridescence_thickness_minimum: f32,
     pub iridescence_thickness_maximum: f32,
     pub iridescence_thickness_texture: Option<TextureSlot>,
+    pub dispersion: f32,
 }
 
 impl Material {
@@ -355,6 +363,7 @@ pub(crate) fn build(
                 iridescence_thickness_minimum: held_ext.iridescence_thickness_minimum,
                 iridescence_thickness_maximum: held_ext.iridescence_thickness_maximum,
                 iridescence_thickness_texture: held_ext.iridescence_thickness_texture,
+                dispersion: held_ext.dispersion,
             })
         })
         .collect()
@@ -392,6 +401,7 @@ struct Resolved {
     iridescence_thickness_maximum: f32,
     iridescence_texture: Option<TextureSlot>,
     iridescence_thickness_texture: Option<TextureSlot>,
+    dispersion: f32,
 }
 
 impl Default for Resolved {
@@ -428,6 +438,7 @@ impl Default for Resolved {
             iridescence_thickness_maximum: 400.0,
             iridescence_texture: None,
             iridescence_thickness_texture: None,
+            dispersion: 0.0,
         }
     }
 }
@@ -660,6 +671,15 @@ fn extensions(
             .as_ref()
             .map(|info| slot(info, textures, what))
             .transpose()?;
+    }
+    if let Some(dispersion) = extensions
+        .parse::<Dispersion>(DISPERSION)
+        .map_err(|error| format!("{what} holds the dispersion extension {error}"))?
+    {
+        held.dispersion = dispersion.dispersion.unwrap_or(0.0);
+        if !held.dispersion.is_finite() || held.dispersion < 0.0 {
+            return Err(format!("{what} holds the dispersion {}", held.dispersion));
+        }
     }
     held.unlit = extensions.contains(UNLIT);
     Ok(held)

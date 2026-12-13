@@ -77,6 +77,7 @@ pub struct MaterialAsset {
     pub iridescence_thickness_maximum: f32,
     pub iridescence_image: Option<MaterialTexture>,
     pub iridescence_thickness_image: Option<MaterialTexture>,
+    pub dispersion: f32,
 }
 
 impl MaterialAsset {
@@ -128,6 +129,7 @@ impl MaterialAsset {
             iridescence_thickness_maximum: 400.0,
             iridescence_image: None,
             iridescence_thickness_image: None,
+            dispersion: 0.0,
         }
     }
 
