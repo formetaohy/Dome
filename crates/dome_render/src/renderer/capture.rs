@@ -237,24 +237,24 @@ impl Renderer {
                 compute.dispatch(&self.shadow_occluder, &group, workgroups);
             }
             let clear_draw = Draw::new(&self.shadow_clear, &[], CLEAR_VERTICES);
-            for (at, task) in self.vsm.probe_tasks().iter().enumerate() {
-                let (origin_x, origin_y) = self.vsm.page_viewport(task.phys);
-                let viewport = Viewport::new(
-                    origin_x,
-                    origin_y,
-                    crate::abi::PAGE_TEXELS as f32,
-                    crate::abi::PAGE_TEXELS as f32,
-                );
-                let view_group = self.shadow.bind_group(
-                    2,
-                    &crate::batch::view_entries(
-                        self.vsm.page_view_binding(at),
-                        self.captures.visible_view(crate::capture::SHADOW_VIEW),
-                    ),
-                );
-                submission.render(
-                    Pass::depth_keep("capture shadow", self.vsm.depth()),
-                    |render| {
+            submission.render(
+                Pass::depth_keep("capture shadow", self.vsm.depth()),
+                |render| {
+                    for (at, task) in self.vsm.probe_tasks().iter().enumerate() {
+                        let (origin_x, origin_y) = self.vsm.page_viewport(task.phys);
+                        let viewport = Viewport::new(
+                            origin_x,
+                            origin_y,
+                            crate::abi::PAGE_TEXELS as f32,
+                            crate::abi::PAGE_TEXELS as f32,
+                        );
+                        let view_group = self.shadow.bind_group(
+                            2,
+                            &crate::batch::view_entries(
+                                self.vsm.page_view_binding(at),
+                                self.captures.visible_view(crate::capture::SHADOW_VIEW),
+                            ),
+                        );
                         render.draw(clear_draw.viewport(viewport));
                         for run in &self.opaque_runs {
                             let pipeline = if run.two_sided {
@@ -280,9 +280,9 @@ impl Renderer {
                                 .viewport(viewport),
                             );
                         }
-                    },
-                );
-            }
+                    }
+                },
+            );
             let blur = self.vsm.blur_tasks(self.vsm.probe_tasks());
             if !blur.is_empty() {
                 self.write_blur_bounds(&blur);
