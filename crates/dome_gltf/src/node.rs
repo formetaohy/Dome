@@ -1,5 +1,6 @@
 use crate::document::Node as NodeDef;
 use dome_math::{Quat, Transform, Vec3};
+use std::collections::BTreeMap;
 
 pub struct Node {
     pub name: Option<String>,
@@ -9,7 +10,16 @@ pub struct Node {
     pub camera: Option<usize>,
     pub weights: Option<[f32; 4]>,
     pub light: Option<usize>,
+    pub instances: Vec<Instance>,
     pub children: Vec<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Instance {
+    pub translation: [f32; 3],
+    pub rotation: [f32; 4],
+    pub scale: [f32; 3],
+    pub color: [f32; 4],
 }
 
 #[derive(serde::Deserialize)]
@@ -17,8 +27,16 @@ struct LightRef {
     light: usize,
 }
 
+#[derive(serde::Deserialize)]
+struct Instancing {
+    attributes: BTreeMap<String, usize>,
+}
+
+pub(crate) const INSTANCING: &str = "EXT_mesh_gpu_instancing";
+
 pub(crate) fn build(
     document: &crate::document::Document,
+    store: &crate::accessor::Store<'_>,
     lights: usize,
     what: &str,
 ) -> Result<Vec<Node>, String> {
@@ -51,10 +69,163 @@ pub(crate) fn build(
                 camera: node.camera,
                 weights: weights(node, document, &what)?,
                 light,
+                instances: instances(node, store, &what)?,
                 children: node.children.clone().unwrap_or_default(),
             })
         })
         .collect()
+}
+
+fn instances(
+    node: &NodeDef,
+    store: &crate::accessor::Store<'_>,
+    what: &str,
+) -> Result<Vec<Instance>, String> {
+    let Some(extensions) = &node.extensions else {
+        return Ok(Vec::new());
+    };
+    let Some(def) = extensions
+        .parse::<Instancing>(INSTANCING)
+        .map_err(|error| format!("{what} holds its gpu instancing {error}"))?
+    else {
+        return Ok(Vec::new());
+    };
+    if node.mesh.is_none() {
+        return Err(format!("{what} holds instancing on a node of no mesh"));
+    }
+    let translation = def
+        .attributes
+        .get("TRANSLATION")
+        .map(|index| store.accessor(*index))
+        .transpose()?;
+    let rotation = def
+        .attributes
+        .get("ROTATION")
+        .map(|index| store.accessor(*index))
+        .transpose()?;
+    let scale = def
+        .attributes
+        .get("SCALE")
+        .map(|index| store.accessor(*index))
+        .transpose()?;
+    let color = def
+        .attributes
+        .get("_COLOR")
+        .map(|index| store.accessor(*index))
+        .transpose()?;
+    let count = [
+        translation.as_ref().map(|held| held.count()),
+        rotation.as_ref().map(|held| held.count()),
+        scale.as_ref().map(|held| held.count()),
+        color.as_ref().map(|held| held.count()),
+    ]
+    .into_iter()
+    .flatten()
+    .next()
+    .unwrap_or(0);
+    for held in [
+        rotation.as_ref().map(|held| held.count()),
+        scale.as_ref().map(|held| held.count()),
+        color.as_ref().map(|held| held.count()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if held != count {
+            return Err(format!(
+                "{what} holds instancing attributes counted {held} where {count} stand"
+            ));
+        }
+    }
+    if let Some(held) = &translation
+        && held.components() != 3
+    {
+        return Err(format!(
+            "{what} holds instance translations of {} components",
+            held.components()
+        ));
+    }
+    if let Some(held) = &rotation
+        && held.components() != 4
+    {
+        return Err(format!(
+            "{what} holds instance rotations of {} components",
+            held.components()
+        ));
+    }
+    if let Some(held) = &scale
+        && held.components() != 3
+    {
+        return Err(format!(
+            "{what} holds instance scales of {} components",
+            held.components()
+        ));
+    }
+    if let Some(held) = &color
+        && held.components() != 3
+        && held.components() != 4
+    {
+        return Err(format!(
+            "{what} holds instance colors of {} components",
+            held.components()
+        ));
+    }
+    let mut instances = Vec::with_capacity(count);
+    for at in 0..count {
+        let translation = match &translation {
+            Some(held) => held.vector3(at)?,
+            None => [0.0; 3],
+        };
+        let rotation = match &rotation {
+            Some(held) => {
+                let quat = held.vector4(at)?;
+                let length2 =
+                    quat[0] * quat[0] + quat[1] * quat[1] + quat[2] * quat[2] + quat[3] * quat[3];
+                if length2 <= 0.000001 || !quat.iter().all(|value| value.is_finite()) {
+                    return Err(format!("{what} holds an instance rotation of no length"));
+                }
+                let inverse = 1.0 / length2.sqrt();
+                [
+                    quat[0] * inverse,
+                    quat[1] * inverse,
+                    quat[2] * inverse,
+                    quat[3] * inverse,
+                ]
+            }
+            None => [0.0, 0.0, 0.0, 1.0],
+        };
+        let scale = match &scale {
+            Some(held) => held.vector3(at)?,
+            None => [1.0; 3],
+        };
+        let color = match &color {
+            Some(held) => {
+                let held_color = if held.components() == 3 {
+                    let rgb = held.vector3(at)?;
+                    [rgb[0], rgb[1], rgb[2], 1.0]
+                } else {
+                    held.vector4(at)?
+                };
+                if !held_color.iter().all(|value| (0.0..=1.0).contains(value)) {
+                    return Err(format!("{what} holds an instance color of {held_color:?}"));
+                }
+                held_color
+            }
+            None => [1.0; 4],
+        };
+        if !translation.iter().all(|value| value.is_finite())
+            || !scale.iter().all(|value| value.is_finite())
+        {
+            return Err(format!("{what} holds an instance of no finite number"));
+        }
+        instances.push(Instance {
+            translation,
+            rotation,
+            scale,
+            color,
+        });
+    }
+    Ok(instances)
 }
 
 fn weights(

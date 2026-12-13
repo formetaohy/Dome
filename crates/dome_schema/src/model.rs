@@ -1,7 +1,7 @@
 use crate::NodeComponents;
 use crate::node::{MeshRef, SkinRef};
 use dome_gltf::{AlphaMode, Filter, LightKind, Model, Sampler, TextureSlot, Wrap};
-use dome_math::Vec3;
+use dome_math::{Quat, Transform, Vec3};
 use dome_render::{
     AddressMode, DirectionalLight, FilterMode, MipFilter, PointLight, SamplerDesc,
     SkinVertexRecord, SpotLight, TextureCoordinate, TextureTransform,
@@ -251,6 +251,7 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
             None => instance.id.clone(),
         });
         node.set_owner(instance.id.as_str());
+        let instanced = !source.instances.is_empty();
         if let Some(mesh) = source.mesh {
             let primitives = primitives_of(held, mesh, &model.path)?;
             if primitives == 0 {
@@ -259,7 +260,7 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
                     model.path.display(),
                 ));
             }
-            if primitives == 1 {
+            if primitives == 1 && !instanced {
                 node.insert(mesh_ref(
                     held,
                     mesh,
@@ -267,11 +268,13 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
                     model,
                     &default_material,
                     source.weights,
+                    Vec3::ONE,
                 ));
             }
         }
         if let Some(skin) = source.skin
             && source.mesh.is_some()
+            && !instanced
         {
             node.insert(SkinRef::new(
                 format!("{}_skin_{skin}", instance.id).as_str(),
@@ -330,7 +333,69 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
         nodes.push(node);
         if let Some(mesh) = source.mesh {
             let primitives = primitives_of(held, mesh, &model.path)?;
-            if primitives > 1 {
+            if instanced {
+                for (at, held_instance) in source.instances.iter().enumerate() {
+                    let mut child = Node::new(unique(&format!("{parent}_i{at}"), &mut used));
+                    child.parent = Some(parent.clone());
+                    child.set_owner(instance.id.as_str());
+                    child.set_transform(Transform::from_scale_rotation_translation(
+                        Vec3::from_array(held_instance.scale),
+                        Quat::new(
+                            held_instance.rotation[0],
+                            held_instance.rotation[1],
+                            held_instance.rotation[2],
+                            held_instance.rotation[3],
+                        ),
+                        Vec3::from_array(held_instance.translation),
+                    ));
+                    let tint = Vec3::new(
+                        held_instance.color[0],
+                        held_instance.color[1],
+                        held_instance.color[2],
+                    );
+                    if primitives == 1 {
+                        child.insert(mesh_ref(
+                            held,
+                            mesh,
+                            0,
+                            model,
+                            &default_material,
+                            source.weights,
+                            tint,
+                        ));
+                    }
+                    if let Some(skin) = source.skin {
+                        child.insert(SkinRef::new(
+                            format!("{}_skin_{skin}", instance.id).as_str(),
+                        ));
+                    }
+                    let parented = child.id.clone();
+                    nodes.push(child);
+                    if primitives > 1 {
+                        for primitive in 0..primitives {
+                            let mut grandchild =
+                                Node::new(unique(&format!("{parented}_p{primitive}"), &mut used));
+                            grandchild.parent = Some(parented.clone());
+                            grandchild.set_owner(instance.id.as_str());
+                            grandchild.insert(mesh_ref(
+                                held,
+                                mesh,
+                                primitive,
+                                model,
+                                &default_material,
+                                source.weights,
+                                tint,
+                            ));
+                            if let Some(skin) = source.skin {
+                                grandchild.insert(SkinRef::new(
+                                    format!("{}_skin_{skin}", instance.id).as_str(),
+                                ));
+                            }
+                            nodes.push(grandchild);
+                        }
+                    }
+                }
+            } else if primitives > 1 {
                 for primitive in 0..primitives {
                     let mut child = Node::new(unique(&format!("{parent}_p{primitive}"), &mut used));
                     child.parent = Some(parent.clone());
@@ -342,6 +407,7 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
                         model,
                         &default_material,
                         source.weights,
+                        Vec3::ONE,
                     ));
                     if let Some(skin) = source.skin {
                         child.insert(SkinRef::new(
@@ -374,6 +440,7 @@ fn mesh_ref(
     entry: &ModelEntry,
     default: &Option<String>,
     weights: Option<[f32; 4]>,
+    tint: Vec3,
 ) -> MeshRef {
     let held = &model.meshes[mesh].primitives[primitive];
     let mesh_id = format!("{}_mesh_{mesh}_{primitive}", entry.id);
@@ -383,7 +450,7 @@ fn mesh_ref(
             .clone()
             .expect("a default material stands for a primitive of no material"),
     };
-    let reference = MeshRef::new(mesh_id.as_str(), material.as_str(), Vec3::ONE);
+    let reference = MeshRef::new(mesh_id.as_str(), material.as_str(), tint);
     match weights {
         Some(values) => reference.with_morph_weights(values),
         None => reference,
@@ -615,6 +682,7 @@ mod tests {
                 camera: Some(0),
                 weights: None,
                 light: None,
+                instances: Vec::new(),
                 children: Vec::new(),
             }],
             lights: Vec::new(),
@@ -661,6 +729,7 @@ mod tests {
             camera: None,
             weights: None,
             light: None,
+            instances: Vec::new(),
             children: Vec::new(),
         };
         let held = Model {
@@ -702,6 +771,65 @@ mod tests {
         let expansion = expand(&instance, &entry, &held).unwrap();
         assert_eq!(expansion.nodes.len(), 2);
         assert_eq!(expansion.animations.len(), 1);
+    }
+
+    #[test]
+    fn instances_expand_to_child_nodes() {
+        use dome_gltf::{Instance, Mesh, Primitive, Vertex};
+        let vertex = |position: [f32; 3]| Vertex {
+            position,
+            normal: [0.0, 0.0, 1.0],
+            uv: [0.0, 0.0],
+            uv1: [0.0, 0.0],
+            color: [1.0; 4],
+            tangent: [0.0; 4],
+        };
+        let mut held = model_with(GltfCamera::Perspective {
+            yfov: 0.9,
+            aspect_ratio: None,
+            znear: 0.1,
+            zfar: Some(100.0),
+        });
+        held.cameras.clear();
+        held.nodes[0].camera = None;
+        held.nodes[0].mesh = Some(0);
+        held.nodes[0].instances = vec![
+            Instance {
+                translation: [2.0, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0; 3],
+                color: [1.0, 0.5, 0.25, 1.0],
+            },
+            Instance {
+                translation: [0.0, 3.0, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [2.0; 3],
+                color: [1.0; 4],
+            },
+        ];
+        held.meshes = vec![Mesh {
+            primitives: vec![Primitive {
+                vertices: vec![
+                    vertex([0.0, 0.0, 0.0]),
+                    vertex([1.0, 0.0, 0.0]),
+                    vertex([0.0, 1.0, 0.0]),
+                ],
+                indices: vec![0, 1, 2],
+                skin: None,
+                morphs: Vec::new(),
+                material: None,
+            }],
+            weights: [0.0; 4],
+        }];
+        let instance = Node::new("inst");
+        let entry = ModelEntry::new("m", "m.glb");
+        let expansion = expand(&instance, &entry, &held).unwrap();
+        assert_eq!(expansion.nodes.len(), 3);
+        assert!(expansion.nodes[0].component::<MeshRef>().is_none());
+        let first = expansion.nodes[1].component::<MeshRef>().unwrap();
+        assert_eq!(first.tint, Vec3::new(1.0, 0.5, 0.25));
+        assert_eq!(expansion.nodes[1].transform().translation.x, 2.0);
+        assert_eq!(expansion.nodes[2].transform().scale.x, 2.0);
     }
 
     #[test]

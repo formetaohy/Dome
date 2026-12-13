@@ -21,7 +21,7 @@ pub use material::{TextureCoordinate, TextureSlot, TextureTransform};
 pub use model::{
     Animation, Camera, Channel, Light, LightKind, Mesh, Model, ModelSources, MorphTarget, Primitive,
 };
-pub use node::Node;
+pub use node::{Instance, Node};
 pub use sampler::{Filter, Sampler, Wrap};
 pub use texture::Texture;
 pub use vertex::{SkinVertex, Vertex};

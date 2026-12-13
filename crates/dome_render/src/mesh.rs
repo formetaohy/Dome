@@ -1170,9 +1170,7 @@ fn simplify(
             held.morph_positions[target] += Vec3::from_array(held_morph.positions[source]);
             held.morph_normals[target] += Vec3::from_array(held_morph.normals[source]);
             let delta = held_morph.tangents.get(source).copied().unwrap_or([0.0; 4]);
-            for (held_channel, delta_channel) in
-                held.morph_tangents[target].iter_mut().zip(delta)
-            {
+            for (held_channel, delta_channel) in held.morph_tangents[target].iter_mut().zip(delta) {
                 *held_channel += delta_channel;
             }
         }

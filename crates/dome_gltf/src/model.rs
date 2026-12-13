@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const SUPPORTED_EXTENSIONS: [&str; 12] = [
+const SUPPORTED_EXTENSIONS: [&str; 13] = [
     "KHR_texture_transform",
     "KHR_materials_emissive_strength",
     "KHR_materials_specular",
@@ -25,6 +25,7 @@ const SUPPORTED_EXTENSIONS: [&str; 12] = [
     "EXT_meshopt_compression",
     "EXT_texture_webp",
     "KHR_animation_pointer",
+    "EXT_mesh_gpu_instancing",
 ];
 
 pub(crate) const LIGHTS_PUNCTUAL: &str = "KHR_lights_punctual";
@@ -200,7 +201,7 @@ impl Model {
         let skins = skins(&document, &store, &what)?;
         let animations = animations(&document, &store, &what)?;
         let lights = lights(&document, &what)?;
-        let nodes = node::build(&document, lights.len(), &what)?;
+        let nodes = node::build(&document, &store, lights.len(), &what)?;
         validate_nodes(&nodes, &document, &skins, &what)?;
         validate_skins(&nodes, &meshes, &skins, &what)?;
         let roots = roots(&document, &nodes)?;
@@ -1353,6 +1354,78 @@ mod tests {
         assert_eq!(morph.tangents[0], [0.25, 0.0, 0.0, 0.0]);
         assert_eq!(morph.tangents[2], [0.0, 0.0, 0.25, 0.0]);
         assert!(morph.normals.iter().all(|normal| *normal == [0.0; 3]));
+    }
+
+    fn instanced(translations: usize, colors: usize, mesh: bool) -> Vec<u8> {
+        let mut bin = Vec::new();
+        for value in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            bin.extend_from_slice(&value.to_le_bytes());
+        }
+        for at in 0..translations {
+            for value in [at as f32 * 2.0, 0.0, 0.0] {
+                bin.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        for at in 0..colors {
+            for value in [at as f32 * 0.5, 0.25, 1.0, 1.0] {
+                bin.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        let node = if mesh {
+            serde_json::json!({"mesh": 0, "extensions": {"EXT_mesh_gpu_instancing": {
+                "attributes": {"TRANSLATION": 1, "_COLOR": 2}
+            }}})
+        } else {
+            serde_json::json!({"extensions": {"EXT_mesh_gpu_instancing": {
+                "attributes": {"TRANSLATION": 1}
+            }}})
+        };
+        let document = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": ["EXT_mesh_gpu_instancing"],
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [node],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+                {"buffer": 0, "byteOffset": 36, "byteLength": translations * 12},
+                {"buffer": 0, "byteOffset": 36 + translations * 12, "byteLength": colors * 16}
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": 1, "componentType": 5126, "count": translations, "type": "VEC3"},
+                {"bufferView": 2, "componentType": 5126, "count": colors, "type": "VEC4"}
+            ]
+        });
+        container(&document, &bin)
+    }
+
+    #[test]
+    fn gpu_instances_parse() {
+        let bytes = instanced(2, 2, true);
+        let model = Model::open(&bytes, Path::new("instanced.glb"), &crate::blobs::Files).unwrap();
+        let instances = &model.nodes[0].instances;
+        assert_eq!(instances.len(), 2);
+        assert_eq!(instances[1].translation, [2.0, 0.0, 0.0]);
+        assert_eq!(instances[1].color, [0.5, 0.25, 1.0, 1.0]);
+        assert_eq!(instances[0].rotation, [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(instances[0].scale, [1.0; 3]);
+    }
+
+    #[test]
+    fn mismatched_instance_counts_fail() {
+        let bytes = instanced(2, 3, true);
+        let error = Model::open(&bytes, Path::new("instanced.glb"), &crate::blobs::Files)
+            .err()
+            .unwrap();
+        assert!(error.contains("counted 3 where 2 stand"), "{error}");
+        let bytes = instanced(1, 1, false);
+        let error = Model::open(&bytes, Path::new("instanced.glb"), &crate::blobs::Files)
+            .err()
+            .unwrap();
+        assert!(error.contains("node of no mesh"), "{error}");
     }
 
     #[test]
