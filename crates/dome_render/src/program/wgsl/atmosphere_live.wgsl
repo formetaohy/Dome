@@ -29,18 +29,21 @@ fn vertex(@builtin(vertex_index) vertex: u32) -> VertexOut {
     return output;
 }
 
-@fragment
-fn fragment(input: FragmentIn) -> @location(0) vec4<f32> {
-    let held_view = view[0u];
-    let ray = input.at;
+fn live_direction(ray: vec2<f32>, held_view: Sky) -> vec4<f32> {
     let far = held_view.inverse0 * ray.x + held_view.inverse1 * ray.y + held_view.inverse2 + held_view.inverse3;
     let at = vec4<f32>(far.x / far.w, far.y / far.w, far.z / far.w, 1.0) - held_view.eye;
-    let direction = turned(
+    return turned(
         held_view.environment0,
         held_view.environment1,
         held_view.environment2,
         normalized(at),
     );
+}
+
+@fragment
+fn fragment(input: FragmentIn) -> @location(0) vec4<f32> {
+    let held_view = view[0u];
+    let direction = live_direction(input.at, held_view);
     let held = setup[0u];
     let origin = vec4<f32>(0.0, ATMOSPHERE_GROUND + held.altitude, 0.0, 0.0);
     var radiance = vec4<f32>(0.0, 0.0, 0.0, 0.0);
@@ -91,11 +94,33 @@ fn fragment(input: FragmentIn) -> @location(0) vec4<f32> {
     if (held.disk == 1u) {
         let angle = acos(min(max(dot3(direction, held.sun), -1.0), 1.0));
         let half = 0.5 * max(length(dpdx(direction)), length(dpdy(direction)));
-        let coverage = min(max((0.004675 + half - angle) / max(2.0 * half, 0.000001), 0.0), 1.0);
-        if (coverage > 0.0) {
-            let disk = sampled(transmittance, lut_sampler, held.sun.y, held.altitude)
-                * (1.0 / (PI * 0.0000218556));
-            radiance = radiance + disk * coverage;
+        if (angle < 0.004675 + 2.0 * half) {
+            let step_x = dpdx(input.at);
+            let step_y = dpdy(input.at);
+            let offsets = array<vec2<f32>, 4>(
+                vec2<f32>(-0.25, -0.25),
+                vec2<f32>(0.25, -0.25),
+                vec2<f32>(-0.25, 0.25),
+                vec2<f32>(0.25, 0.25),
+            );
+            var coverage = 0.0;
+            for (var sample = 0u; sample < 4u; sample = sample + 1u) {
+                let shifted = live_direction(
+                    input.at + step_x * offsets[sample].x + step_y * offsets[sample].y,
+                    held_view,
+                );
+                let shifted_angle = acos(min(max(dot3(shifted, held.sun), -1.0), 1.0));
+                coverage = coverage + min(
+                    max((0.004675 + 0.5 * half - shifted_angle) / max(half, 0.000001), 0.0),
+                    1.0,
+                );
+            }
+            coverage = coverage * 0.25;
+            if (coverage > 0.0) {
+                let disk = sampled(transmittance, lut_sampler, held.sun.y, held.altitude)
+                    * (1.0 / (PI * 0.0000218556));
+                radiance = radiance + disk * coverage;
+            }
         }
     }
     return vec4<f32>(
