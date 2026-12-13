@@ -372,6 +372,12 @@ impl VirtualShadows {
                 }
             }
         }
+        invalidate_undemanded(
+            &mut self.table,
+            &mut self.reverse,
+            &self.demanded,
+            0..PROBE_BASE,
+        );
         self.tasks.clear();
         for (at, cascade) in cascades.iter().enumerate() {
             self.cascade_pages[at] = cascade.pages_x;
@@ -564,6 +570,28 @@ impl VirtualShadows {
             (phys % pool_pages_x * PAGE_TEXELS) as f32,
             (phys / pool_pages_x * PAGE_TEXELS) as f32,
         )
+    }
+}
+
+fn invalidate_undemanded(
+    table: &mut [u32],
+    reverse: &mut [i32],
+    demanded: &[bool],
+    range: std::ops::Range<usize>,
+) {
+    for vpage in range {
+        if demanded[vpage] {
+            continue;
+        }
+        let entry = table[vpage];
+        let phys_plus = entry & 0xFFFF;
+        if phys_plus > 0 {
+            let phys = (phys_plus - 1) as usize;
+            if reverse[phys] == vpage as i32 {
+                reverse[phys] = -1;
+            }
+        }
+        table[vpage] = 0;
     }
 }
 
@@ -803,6 +831,32 @@ mod tests {
         .expect("a sphere ahead projects");
         assert!((ahead.0 - 0.4).abs() < 1e-6, "{ahead:?}");
         assert!((ahead.2 - 0.6).abs() < 1e-6, "{ahead:?}");
+    }
+
+    #[test]
+    fn undemanded_pages_lose_their_physical_homes() {
+        let mut table = vec![0u32; 6];
+        let mut reverse = vec![-1i32; 4];
+        table[0] = (7 << 16) | 2;
+        reverse[1] = 0;
+        table[2] = (7 << 16) | 4;
+        reverse[3] = 2;
+        table[4] = (9 << 16) | 1;
+        reverse[0] = 4;
+        let demanded = [true, false, false, false, true, false];
+        invalidate_undemanded(&mut table, &mut reverse, &demanded, 0..5);
+        assert_eq!(table[0], (7 << 16) | 2);
+        assert_eq!(reverse[1], 0);
+        assert_eq!(table[2], 0);
+        assert_eq!(reverse[3], -1);
+        assert_eq!(table[4], (9 << 16) | 1);
+        assert_eq!(table[5], 0);
+        table[1] = (3 << 16) | 3;
+        reverse[2] = 1;
+        let demanded = [false; 6];
+        invalidate_undemanded(&mut table, &mut reverse, &demanded, 0..6);
+        assert!(table.iter().all(|held| *held == 0));
+        assert!(reverse.iter().all(|held| *held == -1));
     }
 
     #[test]
