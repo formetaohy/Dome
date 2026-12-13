@@ -170,6 +170,7 @@ impl Model {
         validate_nodes(&nodes, &document, &skins, &what)?;
         validate_skins(&nodes, &meshes, &skins, &what)?;
         let roots = roots(&document, &nodes)?;
+        check_cameras(&document, &nodes, &roots, &what)?;
         Ok(Self {
             images,
             textures,
@@ -637,6 +638,34 @@ fn visit(nodes: &[Node], index: usize, state: &mut [u8], what: &str) -> Result<(
             1 => return Err(format!("{what} closes the node {next} into a cycle")),
             _ => {}
         }
+    }
+    Ok(())
+}
+
+fn check_cameras(
+    document: &Document,
+    nodes: &[Node],
+    roots: &[usize],
+    what: &str,
+) -> Result<(), String> {
+    let mut seen = vec![false; nodes.len()];
+    let mut stack: Vec<usize> = roots.to_vec();
+    while let Some(at) = stack.pop() {
+        if seen[at] {
+            continue;
+        }
+        seen[at] = true;
+        if let Some(camera) = document.nodes[at].camera {
+            if camera >= document.cameras.len() {
+                return Err(format!(
+                    "{what} names the camera {camera} on node {at} of its scene, which the model does not hold"
+                ));
+            }
+            return Err(format!(
+                "{what} holds the camera {camera} on node {at} of its scene"
+            ));
+        }
+        stack.extend(&nodes[at].children);
     }
     Ok(())
 }

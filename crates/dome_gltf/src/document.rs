@@ -30,6 +30,8 @@ pub(crate) struct Document {
     pub(crate) buffer_views: Vec<BufferView>,
     #[serde(default)]
     pub(crate) accessors: Vec<Accessor>,
+    #[serde(default)]
+    pub(crate) cameras: Vec<serde_json::Value>,
     pub(crate) extensions_required: Option<Vec<String>>,
     pub(crate) extensions: Option<Extensions>,
     #[serde(default)]
@@ -53,6 +55,7 @@ pub(crate) struct Node {
     pub(crate) children: Option<Vec<usize>>,
     pub(crate) mesh: Option<usize>,
     pub(crate) skin: Option<usize>,
+    pub(crate) camera: Option<usize>,
     pub(crate) weights: Option<Vec<f32>>,
     pub(crate) extensions: Option<Extensions>,
     pub(crate) matrix: Option<[f32; 16]>,
