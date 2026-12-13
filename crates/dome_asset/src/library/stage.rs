@@ -682,6 +682,7 @@ impl Staging {
             .map(|target| dome_render::MorphTarget {
                 positions: target.positions.clone(),
                 normals: target.normals.clone(),
+                tangents: target.tangents.clone(),
             })
             .collect();
         let mesh = if morphs.is_empty() {

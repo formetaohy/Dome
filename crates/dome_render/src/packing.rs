@@ -20,10 +20,14 @@ pub(crate) fn pack_morphs(targets: &[MorphTarget], vertices: usize) -> Vec<Packe
     let mut packed = Vec::with_capacity(vertices * 4);
     for vertex in 0..vertices {
         for target in 0..4 {
-            let held = targets
-                .get(target)
-                .map(|held| (held.positions[vertex], held.normals[vertex]));
-            let (position, normal) = held.unwrap_or(([0.0; 3], [0.0; 3]));
+            let held = targets.get(target).map(|held| {
+                (
+                    held.positions[vertex],
+                    held.normals[vertex],
+                    held.tangents.get(vertex).copied().unwrap_or([0.0; 4]),
+                )
+            });
+            let (position, normal, tangent) = held.unwrap_or(([0.0; 3], [0.0; 3], [0.0; 4]));
             packed.push(PackedMorphRecord {
                 position: crate::abi::Fvec4 {
                     x: position[0],
@@ -36,6 +40,12 @@ pub(crate) fn pack_morphs(targets: &[MorphTarget], vertices: usize) -> Vec<Packe
                     y: normal[1],
                     z: normal[2],
                     w: 0.0,
+                },
+                tangent: crate::abi::Fvec4 {
+                    x: tangent[0],
+                    y: tangent[1],
+                    z: tangent[2],
+                    w: tangent[3],
                 },
             });
         }

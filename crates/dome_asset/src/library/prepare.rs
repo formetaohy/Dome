@@ -287,6 +287,7 @@ pub(super) fn mesh_data(
                     .map(|target| dome_gltf::MorphTarget {
                         positions: target.positions.clone(),
                         normals: target.normals.clone(),
+                        tangents: target.tangents.clone(),
                     })
                     .collect::<Vec<_>>(),
                 mesh.weights,

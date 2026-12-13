@@ -18,6 +18,7 @@ const MORPH_BYTES: u64 = size_of::<PackedMorphRecord>() as u64;
 pub struct MorphTarget {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
+    pub tangents: Vec<[f32; 4]>,
 }
 const INDEX_BYTES: u64 = size_of::<u32>() as u64;
 
@@ -1123,6 +1124,7 @@ fn simplify(
         count: u32,
         morph_positions: Vec<Vec3>,
         morph_normals: Vec<Vec3>,
+        morph_tangents: Vec<[f32; 4]>,
     }
     let mut cells: HashMap<(i32, i32, i32), usize> = HashMap::new();
     let mut collapsed: Vec<Accum> = Vec::new();
@@ -1147,6 +1149,7 @@ fn simplify(
                 count: 0,
                 morph_positions: vec![Vec3::ZERO; morphs.len()],
                 morph_normals: vec![Vec3::ZERO; morphs.len()],
+                morph_tangents: vec![[0.0; 4]; morphs.len()],
             });
             collapsed.len() - 1
         });
@@ -1166,6 +1169,12 @@ fn simplify(
         for (target, held_morph) in morphs.iter().enumerate() {
             held.morph_positions[target] += Vec3::from_array(held_morph.positions[source]);
             held.morph_normals[target] += Vec3::from_array(held_morph.normals[source]);
+            let delta = held_morph.tangents.get(source).copied().unwrap_or([0.0; 4]);
+            for (held_channel, delta_channel) in
+                held.morph_tangents[target].iter_mut().zip(delta)
+            {
+                *held_channel += delta_channel;
+            }
         }
         remap.push(at as u32);
     }
@@ -1243,6 +1252,7 @@ fn simplify(
         .map(|_| MorphTarget {
             positions: Vec::new(),
             normals: Vec::new(),
+            tangents: Vec::new(),
         })
         .collect();
     for slot in 0..collapsed.len() {
@@ -1257,6 +1267,13 @@ fn simplify(
             simplified
                 .normals
                 .push((collapsed[slot].morph_normals[target_index] / count).to_array());
+            let averaged = collapsed[slot].morph_tangents[target_index];
+            simplified.tangents.push([
+                averaged[0] / count,
+                averaged[1] / count,
+                averaged[2] / count,
+                averaged[3] / count,
+            ]);
         }
     }
     Some(Lod {

@@ -18,6 +18,7 @@ struct Placed {
 fn posed(held: Instance, vertex: u32, base: u32, rest: vec4<f32>, normal: vec4<f32>, tangent: vec4<f32>) -> Placed {
     var displaced = rest;
     var displaced_normal = normal;
+    var displaced_tangent = tangent;
     if held.morph_count > 0u {
         var level = 0u;
         if held.lod_counts.y > 0u && vertex >= held.lod_firsts.y {
@@ -36,10 +37,11 @@ fn posed(held: Instance, vertex: u32, base: u32, rest: vec4<f32>, normal: vec4<f
             let scaled = held.morph_weights[channel];
             displaced += delta.position * scaled;
             displaced_normal += delta.normal * scaled;
+            displaced_tangent += delta.tangent * scaled;
         }
     }
     if held.joints == 0u {
-        return Placed(displaced, displaced_normal, tangent);
+        return Placed(displaced, displaced_normal, displaced_tangent);
     }
     let skin = unpack_skin(skins[held.skin + (vertex - held.vertex)]);
     let at = held.palette + base;
@@ -50,7 +52,7 @@ fn posed(held: Instance, vertex: u32, base: u32, rest: vec4<f32>, normal: vec4<f
     return Placed(
         blended(first, second, third, fourth, skin.weights, displaced),
         blended(first, second, third, fourth, skin.weights, displaced_normal),
-        blended(first, second, third, fourth, skin.weights, tangent),
+        blended(first, second, third, fourth, skin.weights, displaced_tangent),
     );
 }
 

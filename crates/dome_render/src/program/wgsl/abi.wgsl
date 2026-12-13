@@ -82,6 +82,7 @@ struct PackedSkin {
 struct PackedMorph {
     position: vec4<f32>,
     normal: vec4<f32>,
+    tangent: vec4<f32>,
 };
 
 struct Joint {

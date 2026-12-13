@@ -138,6 +138,7 @@ pub struct Mesh {
 pub struct MorphTarget {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
+    pub tangents: Vec<[f32; 4]>,
 }
 
 pub(crate) const MAX_MORPH_TARGETS: usize = 4;
@@ -1306,6 +1307,52 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.contains("/materials/0/emissiveFactor"), "{error}");
+    }
+
+    #[test]
+    fn morph_tangent_deltas_parse() {
+        let mut bin = Vec::new();
+        for chunk in [
+            vec![0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            vec![0.0f32, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0],
+            vec![0.5f32, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.5],
+            vec![
+                0.25f32, 0.0, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0, 0.0, 0.0, 0.25, 0.0,
+            ],
+        ] {
+            for value in chunk {
+                bin.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        let document = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"mesh": 0}],
+            "meshes": [{"primitives": [{
+                "attributes": {"POSITION": 0, "NORMAL": 1},
+                "targets": [{"POSITION": 2, "TANGENT": 3}]
+            }]}],
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+                {"buffer": 0, "byteOffset": 36, "byteLength": 36},
+                {"buffer": 0, "byteOffset": 72, "byteLength": 36},
+                {"buffer": 0, "byteOffset": 108, "byteLength": 48}
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC4"}
+            ]
+        });
+        let bytes = container(&document, &bin);
+        let model = Model::open(&bytes, Path::new("morphed.glb"), &crate::blobs::Files).unwrap();
+        let morph = &model.meshes[0].primitives[0].morphs[0];
+        assert_eq!(morph.tangents[0], [0.25, 0.0, 0.0, 0.0]);
+        assert_eq!(morph.tangents[2], [0.0, 0.0, 0.25, 0.0]);
+        assert!(morph.normals.iter().all(|normal| *normal == [0.0; 3]));
     }
 
     #[test]

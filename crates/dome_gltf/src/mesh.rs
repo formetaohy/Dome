@@ -161,6 +161,7 @@ pub(crate) fn build(
         .map(|_| MorphTarget {
             positions: Vec::with_capacity(count),
             normals: Vec::with_capacity(count),
+            tangents: Vec::with_capacity(count),
         })
         .collect();
     for index in order {
@@ -231,7 +232,8 @@ pub(crate) fn build(
                 .expect("skin weights collect beside their influences")
                 .push(impacts(&influences, index, what)?);
         }
-        for (target, (delta_position, delta_normal)) in morph_targets.iter_mut().zip(morphs.iter())
+        for (target, (delta_position, delta_normal, delta_tangent)) in
+            morph_targets.iter_mut().zip(morphs.iter())
         {
             let delta_position = match delta_position {
                 Some(accessor) => accessor.vector3(index)?,
@@ -241,13 +243,19 @@ pub(crate) fn build(
                 Some(accessor) => accessor.vector3(index)?,
                 None => [0.0; 3],
             };
+            let delta_tangent = match delta_tangent {
+                Some(accessor) => accessor.vector4(index)?,
+                None => [0.0; 4],
+            };
             if !delta_position.iter().all(|value| value.is_finite())
                 || !delta_normal.iter().all(|value| value.is_finite())
+                || !delta_tangent.iter().all(|value| value.is_finite())
             {
                 return Err(format!("{what} holds a morph target of no finite number"));
             }
             target.positions.push(delta_position);
             target.normals.push(delta_normal);
+            target.tangents.push(delta_tangent);
         }
     }
     let corners: Vec<[usize; 3]> = if expand {
@@ -297,7 +305,11 @@ pub(crate) fn build(
     })
 }
 
-type MorphAccessors<'a> = Vec<(Option<Accessor<'a>>, Option<Accessor<'a>>)>;
+type MorphAccessors<'a> = Vec<(
+    Option<Accessor<'a>>,
+    Option<Accessor<'a>>,
+    Option<Accessor<'a>>,
+)>;
 
 fn morph_targets<'a>(
     primitive: &Primitive,
@@ -316,14 +328,12 @@ fn morph_targets<'a>(
     }
     let mut decoded = Vec::with_capacity(targets.len());
     for (at, target) in targets.iter().enumerate() {
-        let mut held = (None, None);
+        let mut held = (None, None, None);
         for (name, index) in target {
             let slot = match name.as_str() {
                 "POSITION" => &mut held.0,
                 "NORMAL" => &mut held.1,
-                "TANGENT" => {
-                    return Err(format!("{what} holds a morph target {at} tangent"));
-                }
+                "TANGENT" => &mut held.2,
                 other => {
                     return Err(format!(
                         "{what} holds the morph target {at} attribute {other}"
