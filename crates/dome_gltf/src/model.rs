@@ -6,7 +6,7 @@ use crate::material::{self, Material};
 use crate::node::{self, Node};
 use crate::texture::Texture;
 use crate::vertex::{SkinVertex, Vertex};
-use dome_animation::{Interpolation, Property};
+use dome_animation::{Interpolation, Property, SPOT_CONE_TOLERANCE};
 use dome_math::{Mat4, Vec3};
 use std::collections::BTreeSet;
 use std::fs;
@@ -878,8 +878,6 @@ fn cone_track(
         None => Ok(ConeTrack::Constant(authored)),
     }
 }
-
-const SPOT_CONE_TOLERANCE: f32 = 0.00001;
 
 fn validate_spot_pairs(channels: &[Channel], lights: &[Light], what: &str) -> Result<(), String> {
     for (index, light) in lights.iter().enumerate() {

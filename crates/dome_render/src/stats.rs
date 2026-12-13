@@ -138,6 +138,7 @@ pub struct FrameStats {
     pub transparency: u32,
     pub capture_overflow: u32,
     pub spot_cone_gap: Option<f32>,
+    pub spot_cone_tolerance: f32,
     pub reflection_generations: u32,
     pub reflection_gain: Option<f32>,
     pub cascade_grace: u32,

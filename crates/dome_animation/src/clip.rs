@@ -33,6 +33,8 @@ pub enum Property {
     Thickness,
 }
 
+pub const SPOT_CONE_TOLERANCE: f32 = 0.00001;
+
 impl Property {
     pub fn components(self) -> usize {
         match self {

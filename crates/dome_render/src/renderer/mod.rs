@@ -450,6 +450,7 @@ impl Renderer {
                 collection.batches.len() as u32
             },
             spot_gap: spot_cone_gap(collection.lights),
+            spot_cone_tolerance: dome_animation::SPOT_CONE_TOLERANCE,
             reflection_generations: self.reflection_generations,
             reflection_gain: self.reflection_gain_display,
             cascade_grace,
