@@ -513,8 +513,9 @@ fn pointer_target(
             || (parts.len() == 6
                 && parts[1] == "materials"
                 && parts[3] == "extensions"
-                && parts[4] == "KHR_materials_emissive_strength"
-                && parts[5] == "emissiveStrength"));
+                && ((parts[4] == "KHR_materials_emissive_strength"
+                    && parts[5] == "emissiveStrength")
+                    || (parts[4] == "KHR_materials_dispersion" && parts[5] == "dispersion"))));
     if !well_formed {
         return Err(format!("{what} animates the pointer {}", pointed.pointer));
     }
@@ -565,6 +566,7 @@ fn animations(
                     "weights" => Property::Weights,
                     "emissiveFactor" => Property::Emissive,
                     "emissiveStrength" => Property::EmissiveStrength,
+                    "dispersion" => Property::Dispersion,
                     "baseColorFactor" => Property::BaseColor,
                     "metallicFactor" => Property::Metallic,
                     "roughnessFactor" => Property::Roughness,
@@ -609,6 +611,7 @@ fn animations(
                                 | Property::BaseColor
                                 | Property::Metallic
                                 | Property::Roughness
+                                | Property::Dispersion
                         ) {
                             return Err(format!(
                                 "{channel_what} animates the {} of material {index}",
@@ -729,9 +732,10 @@ fn animations(
                     return Err(format!("{channel_what} holds a value of no finite number"));
                 }
                 let within = |value: f32| match property {
-                    Property::Emissive | Property::Intensity | Property::EmissiveStrength => {
-                        value >= 0.0
-                    }
+                    Property::Emissive
+                    | Property::Intensity
+                    | Property::EmissiveStrength
+                    | Property::Dispersion => value >= 0.0,
                     Property::Color
                     | Property::BaseColor
                     | Property::Metallic
@@ -1493,6 +1497,47 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.contains("dispersion"), "{error}");
+    }
+
+    #[test]
+    fn dispersion_pointer_loads() {
+        let mut bin = Vec::new();
+        for value in [0.0f32, 1.0, 0.0, 1.5] {
+            bin.extend_from_slice(&value.to_le_bytes());
+        }
+        let document = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": ["KHR_animation_pointer", "KHR_materials_dispersion"],
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{}],
+            "materials": [{
+                "extensions": {"KHR_materials_dispersion": {"dispersion": 0.25}}
+            }],
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 8},
+                {"buffer": 0, "byteOffset": 8, "byteLength": 8}
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR"},
+                {"bufferView": 1, "componentType": 5126, "count": 2, "type": "SCALAR"}
+            ],
+            "animations": [{
+                "channels": [
+                    {"sampler": 0, "target": {"extensions": {
+                        "KHR_animation_pointer": {"pointer": "/materials/0/extensions/KHR_materials_dispersion/dispersion"}
+                    }}}
+                ],
+                "samplers": [{"input": 0, "output": 1}]
+            }]
+        });
+        let bytes = container(&document, &bin);
+        let model = Model::open(&bytes, Path::new("animated.glb"), &crate::blobs::Files).unwrap();
+        let channels = &model.animations[0].channels;
+        assert_eq!(channels[0].target, ChannelTarget::Material(0));
+        assert_eq!(channels[0].property, dome_animation::Property::Dispersion);
+        assert_eq!(channels[0].values, vec![0.0, 1.5]);
     }
 
     #[test]

@@ -59,3 +59,9 @@ pub struct SpotOuterOverride {
     pub value: f32,
     pub weight: f32,
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DispersionOverride {
+    pub value: f32,
+    pub weight: f32,
+}

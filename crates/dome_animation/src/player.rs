@@ -248,6 +248,14 @@ impl AnimationPlayer {
         self.pose.cleared_spot_outers()
     }
 
+    pub(crate) fn posed_dispersions(&self) -> &[(Entity, (f32, f32))] {
+        self.pose.posed_dispersions()
+    }
+
+    pub(crate) fn cleared_dispersions(&self) -> &[Entity] {
+        self.pose.cleared_dispersions()
+    }
+
     pub(crate) fn stale(&self) -> bool {
         self.pose.stale()
     }

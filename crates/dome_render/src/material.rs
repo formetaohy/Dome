@@ -958,6 +958,7 @@ struct Held {
     roughness_effective: f32,
     emissive: Vec3,
     emissive_strength: f32,
+    dispersion: f32,
     base_color: Vec3,
     alpha: f32,
     shadow: ShadowMaterial,
@@ -1466,6 +1467,29 @@ impl MaterialLibrary {
         }
     }
 
+    pub(crate) fn set_dispersion_override(
+        &mut self,
+        material: Material,
+        value: Option<(f32, f32)>,
+    ) -> bool {
+        let authored = self.held(material).dispersion;
+        let dispersion = value.map_or(authored, |(held, weight)| {
+            authored + (held - authored) * weight
+        });
+        assert!(
+            dispersion.is_finite() && dispersion >= 0.0,
+            "a material dispersion {dispersion} is no finite non-negative number",
+        );
+        let record = &mut self.records[material.index as usize];
+        if record.dispersion != dispersion {
+            record.dispersion = dispersion;
+            self.touch(material.index);
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) fn set_base_color_override(
         &mut self,
         material: Material,
@@ -1564,6 +1588,7 @@ fn held_of(page: u32, desc: &MaterialDesc) -> Held {
         roughness_effective: desc.roughness,
         emissive: desc.emissive,
         emissive_strength: desc.emissive_strength,
+        dispersion: desc.dispersion,
         base_color: desc.base_color,
         alpha: desc.alpha,
         shadow: ShadowMaterial::of(desc),

@@ -255,6 +255,16 @@ impl Renderer {
         }
     }
 
+    pub(crate) fn set_dispersion_override(
+        &mut self,
+        material: Material,
+        value: Option<(f32, f32)>,
+    ) {
+        if self.materials.set_dispersion_override(material, value) {
+            self.pick_frame = None;
+        }
+    }
+
     pub(crate) fn set_base_color_override(
         &mut self,
         material: Material,

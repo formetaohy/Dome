@@ -16,6 +16,7 @@ pub enum Property {
     Range,
     SpotInner,
     SpotOuter,
+    Dispersion,
 }
 
 impl Property {
@@ -29,7 +30,8 @@ impl Property {
             | Self::Roughness
             | Self::Range
             | Self::SpotInner
-            | Self::SpotOuter => 1,
+            | Self::SpotOuter
+            | Self::Dispersion => 1,
         }
     }
 
@@ -49,6 +51,7 @@ impl Property {
             Self::Range => "range",
             Self::SpotInner => "innerConeAngle",
             Self::SpotOuter => "outerConeAngle",
+            Self::Dispersion => "dispersion",
         }
     }
 }
@@ -209,7 +212,8 @@ impl Track {
                 | Property::Roughness
                 | Property::Range
                 | Property::SpotInner
-                | Property::SpotOuter => {}
+                | Property::SpotOuter
+                | Property::Dispersion => {}
             }
         }
         Ok(())
@@ -304,6 +308,7 @@ impl Track {
                 | Property::Range
                 | Property::SpotInner
                 | Property::SpotOuter
+                | Property::Dispersion
         ) {
             return Sample::Scalar(self.values[a] * (1.0 - phase) + self.values[b] * phase);
         }
@@ -357,6 +362,7 @@ impl Track {
                 | Property::Range
                 | Property::SpotInner
                 | Property::SpotOuter
+                | Property::Dispersion
         ) {
             return Sample::Scalar(mix(0));
         }
@@ -381,6 +387,7 @@ impl Track {
                 | Property::Range
                 | Property::SpotInner
                 | Property::SpotOuter
+                | Property::Dispersion
         ) {
             Sample::Scalar(self.values[at])
         } else if self.property == Property::BaseColor {

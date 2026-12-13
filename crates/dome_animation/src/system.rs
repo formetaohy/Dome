@@ -1,8 +1,8 @@
 use crate::AnimationMachine;
 use dome_ecs::{
-    BaseColorOverride, ColorOverride, EmissiveOverride, EmissiveStrengthOverride, Entity,
-    IntensityOverride, LocalTransform, MetallicOverride, MorphWeights, RangeOverride,
-    RoughnessOverride, SpotInnerOverride, SpotOuterOverride, World,
+    BaseColorOverride, ColorOverride, DispersionOverride, EmissiveOverride,
+    EmissiveStrengthOverride, Entity, IntensityOverride, LocalTransform, MetallicOverride,
+    MorphWeights, RangeOverride, RoughnessOverride, SpotInnerOverride, SpotOuterOverride, World,
 };
 use dome_math::{Transform, Vec3, Vec4};
 
@@ -30,6 +30,8 @@ pub fn apply(world: &mut World, machine: &mut AnimationMachine) {
     let cleared_spot_inners: Vec<Entity> = machine.cleared_spot_inners().to_vec();
     let spot_outers: Vec<(Entity, (f32, f32))> = machine.posed_spot_outers().to_vec();
     let cleared_spot_outers: Vec<Entity> = machine.cleared_spot_outers().to_vec();
+    let dispersions: Vec<(Entity, (f32, f32))> = machine.posed_dispersions().to_vec();
+    let cleared_dispersions: Vec<Entity> = machine.cleared_dispersions().to_vec();
     for (target, transform) in transforms {
         let held = LocalTransform(transform);
         if world.get::<LocalTransform>(target) != Some(&held) {
@@ -140,6 +142,15 @@ pub fn apply(world: &mut World, machine: &mut AnimationMachine) {
     }
     for target in cleared_spot_outers {
         world.remove::<SpotOuterOverride>(target);
+    }
+    for (target, (value, weight)) in dispersions {
+        let held = DispersionOverride { value, weight };
+        if world.get::<DispersionOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_dispersions {
+        world.remove::<DispersionOverride>(target);
     }
 }
 

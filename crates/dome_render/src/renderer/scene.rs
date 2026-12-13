@@ -43,6 +43,7 @@ impl Renderer {
             let base_colors = world.column::<BaseColorOverride>();
             let metallics = world.column::<MetallicOverride>();
             let roughnesses = world.column::<RoughnessOverride>();
+            let dispersions = world.column::<DispersionOverride>();
             for (entity, binding) in bindings.iter() {
                 let value = overrides
                     .and_then(|column| column.get(entity))
@@ -64,6 +65,10 @@ impl Renderer {
                     .and_then(|column| column.get(entity))
                     .map(|held| (held.value, held.weight));
                 self.set_roughness_override(binding.0, roughness);
+                let dispersion = dispersions
+                    .and_then(|column| column.get(entity))
+                    .map(|held| (held.value, held.weight));
+                self.set_dispersion_override(binding.0, dispersion);
             }
         }
         let Renderer {

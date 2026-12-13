@@ -266,6 +266,14 @@ impl AnimationMachine {
         self.player.cleared_spot_outers()
     }
 
+    pub fn posed_dispersions(&self) -> &[(Entity, (f32, f32))] {
+        self.player.posed_dispersions()
+    }
+
+    pub fn cleared_dispersions(&self) -> &[Entity] {
+        self.player.cleared_dispersions()
+    }
+
     pub fn stale(&self) -> bool {
         self.player.stale()
     }

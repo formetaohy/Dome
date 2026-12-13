@@ -69,9 +69,10 @@ use crate::transparency::Transparency;
 use crate::upload::Upload;
 use crate::view::View;
 use dome_ecs::{
-    BaseColorOverride, ColorOverride, EffectiveHidden, EmissiveOverride, EmissiveStrengthOverride,
-    Entity, IntensityOverride, MetallicOverride, MorphWeights, PreviousTransform, RangeOverride,
-    RoughnessOverride, SpotInnerOverride, SpotOuterOverride, World, WorldTransform,
+    BaseColorOverride, ColorOverride, DispersionOverride, EffectiveHidden, EmissiveOverride,
+    EmissiveStrengthOverride, Entity, IntensityOverride, MetallicOverride, MorphWeights,
+    PreviousTransform, RangeOverride, RoughnessOverride, SpotInnerOverride, SpotOuterOverride,
+    World, WorldTransform,
 };
 use dome_gpu::{
     AddressMode, BindGroup, BufferUsages, ColorTarget, CompareFunction, ComputePipeline, Culling,

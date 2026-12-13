@@ -43,6 +43,9 @@ pub(crate) struct Pose {
     spot_outers: Vec<(Entity, (f32, f32))>,
     cleared_spot_outers: Vec<Entity>,
     held_spot_outers: Vec<Entity>,
+    dispersions: Vec<(Entity, (f32, f32))>,
+    cleared_dispersions: Vec<Entity>,
+    held_dispersions: Vec<Entity>,
     posed: Vec<Entity>,
     target: Vec<Entity>,
     slot: Vec<usize>,
@@ -74,6 +77,7 @@ struct Entry {
     range: Blend<f32>,
     spot_inner: Blend<f32>,
     spot_outer: Blend<f32>,
+    dispersion: Blend<f32>,
 }
 
 #[derive(Clone, Debug)]
@@ -185,6 +189,7 @@ impl Entry {
             range: Blend::new(),
             spot_inner: Blend::new(),
             spot_outer: Blend::new(),
+            dispersion: Blend::new(),
         }
     }
 }
@@ -228,6 +233,9 @@ impl Pose {
             spot_outers: Vec::new(),
             cleared_spot_outers: Vec::new(),
             held_spot_outers: Vec::new(),
+            dispersions: Vec::new(),
+            cleared_dispersions: Vec::new(),
+            held_dispersions: Vec::new(),
             posed: Vec::new(),
             target: Vec::new(),
             slot: Vec::new(),
@@ -336,6 +344,14 @@ impl Pose {
         &self.cleared_spot_outers
     }
 
+    pub(crate) fn posed_dispersions(&self) -> &[(Entity, (f32, f32))] {
+        &self.dispersions
+    }
+
+    pub(crate) fn cleared_dispersions(&self) -> &[Entity] {
+        &self.cleared_dispersions
+    }
+
     pub(crate) fn resolve(
         &mut self,
         world: &World,
@@ -433,6 +449,7 @@ impl Pose {
             entry.range = Blend::new();
             entry.spot_inner = Blend::new();
             entry.spot_outer = Blend::new();
+            entry.dispersion = Blend::new();
         }
     }
 
@@ -470,6 +487,7 @@ impl Pose {
                         | Property::Range
                         | Property::SpotInner
                         | Property::SpotOuter
+                        | Property::Dispersion
                         | Property::BaseColor => {
                             unreachable!(
                                 "a rotation, weights, intensity, strength, metallic, roughness or base color track samples a vector"
@@ -484,6 +502,7 @@ impl Pose {
                         Property::Range => entry.range.add(value, weight),
                         Property::SpotInner => entry.spot_inner.add(value, weight),
                         Property::SpotOuter => entry.spot_outer.add(value, weight),
+                        Property::Dispersion => entry.dispersion.add(value, weight),
                         _ => unreachable!("the track of {} samples a scalar", track.target()),
                     },
                     Sample::Vector4(values) => {
@@ -548,6 +567,8 @@ impl Pose {
         self.cleared_spot_inners.clear();
         self.spot_outers.clear();
         self.cleared_spot_outers.clear();
+        self.dispersions.clear();
+        self.cleared_dispersions.clear();
         let mut restoring = self.restoring.iter().peekable();
         for entry in &self.entries {
             while let Some(held) = restoring.peek() {
@@ -597,6 +618,9 @@ impl Pose {
             }
             if let Some(value) = entry.spot_outer.weighted() {
                 self.spot_outers.push((entry.entity, value));
+            }
+            if let Some(value) = entry.dispersion.weighted() {
+                self.dispersions.push((entry.entity, value));
             }
         }
         self.output.extend(restoring.copied());
@@ -655,6 +679,11 @@ impl Pose {
             &mut self.held_spot_outers,
             &self.spot_outers,
             &mut self.cleared_spot_outers,
+        );
+        settle(
+            &mut self.held_dispersions,
+            &self.dispersions,
+            &mut self.cleared_dispersions,
         );
     }
 }
