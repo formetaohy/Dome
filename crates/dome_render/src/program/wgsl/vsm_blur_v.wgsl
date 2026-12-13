@@ -1,6 +1,13 @@
 @group(0) @binding(VSM_SOURCE) var source: texture_2d<f32>;
 @group(0) @binding(VSM_DEST) var dest: texture_storage_2d<rg32float, write>;
 
+struct BlurBounds {
+    origin: vec2<u32>,
+    extent: vec2<u32>,
+}
+
+@group(0) @binding(VSM_BOUNDS) var<storage, read> bounds: BlurBounds;
+
 fn weight(distance: i32) -> f32 {
     switch abs(distance) {
         case 0: { return 0.21428571; }
@@ -19,8 +26,8 @@ fn clamped(coord: vec2<i32>, at: vec2<u32>) -> vec2<i32> {
 
 @compute @workgroup_size(16, 16)
 fn blur_vertical(@builtin(global_invocation_id) global: vec3<u32>) {
-    let at = global.xy;
-    if at.x >= u32(POOL_SIZE) || at.y >= u32(POOL_SIZE) {
+    let at = bounds.origin + global.xy;
+    if at.x >= bounds.origin.x + bounds.extent.x || at.y >= bounds.origin.y + bounds.extent.y {
         return;
     }
     var sum = vec2<f32>(0.0);

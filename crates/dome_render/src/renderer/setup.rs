@@ -29,6 +29,12 @@ impl Renderer {
         let vsm = VirtualShadows::new(&device);
         let blur_horizontal = ComputePipeline::new(&device, program::vsm_blur_horizontal());
         let blur_vertical = ComputePipeline::new(&device, program::vsm_blur_vertical());
+        let blur_bounds = GpuBuffer::new(
+            &device,
+            "dome shadow blur bounds",
+            16,
+            BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        );
         let shadow_sampler = Sampler::new(
             &device,
             SamplerDesc {
@@ -294,6 +300,7 @@ impl Renderer {
             vsm,
             blur_horizontal,
             blur_vertical,
+            blur_bounds,
             views,
             light,
             shadow_sampler,

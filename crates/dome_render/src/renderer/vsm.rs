@@ -92,6 +92,34 @@ pub(crate) struct PageTask {
     pub(crate) view: ViewRecord,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct BlurBounds {
+    pub origin: [u32; 2],
+    pub extent: [u32; 2],
+}
+
+pub(crate) fn page_bounds(tasks: &[PageTask]) -> Option<BlurBounds> {
+    let first = tasks.first()?;
+    let pages_x = POOL_SIZE / PAGE_TEXELS;
+    let mut low = (first.phys % pages_x, first.phys / pages_x);
+    let mut high = low;
+    for task in tasks {
+        let page = (task.phys % pages_x, task.phys / pages_x);
+        low.0 = low.0.min(page.0);
+        low.1 = low.1.min(page.1);
+        high.0 = high.0.max(page.0);
+        high.1 = high.1.max(page.1);
+    }
+    Some(BlurBounds {
+        origin: [low.0 * PAGE_TEXELS, low.1 * PAGE_TEXELS],
+        extent: [
+            (high.0 - low.0 + 1) * PAGE_TEXELS,
+            (high.1 - low.1 + 1) * PAGE_TEXELS,
+        ],
+    })
+}
+
 pub(crate) struct VirtualShadows {
     depth: Texture,
     moments_a: Texture,

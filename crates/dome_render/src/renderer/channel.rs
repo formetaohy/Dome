@@ -414,31 +414,38 @@ impl Renderer {
             });
         }
         let _ = timings;
-        let mut compute = submission.timed_compute("shadow blur", None);
-        let horizontal = self.blur_horizontal.bind_group(
-            0,
-            &[
-                Binding::texture(program::VSM_SOURCE, self.vsm.depth()),
-                Binding::texture(program::VSM_DEST, self.vsm.moments_a()),
-            ],
-        );
-        compute.dispatch(
-            &self.blur_horizontal,
-            &horizontal,
-            [crate::abi::POOL_SIZE / 16, crate::abi::POOL_SIZE / 16, 1],
-        );
-        let vertical = self.blur_vertical.bind_group(
-            0,
-            &[
-                Binding::texture(program::VSM_SOURCE, self.vsm.moments_a()),
-                Binding::texture(program::VSM_DEST, self.vsm.moments_b()),
-            ],
-        );
-        compute.dispatch(
-            &self.blur_vertical,
-            &vertical,
-            [crate::abi::POOL_SIZE / 16, crate::abi::POOL_SIZE / 16, 1],
-        );
+        if let Some(bounds) = page_bounds(self.vsm.tasks()) {
+            self.blur_bounds
+                .write(&self.queue, bytemuck::bytes_of(&bounds));
+            let bound = self.blur_bounds.binding(0, 16);
+            let mut compute = submission.timed_compute("shadow blur", None);
+            let horizontal = self.blur_horizontal.bind_group(
+                0,
+                &[
+                    Binding::texture(program::VSM_SOURCE, self.vsm.depth()),
+                    Binding::texture(program::VSM_DEST, self.vsm.moments_a()),
+                    Binding::buffer(program::VSM_BOUNDS, bound),
+                ],
+            );
+            compute.dispatch(
+                &self.blur_horizontal,
+                &horizontal,
+                [bounds.extent[0] / 16, bounds.extent[1] / 16, 1],
+            );
+            let vertical = self.blur_vertical.bind_group(
+                0,
+                &[
+                    Binding::texture(program::VSM_SOURCE, self.vsm.moments_a()),
+                    Binding::texture(program::VSM_DEST, self.vsm.moments_b()),
+                    Binding::buffer(program::VSM_BOUNDS, bound),
+                ],
+            );
+            compute.dispatch(
+                &self.blur_vertical,
+                &vertical,
+                [bounds.extent[0] / 16, bounds.extent[1] / 16, 1],
+            );
+        }
     }
 
     pub(super) fn forward_stage(

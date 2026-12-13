@@ -60,6 +60,7 @@ const VSM_BLUR_HORIZONTAL: ComputeShader = ComputeShader {
     bindings: &[
         BindingSpec::depth_texture(0, VSM_SOURCE),
         BindingSpec::storage_texture(0, VSM_DEST),
+        BindingSpec::storage(0, VSM_BOUNDS),
     ],
     workgroup: WORKGROUP,
 };
@@ -71,6 +72,7 @@ const VSM_BLUR_VERTICAL: ComputeShader = ComputeShader {
     bindings: &[
         BindingSpec::unfilterable_texture(0, VSM_SOURCE),
         BindingSpec::storage_texture(0, VSM_DEST),
+        BindingSpec::storage(0, VSM_BOUNDS),
     ],
     workgroup: WORKGROUP,
 };

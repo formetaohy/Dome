@@ -22,8 +22,8 @@ use record::{FrameRecord, FrameShared};
 use scene::Collection;
 use scratch::Scratch;
 use vsm::{
-    POINT_SHADOW_NONE, ShadowPrepare, VirtualShadows, point_base, point_generation, probe_base,
-    probe_generation,
+    POINT_SHADOW_NONE, ShadowPrepare, VirtualShadows, page_bounds, point_base, point_generation,
+    probe_base, probe_generation,
 };
 
 use crate::abi::Fvec4;
@@ -165,6 +165,7 @@ pub struct Renderer {
     vsm: VirtualShadows,
     blur_horizontal: ComputePipeline,
     blur_vertical: ComputePipeline,
+    blur_bounds: GpuBuffer,
     views: GpuBuffer,
     light: GpuBuffer,
     shadow_sampler: Sampler,
