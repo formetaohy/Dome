@@ -252,6 +252,7 @@ pub struct Renderer {
     capture_overflow_statistics: u32,
     frame: u64,
     reflection_generations: u32,
+    reflection_relax_streak: u32,
     reflection_gain: Readback,
     reflection_pixels: u32,
     memory: Memory,
