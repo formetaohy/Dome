@@ -31,6 +31,7 @@ const DRAW_BINDINGS: &[BindingSpec] = &[
     BindingSpec::sampled_texture(0, DRAW_PROBE_WIDE),
     BindingSpec::sampled_texture(0, DRAW_TRANSMISSION),
     BindingSpec::filtering_sampler(0, DRAW_TRANSMISSION_SAMPLER),
+    BindingSpec::unfilterable_texture(0, DRAW_DEPTH),
     BindingSpec::texture_table(1, TABLE_TEXTURES),
     BindingSpec::sampler_table(1, TABLE_SAMPLERS),
     BindingSpec::storage(2, VIEW_VIEW),

@@ -218,9 +218,11 @@ impl Renderer {
             };
             let page = materials.page(source.material);
             let transmissive = !blended && materials.transmissive(source.material);
+            let reflective = !blended && materials.reflective(source.material);
             let template = Identity {
                 blended,
                 transmissive,
+                reflective,
                 page,
                 mesh: source.mesh,
                 two_sided,

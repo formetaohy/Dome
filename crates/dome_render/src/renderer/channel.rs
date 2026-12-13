@@ -577,7 +577,10 @@ impl Renderer {
         let clear = frame.clear;
         let sky = frame.sky;
         let scene_depth = frame.depth.clone();
-        let transmissive = self.all_runs.iter().any(|run| run.transmissive);
+        let scene = self
+            .all_runs
+            .iter()
+            .any(|run| run.transmissive || run.reflective);
         let draw_run = |render: &mut dome_gpu::Render<'_>, run: &crate::frame::Run| {
             let pipeline = match (run.blended, run.two_sided) {
                 (false, false) => &self.draw,
@@ -614,7 +617,7 @@ impl Renderer {
             .timed(timings.map(|held| held.pass("forward"))),
             |render| {
                 for run in &self.all_runs {
-                    if transmissive && (run.transmissive || run.blended) {
+                    if scene && (run.transmissive || run.reflective || run.blended) {
                         continue;
                     }
                     draw_run(render, run);
@@ -631,15 +634,15 @@ impl Renderer {
                 }
             },
         );
-        if transmissive {
-            self.post.transmit(submission);
+        if scene {
+            self.post.transmit(submission, &scene_depth);
             submission.render(
                 Pass::keep("transmission", self.post.hdr())
                     .kept(self.temporality.target())
                     .depth(&scene_depth, DepthOps::KEEP),
                 |render| {
                     for run in &self.all_runs {
-                        if run.transmissive || run.blended {
+                        if run.transmissive || run.reflective || run.blended {
                             draw_run(render, run);
                         }
                     }

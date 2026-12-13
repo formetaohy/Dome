@@ -907,6 +907,47 @@ fn grid_irradiance(position: vec4<f32>, direction_in: vec4<f32>, roughness: f32,
     return vec4<f32>(sum, total);
 }
 
+fn linear_depth(camera_view: View, ndc: f32) -> f32 {
+    return camera_view.near * camera_view.far
+        / max(camera_view.far - ndc * (camera_view.far - camera_view.near), 0.00001);
+}
+
+fn ray_at(origin: vec4<f32>, direction: vec4<f32>, travel: f32, camera_view: View) -> vec3<f32> {
+    let point = vec4<f32>(
+        origin.x + direction.x * travel,
+        origin.y + direction.y * travel,
+        origin.z + direction.z * travel,
+        0.0,
+    );
+    let clip = camera_view.clip0 * point.x
+        + camera_view.clip1 * point.y
+        + camera_view.clip2 * point.z
+        + camera_view.clip3;
+    if (clip.w <= 0.0) {
+        return vec3<f32>(-1.0, -1.0, -1.0);
+    }
+    let distance = (point.x - camera_view.eye.x) * camera_view.forward.x
+        + (point.y - camera_view.eye.y) * camera_view.forward.y
+        + (point.z - camera_view.eye.z) * camera_view.forward.z;
+    return vec3<f32>(
+        clip.x / clip.w * 0.5 + 0.5,
+        clip.y / clip.w * camera_view.vertical + 0.5,
+        distance,
+    );
+}
+
+fn ray_hits(origin: vec4<f32>, direction: vec4<f32>, travel: f32, camera_view: View) -> bool {
+    let at = ray_at(origin, direction, travel, camera_view);
+    if (at.x < 0.0 || at.x > 1.0 || at.y < 0.0 || at.y > 1.0) {
+        return false;
+    }
+    let size = vec2<f32>(textureDimensions(prior_depth));
+    let texel = vec2<i32>(min(at.xy * size, size - vec2<f32>(1.0)));
+    let scene_ndc = textureLoad(prior_depth, texel, 0).x;
+    let scene_dist = linear_depth(camera_view, scene_ndc);
+    return at.z >= scene_dist - scene_dist * 0.01;
+}
+
 fn shaded(input: FragmentIn, backed: bool) -> Shaded {
     let position = input.world;
     let direction = input.surface;
@@ -1211,13 +1252,86 @@ fn shaded(input: FragmentIn, backed: bool) -> Shaded {
         input.position.xy / vec2<f32>(camera.view_width, camera.view_height),
         0.0,
     ).x;
+    var ssr_coverage = 0.0;
+    var ssr_color = vec4<f32>(0.0);
+    if (backed
+        && entry.roughness < SSR_ROUGHNESS_MAX
+        && entry.unlit == 0u
+        && entry.alpha_mode != ALPHA_BLEND)
+    {
+        let origin = vec4<f32>(
+            position.x + normal.x * reach * 0.002,
+            position.y + normal.y * reach * 0.002,
+            position.z + normal.z * reach * 0.002,
+            0.0,
+        );
+        let max_travel = reach * 4.0;
+        var travel = reach * 0.004;
+        var previous = travel;
+        var hit_travel = 0.0;
+        var found = false;
+        loop {
+            if (travel >= max_travel || found) {
+                break;
+            }
+            let at = ray_at(origin, reflected, travel, camera);
+            if (at.z < 0.0 || at.x < 0.0 || at.x > 1.0 || at.y < 0.0 || at.y > 1.0) {
+                break;
+            }
+            if (ray_hits(origin, reflected, travel, camera)) {
+                var lo = previous;
+                var hi = travel;
+                found = true;
+                for (var refine = 0u; refine < 5u; refine = refine + 1u) {
+                    let mid = (lo + hi) * 0.5;
+                    if (ray_hits(origin, reflected, mid, camera)) {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                hit_travel = hi;
+                break;
+            }
+            previous = travel;
+            travel = travel * 1.4 + reach * 0.002;
+        }
+        if (found) {
+            let hit_at = ray_at(origin, reflected, hit_travel, camera);
+            if (hit_at.z >= 0.0) {
+                let edge = min(min(hit_at.x, 1.0 - hit_at.x), min(hit_at.y, 1.0 - hit_at.y));
+                let travel_fade = 1.0 - smoothstep(max_travel * 0.5, max_travel, hit_travel);
+                ssr_coverage = smoothstep(0.0, 0.06, edge) * travel_fade * (1.0 - roughness * roughness);
+                let dims = vec2<f32>(textureDimensions(scene_transmission));
+                let levels = floor(log2(max(dims.x, dims.y))) + 1.0;
+                let behind = textureSampleLevel(
+                    scene_transmission,
+                    transmission_sampler,
+                    clamp(hit_at.xy, vec2<f32>(0.0), vec2<f32>(1.0)),
+                    roughness * max(levels - 1.0, 0.0),
+                );
+                ssr_color = vec4<f32>(
+                    behind.x * split_sum(f0.x, split) * specular,
+                    behind.y * split_sum(f0.y, split) * specular,
+                    behind.z * split_sum(f0.z, split) * specular,
+                    0.0,
+                );
+            }
+        }
+    }
+    let specular_ambient = vec4<f32>(
+        global_specular.x * global_scale + local_specular.x * spec_scale,
+        global_specular.y * global_scale + local_specular.y * spec_scale,
+        global_specular.z * global_scale + local_specular.z * spec_scale,
+        0.0,
+    );
     let ambient = vec4<f32>(
         (global_diffuse.x * global_scale + local_red * local_scale) * ao_factor
-            + global_specular.x * global_scale + local_specular.x * spec_scale,
+            + specular_ambient.x * (1.0 - ssr_coverage) + ssr_color.x * ssr_coverage,
         (global_diffuse.y * global_scale + local_green * local_scale) * ao_factor
-            + global_specular.y * global_scale + local_specular.y * spec_scale,
+            + specular_ambient.y * (1.0 - ssr_coverage) + ssr_color.y * ssr_coverage,
         (global_diffuse.z * global_scale + local_blue * local_scale) * ao_factor
-            + global_specular.z * global_scale + local_specular.z * spec_scale,
+            + specular_ambient.z * (1.0 - ssr_coverage) + ssr_color.z * ssr_coverage,
         0.0,
     );
     let glow = sampled_texture(entry.emissive_texture, first, second);

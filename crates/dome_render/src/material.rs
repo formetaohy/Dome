@@ -866,6 +866,7 @@ struct Held {
     mode: AlphaMode,
     sided: bool,
     transmissive: bool,
+    reflective: bool,
     shadow: ShadowMaterial,
     shadow_texture: Option<(Texture, u64)>,
 }
@@ -1253,6 +1254,10 @@ impl MaterialLibrary {
         self.held(material).transmissive
     }
 
+    pub(crate) fn reflective(&self, material: Material) -> bool {
+        self.held(material).reflective
+    }
+
     pub(crate) fn page(&self, material: Material) -> u32 {
         self.held(material).page
     }
@@ -1309,6 +1314,9 @@ fn held_of(page: u32, desc: &MaterialDesc) -> Held {
         mode: desc.alpha_mode,
         sided: desc.double_sided,
         transmissive: desc.transmission > 0.0 && desc.alpha_mode != AlphaMode::Blend,
+        reflective: desc.roughness < crate::abi::SSR_ROUGHNESS_MAX
+            && !desc.unlit
+            && desc.alpha_mode != AlphaMode::Blend,
         shadow: ShadowMaterial::of(desc),
         shadow_texture: shadow_texture_of(desc),
     }

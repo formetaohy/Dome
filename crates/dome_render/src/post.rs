@@ -36,6 +36,7 @@ struct Screen {
     hdr: Texture,
     lit: Texture,
     transmission: Texture,
+    depth_copy: Texture,
     down: Vec<Texture>,
     up: Vec<Texture>,
     settings: Settings,
@@ -61,6 +62,8 @@ pub(crate) struct Post {
     up: GraphicsPipeline,
     tonemap: GraphicsPipeline,
     transmit: GraphicsPipeline,
+    depth_copy: GraphicsPipeline,
+    nearest: Sampler,
     filter: Sampler,
     scene_filter: Sampler,
     vertical: f32,
@@ -107,6 +110,23 @@ impl Post {
                 program::transmission_down(),
                 &[ColorTarget::opaque(HDR_FORMAT)],
                 PipelineState::SCREEN,
+            ),
+            depth_copy: GraphicsPipeline::new(
+                device,
+                program::depth_copy(),
+                &[ColorTarget::opaque(TextureFormat::R32Float)],
+                PipelineState::SCREEN,
+            ),
+            nearest: Sampler::new(
+                device,
+                SamplerDesc {
+                    min_filter: FilterMode::Nearest,
+                    mag_filter: FilterMode::Nearest,
+                    mip_filter: MipFilter::Nearest,
+                    address_mode_u: AddressMode::ClampToEdge,
+                    address_mode_v: AddressMode::ClampToEdge,
+                    compare: None,
+                },
             ),
             filter: Sampler::new(
                 device,
@@ -161,6 +181,15 @@ impl Post {
             height,
             Texture::full_mip_levels(width, height),
             HDR_FORMAT,
+            usage,
+        );
+        let depth_copy = Texture::new(
+            device,
+            "dome depth copy",
+            width,
+            height,
+            1,
+            TextureFormat::R32Float,
             usage,
         );
         let dimensions = dimensions_of(width, height);
@@ -258,6 +287,7 @@ impl Post {
             hdr,
             lit,
             transmission,
+            depth_copy,
             down: levels,
             up: ups,
             settings: Settings {
@@ -299,11 +329,42 @@ impl Post {
         &self.scene_filter
     }
 
-    pub(crate) fn transmit(&mut self, submission: &mut Submission) {
+    pub(crate) fn depth_copy(&self) -> &Texture {
+        &self
+            .screen
+            .as_ref()
+            .expect("a post pipeline holds the frame it renders")
+            .depth_copy
+    }
+
+    pub(crate) fn transmit(&mut self, submission: &mut Submission, depth: &Texture) {
         let screen = self
             .screen
             .as_ref()
             .expect("a post pipeline holds the frame it renders");
+        let frame_entries = [Binding::buffer(
+            program::BLOOM_SETTINGS,
+            screen
+                .settings
+                .buffer
+                .binding(screen.settings.transmit[0], BLOOM_BYTES),
+        )];
+        let frame = self.depth_copy.bind_group(0, &frame_entries);
+        let source_entries = [
+            Binding::texture(program::DEPTH_SOURCE, depth),
+            Binding::sampler(program::DEPTH_FILTER, &self.nearest),
+        ];
+        let source_group = self.depth_copy.bind_group(1, &source_entries);
+        submission.render(
+            Pass::new("depth copy", &screen.depth_copy, CLEAR),
+            |render| {
+                render.draw(Draw::new(
+                    &self.depth_copy,
+                    &[frame, source_group],
+                    FULLSCREEN_VERTICES,
+                ));
+            },
+        );
         for level in 0..screen.transmission.mip_count() {
             let source = if level == 0 {
                 screen.hdr.clone()

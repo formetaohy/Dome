@@ -158,6 +158,24 @@ pub(crate) fn transmission_down() -> &'static GraphicsShader {
     &TRANSMISSION_DOWN
 }
 
+const DEPTH_COPY: GraphicsShader = GraphicsShader {
+    label: "depth_copy",
+    source: shader!(depth_copy),
+    vertex: "vertex",
+    fragment: "fragment",
+    bindings: &[
+        BindingSpec::storage(0, BLOOM_SETTINGS),
+        BindingSpec::depth_texture(1, DEPTH_SOURCE),
+        BindingSpec::non_filtering_sampler(1, DEPTH_FILTER),
+    ],
+    targets: 1,
+    tables: None,
+};
+
+pub(crate) fn depth_copy() -> &'static GraphicsShader {
+    &DEPTH_COPY
+}
+
 const SSAO_BLUR: GraphicsShader = GraphicsShader {
     label: "ssao blur",
     source: shader!(ssao_blur),

@@ -128,6 +128,7 @@ impl Renderer {
             ao: self.temporality.ao(),
             transmission: self.post.transmission(),
             transmission_sampler: self.post.transmission_sampler(),
+            depth_copy: self.post.depth_copy(),
         };
         let entries = scene.entries(&self.shading, (self.vsm.depth(), &self.shadow_sampler));
         let layout = self.draw.group_layout(0);
@@ -161,6 +162,7 @@ impl Renderer {
             ao: self.temporality.ao(),
             transmission: self.post.transmission(),
             transmission_sampler: self.post.transmission_sampler(),
+            depth_copy: self.post.depth_copy(),
         };
         let entries = scene.entries(&self.shading, (self.vsm.depth(), &self.shadow_sampler));
         let layout = self.capture_draw.group_layout(0);

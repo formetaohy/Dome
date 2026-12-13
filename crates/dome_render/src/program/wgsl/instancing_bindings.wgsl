@@ -11,6 +11,7 @@
 @group(0) @binding(DRAW_PROBE_WIDE) var probe_wide_atlas: texture_2d<f32>;
 @group(0) @binding(DRAW_TRANSMISSION) var scene_transmission: texture_2d<f32>;
 @group(0) @binding(DRAW_TRANSMISSION_SAMPLER) var transmission_sampler: sampler;
+@group(0) @binding(DRAW_DEPTH) var prior_depth: texture_2d<f32>;
 @group(0) @binding(DRAW_LIGHTS) var<storage, read> ranges: array<u32>;
 @group(0) @binding(DRAW_LIGHT_IDS) var<storage, read> light_ids: array<u32>;
 @group(0) @binding(DRAW_POINT_LIGHTS) var<storage, read> point_light: array<u32>;

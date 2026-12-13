@@ -11,6 +11,7 @@ use std::mem::size_of;
 pub(crate) struct Identity {
     pub(crate) blended: bool,
     pub(crate) transmissive: bool,
+    pub(crate) reflective: bool,
     pub(crate) page: u32,
     pub(crate) mesh: Mesh,
     pub(crate) two_sided: bool,
@@ -22,7 +23,7 @@ impl Identity {
     fn phase(&self) -> u8 {
         if self.blended {
             2
-        } else if self.transmissive {
+        } else if self.transmissive || self.reflective {
             1
         } else {
             0
@@ -367,6 +368,7 @@ impl Batches {
                 mesh: slot.identity.mesh,
                 blended: slot.identity.blended,
                 transmissive: slot.identity.transmissive,
+                reflective: slot.identity.reflective,
                 two_sided: slot.identity.two_sided,
                 page: slot.identity.page,
             });
@@ -509,6 +511,7 @@ mod tests {
         Identity {
             blended,
             transmissive: false,
+            reflective: false,
             page: 0,
             mesh: Mesh::independent(mesh),
             two_sided: false,
@@ -575,6 +578,34 @@ mod tests {
         assert!(table[1].transmissive && !table[1].blended);
         assert_eq!(table[2].mesh, blended.mesh);
         assert!(table[2].blended);
+        assert_eq!(batches.depth(), 1);
+    }
+
+    #[test]
+    fn reflective_batches_share_the_scene_phase() {
+        let mut batches = Batches::new();
+        let blended = identity(1, true);
+        let glass = Identity {
+            transmissive: true,
+            ..identity(2, false)
+        };
+        let mirror = Identity {
+            reflective: true,
+            ..identity(5, false)
+        };
+        let opaque = identity(3, false);
+        for held in [blended, glass, mirror, opaque] {
+            batches.ensure(held, &cluster(0), &geometry(10));
+            batches.adjust(held, 1);
+        }
+        assert!(batches.settle(1));
+        let table = batches.table();
+        assert_eq!(table[0].mesh, opaque.mesh);
+        assert_eq!(table[1].mesh, glass.mesh);
+        assert!(table[1].transmissive && !table[1].reflective);
+        assert_eq!(table[2].mesh, mirror.mesh);
+        assert!(table[2].reflective && !table[2].transmissive);
+        assert_eq!(table[3].mesh, blended.mesh);
         assert_eq!(batches.depth(), 1);
     }
 
