@@ -16,6 +16,7 @@ arrayvec = "0.7"
 bytemuck = { version = "1", features = ["derive"] }
 flate2 = "1"
 half = "2"
+image-webp = "0.2"
 jpeg-decoder = "0.3"
 lewton = "0.10"
 libloading = "0.8"

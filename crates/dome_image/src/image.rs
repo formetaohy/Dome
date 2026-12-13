@@ -55,7 +55,12 @@ impl Images {
         if bytes.starts_with(&JPEG_MAGIC) {
             return crate::jpeg::decode(bytes, what, limit, spaces);
         }
-        Err(format!("{what} holds neither a PNG nor a JPEG image"))
+        if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+            return crate::webp::decode(bytes, what, limit, spaces);
+        }
+        Err(format!(
+            "{what} holds neither a PNG, a JPEG nor a WebP image"
+        ))
     }
 
     pub(crate) fn new() -> Self {
@@ -173,7 +178,10 @@ mod tests {
     #[test]
     fn unknown_magic_fails() {
         let error = decode(b"not an image").err().unwrap();
-        assert!(error.contains("neither a PNG nor a JPEG"), "{error}");
+        assert!(
+            error.contains("neither a PNG, a JPEG nor a WebP"),
+            "{error}"
+        );
     }
 
     fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
@@ -221,6 +229,57 @@ mod tests {
         let png = craft(1, 6, &[], &[5, 10, 20, 30, 40]);
         let error = decode(&png).err().unwrap();
         assert!(error.contains("filter 5"), "{error}");
+    }
+
+    fn small_webp() -> Vec<u8> {
+        let mut held = Vec::new();
+        let encoder = image_webp::WebPEncoder::new(&mut held);
+        encoder
+            .encode(
+                &[
+                    255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 255, 255, 255, 255,
+                ],
+                2,
+                2,
+                image_webp::ColorType::Rgba8,
+            )
+            .unwrap();
+        held
+    }
+
+    #[test]
+    fn webp_roundtrip() {
+        let mut images = decode(&small_webp()).unwrap();
+        let image = images.take(ColorSpace::Srgb);
+        assert_eq!((image.width(), image.height()), (2, 2));
+        assert_eq!(
+            image.rgba(),
+            [
+                255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 255, 255, 255, 255
+            ]
+        );
+    }
+
+    #[test]
+    fn truncated_webp_fails() {
+        let webp = small_webp();
+        assert!(decode(&webp[..webp.len() / 2]).is_err());
+        assert!(decode(b"RIFF\x04\x00\x00\x00WEBP").is_err());
+    }
+
+    #[test]
+    fn oversized_webp_header_fails() {
+        let mut webp = small_webp();
+        let at = webp
+            .windows(4)
+            .position(|window| window == b"VP8L")
+            .unwrap()
+            + 9;
+        let packed = u32::from_le_bytes(webp[at..at + 4].try_into().unwrap());
+        let packed = (packed & 0x7) | (99_999 << 3) | (99_999 << 17);
+        webp[at..at + 4].copy_from_slice(&packed.to_le_bytes());
+        let error = decode(&webp).err().unwrap();
+        assert!(error.contains("texels"), "{error}");
     }
 
     #[test]

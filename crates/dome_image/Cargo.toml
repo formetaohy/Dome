@@ -11,4 +11,5 @@ workspace = true
 
 [dependencies]
 flate2 = { workspace = true }
+image-webp = { workspace = true }
 jpeg-decoder = { workspace = true }

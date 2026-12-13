@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const SUPPORTED_EXTENSIONS: [&str; 10] = [
+const SUPPORTED_EXTENSIONS: [&str; 11] = [
     "KHR_texture_transform",
     "KHR_materials_emissive_strength",
     "KHR_materials_specular",
@@ -23,6 +23,7 @@ const SUPPORTED_EXTENSIONS: [&str; 10] = [
     "KHR_materials_anisotropy",
     "KHR_lights_punctual",
     "EXT_meshopt_compression",
+    "EXT_texture_webp",
 ];
 
 pub(crate) const LIGHTS_PUNCTUAL: &str = "KHR_lights_punctual";

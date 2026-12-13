@@ -8,6 +8,7 @@ mod reduce;
 mod resample;
 mod space;
 mod srgb;
+mod webp;
 
 pub use image::{Image, Images};
 pub use limit::DecodeLimit;
