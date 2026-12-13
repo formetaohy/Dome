@@ -139,6 +139,8 @@ struct Material {
     double_sided: u32,
     dielectric: f32,
     unlit: u32,
+    clearcoat: f32,
+    clearcoat_roughness: f32,
 };
 
 fn placed_uv(held: MaterialTexture, first: vec2<f32>, second: vec2<f32>) -> vec2<f32> {

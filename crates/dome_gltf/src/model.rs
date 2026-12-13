@@ -12,12 +12,13 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const SUPPORTED_EXTENSIONS: [&str; 6] = [
+const SUPPORTED_EXTENSIONS: [&str; 7] = [
     "KHR_texture_transform",
     "KHR_materials_emissive_strength",
     "KHR_materials_specular",
     "KHR_materials_ior",
     "KHR_materials_unlit",
+    "KHR_materials_clearcoat",
     "KHR_lights_punctual",
 ];
 

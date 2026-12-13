@@ -441,6 +441,14 @@ fn material_rule(scene: &Scene, material: &MaterialEntry, what: &str) -> Result<
             material.id, material.asset.emissive_strength,
         ));
     }
+    if !(0.0..=1.0).contains(&material.asset.clearcoat)
+        || !(0.0..=1.0).contains(&material.asset.clearcoat_roughness)
+    {
+        return Err(format!(
+            "{what} holds the material {} of clearcoat {} and clearcoat roughness {}",
+            material.id, material.asset.clearcoat, material.asset.clearcoat_roughness,
+        ));
+    }
     if !(0.0..=1.0).contains(&material.asset.dielectric) {
         return Err(format!(
             "{what} holds the material {} of dielectric reflectance {}",

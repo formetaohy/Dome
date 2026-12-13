@@ -500,6 +500,14 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
         Some(value) => value.boolean_value(&format!("the unlit flag of {what}"))?,
         None => false,
     };
+    let clearcoat = match fields.take("clearcoat") {
+        Some(value) => value.f32_value(&format!("the clearcoat factor of {what}"))?,
+        None => 0.0,
+    };
+    let clearcoat_roughness = match fields.take("clearcoat_roughness") {
+        Some(value) => value.f32_value(&format!("the clearcoat roughness factor of {what}"))?,
+        None => 0.0,
+    };
     fields.done()?;
     Ok(MaterialEntry::new(
         id,
@@ -522,6 +530,8 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
             emissive_strength,
             dielectric,
             unlit,
+            clearcoat,
+            clearcoat_roughness,
         },
     ))
 }

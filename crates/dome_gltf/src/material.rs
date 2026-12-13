@@ -7,7 +7,8 @@ const EMISSIVE_STRENGTH: &str = "KHR_materials_emissive_strength";
 const SPECULAR: &str = "KHR_materials_specular";
 const IOR: &str = "KHR_materials_ior";
 const UNLIT: &str = "KHR_materials_unlit";
-const MATERIAL_EXTENSIONS: [&str; 4] = [EMISSIVE_STRENGTH, SPECULAR, IOR, UNLIT];
+const CLEARCOAT: &str = "KHR_materials_clearcoat";
+const MATERIAL_EXTENSIONS: [&str; 5] = [EMISSIVE_STRENGTH, SPECULAR, IOR, UNLIT, CLEARCOAT];
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +26,15 @@ struct Specular {
 #[derive(serde::Deserialize)]
 struct Ior {
     ior: Option<f32>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Clearcoat {
+    clearcoat_factor: Option<f32>,
+    clearcoat_roughness_factor: Option<f32>,
+    clearcoat_texture: Option<serde_json::Value>,
+    clearcoat_roughness_texture: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +108,8 @@ pub struct Material {
     pub emissive_strength: f32,
     pub dielectric: f32,
     pub unlit: bool,
+    pub clearcoat: f32,
+    pub clearcoat_roughness: f32,
 }
 
 impl Material {
@@ -201,7 +213,8 @@ pub(crate) fn build(
                 .as_ref()
                 .map(|info| slot(info, textures, &held))
                 .transpose()?;
-            let (strength, dielectric, unlit) = extensions(material, &held)?;
+            let (strength, dielectric, unlit, clearcoat, clearcoat_roughness) =
+                extensions(material, &held)?;
             Ok(Material {
                 base_color: Vec3::new(base_color[0], base_color[1], base_color[2]),
                 alpha: base_color[3],
@@ -221,6 +234,8 @@ pub(crate) fn build(
                 emissive_strength: strength,
                 dielectric,
                 unlit,
+                clearcoat,
+                clearcoat_roughness,
             })
         })
         .collect()
@@ -229,9 +244,9 @@ pub(crate) fn build(
 fn extensions(
     material: &crate::document::Material,
     what: &str,
-) -> Result<(f32, f32, bool), String> {
+) -> Result<(f32, f32, bool, f32, f32), String> {
     let Some(extensions) = &material.extensions else {
-        return Ok((1.0, 0.04, false));
+        return Ok((1.0, 0.04, false, 0.0, 0.0));
     };
     if let Some(name) = extensions
         .names()
@@ -268,8 +283,38 @@ fn extensions(
     if !ior.is_finite() || ior < 1.0 {
         return Err(format!("{what} holds the index of refraction {ior}"));
     }
+    let clearcoat = extensions
+        .parse::<Clearcoat>(CLEARCOAT)
+        .map_err(|error| format!("{what} holds the clearcoat extension {error}"))?;
+    let coat = clearcoat
+        .as_ref()
+        .and_then(|held| held.clearcoat_factor)
+        .unwrap_or(0.0);
+    let coat_roughness = clearcoat
+        .as_ref()
+        .and_then(|held| held.clearcoat_roughness_factor)
+        .unwrap_or(0.0);
+    if !coat.is_finite() || !(0.0..=1.0).contains(&coat) {
+        return Err(format!("{what} holds the clearcoat factor {coat}"));
+    }
+    if !coat_roughness.is_finite() || !(0.0..=1.0).contains(&coat_roughness) {
+        return Err(format!(
+            "{what} holds the clearcoat roughness factor {coat_roughness}"
+        ));
+    }
+    if clearcoat.is_some_and(|held| {
+        held.clearcoat_texture.is_some() || held.clearcoat_roughness_texture.is_some()
+    }) {
+        return Err(format!("{what} holds a clearcoat texture of {CLEARCOAT}"));
+    }
     let ratio = (ior - 1.0) / (ior + 1.0);
-    Ok((strength, ratio * ratio * factor, extensions.contains(UNLIT)))
+    Ok((
+        strength,
+        ratio * ratio * factor,
+        extensions.contains(UNLIT),
+        coat,
+        coat_roughness,
+    ))
 }
 
 fn slot(info: &TextureInfo, textures: &[Texture], what: &str) -> Result<TextureSlot, String> {

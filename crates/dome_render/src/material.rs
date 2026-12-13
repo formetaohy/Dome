@@ -169,6 +169,8 @@ pub struct MaterialDesc {
     emissive_image: Option<MaterialImage>,
     dielectric: f32,
     unlit: bool,
+    clearcoat: f32,
+    clearcoat_roughness: f32,
 }
 
 impl MaterialDesc {
@@ -197,6 +199,8 @@ impl MaterialDesc {
             emissive_image: None,
             dielectric: 0.04,
             unlit: false,
+            clearcoat: 0.0,
+            clearcoat_roughness: 0.0,
         }
     }
 
@@ -300,6 +304,16 @@ impl MaterialDesc {
 
     pub fn unlit(mut self, unlit: bool) -> Self {
         self.unlit = unlit;
+        self
+    }
+
+    pub fn clearcoat(mut self, clearcoat: f32, clearcoat_roughness: f32) -> Self {
+        assert!(
+            (0.0..=1.0).contains(&clearcoat) && (0.0..=1.0).contains(&clearcoat_roughness),
+            "a material clearcoat of {clearcoat} and roughness {clearcoat_roughness} lies outside the unit cube",
+        );
+        self.clearcoat = clearcoat;
+        self.clearcoat_roughness = clearcoat_roughness;
         self
     }
 
@@ -444,9 +458,9 @@ impl Page {
             double_sided: u32::from(desc.double_sided),
             dielectric: desc.dielectric,
             unlit: u32::from(desc.unlit),
+            clearcoat: desc.clearcoat,
+            clearcoat_roughness: desc.clearcoat_roughness,
             pad0: 0,
-            pad1: 0,
-            pad2: 0,
         }
     }
 

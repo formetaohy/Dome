@@ -49,6 +49,8 @@ pub struct MaterialAsset {
     pub emissive_strength: f32,
     pub dielectric: f32,
     pub unlit: bool,
+    pub clearcoat: f32,
+    pub clearcoat_roughness: f32,
 }
 
 impl MaterialAsset {
@@ -72,6 +74,8 @@ impl MaterialAsset {
             emissive_strength: 1.0,
             dielectric: 0.04,
             unlit: false,
+            clearcoat: 0.0,
+            clearcoat_roughness: 0.0,
         }
     }
 

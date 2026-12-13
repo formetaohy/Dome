@@ -47,6 +47,8 @@ fn pbr(
     metallic: f32,
     roughness: f32,
     dielectric: f32,
+    clearcoat: f32,
+    clearcoat_roughness: f32,
 ) -> vec4<f32> {
     let pi = PI;
     let n_dot_v = max(dot3(normal, view), 0.0001);
@@ -85,12 +87,22 @@ fn pbr(
         f0.z + (1.0 - f0.z) * fresnel_power,
         0.0,
     );
-    let specular = vec4<f32>(
+    var specular = vec4<f32>(
         distribution * geometry * fresnel.x / (4.0 * n_dot_v * n_dot_l + 0.0001),
         distribution * geometry * fresnel.y / (4.0 * n_dot_v * n_dot_l + 0.0001),
         distribution * geometry * fresnel.z / (4.0 * n_dot_v * n_dot_l + 0.0001),
         0.0,
     );
+    let cc_alpha = max(clearcoat_roughness * clearcoat_roughness, 0.0025);
+    let cc_alpha2 = cc_alpha * cc_alpha;
+    let cc_denominator = n_dot_h * n_dot_h * (cc_alpha2 - 1.0) + 1.0;
+    let cc_distribution = cc_alpha2 / (pi * cc_denominator * cc_denominator);
+    let cc_k = (clearcoat_roughness + 1.0) * (clearcoat_roughness + 1.0) * 0.125;
+    let cc_geometry =
+        n_dot_v * n_dot_l / ((n_dot_v * (1.0 - cc_k) + cc_k) * (n_dot_l * (1.0 - cc_k) + cc_k) + 0.0001);
+    let cc_fresnel = 0.04 + 0.96 * fresnel_power;
+    let cc_specular = cc_distribution * cc_geometry * cc_fresnel / (4.0 * n_dot_v * n_dot_l + 0.0001);
+    specular = specular * (1.0 - clearcoat) + vec4<f32>(cc_specular * clearcoat);
     let diffuse = vec4<f32>(
         (1.0 - fresnel.x) * albedo.x / pi,
         (1.0 - fresnel.y) * albedo.y / pi,
@@ -593,6 +605,8 @@ fn point_term(
     metallic: f32,
     roughness: f32,
     dielectric: f32,
+    clearcoat: f32,
+    clearcoat_roughness: f32,
     light: u32,
 ) -> vec4<f32> {
     let at = light * POINT_LIGHT_WORDS;
@@ -674,7 +688,17 @@ fn point_term(
         ),
         spot.w >= 0.0,
     );
-    let term = pbr(normal, eye_direction, direction, base, metallic, roughness, dielectric);
+    let term = pbr(
+        normal,
+        eye_direction,
+        direction,
+        base,
+        metallic,
+        roughness,
+        dielectric,
+        clearcoat,
+        clearcoat_roughness,
+    );
     let shaded = n_dot_l * attenuation * visible * cone;
     return vec4<f32>(
         term.x * radiance.x * shaded,
@@ -819,6 +843,8 @@ fn shaded(input: FragmentIn) -> Shaded {
     let metallic = clamped(entry.metallic * properties.z, 0.0, 1.0);
     let roughness = clamped(entry.roughness * properties.y, 0.045, 1.0);
     let dielectric = entry.dielectric;
+    let clearcoat = entry.clearcoat;
+    let clearcoat_roughness = entry.clearcoat_roughness;
     let position_dx = dpdx(position);
     let position_dy = dpdy(position);
     let uv_dx = dpdx(placed_uv(entry.normal_texture, first, second));
@@ -872,6 +898,8 @@ fn shaded(input: FragmentIn) -> Shaded {
             metallic,
             roughness,
             entry.dielectric,
+            entry.clearcoat,
+            entry.clearcoat_roughness,
         );
         sun = vec4<f32>(
             direct.x * lamp.radiance.x * incidence * visibility,
@@ -1007,6 +1035,8 @@ fn shaded(input: FragmentIn) -> Shaded {
                 metallic,
                 roughness,
                 dielectric,
+                clearcoat,
+                clearcoat_roughness,
                 light_ids[entry * 2u],
             );
             link = light_ids[entry * 2u + 1u];
