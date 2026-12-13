@@ -19,7 +19,9 @@ pub use hierarchy::{
     propagate_step, set_parent,
 };
 pub use morph::MorphWeights;
-pub use overrides::{ColorOverride, EmissiveOverride, IntensityOverride};
+pub use overrides::{
+    BaseColorOverride, ColorOverride, EmissiveOverride, EmissiveStrengthOverride, IntensityOverride,
+};
 pub use resource::Resource;
 pub use schedule::Schedule;
 pub use system::System;

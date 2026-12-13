@@ -489,15 +489,25 @@ fn pointer_target(
         return Err(format!("{what} holds both a pointer and a target"));
     }
     let parts: Vec<&str> = pointed.pointer.split('/').collect();
-    let well_formed = parts.len() == 4
+    let well_formed = parts.len() >= 4
         && parts[0].is_empty()
         && matches!(parts[1], "nodes" | "materials" | "lights")
         && !parts[2].is_empty()
         && parts[2].bytes().all(|byte| byte.is_ascii_digit())
-        && ((parts[1] == "nodes"
-            && matches!(parts[3], "translation" | "rotation" | "scale" | "weights"))
-            || (parts[1] == "materials" && parts[3] == "emissiveFactor")
-            || (parts[1] == "lights" && matches!(parts[3], "intensity" | "color")));
+        && ((parts.len() == 4
+            && ((parts[1] == "nodes"
+                && matches!(parts[3], "translation" | "rotation" | "scale" | "weights"))
+                || (parts[1] == "materials" && parts[3] == "emissiveFactor")
+                || (parts[1] == "lights" && matches!(parts[3], "intensity" | "color"))))
+            || (parts.len() == 5
+                && parts[1] == "materials"
+                && parts[3] == "pbrMetallicRoughness"
+                && parts[4] == "baseColorFactor")
+            || (parts.len() == 6
+                && parts[1] == "materials"
+                && parts[3] == "extensions"
+                && parts[4] == "KHR_materials_emissive_strength"
+                && parts[5] == "emissiveStrength"));
     if !well_formed {
         return Err(format!("{what} animates the pointer {}", pointed.pointer));
     }
@@ -509,7 +519,10 @@ fn pointer_target(
         "materials" => ChannelTarget::Material(index),
         _ => ChannelTarget::Light(index),
     };
-    Ok((target, String::from(parts[3])))
+    Ok((
+        target,
+        String::from(*parts.last().expect("a pointer names a property")),
+    ))
 }
 
 fn animations(
@@ -544,6 +557,8 @@ fn animations(
                     "scale" => Property::Scale,
                     "weights" => Property::Weights,
                     "emissiveFactor" => Property::Emissive,
+                    "emissiveStrength" => Property::EmissiveStrength,
+                    "baseColorFactor" => Property::BaseColor,
                     "intensity" => Property::Intensity,
                     "color" => Property::Color,
                     other => return Err(format!("{channel_what} animates the property {other}")),
@@ -575,7 +590,10 @@ fn animations(
                                 "{channel_what} animates the material {index}, which the model does not hold"
                             ));
                         }
-                        if property != Property::Emissive {
+                        if !matches!(
+                            property,
+                            Property::Emissive | Property::EmissiveStrength | Property::BaseColor
+                        ) {
                             return Err(format!(
                                 "{channel_what} animates the {} of material {index}",
                                 property.name(),
@@ -686,8 +704,10 @@ fn animations(
                     return Err(format!("{channel_what} holds a value of no finite number"));
                 }
                 let within = |value: f32| match property {
-                    Property::Emissive | Property::Intensity => value >= 0.0,
-                    Property::Color => (0.0..=1.0).contains(&value),
+                    Property::Emissive | Property::Intensity | Property::EmissiveStrength => {
+                        value >= 0.0
+                    }
+                    Property::Color | Property::BaseColor => (0.0..=1.0).contains(&value),
                     _ => true,
                 };
                 for (at, value) in values.iter().enumerate() {
@@ -1428,12 +1448,12 @@ mod tests {
 
     #[test]
     fn unsupported_pointer_fails() {
-        let bytes = animated("/materials/0/pbrMetallicRoughness/baseColorFactor");
+        let bytes = animated("/materials/0/pbrMetallicRoughness/metallicFactor");
         let error = Model::open(&bytes, Path::new("animated.glb"), &crate::blobs::Files)
             .err()
             .unwrap();
         assert!(
-            error.contains("/materials/0/pbrMetallicRoughness/baseColorFactor"),
+            error.contains("/materials/0/pbrMetallicRoughness/metallicFactor"),
             "{error}"
         );
     }
@@ -1498,6 +1518,64 @@ mod tests {
         assert_eq!(channels[2].target, ChannelTarget::Light(0));
         assert_eq!(channels[2].property, dome_animation::Property::Color);
         assert_eq!(channels[2].values, vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn material_extension_pointers_load() {
+        let mut bin = Vec::new();
+        for value in [
+            0.0f32, 1.0, 0.5, 2.5, 1.0, 1.0, 1.0, 1.0, 1.0, 0.2, 0.1, 1.0,
+        ] {
+            bin.extend_from_slice(&value.to_le_bytes());
+        }
+        let document = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": ["KHR_animation_pointer"],
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{}],
+            "materials": [{}],
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 8},
+                {"buffer": 0, "byteOffset": 8, "byteLength": 8},
+                {"buffer": 0, "byteOffset": 16, "byteLength": 32}
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR"},
+                {"bufferView": 1, "componentType": 5126, "count": 2, "type": "SCALAR"},
+                {"bufferView": 2, "componentType": 5126, "count": 2, "type": "VEC4"}
+            ],
+            "animations": [{
+                "channels": [
+                    {"sampler": 0, "target": {"extensions": {
+                        "KHR_animation_pointer": {"pointer": "/materials/0/extensions/KHR_materials_emissive_strength/emissiveStrength"}
+                    }}},
+                    {"sampler": 1, "target": {"extensions": {
+                        "KHR_animation_pointer": {"pointer": "/materials/0/pbrMetallicRoughness/baseColorFactor"}
+                    }}}
+                ],
+                "samplers": [
+                    {"input": 0, "output": 1},
+                    {"input": 0, "output": 2}
+                ]
+            }]
+        });
+        let bytes = container(&document, &bin);
+        let model = Model::open(&bytes, Path::new("animated.glb"), &crate::blobs::Files).unwrap();
+        let channels = &model.animations[0].channels;
+        assert_eq!(channels[0].target, ChannelTarget::Material(0));
+        assert_eq!(
+            channels[0].property,
+            dome_animation::Property::EmissiveStrength
+        );
+        assert_eq!(channels[0].values, vec![0.5, 2.5]);
+        assert_eq!(channels[1].target, ChannelTarget::Material(0));
+        assert_eq!(channels[1].property, dome_animation::Property::BaseColor);
+        assert_eq!(
+            channels[1].values,
+            vec![1.0, 1.0, 1.0, 1.0, 1.0, 0.2, 0.1, 1.0]
+        );
     }
 
     #[test]

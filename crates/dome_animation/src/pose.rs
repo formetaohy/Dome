@@ -22,6 +22,12 @@ pub(crate) struct Pose {
     colors: Vec<(Entity, Vec3)>,
     cleared_colors: Vec<Entity>,
     held_colors: Vec<Entity>,
+    strengths: Vec<(Entity, f32)>,
+    cleared_strengths: Vec<Entity>,
+    held_strengths: Vec<Entity>,
+    base_colors: Vec<(Entity, [f32; 4])>,
+    cleared_base_colors: Vec<Entity>,
+    held_base_colors: Vec<Entity>,
     posed: Vec<Entity>,
     target: Vec<Entity>,
     slot: Vec<usize>,
@@ -46,6 +52,8 @@ struct Entry {
     emissive: Blend<Vec3>,
     intensity: Blend<f32>,
     color: Blend<Vec3>,
+    strength: Blend<f32>,
+    base_color: Blend<[f32; 4]>,
 }
 
 #[derive(Clone, Debug)]
@@ -153,6 +161,8 @@ impl Entry {
             emissive: Blend::new(),
             intensity: Blend::new(),
             color: Blend::new(),
+            strength: Blend::new(),
+            base_color: Blend::new(),
         }
     }
 }
@@ -175,6 +185,12 @@ impl Pose {
             colors: Vec::new(),
             cleared_colors: Vec::new(),
             held_colors: Vec::new(),
+            strengths: Vec::new(),
+            cleared_strengths: Vec::new(),
+            held_strengths: Vec::new(),
+            base_colors: Vec::new(),
+            cleared_base_colors: Vec::new(),
+            held_base_colors: Vec::new(),
             posed: Vec::new(),
             target: Vec::new(),
             slot: Vec::new(),
@@ -225,6 +241,22 @@ impl Pose {
 
     pub(crate) fn cleared_colors(&self) -> &[Entity] {
         &self.cleared_colors
+    }
+
+    pub(crate) fn posed_strengths(&self) -> &[(Entity, f32)] {
+        &self.strengths
+    }
+
+    pub(crate) fn cleared_strengths(&self) -> &[Entity] {
+        &self.cleared_strengths
+    }
+
+    pub(crate) fn posed_base_colors(&self) -> &[(Entity, [f32; 4])] {
+        &self.base_colors
+    }
+
+    pub(crate) fn cleared_base_colors(&self) -> &[Entity] {
+        &self.cleared_base_colors
     }
 
     pub(crate) fn resolve(
@@ -317,6 +349,8 @@ impl Pose {
             entry.emissive = Blend::new();
             entry.intensity = Blend::new();
             entry.color = Blend::new();
+            entry.strength = Blend::new();
+            entry.base_color = Blend::new();
         }
     }
 
@@ -345,18 +379,29 @@ impl Pose {
                         Property::Scale => entry.scale.add(vector, weight),
                         Property::Emissive => entry.emissive.add(vector, weight),
                         Property::Color => entry.color.add(vector, weight),
-                        Property::Rotation | Property::Weights | Property::Intensity => {
-                            unreachable!("a rotation, weights or intensity track samples a vector")
+                        Property::Rotation
+                        | Property::Weights
+                        | Property::Intensity
+                        | Property::EmissiveStrength
+                        | Property::BaseColor => {
+                            unreachable!(
+                                "a rotation, weights, intensity, strength or base color track samples a vector"
+                            )
                         }
                     },
-                    Sample::Scalar(value) => {
+                    Sample::Scalar(value) => match track.property() {
+                        Property::Intensity => entry.intensity.add(value, weight),
+                        Property::EmissiveStrength => entry.strength.add(value, weight),
+                        _ => unreachable!("the track of {} samples a scalar", track.target()),
+                    },
+                    Sample::Vector4(values) => {
                         assert_eq!(
                             track.property(),
-                            Property::Intensity,
-                            "the track of {} samples an intensity",
+                            Property::BaseColor,
+                            "the track of {} samples a base color",
                             track.target(),
                         );
-                        entry.intensity.add(value, weight);
+                        entry.base_color.add(values, weight);
                     }
                     Sample::Weights(values) => {
                         assert_eq!(
@@ -397,6 +442,10 @@ impl Pose {
         self.cleared_intensities.clear();
         self.colors.clear();
         self.cleared_colors.clear();
+        self.strengths.clear();
+        self.cleared_strengths.clear();
+        self.base_colors.clear();
+        self.cleared_base_colors.clear();
         let mut restoring = self.restoring.iter().peekable();
         for entry in &self.entries {
             while let Some(held) = restoring.peek() {
@@ -426,6 +475,12 @@ impl Pose {
             if let Some(value) = entry.color.posed() {
                 self.colors.push((entry.entity, value));
             }
+            if let Some(value) = entry.strength.posed() {
+                self.strengths.push((entry.entity, value));
+            }
+            if let Some(values) = entry.base_color.blended() {
+                self.base_colors.push((entry.entity, values));
+            }
         }
         self.output.extend(restoring.copied());
         self.restoring.clear();
@@ -448,6 +503,16 @@ impl Pose {
             &mut self.held_colors,
             &self.colors,
             &mut self.cleared_colors,
+        );
+        settle(
+            &mut self.held_strengths,
+            &self.strengths,
+            &mut self.cleared_strengths,
+        );
+        settle(
+            &mut self.held_base_colors,
+            &self.base_colors,
+            &mut self.cleared_base_colors,
         );
     }
 }

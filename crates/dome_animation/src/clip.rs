@@ -9,14 +9,16 @@ pub enum Property {
     Emissive,
     Intensity,
     Color,
+    EmissiveStrength,
+    BaseColor,
 }
 
 impl Property {
     pub fn components(self) -> usize {
         match self {
-            Self::Rotation | Self::Weights => 4,
+            Self::Rotation | Self::Weights | Self::BaseColor => 4,
             Self::Translation | Self::Scale | Self::Emissive | Self::Color => 3,
-            Self::Intensity => 1,
+            Self::Intensity | Self::EmissiveStrength => 1,
         }
     }
 
@@ -29,6 +31,8 @@ impl Property {
             Self::Emissive => "emissiveFactor",
             Self::Intensity => "intensity",
             Self::Color => "color",
+            Self::EmissiveStrength => "emissiveStrength",
+            Self::BaseColor => "baseColorFactor",
         }
     }
 }
@@ -87,6 +91,7 @@ pub enum Sample {
     Rotation(Quat),
     Weights([f32; 4]),
     Scalar(f32),
+    Vector4([f32; 4]),
 }
 
 impl Track {
@@ -181,7 +186,9 @@ impl Track {
                 | Property::Weights
                 | Property::Emissive
                 | Property::Intensity
-                | Property::Color => {}
+                | Property::Color
+                | Property::EmissiveStrength
+                | Property::BaseColor => {}
             }
         }
         Ok(())
@@ -267,8 +274,15 @@ impl Track {
                 first[index] * (1.0 - phase) + second[index] * phase
             }));
         }
-        if self.property == Property::Intensity {
+        if self.property == Property::Intensity || self.property == Property::EmissiveStrength {
             return Sample::Scalar(self.values[a] * (1.0 - phase) + self.values[b] * phase);
+        }
+        if self.property == Property::BaseColor {
+            let first = self.weights4(a);
+            let second = self.weights4(b);
+            return Sample::Vector4(std::array::from_fn(|index| {
+                first[index] * (1.0 - phase) + second[index] * phase
+            }));
         }
         let first = self.vector(a);
         let second = self.vector(b);
@@ -304,8 +318,11 @@ impl Track {
         if self.property == Property::Weights {
             return Sample::Weights([mix(0), mix(1), mix(2), mix(3)]);
         }
-        if self.property == Property::Intensity {
+        if self.property == Property::Intensity || self.property == Property::EmissiveStrength {
             return Sample::Scalar(mix(0));
+        }
+        if self.property == Property::BaseColor {
+            return Sample::Vector4([mix(0), mix(1), mix(2), mix(3)]);
         }
         let values = [mix(0), mix(1), mix(2)];
         Sample::Vector(Vec3::new(values[0], values[1], values[2]))
@@ -316,8 +333,12 @@ impl Track {
             Sample::Rotation(self.quaternion(at))
         } else if self.property == Property::Weights {
             Sample::Weights(self.weights4(at))
-        } else if self.property == Property::Intensity {
+        } else if self.property == Property::Intensity
+            || self.property == Property::EmissiveStrength
+        {
             Sample::Scalar(self.values[at])
+        } else if self.property == Property::BaseColor {
+            Sample::Vector4(self.weights4(at))
         } else {
             Sample::Vector(self.vector(at))
         }

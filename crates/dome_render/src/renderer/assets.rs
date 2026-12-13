@@ -232,6 +232,29 @@ impl Renderer {
         }
     }
 
+    pub(crate) fn set_emissive_strength_override(
+        &mut self,
+        material: Material,
+        value: Option<f32>,
+    ) {
+        if self
+            .materials
+            .set_emissive_strength_override(material, value)
+        {
+            self.pick_frame = None;
+        }
+    }
+
+    pub(crate) fn set_base_color_override(
+        &mut self,
+        material: Material,
+        value: Option<dome_math::Vec4>,
+    ) {
+        if self.materials.set_base_color_override(material, value) {
+            self.pick_frame = None;
+        }
+    }
+
     pub(super) fn scene_depth(&mut self, width: u32, height: u32) -> Texture {
         if let Some(held) = &self.scene_depth
             && held.width() == width

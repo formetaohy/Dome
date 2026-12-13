@@ -192,6 +192,22 @@ impl AnimationPlayer {
         self.pose.cleared_colors()
     }
 
+    pub(crate) fn posed_strengths(&self) -> &[(Entity, f32)] {
+        self.pose.posed_strengths()
+    }
+
+    pub(crate) fn cleared_strengths(&self) -> &[Entity] {
+        self.pose.cleared_strengths()
+    }
+
+    pub(crate) fn posed_base_colors(&self) -> &[(Entity, [f32; 4])] {
+        self.pose.posed_base_colors()
+    }
+
+    pub(crate) fn cleared_base_colors(&self) -> &[Entity] {
+        self.pose.cleared_base_colors()
+    }
+
     pub(crate) fn stale(&self) -> bool {
         self.pose.stale()
     }

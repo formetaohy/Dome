@@ -39,11 +39,21 @@ impl Renderer {
     ) -> Collection<'a> {
         if let Some(bindings) = world.column::<MaterialBinding>() {
             let overrides = world.column::<EmissiveOverride>();
+            let strengths = world.column::<EmissiveStrengthOverride>();
+            let base_colors = world.column::<BaseColorOverride>();
             for (entity, binding) in bindings.iter() {
                 let value = overrides
                     .and_then(|column| column.get(entity))
                     .map(|held| held.0);
                 self.set_emissive_override(binding.0, value);
+                let strength = strengths
+                    .and_then(|column| column.get(entity))
+                    .map(|held| held.0);
+                self.set_emissive_strength_override(binding.0, strength);
+                let base = base_colors
+                    .and_then(|column| column.get(entity))
+                    .map(|held| held.0);
+                self.set_base_color_override(binding.0, base);
             }
         }
         let Renderer {

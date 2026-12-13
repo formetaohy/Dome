@@ -6,7 +6,7 @@ use dome_gpu::{
     AddressMode, Device, FilterMode, MipFilter, Queue, Sampler, SamplerDesc, SamplerTable,
     TableCapacity, Texture, TextureFormat, TextureRange, TextureTable, TextureUsages,
 };
-use dome_math::{Vec2, Vec3};
+use dome_math::{Vec2, Vec3, Vec4};
 
 const UNWATCHED: u32 = u32::MAX;
 const WHITE: [u8; 4] = [255, 255, 255, 255];
@@ -943,6 +943,9 @@ struct Held {
     transmissive: bool,
     reflective: bool,
     emissive: Vec3,
+    emissive_strength: f32,
+    base_color: Vec3,
+    alpha: f32,
     shadow: ShadowMaterial,
     shadow_texture: Option<(Texture, u64)>,
 }
@@ -1369,6 +1372,61 @@ impl MaterialLibrary {
         }
     }
 
+    pub(crate) fn set_emissive_strength_override(
+        &mut self,
+        material: Material,
+        value: Option<f32>,
+    ) -> bool {
+        let strength = value.unwrap_or(self.held(material).emissive_strength);
+        assert!(
+            strength.is_finite() && strength >= 0.0,
+            "a material emissive strength {strength} lies outside the non-negative range",
+        );
+        let record = &mut self.records[material.index as usize];
+        if record.emissive_strength != strength {
+            record.emissive_strength = strength;
+            self.touch(material.index);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn set_base_color_override(
+        &mut self,
+        material: Material,
+        value: Option<Vec4>,
+    ) -> bool {
+        let held = self.held(material);
+        let authored = Fvec4 {
+            x: held.base_color.x,
+            y: held.base_color.y,
+            z: held.base_color.z,
+            w: held.alpha,
+        };
+        let factor = value.map_or(authored, |held| Fvec4 {
+            x: held.x,
+            y: held.y,
+            z: held.z,
+            w: held.w,
+        });
+        assert!(
+            (0.0..=1.0).contains(&factor.x)
+                && (0.0..=1.0).contains(&factor.y)
+                && (0.0..=1.0).contains(&factor.z)
+                && (0.0..=1.0).contains(&factor.w),
+            "a material base color {factor:?} lies outside the unit cube",
+        );
+        let record = &mut self.records[material.index as usize];
+        if record.base_color != factor {
+            record.base_color = factor;
+            self.touch(material.index);
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) fn page(&self, material: Material) -> u32 {
         self.held(material).page
     }
@@ -1429,6 +1487,9 @@ fn held_of(page: u32, desc: &MaterialDesc) -> Held {
             && !desc.unlit
             && desc.alpha_mode != AlphaMode::Blend,
         emissive: desc.emissive,
+        emissive_strength: desc.emissive_strength,
+        base_color: desc.base_color,
+        alpha: desc.alpha,
         shadow: ShadowMaterial::of(desc),
         shadow_texture: shadow_texture_of(desc),
     }

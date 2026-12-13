@@ -210,6 +210,22 @@ impl AnimationMachine {
         self.player.cleared_colors()
     }
 
+    pub fn posed_strengths(&self) -> &[(Entity, f32)] {
+        self.player.posed_strengths()
+    }
+
+    pub fn cleared_strengths(&self) -> &[Entity] {
+        self.player.cleared_strengths()
+    }
+
+    pub fn posed_base_colors(&self) -> &[(Entity, [f32; 4])] {
+        self.player.posed_base_colors()
+    }
+
+    pub fn cleared_base_colors(&self) -> &[Entity] {
+        self.player.cleared_base_colors()
+    }
+
     pub fn stale(&self) -> bool {
         self.player.stale()
     }
