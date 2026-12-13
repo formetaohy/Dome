@@ -6,7 +6,7 @@ use dome_window::WindowConfig;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "the engine runs one command: new <folder> <name>, play <folder> [--debug] [--stats] [--shadow-grace <count>], headless <folder> --frames <count> [--debug] [--stats] [--shadow-grace <count>] [--record <file>] [--replay <file>] [--screenshot <file>] [--width <count>] [--height <count>] [--realtime], validate <folder> [--by-path]";
+const USAGE: &str = "the engine runs one command: new <folder> <name>, play <folder> [--debug] [--stats] [--shadow-grace <count>] [--cascade-grace <count>] [--point-grace <count>], headless <folder> --frames <count> [--debug] [--stats] [--shadow-grace <count>] [--cascade-grace <count>] [--point-grace <count>] [--record <file>] [--replay <file>] [--screenshot <file>] [--width <count>] [--height <count>] [--realtime], validate <folder> [--by-path]";
 const PLAY_WIDTH: u32 = 1280;
 const PLAY_HEIGHT: u32 = 720;
 
@@ -20,6 +20,8 @@ enum Command {
         debug: bool,
         stats: bool,
         shadow_grace: Option<u8>,
+        cascade_grace: Option<u8>,
+        point_grace: Option<u8>,
     },
     Headless {
         project: Project,
@@ -42,6 +44,8 @@ struct Capture {
     height: u32,
     stats: bool,
     shadow_grace: Option<u8>,
+    cascade_grace: Option<u8>,
+    point_grace: Option<u8>,
 }
 
 impl Capture {
@@ -54,6 +58,8 @@ impl Capture {
             height: PLAY_HEIGHT,
             stats: false,
             shadow_grace: None,
+            cascade_grace: None,
+            point_grace: None,
         }
     }
 }
@@ -95,7 +101,16 @@ fn run() -> Result<(), Failure> {
             debug,
             stats,
             shadow_grace,
-        } => play(project, debug, stats, shadow_grace)?,
+            cascade_grace,
+            point_grace,
+        } => play(
+            project,
+            debug,
+            stats,
+            shadow_grace,
+            cascade_grace,
+            point_grace,
+        )?,
         Command::Headless {
             project,
             capture,
@@ -116,6 +131,8 @@ fn play(
     debug: bool,
     stats: bool,
     shadow_grace: Option<u8>,
+    cascade_grace: Option<u8>,
+    point_grace: Option<u8>,
 ) -> Result<(), Failure> {
     let app = App::with_config(AppConfig {
         window: WindowConfig::new(project.name(), PLAY_WIDTH, PLAY_HEIGHT),
@@ -123,6 +140,8 @@ fn play(
         debug,
         stats,
         shadow_grace,
+        cascade_grace,
+        point_grace,
         ..Default::default()
     })?;
     app.run()?;
@@ -141,6 +160,8 @@ fn headless(
         debug,
         stats: capture.stats,
         shadow_grace: capture.shadow_grace,
+        cascade_grace: capture.cascade_grace,
+        point_grace: capture.point_grace,
         record,
         replay: replay.clone(),
         ..Default::default()
@@ -195,13 +216,15 @@ fn parse(mut items: impl Iterator<Item = String>) -> Result<Command, Failure> {
             Ok(Command::New { root, name })
         }
         "play" => {
-            let (root, debug, stats, shadow_grace) = flags(items)?;
-            let project = open_project(&root)?;
+            let held = flags(items)?;
+            let project = open_project(&held.root)?;
             Ok(Command::Play {
                 project,
-                debug,
-                stats,
-                shadow_grace,
+                debug: held.debug,
+                stats: held.stats,
+                shadow_grace: held.shadow_grace,
+                cascade_grace: held.cascade_grace,
+                point_grace: held.point_grace,
             })
         }
         "headless" => {
@@ -259,18 +282,29 @@ fn parse(mut items: impl Iterator<Item = String>) -> Result<Command, Failure> {
     }
 }
 
-fn flags(
-    mut items: impl Iterator<Item = String>,
-) -> Result<(PathBuf, bool, bool, Option<u8>), Failure> {
+struct PlayFlags {
+    root: PathBuf,
+    debug: bool,
+    stats: bool,
+    shadow_grace: Option<u8>,
+    cascade_grace: Option<u8>,
+    point_grace: Option<u8>,
+}
+
+fn flags(mut items: impl Iterator<Item = String>) -> Result<PlayFlags, Failure> {
     let mut root = None;
     let mut debug = false;
     let mut stats = false;
     let mut shadow_grace = None;
+    let mut cascade_grace = None;
+    let mut point_grace = None;
     while let Some(item) = items.next() {
         match item.as_str() {
             "--debug" => debug = true,
             "--stats" => stats = true,
-            "--shadow-grace" => shadow_grace = Some(grace(&mut items)?),
+            "--shadow-grace" => shadow_grace = Some(grace(&mut items, "--shadow-grace")?),
+            "--cascade-grace" => cascade_grace = Some(grace(&mut items, "--cascade-grace")?),
+            "--point-grace" => point_grace = Some(grace(&mut items, "--point-grace")?),
             other if other.starts_with("--") => {
                 return Err(Failure::Usage(format!("play holds no flag {other}")));
             }
@@ -284,16 +318,21 @@ fn flags(
         }
     }
     let root = root.ok_or_else(|| Failure::Usage(String::from("play names a project folder")))?;
-    Ok((root, debug, stats, shadow_grace))
+    Ok(PlayFlags {
+        root,
+        debug,
+        stats,
+        shadow_grace,
+        cascade_grace,
+        point_grace,
+    })
 }
 
-fn grace(items: &mut impl Iterator<Item = String>) -> Result<u8, Failure> {
-    let value = file(items, "--shadow-grace")?;
-    value.parse::<u8>().map_err(|_| {
-        Failure::Usage(format!(
-            "--shadow-grace holds {value}, which is no whole number"
-        ))
-    })
+fn grace(items: &mut impl Iterator<Item = String>, flag: &str) -> Result<u8, Failure> {
+    let value = file(items, flag)?;
+    value
+        .parse::<u8>()
+        .map_err(|_| Failure::Usage(format!("{flag} holds {value}, which is no whole number")))
 }
 
 struct Headless {
@@ -315,7 +354,13 @@ fn headless_flags(
         match item.as_str() {
             "--debug" => debug = true,
             "--stats" => capture.held.stats = true,
-            "--shadow-grace" => capture.held.shadow_grace = Some(grace(&mut items)?),
+            "--shadow-grace" => {
+                capture.held.shadow_grace = Some(grace(&mut items, "--shadow-grace")?)
+            }
+            "--cascade-grace" => {
+                capture.held.cascade_grace = Some(grace(&mut items, "--cascade-grace")?)
+            }
+            "--point-grace" => capture.held.point_grace = Some(grace(&mut items, "--point-grace")?),
             "--realtime" => capture.held.realtime = true,
             "--record" => record = Some(PathBuf::from(file(&mut items, "--record")?)),
             "--replay" => replay = Some(PathBuf::from(file(&mut items, "--replay")?)),
@@ -377,15 +422,31 @@ mod tests {
 
     #[test]
     fn play_flags_read_shadow_grace() {
-        let (_, _, _, grace) = flags(args(&["proj", "--shadow-grace", "0"])).unwrap();
-        assert_eq!(grace, Some(0));
-        let (_, _, _, grace) = flags(args(&["proj", "--shadow-grace", "7"])).unwrap();
-        assert_eq!(grace, Some(7));
-        let (_, _, _, grace) = flags(args(&["proj"])).unwrap();
-        assert_eq!(grace, None);
+        let held = flags(args(&["proj", "--shadow-grace", "0"])).unwrap();
+        assert_eq!(held.shadow_grace, Some(0));
+        let held = flags(args(&["proj", "--shadow-grace", "7"])).unwrap();
+        assert_eq!(held.shadow_grace, Some(7));
+        let held = flags(args(&["proj"])).unwrap();
+        assert_eq!(held.shadow_grace, None);
         assert!(flags(args(&["proj", "--shadow-grace", "x"])).is_err());
         assert!(flags(args(&["proj", "--shadow-grace", "256"])).is_err());
         assert!(flags(args(&["proj", "--shadow-grace"])).is_err());
+        let held = flags(args(&[
+            "proj",
+            "--shadow-grace",
+            "2",
+            "--cascade-grace",
+            "5",
+            "--point-grace",
+            "9",
+        ]))
+        .unwrap();
+        assert_eq!(
+            (held.shadow_grace, held.cascade_grace, held.point_grace),
+            (Some(2), Some(5), Some(9))
+        );
+        assert!(flags(args(&["proj", "--cascade-grace", "x"])).is_err());
+        assert!(flags(args(&["proj", "--point-grace", "300"])).is_err());
     }
 
     #[test]
@@ -411,6 +472,16 @@ mod tests {
         let (capture, _, _, _) =
             headless_flags(args(&["proj", "--frames", "3", "--shadow-grace", "5"])).unwrap();
         assert_eq!(capture.held.shadow_grace, Some(5));
+        let (capture, _, _, _) = headless_flags(args(&[
+            "proj",
+            "--cascade-grace",
+            "3",
+            "--point-grace",
+            "4",
+        ]))
+        .unwrap();
+        assert_eq!(capture.held.cascade_grace, Some(3));
+        assert_eq!(capture.held.point_grace, Some(4));
         let (capture, _, _, _) = headless_flags(args(&["proj", "--frames", "3"])).unwrap();
         assert_eq!(capture.held.shadow_grace, None);
         assert!(headless_flags(args(&["proj", "--shadow-grace", "-1"])).is_err());

@@ -203,6 +203,14 @@ impl Renderer {
         self.vsm.set_grace(frames);
     }
 
+    pub fn set_cascade_grace_frames(&mut self, frames: u8) {
+        self.vsm.set_cascade_grace(frames);
+    }
+
+    pub fn set_point_grace_frames(&mut self, frames: u8) {
+        self.vsm.set_point_grace(frames);
+    }
+
     pub fn bake(&mut self, panorama: &Texture, sampler: &Sampler) -> BakeRequest {
         BakeRequest::new(self.baker.submit(panorama, sampler))
     }

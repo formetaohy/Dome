@@ -228,7 +228,8 @@ pub(crate) struct VirtualShadows {
     demanded: Vec<bool>,
     idle: Vec<u8>,
     jitter: Vec<u8>,
-    grace: u8,
+    cascade_grace: u8,
+    point_grace: u8,
     dirty: Vec<bool>,
     tasks: Vec<PageTask>,
     probe_tasks: Vec<PageTask>,
@@ -282,7 +283,8 @@ impl VirtualShadows {
             demanded: vec![false; TOTAL_VPAGES],
             idle: vec![0; TOTAL_VPAGES],
             jitter: vec![0; TOTAL_VPAGES],
-            grace: DEFAULT_GRACE_FRAMES,
+            cascade_grace: DEFAULT_GRACE_FRAMES,
+            point_grace: DEFAULT_GRACE_FRAMES,
             dirty: vec![false; TOTAL_VPAGES],
             tasks: Vec::new(),
             probe_tasks: Vec::new(),
@@ -301,7 +303,16 @@ impl VirtualShadows {
     }
 
     pub(crate) fn set_grace(&mut self, grace: u8) {
-        self.grace = grace;
+        self.cascade_grace = grace;
+        self.point_grace = grace;
+    }
+
+    pub(crate) fn set_cascade_grace(&mut self, grace: u8) {
+        self.cascade_grace = grace;
+    }
+
+    pub(crate) fn set_point_grace(&mut self, grace: u8) {
+        self.point_grace = grace;
     }
 
     pub(crate) fn cascade_key(&self, at: usize) -> Option<CascadeKey> {
@@ -403,8 +414,17 @@ impl VirtualShadows {
             &self.demanded,
             &mut self.idle,
             &mut self.jitter,
-            self.grace,
-            0..PROBE_BASE,
+            self.cascade_grace,
+            0..POINT_BASE,
+        );
+        invalidate_undemanded(
+            &mut self.table,
+            &mut self.reverse,
+            &self.demanded,
+            &mut self.idle,
+            &mut self.jitter,
+            self.point_grace,
+            POINT_BASE..PROBE_BASE,
         );
         self.tasks.clear();
         for (at, cascade) in cascades.iter().enumerate() {
@@ -1007,6 +1027,59 @@ mod tests {
             &mut jitter,
             3,
             0..1,
+        );
+        assert_eq!(table[0], 0);
+        assert_eq!(reverse[0], -1);
+    }
+
+    #[test]
+    fn cascade_and_point_ranges_expire_independently() {
+        let mut table = vec![(5 << 16) | 1, 0, (5 << 16) | 2, 0];
+        let mut reverse = vec![0, 2, -1, -1];
+        let mut idle = vec![0u8; 4];
+        let mut jitter = vec![0u8; 4];
+        let demanded = [false; 4];
+        invalidate_undemanded(
+            &mut table,
+            &mut reverse,
+            &demanded,
+            &mut idle,
+            &mut jitter,
+            3,
+            0..2,
+        );
+        invalidate_undemanded(
+            &mut table,
+            &mut reverse,
+            &demanded,
+            &mut idle,
+            &mut jitter,
+            0,
+            2..4,
+        );
+        assert_eq!(table[0], (5 << 16) | 1);
+        assert_eq!(table[2], 0);
+        assert_eq!(reverse[1], -1);
+        for _ in 0..2 {
+            invalidate_undemanded(
+                &mut table,
+                &mut reverse,
+                &demanded,
+                &mut idle,
+                &mut jitter,
+                3,
+                0..2,
+            );
+            assert_eq!(table[0], (5 << 16) | 1);
+        }
+        invalidate_undemanded(
+            &mut table,
+            &mut reverse,
+            &demanded,
+            &mut idle,
+            &mut jitter,
+            3,
+            0..2,
         );
         assert_eq!(table[0], 0);
         assert_eq!(reverse[0], -1);

@@ -36,6 +36,8 @@ pub struct AppConfig {
     pub debug: bool,
     pub stats: bool,
     pub shadow_grace: Option<u8>,
+    pub cascade_grace: Option<u8>,
+    pub point_grace: Option<u8>,
     pub record: Option<PathBuf>,
     pub replay: Option<PathBuf>,
     pub registry: Arc<Registry>,
@@ -53,6 +55,8 @@ impl Default for AppConfig {
             debug: false,
             stats: false,
             shadow_grace: None,
+            cascade_grace: None,
+            point_grace: None,
             record: None,
             replay: None,
             registry: Arc::new(Registry::default()),
@@ -514,6 +518,8 @@ impl Session {
         request: &GpuRequest,
         profiling: bool,
         shadow_grace: Option<u8>,
+        cascade_grace: Option<u8>,
+        point_grace: Option<u8>,
     ) -> Result<Self, String> {
         let context = Gpu::open_window(request, window.target()).map_err(device_error)?;
         let (width, height) = window.size();
@@ -524,6 +530,12 @@ impl Session {
         renderer.profile(profiling);
         if let Some(frames) = shadow_grace {
             renderer.set_shadow_grace_frames(frames);
+        }
+        if let Some(frames) = cascade_grace {
+            renderer.set_cascade_grace_frames(frames);
+        }
+        if let Some(frames) = point_grace {
+            renderer.set_point_grace_frames(frames);
         }
         let shot_readback = Readbacks::new(context.device());
         Ok(Self {
@@ -545,6 +557,8 @@ impl Session {
         request: &GpuRequest,
         profiling: bool,
         shadow_grace: Option<u8>,
+        cascade_grace: Option<u8>,
+        point_grace: Option<u8>,
     ) -> Result<Self, String> {
         if width == 0 || height == 0 {
             return Err(format!(
@@ -567,6 +581,12 @@ impl Session {
         renderer.profile(profiling);
         if let Some(frames) = shadow_grace {
             renderer.set_shadow_grace_frames(frames);
+        }
+        if let Some(frames) = cascade_grace {
+            renderer.set_cascade_grace_frames(frames);
+        }
+        if let Some(frames) = point_grace {
+            renderer.set_point_grace_frames(frames);
         }
         let shot_readback = Readbacks::new(context.device());
         Ok(Self {
@@ -836,6 +856,8 @@ impl App {
             &self.config.gpu,
             self.config.stats,
             self.config.shadow_grace,
+            self.config.cascade_grace,
+            self.config.point_grace,
         )?;
         self.start(&mut session, true, config.asset_timeout);
         let step = self
@@ -931,6 +953,8 @@ impl App {
                 &self.config.gpu,
                 self.config.stats,
                 self.config.shadow_grace,
+                self.config.cascade_grace,
+                self.config.point_grace,
             )?,
             Some(previous),
             AssetLoad {
@@ -1332,6 +1356,8 @@ impl Handler for App {
             &self.config.gpu,
             self.config.stats,
             self.config.shadow_grace,
+            self.config.cascade_grace,
+            self.config.point_grace,
         )?;
         if self.started {
             self.session = Some(self.reopen(
@@ -1428,6 +1454,8 @@ impl App {
             &self.config.gpu,
             self.config.stats,
             self.config.shadow_grace,
+            self.config.cascade_grace,
+            self.config.point_grace,
         )?;
         self.session = Some(self.reopen(
             session,
