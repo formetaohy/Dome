@@ -355,6 +355,7 @@ impl Renderer {
             point_lights: collection.lights,
             highlight: collection.highlight,
             total: collection.total,
+            frame: drawn as u32,
             world,
         });
         let FrameShared {

@@ -762,6 +762,7 @@ impl Captures {
                 point_lights: frame.points.len() as u32,
                 cluster_offset: face as u32 * (self.cluster_span / WORD_BYTES) as u32,
                 highlight: NO_HIGHLIGHT,
+                frame: 0,
             };
             self.view_records.push(record_of_main_view(
                 view,

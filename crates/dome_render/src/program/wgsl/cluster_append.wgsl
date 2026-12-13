@@ -62,7 +62,7 @@ fn compute(
                         clip.y * inverse * held.vertical + 0.5,
                     );
                     let half_y = point_range / (nearest * held.tan_vertical) * 0.5;
-                    let half_x = half_y / held.aspect;
+                    let half_x = half_y * held.view_height / max(held.view_width, 1.0);
                     let pad = vec2<f32>(1.0 / held.view_width, 1.0 / held.view_height);
                     let low = vec2<f32>(middle.x - half_x - pad.x, middle.y - half_y - pad.y);
                     let high = vec2<f32>(middle.x + half_x + pad.x, middle.y + half_y + pad.y);

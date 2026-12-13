@@ -20,6 +20,7 @@ pub(super) struct FrameRecord<'a> {
     pub(super) point_lights: &'a [PointLightRecord],
     pub(super) total: u32,
     pub(super) highlight: u32,
+    pub(super) frame: u32,
     pub(super) world: &'a World,
 }
 
@@ -53,6 +54,7 @@ impl Renderer {
             point_lights,
             total,
             highlight,
+            frame,
             world,
         } = frame;
         let _ = clear;
@@ -130,6 +132,7 @@ impl Renderer {
                 point_lights: point_lights.len() as u32,
                 cluster_offset: 0,
                 highlight,
+                frame,
             },
         );
         let depth_hzb = self
@@ -166,6 +169,7 @@ impl Renderer {
                     point_lights: point_lights.len() as u32,
                     cluster_offset: 0,
                     highlight,
+                    frame,
                 },
             )
         };

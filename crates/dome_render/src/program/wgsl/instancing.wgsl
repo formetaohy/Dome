@@ -1,3 +1,9 @@
+fn pixel_jitter(at: vec2<f32>, frame: u32) -> f32 {
+    var h = u32(at.x) * 374761393u + u32(at.y) * 668265263u + frame * 1442695041u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return f32((h ^ (h >> 16u)) & 0xFFFFu) / 65535.0;
+}
+
 fn fresnel0_to_ior(f0: vec4<f32>) -> vec4<f32> {
     let root = sqrt(max(f0, vec4<f32>(0.0)));
     return (vec4<f32>(1.0) + root) / max(vec4<f32>(1.0) - root, vec4<f32>(0.001));
@@ -1583,8 +1589,9 @@ fn shaded(input: FragmentIn, backed: bool) -> Shaded {
         let step_len = length3(fog_travel) / f32(VOLUMETRIC_STEPS);
         var vol_through = 1.0;
         var vol_scatter = vec3<f32>(0.0);
+        let jitter = pixel_jitter(input.position.xy, camera.frame);
         for (var step = 0u; step < VOLUMETRIC_STEPS; step = step + 1u) {
-            let at = (f32(step) + 0.5) / f32(VOLUMETRIC_STEPS);
+            let at = (f32(step) + 0.5 + (jitter - 0.5)) / f32(VOLUMETRIC_STEPS);
             let sample = vec4<f32>(
                 camera.eye.x + fog_travel.x * at,
                 camera.eye.y + fog_travel.y * at,

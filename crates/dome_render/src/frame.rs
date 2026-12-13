@@ -31,6 +31,7 @@ pub(crate) struct Screen {
     pub(crate) point_lights: u32,
     pub(crate) cluster_offset: u32,
     pub(crate) highlight: u32,
+    pub(crate) frame: u32,
 }
 
 pub(crate) fn vertical() -> f32 {
@@ -132,7 +133,6 @@ pub(crate) fn record_of_view(
         near: 0.0,
         far: 0.0,
         tan_vertical: 0.0,
-        aspect: 0.0,
         vertical: 0.0,
         palette_base,
         occluder: 0.0,
@@ -141,6 +141,7 @@ pub(crate) fn record_of_view(
         point_lights: 0,
         cluster_offset: 0,
         highlight: NO_HIGHLIGHT,
+        frame: 0,
     }
 }
 
@@ -160,13 +161,13 @@ pub(crate) fn record_of_main_view(
         near: camera.near,
         far: camera.far,
         tan_vertical: (camera.vertical_fov * 0.5).tan(),
-        aspect: screen.width as f32 / screen.height as f32,
         vertical: screen.vertical,
         cluster_x: screen.cluster_x,
         cluster_y: screen.cluster_y,
         point_lights: screen.point_lights,
         cluster_offset: screen.cluster_offset,
         highlight: screen.highlight,
+        frame: screen.frame,
         ..record_of_view(view, instances, eye, forward, palette_base)
     }
 }
@@ -196,7 +197,6 @@ impl ViewRecord {
     fn shares_projection(&self, other: &Self) -> bool {
         self.near == other.near
             && self.far == other.far
-            && self.aspect == other.aspect
             && self.tan_vertical == other.tan_vertical
             && self.vertical == other.vertical
             && self.view_width == other.view_width

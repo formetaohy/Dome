@@ -18,7 +18,6 @@ struct View {
     near: f32,
     far: f32,
     tan_vertical: f32,
-    aspect: f32,
     vertical: f32,
     palette_base: u32,
     occluder: f32,
@@ -27,6 +26,7 @@ struct View {
     point_lights: u32,
     cluster_offset: u32,
     highlight: u32,
+    frame: u32,
 };
 
 struct Instance {
