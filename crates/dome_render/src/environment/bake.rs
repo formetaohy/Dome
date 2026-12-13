@@ -33,12 +33,17 @@ const IRRADIANCE_MIN_WINDOW: u32 = 65_536;
 pub(crate) struct WindowTelemetry {
     pub(crate) texels: u64,
     pub(crate) windows: u32,
+    pub(crate) levels: u32,
 }
 
 impl WindowTelemetry {
     fn record(&mut self, span: u32) {
         self.texels = self.texels.saturating_add(u64::from(span));
         self.windows = self.windows.saturating_add(1);
+    }
+
+    fn record_levels(&mut self, rendered: u32) {
+        self.levels = self.levels.saturating_add(rendered);
     }
 }
 
@@ -265,6 +270,9 @@ impl Baker {
                 submission
                     .submit(&self.queue)
                     .unwrap_or_else(|failure| panic!("{failure}"));
+                let mut held = self.telemetry.get();
+                held.record_levels(next - level);
+                self.telemetry.set(held);
                 job.stage = if next < SPECULAR_LEVELS {
                     Stage::Prefilter(next)
                 } else {
@@ -481,6 +489,10 @@ mod tests {
         held.record(100_000);
         assert_eq!(held.texels, 362_144);
         assert_eq!(held.windows, 2);
+        assert_eq!(held.levels, 0);
+        held.record_levels(8);
+        held.record_levels(3);
+        assert_eq!(held.levels, 11);
     }
 
     #[test]

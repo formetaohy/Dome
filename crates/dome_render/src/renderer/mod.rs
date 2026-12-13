@@ -459,6 +459,7 @@ impl Renderer {
             temporal_samples: crate::temporality::SAMPLE_COUNT,
             irradiance_texels: telemetry.texels,
             irradiance_windows: telemetry.windows,
+            prefilter_levels: telemetry.levels,
         };
         self.commit(submission, timings, surface, queued, drawn);
         if let Some(bake) = frame.bake {

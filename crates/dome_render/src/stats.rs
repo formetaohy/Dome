@@ -147,6 +147,7 @@ pub struct FrameStats {
     pub temporal_samples: u32,
     pub irradiance_texels: u64,
     pub irradiance_windows: u32,
+    pub prefilter_levels: u32,
     pub memory: Memory,
 }
 

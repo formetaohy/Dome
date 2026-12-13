@@ -16,6 +16,7 @@ pub(super) struct Queued {
     pub(super) temporal_samples: u32,
     pub(super) irradiance_texels: u64,
     pub(super) irradiance_windows: u32,
+    pub(super) prefilter_levels: u32,
 }
 
 pub(super) fn spot_cone_gap(lights: &[PointLightRecord]) -> Option<f32> {
@@ -82,6 +83,7 @@ fn stats_of(
         temporal_samples: queued.temporal_samples,
         irradiance_texels: queued.irradiance_texels,
         irradiance_windows: queued.irradiance_windows,
+        prefilter_levels: queued.prefilter_levels,
         memory,
     }
 }
