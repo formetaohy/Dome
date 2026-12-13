@@ -235,9 +235,11 @@ pub(crate) struct Placement {
     pub(crate) blended: bool,
     pub(crate) vertex: u32,
     pub(crate) skin: u32,
-    pub(crate) morph: u32,
+    pub(crate) morph_bases: [u32; 4],
     pub(crate) morph_count: u32,
     pub(crate) morph_weights: [f32; 4],
+    pub(crate) lod_firsts: [u32; 4],
+    pub(crate) lod_counts: [u32; 4],
 }
 
 #[derive(Clone, Copy)]
@@ -340,7 +342,12 @@ pub(crate) fn record_of(
             z: placement.lod_errors[2],
             w: placement.lod_errors[3],
         },
-        morph: placement.morph,
+        morph_bases: crate::abi::Uvec4 {
+            x: placement.morph_bases[0],
+            y: placement.morph_bases[1],
+            z: placement.morph_bases[2],
+            w: placement.morph_bases[3],
+        },
         morph_count: placement.morph_count,
         morph_weights: Fvec4 {
             x: placement.morph_weights[0],
@@ -348,11 +355,24 @@ pub(crate) fn record_of(
             z: placement.morph_weights[2],
             w: placement.morph_weights[3],
         },
+        lod_firsts: crate::abi::Uvec4 {
+            x: placement.lod_firsts[0],
+            y: placement.lod_firsts[1],
+            z: placement.lod_firsts[2],
+            w: placement.lod_firsts[3],
+        },
+        lod_counts: crate::abi::Uvec4 {
+            x: placement.lod_counts[0],
+            y: placement.lod_counts[1],
+            z: placement.lod_counts[2],
+            w: placement.lod_counts[3],
+        },
         pad1: 0,
         pad2: 0,
         pad0: 0,
         pad3: 0,
         pad4: 0,
+        pad5: 0,
     }
 }
 

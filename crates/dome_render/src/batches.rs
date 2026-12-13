@@ -487,7 +487,7 @@ mod tests {
             lod_index_count: [0; 4],
             lod_error: [0.0; 4],
             lod_clusters: [1, 0, 0, 0],
-            morph_first: 0,
+            morph_firsts: [0; 4],
             morph_count: 0,
             morph_weights: [0.0; 4],
         }

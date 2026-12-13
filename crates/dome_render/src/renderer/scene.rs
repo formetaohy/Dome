@@ -303,9 +303,11 @@ impl Renderer {
                 blended: source.blended,
                 vertex: geometry.first,
                 skin: geometry.skin_first,
-                morph: geometry.morph_first,
+                morph_bases: geometry.morph_firsts,
                 morph_count: geometry.morph_count,
                 morph_weights,
+                lod_firsts: geometry.lod_first,
+                lod_counts: geometry.lod_count,
             };
             let key = Key {
                 source,

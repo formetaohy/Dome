@@ -54,9 +54,11 @@ struct Instance {
     blended: u32,
     lod_batches: vec4<u32>,
     lod_errors: vec4<f32>,
-    morph: u32,
+    morph_bases: vec4<u32>,
     morph_count: u32,
     morph_weights: vec4<f32>,
+    lod_firsts: vec4<u32>,
+    lod_counts: vec4<u32>,
 };
 
 struct PackedVertex {

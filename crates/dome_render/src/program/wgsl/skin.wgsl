@@ -18,9 +18,20 @@ fn posed(held: Instance, vertex: u32, base: u32, rest: vec4<f32>, normal: vec4<f
     var displaced = rest;
     var displaced_normal = normal;
     if held.morph_count > 0u {
-        let local = vertex - held.vertex;
+        var level = 0u;
+        if held.lod_counts.y > 0u && vertex >= held.lod_firsts.y {
+            level = 1u;
+        }
+        if held.lod_counts.z > 0u && vertex >= held.lod_firsts.z {
+            level = 2u;
+        }
+        if held.lod_counts.w > 0u && vertex >= held.lod_firsts.w {
+            level = 3u;
+        }
+        let local = vertex - held.lod_firsts[level];
+        let morph_base = held.morph_bases[level];
         for (var channel = 0u; channel < held.morph_count; channel = channel + 1u) {
-            let delta = morphs[held.morph + local * 4u + channel];
+            let delta = morphs[morph_base + local * 4u + channel];
             let scaled = held.morph_weights[channel];
             displaced += delta.position * scaled;
             displaced_normal += delta.normal * scaled;

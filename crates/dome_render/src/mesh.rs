@@ -76,7 +76,7 @@ pub(crate) struct Geometry {
     pub lod_index_count: [u32; 4],
     pub lod_error: [f32; 4],
     pub lod_clusters: [u32; 4],
-    pub morph_first: u32,
+    pub morph_firsts: [u32; 4],
     pub morph_count: u32,
     pub morph_weights: [f32; 4],
 }
@@ -541,7 +541,7 @@ impl MeshLibrary {
             cluster.radius += span;
         }
         let mut levels: Vec<Lod> = Vec::new();
-        if skin.is_none() && morphs.is_empty() && indices.len() / 3 >= LOD_MIN_TRIANGLES {
+        if skin.is_none() && indices.len() / 3 >= LOD_MIN_TRIANGLES {
             let mut current: Option<(Vec<Vertex>, Vec<u32>)> = None;
             let mut error = 0.0f32;
             for level in 0..3u32 {
@@ -549,14 +549,26 @@ impl MeshLibrary {
                     Some((held_vertices, held_indices)) => (held_vertices, held_indices),
                     None => (vertices, indices),
                 };
+                let source_morphs: &[MorphTarget] = match levels.last() {
+                    Some(previous) => &previous.morphs,
+                    None => morphs,
+                };
                 let cells = LOD_CELLS / (1u32 << level) as f32;
-                let Some(mut held) =
-                    simplify(source_vertices, source_indices, center, radius, cells)
-                else {
+                let Some(mut held) = simplify(
+                    source_vertices,
+                    source_indices,
+                    center,
+                    radius,
+                    cells,
+                    source_morphs,
+                ) else {
                     break;
                 };
                 error += held.error;
                 held.error = error;
+                for cluster in &mut held.clusters {
+                    cluster.radius += span;
+                }
                 current = Some((held.vertices.clone(), held.indices.clone()));
                 levels.push(held);
             }
@@ -567,14 +579,11 @@ impl MeshLibrary {
             None => (0, 0),
             Some(skin) => (self.skins.claim(skin.len() as u32).first, skin.len() as u32),
         };
-        let (morph_first, morph_count) = if morphs.is_empty() {
-            (0, 0)
-        } else {
-            (
-                self.morphs.claim(vertices.len() as u32 * 4).first,
-                morphs.len() as u32,
-            )
-        };
+        let mut morph_firsts = [0u32; 4];
+        let morph_count = morphs.len() as u32;
+        if !morphs.is_empty() {
+            morph_firsts[0] = self.morphs.claim(vertices.len() as u32 * 4).first;
+        }
         let level0_clusters = clusters.len() as u32;
         let mut lod_first = [first; 4];
         let mut lod_count = [vertices.len() as u32, 0, 0, 0];
@@ -591,6 +600,9 @@ impl MeshLibrary {
             lod_index_count[at] = held.indices.len() as u32;
             lod_error[at] = held.error;
             lod_clusters[at] = held.clusters.len() as u32;
+            if !held.morphs.is_empty() {
+                morph_firsts[at] = self.morphs.claim(held.vertices.len() as u32 * 4).first;
+            }
             pending_lods.push(PendingLod {
                 vertices: packing::pack_vertices(&held.vertices),
                 indices: held.indices.clone(),
@@ -617,7 +629,7 @@ impl MeshLibrary {
                 lod_index_count,
                 lod_error,
                 lod_clusters,
-                morph_first,
+                morph_firsts,
                 morph_count,
                 morph_weights: weights,
             },
@@ -697,7 +709,7 @@ impl MeshLibrary {
                 queue,
                 &front.morphs,
                 &mut front.written_morphs,
-                front.geometry.morph_first,
+                front.geometry.morph_firsts[0],
                 MORPH_BYTES,
                 &mut budget,
             );
@@ -860,10 +872,14 @@ impl MeshLibrary {
             });
         }
         if geometry.morph_count > 0 {
-            self.morphs.release(Block {
-                first: geometry.morph_first,
-                count: geometry.count * 4,
-            });
+            for level in 0..4 {
+                if geometry.lod_count[level] > 0 {
+                    self.morphs.release(Block {
+                        first: geometry.morph_firsts[level],
+                        count: geometry.lod_count[level] * 4,
+                    });
+                }
+            }
         }
         for level in 1..4 {
             if geometry.lod_count[level] > 0 {
@@ -944,6 +960,7 @@ struct Lod {
     indices: Vec<u32>,
     error: f32,
     clusters: Vec<Cluster>,
+    morphs: Vec<MorphTarget>,
 }
 
 fn morton_key(point: Vec3, low: Vec3, span: Vec3) -> u64 {
@@ -1086,6 +1103,7 @@ fn simplify(
     center: Vec3,
     radius: f32,
     cells: f32,
+    morphs: &[MorphTarget],
 ) -> Option<Lod> {
     if radius <= 0.0 || !radius.is_finite() {
         return None;
@@ -1100,12 +1118,14 @@ fn simplify(
         uv: [f32; 2],
         uv1: [f32; 2],
         count: u32,
+        morph_positions: Vec<Vec3>,
+        morph_normals: Vec<Vec3>,
     }
     let mut cells: HashMap<(i32, i32, i32), usize> = HashMap::new();
     let mut collapsed: Vec<Accum> = Vec::new();
     let mut remap: Vec<u32> = Vec::with_capacity(vertices.len());
     let mut error = 0.0f32;
-    for vertex in vertices {
+    for (source, vertex) in vertices.iter().enumerate() {
         let point = Vec3::from_array(vertex.position);
         let key = (
             ((point.x - center.x) / cell).floor() as i32,
@@ -1119,6 +1139,8 @@ fn simplify(
                 uv: [0.0, 0.0],
                 uv1: [0.0, 0.0],
                 count: 0,
+                morph_positions: vec![Vec3::ZERO; morphs.len()],
+                morph_normals: vec![Vec3::ZERO; morphs.len()],
             });
             collapsed.len() - 1
         });
@@ -1130,6 +1152,10 @@ fn simplify(
         held.uv1[0] += vertex.uv1[0];
         held.uv1[1] += vertex.uv1[1];
         held.count += 1;
+        for (target, held_morph) in morphs.iter().enumerate() {
+            held.morph_positions[target] += Vec3::from_array(held_morph.positions[source]);
+            held.morph_normals[target] += Vec3::from_array(held_morph.normals[source]);
+        }
         remap.push(at as u32);
     }
     let mut simplified: Vec<Vertex> = Vec::with_capacity(collapsed.len());
@@ -1182,11 +1208,33 @@ fn simplify(
     }
     let kept: Vec<u32> = kept.iter().map(|slot| renumbered[*slot as usize]).collect();
     let (ordered, clusters) = partition(&compacted, &kept, None);
+    let mut simplified_morphs: Vec<MorphTarget> = morphs
+        .iter()
+        .map(|_| MorphTarget {
+            positions: Vec::new(),
+            normals: Vec::new(),
+        })
+        .collect();
+    for slot in 0..collapsed.len() {
+        if !used[slot] {
+            continue;
+        }
+        let count = collapsed[slot].count.max(1) as f32;
+        for (target_index, simplified) in simplified_morphs.iter_mut().enumerate() {
+            simplified
+                .positions
+                .push((collapsed[slot].morph_positions[target_index] / count).to_array());
+            simplified
+                .normals
+                .push((collapsed[slot].morph_normals[target_index] / count).to_array());
+        }
+    }
     Some(Lod {
         vertices: compacted,
         indices: ordered,
         error,
         clusters,
+        morphs: simplified_morphs,
     })
 }
 
@@ -1304,8 +1352,8 @@ mod tests {
     fn simplification_reduces_and_bounds_its_error() {
         let (vertices, indices) = grid(30);
         let (center, radius) = MeshLibrary::bounds(&vertices);
-        let lod =
-            simplify(&vertices, &indices, center, radius, LOD_CELLS).expect("a grid simplifies");
+        let lod = simplify(&vertices, &indices, center, radius, LOD_CELLS, &[])
+            .expect("a grid simplifies");
         assert!(lod.indices.len() < indices.len());
         assert!(lod.vertices.len() < vertices.len());
         let cell = 2.0 * radius / LOD_CELLS;
