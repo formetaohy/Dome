@@ -7,7 +7,9 @@ use crate::abi::{
 };
 use crate::camera::Camera;
 use crate::environment::{BakeRequest, Baked, Environment};
-use crate::frame::{Screen, direction_record, record_of_cascade, record_of_main_view, vector};
+use crate::frame::{
+    Screen, direction_record, record_of_cascade, record_of_main_view, record_of_view, vector,
+};
 use crate::growing::Growing;
 use crate::program;
 use crate::shadow::Cascade;
@@ -577,6 +579,10 @@ impl Captures {
             .binding(0, u64::from(SHADOW_CASCADES) * CASCADE_BYTES)
     }
 
+    pub(crate) fn shadow_arguments(&self, position: u32, draws: u32) -> BufferBinding<'_> {
+        self.arguments(SHADOW_VIEW, position, draws)
+    }
+
     pub(crate) fn visible_view(&self, view: u32) -> BufferBinding<'_> {
         let offset = u64::from(view) * self.visible_span;
         self.visible
@@ -749,6 +755,14 @@ impl Captures {
                 screen,
             ));
         }
+        let shadow_view = View::of(frame.shadow.clip);
+        self.view_records.push(record_of_view(
+            &shadow_view,
+            instances,
+            Vec3::ZERO,
+            Vec3::Z,
+            frame.palette_base,
+        ));
         self.uploaded_motion.write(
             &frame.queue,
             &self.motion,

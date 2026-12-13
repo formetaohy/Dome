@@ -206,8 +206,36 @@ impl Renderer {
                 inputs.instances,
             );
             let instances = super::groups::instances_binding(&self.instance_buffer);
-            let base_bytes = (inputs.records.len().max(1) as u64) * BATCH_BYTES;
             let workgroups = [inputs.instances.div_ceil(WORKGROUP), 1, 1];
+            submission.clear(
+                self.captures.arguments_buffer(),
+                u64::from(crate::capture::SHADOW_VIEW) * self.captures.argument_span_of(),
+                argument_bytes,
+            );
+            {
+                let hzb = self
+                    .hzb
+                    .as_mut()
+                    .expect("a captured scene culls against the depth pyramid of its frame");
+                let group = hzb.current_cull(
+                    &self.shadow_occluder,
+                    &self.hzb_sampler,
+                    instances,
+                    self.captures.bases(),
+                    CullTarget {
+                        view: self.captures.view(crate::capture::SHADOW_VIEW),
+                        visible: self.captures.visible_view(crate::capture::SHADOW_VIEW),
+                        arguments: self.captures.argument_view(crate::capture::SHADOW_VIEW),
+                        statistics: self
+                            .statistics
+                            .region(self.capture_statistics + crate::capture::SHADOW_VIEW),
+                        lod: self.vsm.table_binding(),
+                        palette: self.palettes.binding(),
+                    },
+                );
+                let mut compute = submission.timed_compute("capture shadow cull", None);
+                compute.dispatch(&self.shadow_occluder, &group, workgroups);
+            }
             let clear_draw = Draw::new(&self.shadow_clear, &[], CLEAR_VERTICES);
             for (at, task) in self.vsm.probe_tasks().iter().enumerate() {
                 let (origin_x, origin_y) = self.vsm.page_viewport(task.phys);
@@ -217,33 +245,6 @@ impl Renderer {
                     crate::abi::PAGE_TEXELS as f32,
                     crate::abi::PAGE_TEXELS as f32,
                 );
-                submission.clear(self.shadow_arguments.buffer(), 0, argument_bytes);
-                {
-                    let mut compute = submission.timed_compute("capture shadow cull", None);
-                    let hzb = self
-                        .hzb
-                        .as_mut()
-                        .expect("a captured scene culls against the depth pyramid of its frame");
-                    let target = CullTarget {
-                        view: self.vsm.page_view_binding(at),
-                        visible: self
-                            .shadow_visible
-                            .buffer()
-                            .binding(0, u64::from(inputs.slots.max(1)) * INDEX_BYTES),
-                        arguments: self.shadow_arguments.buffer().binding(0, argument_bytes),
-                        statistics: self.statistics.region(task.statistics),
-                        lod: self.vsm.table_binding(),
-                        palette: self.palettes.binding(),
-                    };
-                    let group = hzb.current_cull(
-                        &self.shadow_occluder,
-                        &self.hzb_sampler,
-                        instances,
-                        groups::bases_binding(&self.batch_bases, base_bytes),
-                        target,
-                    );
-                    compute.dispatch(&self.shadow_occluder, &group, workgroups);
-                }
                 let view_group = self.shadow.bind_group(
                     2,
                     &crate::batch::view_entries(
@@ -275,10 +276,7 @@ impl Renderer {
                                         pool_group.clone(),
                                     ],
                                     self.meshes.index_binding(),
-                                    self.shadow_arguments.buffer().binding(
-                                        u64::from(run.start) * ARGUMENT_BYTES,
-                                        u64::from(run.count) * ARGUMENT_BYTES,
-                                    ),
+                                    self.captures.shadow_arguments(run.start, run.count),
                                     run.count,
                                 )
                                 .viewport(viewport),
