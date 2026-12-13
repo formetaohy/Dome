@@ -31,7 +31,7 @@ pub(crate) struct Document {
     #[serde(default)]
     pub(crate) accessors: Vec<Accessor>,
     #[serde(default)]
-    pub(crate) cameras: Vec<serde_json::Value>,
+    pub(crate) cameras: Vec<Camera>,
     pub(crate) extensions_required: Option<Vec<String>>,
     pub(crate) extensions: Option<Extensions>,
 }
@@ -110,8 +110,11 @@ pub(crate) struct TextureInfo {
     pub(crate) extensions: Option<Extensions>,
 }
 
+#[derive(Deserialize)]
+pub(crate) struct Camera {}
+
 #[derive(Clone, Deserialize)]
-pub(crate) struct Extensions(BTreeMap<String, serde_json::Value>);
+pub(crate) struct Extensions(BTreeMap<String, Box<serde_json::value::RawValue>>);
 
 impl Extensions {
     pub(crate) fn parse<T: serde::de::DeserializeOwned>(
@@ -119,7 +122,7 @@ impl Extensions {
         name: &str,
     ) -> Result<Option<T>, serde_json::Error> {
         match self.0.get(name) {
-            Some(value) => serde_json::from_value(value.clone()).map(Some),
+            Some(value) => serde_json::from_str(value.get()).map(Some),
             None => Ok(None),
         }
     }

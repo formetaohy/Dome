@@ -997,6 +997,63 @@ mod tests {
     }
 
     #[test]
+    fn texture_transform_parses() {
+        use crate::material::TextureCoordinate;
+        let png = dome_image::encode(1, 1, &[255, 255, 255, 255]);
+        let document = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": ["KHR_texture_transform"],
+            "buffers": [{"byteLength": png.len()}],
+            "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": png.len()}],
+            "images": [{"bufferView": 0}],
+            "textures": [{"source": 0}],
+            "materials": [{
+                "pbrMetallicRoughness": {
+                    "baseColorTexture": {
+                        "index": 0,
+                        "extensions": {"KHR_texture_transform": {
+                            "offset": [0.25, 0.5],
+                            "scale": [2.0, 3.0],
+                            "rotation": 0.5,
+                            "texCoord": 1
+                        }}
+                    }
+                }
+            }]
+        });
+        let bytes = container(&document, &png);
+        let model = Model::open(&bytes, Path::new("placed.glb"), &crate::blobs::Files).unwrap();
+        let slot = model.materials[0].base_color_texture.unwrap();
+        assert_eq!(slot.coordinate, TextureCoordinate::Second);
+        assert_eq!(
+            (slot.transform.offset.x, slot.transform.offset.y),
+            (0.25, 0.5)
+        );
+        assert_eq!((slot.transform.scale.x, slot.transform.scale.y), (2.0, 3.0));
+        assert_eq!(slot.transform.rotation, 0.5);
+    }
+
+    #[test]
+    fn punctual_lights_parse() {
+        let document = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": ["KHR_lights_punctual"],
+            "extensions": {"KHR_lights_punctual": {"lights": [
+                {"type": "point", "color": [1.0, 0.5, 0.25], "intensity": 2.0}
+            ]}},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"extensions": {"KHR_lights_punctual": {"light": 0}}}]
+        });
+        let bytes = bare(document);
+        let model = Model::open(&bytes, Path::new("lit.glb"), &crate::blobs::Files).unwrap();
+        assert_eq!(model.lights.len(), 1);
+        assert_eq!(model.lights[0].kind, LightKind::Point);
+        assert_eq!(model.lights[0].intensity, 2.0);
+        assert_eq!(model.nodes[0].light, Some(0));
+    }
+
+    #[test]
     fn accessor_past_its_view_fails() {
         let document = serde_json::json!({
             "asset": {"version": "2.0"},
