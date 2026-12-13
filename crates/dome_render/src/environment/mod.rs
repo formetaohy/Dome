@@ -13,7 +13,7 @@ pub use brdf::brdf;
 pub use panorama::Panorama;
 
 pub(crate) use atmosphere::{AtmosphereBaker, AtmospherePanorama};
-pub(crate) use bake::{BakeJob, Baker};
+pub(crate) use bake::{BakeJob, Baker, IRRADIANCE_FRAME_BUDGET};
 
 pub struct BakeRequest {
     job: Option<BakeJob>,

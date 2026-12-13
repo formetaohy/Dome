@@ -26,16 +26,11 @@ const BUDGET_TIERS: [(u64, u32); 4] = [
     (u64::MAX, 1),
 ];
 
-fn irradiance_windows(texels: u64) -> u32 {
-    if texels <= 262_144 {
-        1
-    } else if texels <= 1_048_576 {
-        2
-    } else if texels <= 4_194_304 {
-        4
-    } else {
-        8
-    }
+pub(crate) const IRRADIANCE_FRAME_BUDGET: u32 = 262_144;
+const IRRADIANCE_MIN_WINDOW: u32 = 65_536;
+
+fn irradiance_window(texels: u64) -> u32 {
+    texels.clamp(1, u64::from(IRRADIANCE_FRAME_BUDGET)) as u32
 }
 
 fn level_budget(texels: u64) -> u32 {
@@ -163,7 +158,7 @@ impl Baker {
             SETUP_BYTES,
             storage | BufferUsages::COPY_DST,
         );
-        let window = texels.div_ceil(u64::from(irradiance_windows(texels))) as u32;
+        let window = irradiance_window(texels);
         setup.write(
             &self.queue,
             bytemuck::bytes_of(&IrradianceSetupRecord {
@@ -214,6 +209,10 @@ impl Baker {
     }
 
     pub(crate) fn advance(&self, job: &mut BakeJob) -> bool {
+        self.advance_capped(job, u32::MAX).0
+    }
+
+    pub(crate) fn advance_capped(&self, job: &mut BakeJob, cap: u32) -> (bool, u32) {
         match job.stage {
             Stage::Prefilter(level) => {
                 let source = [
@@ -252,10 +251,14 @@ impl Baker {
                 } else {
                     Stage::Irradiance(0)
                 };
-                false
+                (false, 0)
             }
             Stage::Irradiance(begin) => {
-                let end = begin.saturating_add(job.window).min(job.texels);
+                let span = job
+                    .window
+                    .min(cap.max(IRRADIANCE_MIN_WINDOW))
+                    .min(job.texels - begin);
+                let end = begin + span;
                 job.setup.write(
                     &self.queue,
                     bytemuck::bytes_of(&IrradianceSetupRecord {
@@ -302,7 +305,7 @@ impl Baker {
                 } else {
                     Stage::Reduce
                 };
-                false
+                (false, span)
             }
             Stage::Reduce => {
                 let reduction = self.reduction.bind_group(
@@ -327,9 +330,9 @@ impl Baker {
                     .unwrap_or_else(|failure| panic!("{failure}"));
                 job.readback.commit(&committed);
                 job.stage = Stage::Submitted;
-                true
+                (true, 0)
             }
-            Stage::Submitted => true,
+            Stage::Submitted => (true, 0),
         }
     }
 
@@ -407,22 +410,19 @@ mod tests {
     }
 
     #[test]
-    fn irradiance_windows_tier_by_texels() {
-        assert_eq!(irradiance_windows(0), 1);
-        assert_eq!(irradiance_windows(262_144), 1);
-        assert_eq!(irradiance_windows(262_145), 2);
-        assert_eq!(irradiance_windows(1_048_576), 2);
-        assert_eq!(irradiance_windows(1_048_577), 4);
-        assert_eq!(irradiance_windows(4_194_304), 4);
-        assert_eq!(irradiance_windows(4_194_305), 8);
-        assert_eq!(irradiance_windows(u64::MAX), 8);
+    fn irradiance_window_sizes_by_texel_budget() {
+        assert_eq!(irradiance_window(0), 1);
+        assert_eq!(irradiance_window(1), 1);
+        assert_eq!(irradiance_window(131_072), 131_072);
+        assert_eq!(irradiance_window(262_144), IRRADIANCE_FRAME_BUDGET);
+        assert_eq!(irradiance_window(524_288), IRRADIANCE_FRAME_BUDGET);
+        assert_eq!(irradiance_window(u64::MAX), IRRADIANCE_FRAME_BUDGET);
     }
 
     #[test]
     fn irradiance_windows_partition_every_texel_once() {
         for texels in [1u64, 100, 262_144, 524_288, 1_048_577, 33_554_432] {
-            let windows = irradiance_windows(texels);
-            let window = texels.div_ceil(u64::from(windows));
+            let window = u64::from(irradiance_window(texels));
             let mut covered = 0u64;
             let mut begin = 0u64;
             while begin < texels {
@@ -432,6 +432,22 @@ mod tests {
             }
             assert_eq!(covered, texels, "texels {texels}");
         }
+    }
+
+    #[test]
+    fn capped_windows_still_partition_every_texel() {
+        let texels = 524_288u64;
+        let window = u64::from(irradiance_window(texels));
+        let cap = 100_000u64;
+        let mut covered = 0u64;
+        let mut begin = 0u64;
+        while begin < texels {
+            let step = window.min(cap.max(u64::from(IRRADIANCE_MIN_WINDOW)));
+            let end = (begin + step).min(texels);
+            covered += end - begin;
+            begin = end;
+        }
+        assert_eq!(covered, texels);
     }
 
     #[test]

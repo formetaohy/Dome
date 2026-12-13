@@ -435,6 +435,7 @@ impl Renderer {
     }
 
     pub(super) fn settle_captures(&mut self, world: &World) {
+        let mut remaining = crate::environment::IRRADIANCE_FRAME_BUDGET;
         for slot in 0..self.captures.slot_count() {
             let baked = {
                 let Some(pending) = self.captures.pending(slot) else {
@@ -446,7 +447,8 @@ impl Renderer {
                 let Some(job) = request.job() else {
                     continue;
                 };
-                self.baker.advance(job);
+                let (_, consumed) = self.baker.advance_capped(job, remaining);
+                remaining = remaining.saturating_sub(consumed);
                 let baked = self.baker.take(job);
                 if baked.is_some() {
                     request.claim();
