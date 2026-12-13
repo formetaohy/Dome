@@ -184,8 +184,8 @@ impl Temporality {
             (width / 2).max(1),
             (height / 2).max(1),
             1,
-            FORMAT,
-            ao_usage,
+            TextureFormat::R16Float,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
         );
         let ao_raw = Texture::new(
             device,

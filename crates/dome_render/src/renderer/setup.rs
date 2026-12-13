@@ -36,7 +36,12 @@ impl Renderer {
             BufferUsages::STORAGE | BufferUsages::COPY_DST,
         );
         let ssao = ComputePipeline::new(&device, program::ssao());
-        let ssao_blur = ComputePipeline::new(&device, program::ssao_blur());
+        let ssao_blur = GraphicsPipeline::new(
+            &device,
+            program::ssao_blur(),
+            &[ColorTarget::opaque(TextureFormat::R16Float)],
+            PipelineState::SCREEN,
+        );
         let ssao_record = GpuBuffer::new(
             &device,
             "dome ambient occlusion record",

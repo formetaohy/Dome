@@ -140,6 +140,24 @@ pub(crate) fn bloom_down() -> &'static GraphicsShader {
 pub(crate) fn bloom_up() -> &'static GraphicsShader {
     &BLOOM_UP
 }
+const SSAO_BLUR: GraphicsShader = GraphicsShader {
+    label: "ssao blur",
+    source: shader!(ssao_blur),
+    vertex: "vertex",
+    fragment: "fragment",
+    bindings: &[
+        BindingSpec::storage(0, SSAO_FRAME),
+        BindingSpec::depth_texture(0, SSAO_DEPTH),
+        BindingSpec::sampled_texture(0, SSAO_BLUR_SOURCE),
+    ],
+    targets: 1,
+    tables: None,
+};
+
+pub(crate) fn ssao_blur() -> &'static GraphicsShader {
+    &SSAO_BLUR
+}
+
 pub(crate) fn tonemap() -> &'static GraphicsShader {
     &TONEMAP
 }

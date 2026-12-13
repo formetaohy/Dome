@@ -13,8 +13,7 @@ struct Ssao {
 
 @group(0) @binding(SSAO_FRAME) var<storage, read> frame: Ssao;
 @group(0) @binding(SSAO_DEPTH) var depth: texture_depth_2d;
-@group(0) @binding(SSAO_SOURCE) var source: texture_2d<f32>;
-@group(0) @binding(SSAO_DEST) var dest: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(SSAO_BLUR_SOURCE) var source: texture_2d<f32>;
 
 fn view_z(at: vec2<i32>) -> f32 {
     let size = vec2<f32>(frame.params.z, frame.params.w);
@@ -28,17 +27,31 @@ fn view_z(at: vec2<i32>) -> f32 {
     return z / max(w, 0.000001) - frame.eye.z;
 }
 
-@compute @workgroup_size(8, 8)
-fn blur(@builtin(global_invocation_id) global: vec3<u32>) {
-    let size = textureDimensions(source);
-    let at = vec2<i32>(i32(global.x), i32(global.y));
-    if at.x >= i32(size.x) || at.y >= i32(size.y) {
-        return;
+struct VertexOut {
+    @builtin(position) position: vec4<f32>,
+};
+
+@vertex
+fn vertex(@builtin(vertex_index) vertex: u32) -> VertexOut {
+    var x = -1.0;
+    var y = -1.0;
+    if vertex == 1u {
+        x = 3.0;
     }
-    let center_depth = textureLoad(depth, at * 2, 0);
-    if center_depth >= 0.999999 {
-        textureStore(dest, at, vec4<f32>(1.0, 0.0, 0.0, 0.0));
-        return;
+    if vertex == 2u {
+        y = 3.0;
+    }
+    var output: VertexOut;
+    output.position = vec4<f32>(x, y, 0.0, 1.0);
+    return output;
+}
+
+@fragment
+fn fragment(input: VertexOut) -> @location(0) vec4<f32> {
+    let size = textureDimensions(source);
+    let at = vec2<i32>(input.position.xy);
+    if textureLoad(depth, at * 2, 0) >= 0.999999 {
+        return vec4<f32>(1.0, 0.0, 0.0, 0.0);
     }
     let center_z = view_z(at * 2);
     let sigma = 0.02 + 0.08 * abs(center_z);
@@ -61,5 +74,5 @@ fn blur(@builtin(global_invocation_id) global: vec3<u32>) {
             weight += held;
         }
     }
-    textureStore(dest, at, vec4<f32>(sum / weight, 0.0, 0.0, 0.0));
+    return vec4<f32>(sum / weight, 0.0, 0.0, 0.0);
 }

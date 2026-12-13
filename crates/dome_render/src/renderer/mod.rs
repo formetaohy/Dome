@@ -167,7 +167,7 @@ pub struct Renderer {
     blur_vertical: ComputePipeline,
     blur_bounds: GpuBuffer,
     ssao: ComputePipeline,
-    ssao_blur: ComputePipeline,
+    ssao_blur: GraphicsPipeline,
     ssao_record: GpuBuffer,
     views: GpuBuffer,
     light: GpuBuffer,

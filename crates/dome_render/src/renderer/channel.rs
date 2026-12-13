@@ -361,20 +361,15 @@ impl Renderer {
             &[
                 Binding::buffer(program::SSAO_FRAME, self.ssao_record.binding(0, 160)),
                 Binding::texture(program::SSAO_DEPTH, &frame.depth),
-                Binding::texture(program::SSAO_SOURCE, self.temporality.ao_raw()),
-                Binding::texture(program::SSAO_DEST, self.temporality.ao()),
+                Binding::texture(program::SSAO_BLUR_SOURCE, self.temporality.ao_raw()),
             ],
         );
-        let mut compute =
-            submission.timed_compute("ssao blur", timings.map(|held| held.pass("ssao blur")));
-        compute.dispatch(
-            &self.ssao_blur,
-            &group,
-            [
-                frame.texture.width().div_ceil(16),
-                frame.texture.height().div_ceil(16),
-                1,
-            ],
+        submission.render(
+            Pass::new("ssao blur", self.temporality.ao(), [1.0, 1.0, 1.0, 1.0])
+                .timed(timings.map(|held| held.pass("ssao blur"))),
+            |render| {
+                render.draw(Draw::new(&self.ssao_blur, &[group], 3));
+            },
         );
     }
 

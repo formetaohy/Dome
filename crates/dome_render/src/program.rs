@@ -19,7 +19,7 @@ mod post;
 pub(crate) use capture::capture_conversion;
 pub(crate) use compute::{
     cluster_appending, culling, depth_culling, octa_blending, probe_wide_blur, shadow_occluding,
-    ssao, ssao_blur, vsm_blur_horizontal, vsm_blur_vertical,
+    ssao, vsm_blur_horizontal, vsm_blur_vertical,
 };
 pub(crate) use environment::{
     atmosphere_scattering_program, atmosphere_sky_program, atmosphere_transmittance_program,
@@ -31,8 +31,8 @@ pub(crate) use forward::{
 };
 pub(crate) use hzb::{hzb_base, hzb_reduce};
 pub(crate) use post::{
-    bloom_down, bloom_extract, bloom_up, capture_resolve, sky_program, temporal_resolve, tonemap,
-    transparency_resolve,
+    bloom_down, bloom_extract, bloom_up, capture_resolve, sky_program, ssao_blur, temporal_resolve,
+    tonemap, transparency_resolve,
 };
 
 pub(crate) use crate::abi::{
@@ -53,7 +53,7 @@ pub(crate) use crate::abi::{
     RESOLVE_FILTER, RESOLVE_HEADS, RESOLVE_NODES, RESOLVE_SETTINGS, RESOLVE_SOURCE,
     SCENE_INSTANCES, SCENE_MATERIALS, SCENE_PALETTE, SHADE_BRDF, SHADE_BRDF_SAMPLER,
     SHADE_RADIANCE, SHADE_RADIANCE_SAMPLER, SHADOW_SAMPLER, SHADOW_SHADOW, SKY_RADIANCE,
-    SKY_SAMPLER, SKY_VIEW, SSAO_DEPTH, SSAO_DEST, SSAO_FRAME, SSAO_SOURCE, TABLE_SAMPLERS,
+    SKY_SAMPLER, SKY_VIEW, SSAO_BLUR_SOURCE, SSAO_DEPTH, SSAO_DEST, SSAO_FRAME, TABLE_SAMPLERS,
     TABLE_TEXTURES, TEMPORAL_FILTER, TEMPORAL_FRAME, TEMPORAL_HISTORY, TEMPORAL_MOTION,
     TEMPORAL_NEAREST, TEMPORAL_PREVIOUS, TEMPORAL_SOURCE, TONEMAP_BLOOM, TONEMAP_COVER,
     TONEMAP_FILTER, TONEMAP_LIT, TONEMAP_SETTINGS, UP_FILTER, UP_HIGH, UP_LOW, VIEW_VIEW,
