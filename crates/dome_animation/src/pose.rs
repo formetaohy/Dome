@@ -28,6 +28,12 @@ pub(crate) struct Pose {
     base_colors: Vec<(Entity, [f32; 4])>,
     cleared_base_colors: Vec<Entity>,
     held_base_colors: Vec<Entity>,
+    metallics: Vec<(Entity, f32)>,
+    cleared_metallics: Vec<Entity>,
+    held_metallics: Vec<Entity>,
+    roughnesses: Vec<(Entity, f32)>,
+    cleared_roughnesses: Vec<Entity>,
+    held_roughnesses: Vec<Entity>,
     posed: Vec<Entity>,
     target: Vec<Entity>,
     slot: Vec<usize>,
@@ -54,6 +60,8 @@ struct Entry {
     color: Blend<Vec3>,
     strength: Blend<f32>,
     base_color: Blend<[f32; 4]>,
+    metallic: Blend<f32>,
+    roughness: Blend<f32>,
 }
 
 #[derive(Clone, Debug)]
@@ -163,6 +171,8 @@ impl Entry {
             color: Blend::new(),
             strength: Blend::new(),
             base_color: Blend::new(),
+            metallic: Blend::new(),
+            roughness: Blend::new(),
         }
     }
 }
@@ -191,6 +201,12 @@ impl Pose {
             base_colors: Vec::new(),
             cleared_base_colors: Vec::new(),
             held_base_colors: Vec::new(),
+            metallics: Vec::new(),
+            cleared_metallics: Vec::new(),
+            held_metallics: Vec::new(),
+            roughnesses: Vec::new(),
+            cleared_roughnesses: Vec::new(),
+            held_roughnesses: Vec::new(),
             posed: Vec::new(),
             target: Vec::new(),
             slot: Vec::new(),
@@ -257,6 +273,22 @@ impl Pose {
 
     pub(crate) fn cleared_base_colors(&self) -> &[Entity] {
         &self.cleared_base_colors
+    }
+
+    pub(crate) fn posed_metallics(&self) -> &[(Entity, f32)] {
+        &self.metallics
+    }
+
+    pub(crate) fn cleared_metallics(&self) -> &[Entity] {
+        &self.cleared_metallics
+    }
+
+    pub(crate) fn posed_roughnesses(&self) -> &[(Entity, f32)] {
+        &self.roughnesses
+    }
+
+    pub(crate) fn cleared_roughnesses(&self) -> &[Entity] {
+        &self.cleared_roughnesses
     }
 
     pub(crate) fn resolve(
@@ -351,6 +383,8 @@ impl Pose {
             entry.color = Blend::new();
             entry.strength = Blend::new();
             entry.base_color = Blend::new();
+            entry.metallic = Blend::new();
+            entry.roughness = Blend::new();
         }
     }
 
@@ -383,15 +417,19 @@ impl Pose {
                         | Property::Weights
                         | Property::Intensity
                         | Property::EmissiveStrength
+                        | Property::Metallic
+                        | Property::Roughness
                         | Property::BaseColor => {
                             unreachable!(
-                                "a rotation, weights, intensity, strength or base color track samples a vector"
+                                "a rotation, weights, intensity, strength, metallic, roughness or base color track samples a vector"
                             )
                         }
                     },
                     Sample::Scalar(value) => match track.property() {
                         Property::Intensity => entry.intensity.add(value, weight),
                         Property::EmissiveStrength => entry.strength.add(value, weight),
+                        Property::Metallic => entry.metallic.add(value, weight),
+                        Property::Roughness => entry.roughness.add(value, weight),
                         _ => unreachable!("the track of {} samples a scalar", track.target()),
                     },
                     Sample::Vector4(values) => {
@@ -446,6 +484,10 @@ impl Pose {
         self.cleared_strengths.clear();
         self.base_colors.clear();
         self.cleared_base_colors.clear();
+        self.metallics.clear();
+        self.cleared_metallics.clear();
+        self.roughnesses.clear();
+        self.cleared_roughnesses.clear();
         let mut restoring = self.restoring.iter().peekable();
         for entry in &self.entries {
             while let Some(held) = restoring.peek() {
@@ -481,6 +523,12 @@ impl Pose {
             if let Some(values) = entry.base_color.blended() {
                 self.base_colors.push((entry.entity, values));
             }
+            if let Some(value) = entry.metallic.posed() {
+                self.metallics.push((entry.entity, value));
+            }
+            if let Some(value) = entry.roughness.posed() {
+                self.roughnesses.push((entry.entity, value));
+            }
         }
         self.output.extend(restoring.copied());
         self.restoring.clear();
@@ -513,6 +561,16 @@ impl Pose {
             &mut self.held_base_colors,
             &self.base_colors,
             &mut self.cleared_base_colors,
+        );
+        settle(
+            &mut self.held_metallics,
+            &self.metallics,
+            &mut self.cleared_metallics,
+        );
+        settle(
+            &mut self.held_roughnesses,
+            &self.roughnesses,
+            &mut self.cleared_roughnesses,
         );
     }
 }

@@ -70,7 +70,8 @@ use crate::upload::Upload;
 use crate::view::View;
 use dome_ecs::{
     BaseColorOverride, ColorOverride, EffectiveHidden, EmissiveOverride, EmissiveStrengthOverride,
-    Entity, IntensityOverride, MorphWeights, PreviousTransform, World, WorldTransform,
+    Entity, IntensityOverride, MetallicOverride, MorphWeights, PreviousTransform,
+    RoughnessOverride, World, WorldTransform,
 };
 use dome_gpu::{
     AddressMode, BindGroup, BufferUsages, ColorTarget, CompareFunction, ComputePipeline, Culling,

@@ -41,6 +41,8 @@ impl Renderer {
             let overrides = world.column::<EmissiveOverride>();
             let strengths = world.column::<EmissiveStrengthOverride>();
             let base_colors = world.column::<BaseColorOverride>();
+            let metallics = world.column::<MetallicOverride>();
+            let roughnesses = world.column::<RoughnessOverride>();
             for (entity, binding) in bindings.iter() {
                 let value = overrides
                     .and_then(|column| column.get(entity))
@@ -54,6 +56,14 @@ impl Renderer {
                     .and_then(|column| column.get(entity))
                     .map(|held| held.0);
                 self.set_base_color_override(binding.0, base);
+                let metallic = metallics
+                    .and_then(|column| column.get(entity))
+                    .map(|held| held.0);
+                self.set_metallic_override(binding.0, metallic);
+                let roughness = roughnesses
+                    .and_then(|column| column.get(entity))
+                    .map(|held| held.0);
+                self.set_roughness_override(binding.0, roughness);
             }
         }
         let Renderer {

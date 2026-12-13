@@ -226,6 +226,22 @@ impl AnimationMachine {
         self.player.cleared_base_colors()
     }
 
+    pub fn posed_metallics(&self) -> &[(Entity, f32)] {
+        self.player.posed_metallics()
+    }
+
+    pub fn cleared_metallics(&self) -> &[Entity] {
+        self.player.cleared_metallics()
+    }
+
+    pub fn posed_roughnesses(&self) -> &[(Entity, f32)] {
+        self.player.posed_roughnesses()
+    }
+
+    pub fn cleared_roughnesses(&self) -> &[Entity] {
+        self.player.cleared_roughnesses()
+    }
+
     pub fn stale(&self) -> bool {
         self.player.stale()
     }

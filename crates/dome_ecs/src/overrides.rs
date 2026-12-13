@@ -14,3 +14,9 @@ pub struct EmissiveStrengthOverride(pub f32);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct BaseColorOverride(pub Vec4);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MetallicOverride(pub f32);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RoughnessOverride(pub f32);

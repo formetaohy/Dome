@@ -261,6 +261,18 @@ impl Renderer {
         }
     }
 
+    pub(crate) fn set_metallic_override(&mut self, material: Material, value: Option<f32>) {
+        if self.materials.set_metallic_override(material, value) {
+            self.pick_frame = None;
+        }
+    }
+
+    pub(crate) fn set_roughness_override(&mut self, material: Material, value: Option<f32>) {
+        if self.materials.set_roughness_override(material, value) {
+            self.pick_frame = None;
+        }
+    }
+
     pub(super) fn scene_depth(&mut self, width: u32, height: u32) -> Texture {
         if let Some(held) = &self.scene_depth
             && held.width() == width

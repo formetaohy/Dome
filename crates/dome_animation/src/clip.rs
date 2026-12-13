@@ -11,6 +11,8 @@ pub enum Property {
     Color,
     EmissiveStrength,
     BaseColor,
+    Metallic,
+    Roughness,
 }
 
 impl Property {
@@ -18,7 +20,7 @@ impl Property {
         match self {
             Self::Rotation | Self::Weights | Self::BaseColor => 4,
             Self::Translation | Self::Scale | Self::Emissive | Self::Color => 3,
-            Self::Intensity | Self::EmissiveStrength => 1,
+            Self::Intensity | Self::EmissiveStrength | Self::Metallic | Self::Roughness => 1,
         }
     }
 
@@ -33,6 +35,8 @@ impl Property {
             Self::Color => "color",
             Self::EmissiveStrength => "emissiveStrength",
             Self::BaseColor => "baseColorFactor",
+            Self::Metallic => "metallicFactor",
+            Self::Roughness => "roughnessFactor",
         }
     }
 }
@@ -188,7 +192,9 @@ impl Track {
                 | Property::Intensity
                 | Property::Color
                 | Property::EmissiveStrength
-                | Property::BaseColor => {}
+                | Property::BaseColor
+                | Property::Metallic
+                | Property::Roughness => {}
             }
         }
         Ok(())
@@ -274,7 +280,13 @@ impl Track {
                 first[index] * (1.0 - phase) + second[index] * phase
             }));
         }
-        if self.property == Property::Intensity || self.property == Property::EmissiveStrength {
+        if matches!(
+            self.property,
+            Property::Intensity
+                | Property::EmissiveStrength
+                | Property::Metallic
+                | Property::Roughness
+        ) {
             return Sample::Scalar(self.values[a] * (1.0 - phase) + self.values[b] * phase);
         }
         if self.property == Property::BaseColor {
@@ -318,7 +330,13 @@ impl Track {
         if self.property == Property::Weights {
             return Sample::Weights([mix(0), mix(1), mix(2), mix(3)]);
         }
-        if self.property == Property::Intensity || self.property == Property::EmissiveStrength {
+        if matches!(
+            self.property,
+            Property::Intensity
+                | Property::EmissiveStrength
+                | Property::Metallic
+                | Property::Roughness
+        ) {
             return Sample::Scalar(mix(0));
         }
         if self.property == Property::BaseColor {
@@ -333,9 +351,13 @@ impl Track {
             Sample::Rotation(self.quaternion(at))
         } else if self.property == Property::Weights {
             Sample::Weights(self.weights4(at))
-        } else if self.property == Property::Intensity
-            || self.property == Property::EmissiveStrength
-        {
+        } else if matches!(
+            self.property,
+            Property::Intensity
+                | Property::EmissiveStrength
+                | Property::Metallic
+                | Property::Roughness
+        ) {
             Sample::Scalar(self.values[at])
         } else if self.property == Property::BaseColor {
             Sample::Vector4(self.weights4(at))

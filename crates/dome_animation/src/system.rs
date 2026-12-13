@@ -1,7 +1,7 @@
 use crate::AnimationMachine;
 use dome_ecs::{
     BaseColorOverride, ColorOverride, EmissiveOverride, EmissiveStrengthOverride, Entity,
-    IntensityOverride, LocalTransform, MorphWeights, World,
+    IntensityOverride, LocalTransform, MetallicOverride, MorphWeights, RoughnessOverride, World,
 };
 use dome_math::{Transform, Vec3, Vec4};
 
@@ -19,6 +19,10 @@ pub fn apply(world: &mut World, machine: &mut AnimationMachine) {
     let cleared_strengths: Vec<Entity> = machine.cleared_strengths().to_vec();
     let base_colors: Vec<(Entity, [f32; 4])> = machine.posed_base_colors().to_vec();
     let cleared_base_colors: Vec<Entity> = machine.cleared_base_colors().to_vec();
+    let metallics: Vec<(Entity, f32)> = machine.posed_metallics().to_vec();
+    let cleared_metallics: Vec<Entity> = machine.cleared_metallics().to_vec();
+    let roughnesses: Vec<(Entity, f32)> = machine.posed_roughnesses().to_vec();
+    let cleared_roughnesses: Vec<Entity> = machine.cleared_roughnesses().to_vec();
     for (target, transform) in transforms {
         let held = LocalTransform(transform);
         if world.get::<LocalTransform>(target) != Some(&held) {
@@ -78,6 +82,24 @@ pub fn apply(world: &mut World, machine: &mut AnimationMachine) {
     }
     for target in cleared_base_colors {
         world.remove::<BaseColorOverride>(target);
+    }
+    for (target, value) in metallics {
+        let held = MetallicOverride(value);
+        if world.get::<MetallicOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_metallics {
+        world.remove::<MetallicOverride>(target);
+    }
+    for (target, value) in roughnesses {
+        let held = RoughnessOverride(value);
+        if world.get::<RoughnessOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_roughnesses {
+        world.remove::<RoughnessOverride>(target);
     }
 }
 

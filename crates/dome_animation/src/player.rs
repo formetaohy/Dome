@@ -208,6 +208,22 @@ impl AnimationPlayer {
         self.pose.cleared_base_colors()
     }
 
+    pub(crate) fn posed_metallics(&self) -> &[(Entity, f32)] {
+        self.pose.posed_metallics()
+    }
+
+    pub(crate) fn cleared_metallics(&self) -> &[Entity] {
+        self.pose.cleared_metallics()
+    }
+
+    pub(crate) fn posed_roughnesses(&self) -> &[(Entity, f32)] {
+        self.pose.posed_roughnesses()
+    }
+
+    pub(crate) fn cleared_roughnesses(&self) -> &[Entity] {
+        self.pose.cleared_roughnesses()
+    }
+
     pub(crate) fn stale(&self) -> bool {
         self.pose.stale()
     }

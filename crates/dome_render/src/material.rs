@@ -941,7 +941,10 @@ struct Held {
     mode: AlphaMode,
     sided: bool,
     transmissive: bool,
-    reflective: bool,
+    unlit: bool,
+    metallic_authored: f32,
+    roughness_authored: f32,
+    roughness_effective: f32,
     emissive: Vec3,
     emissive_strength: f32,
     base_color: Vec3,
@@ -1342,7 +1345,52 @@ impl MaterialLibrary {
     }
 
     pub(crate) fn reflective(&self, material: Material) -> bool {
-        self.held(material).reflective
+        let held = self.held(material);
+        held.roughness_effective < crate::abi::SSR_ROUGHNESS_MAX
+            && !held.unlit
+            && held.mode != AlphaMode::Blend
+    }
+
+    pub(crate) fn set_metallic_override(&mut self, material: Material, value: Option<f32>) -> bool {
+        let metallic = value.unwrap_or(self.held(material).metallic_authored);
+        assert!(
+            (0.0..=1.0).contains(&metallic),
+            "a material metallic factor {metallic} lies outside the unit range",
+        );
+        let record = &mut self.records[material.index as usize];
+        if record.metallic != metallic {
+            record.metallic = metallic;
+            self.touch(material.index);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn set_roughness_override(
+        &mut self,
+        material: Material,
+        value: Option<f32>,
+    ) -> bool {
+        let roughness = value.unwrap_or(self.held(material).roughness_authored);
+        assert!(
+            (0.0..=1.0).contains(&roughness),
+            "a material roughness factor {roughness} lies outside the unit range",
+        );
+        let held = self
+            .slots
+            .get_mut(material.index as usize)
+            .and_then(|slot| slot.held.as_mut())
+            .expect("a held material slot holds its state");
+        held.roughness_effective = roughness;
+        let record = &mut self.records[material.index as usize];
+        if record.roughness != roughness {
+            record.roughness = roughness;
+            self.touch(material.index);
+            true
+        } else {
+            false
+        }
     }
 
     pub(crate) fn set_emissive_override(
@@ -1483,9 +1531,10 @@ fn held_of(page: u32, desc: &MaterialDesc) -> Held {
         mode: desc.alpha_mode,
         sided: desc.double_sided,
         transmissive: desc.transmission > 0.0 && desc.alpha_mode != AlphaMode::Blend,
-        reflective: desc.roughness < crate::abi::SSR_ROUGHNESS_MAX
-            && !desc.unlit
-            && desc.alpha_mode != AlphaMode::Blend,
+        unlit: desc.unlit,
+        metallic_authored: desc.metallic,
+        roughness_authored: desc.roughness,
+        roughness_effective: desc.roughness,
         emissive: desc.emissive,
         emissive_strength: desc.emissive_strength,
         base_color: desc.base_color,

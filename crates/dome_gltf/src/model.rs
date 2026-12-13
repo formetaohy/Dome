@@ -502,7 +502,10 @@ fn pointer_target(
             || (parts.len() == 5
                 && parts[1] == "materials"
                 && parts[3] == "pbrMetallicRoughness"
-                && parts[4] == "baseColorFactor")
+                && matches!(
+                    parts[4],
+                    "baseColorFactor" | "metallicFactor" | "roughnessFactor"
+                ))
             || (parts.len() == 6
                 && parts[1] == "materials"
                 && parts[3] == "extensions"
@@ -559,6 +562,8 @@ fn animations(
                     "emissiveFactor" => Property::Emissive,
                     "emissiveStrength" => Property::EmissiveStrength,
                     "baseColorFactor" => Property::BaseColor,
+                    "metallicFactor" => Property::Metallic,
+                    "roughnessFactor" => Property::Roughness,
                     "intensity" => Property::Intensity,
                     "color" => Property::Color,
                     other => return Err(format!("{channel_what} animates the property {other}")),
@@ -592,7 +597,11 @@ fn animations(
                         }
                         if !matches!(
                             property,
-                            Property::Emissive | Property::EmissiveStrength | Property::BaseColor
+                            Property::Emissive
+                                | Property::EmissiveStrength
+                                | Property::BaseColor
+                                | Property::Metallic
+                                | Property::Roughness
                         ) {
                             return Err(format!(
                                 "{channel_what} animates the {} of material {index}",
@@ -707,7 +716,10 @@ fn animations(
                     Property::Emissive | Property::Intensity | Property::EmissiveStrength => {
                         value >= 0.0
                     }
-                    Property::Color | Property::BaseColor => (0.0..=1.0).contains(&value),
+                    Property::Color
+                    | Property::BaseColor
+                    | Property::Metallic
+                    | Property::Roughness => (0.0..=1.0).contains(&value),
                     _ => true,
                 };
                 for (at, value) in values.iter().enumerate() {
@@ -1448,14 +1460,11 @@ mod tests {
 
     #[test]
     fn unsupported_pointer_fails() {
-        let bytes = animated("/materials/0/pbrMetallicRoughness/metallicFactor");
+        let bytes = animated("/materials/0/alphaCutoff");
         let error = Model::open(&bytes, Path::new("animated.glb"), &crate::blobs::Files)
             .err()
             .unwrap();
-        assert!(
-            error.contains("/materials/0/pbrMetallicRoughness/metallicFactor"),
-            "{error}"
-        );
+        assert!(error.contains("/materials/0/alphaCutoff"), "{error}");
     }
 
     #[test]
@@ -1524,7 +1533,7 @@ mod tests {
     fn material_extension_pointers_load() {
         let mut bin = Vec::new();
         for value in [
-            0.0f32, 1.0, 0.5, 2.5, 1.0, 1.0, 1.0, 1.0, 1.0, 0.2, 0.1, 1.0,
+            0.0f32, 1.0, 0.5, 2.5, 1.0, 1.0, 1.0, 1.0, 1.0, 0.2, 0.1, 1.0, 1.0, 0.1, 0.1, 0.85,
         ] {
             bin.extend_from_slice(&value.to_le_bytes());
         }
@@ -1539,12 +1548,16 @@ mod tests {
             "bufferViews": [
                 {"buffer": 0, "byteOffset": 0, "byteLength": 8},
                 {"buffer": 0, "byteOffset": 8, "byteLength": 8},
-                {"buffer": 0, "byteOffset": 16, "byteLength": 32}
+                {"buffer": 0, "byteOffset": 16, "byteLength": 32},
+                {"buffer": 0, "byteOffset": 48, "byteLength": 8},
+                {"buffer": 0, "byteOffset": 56, "byteLength": 8}
             ],
             "accessors": [
                 {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR"},
                 {"bufferView": 1, "componentType": 5126, "count": 2, "type": "SCALAR"},
-                {"bufferView": 2, "componentType": 5126, "count": 2, "type": "VEC4"}
+                {"bufferView": 2, "componentType": 5126, "count": 2, "type": "VEC4"},
+                {"bufferView": 3, "componentType": 5126, "count": 2, "type": "SCALAR"},
+                {"bufferView": 4, "componentType": 5126, "count": 2, "type": "SCALAR"}
             ],
             "animations": [{
                 "channels": [
@@ -1553,11 +1566,19 @@ mod tests {
                     }}},
                     {"sampler": 1, "target": {"extensions": {
                         "KHR_animation_pointer": {"pointer": "/materials/0/pbrMetallicRoughness/baseColorFactor"}
+                    }}},
+                    {"sampler": 2, "target": {"extensions": {
+                        "KHR_animation_pointer": {"pointer": "/materials/0/pbrMetallicRoughness/metallicFactor"}
+                    }}},
+                    {"sampler": 3, "target": {"extensions": {
+                        "KHR_animation_pointer": {"pointer": "/materials/0/pbrMetallicRoughness/roughnessFactor"}
                     }}}
                 ],
                 "samplers": [
                     {"input": 0, "output": 1},
-                    {"input": 0, "output": 2}
+                    {"input": 0, "output": 2},
+                    {"input": 0, "output": 3},
+                    {"input": 0, "output": 4}
                 ]
             }]
         });
@@ -1576,6 +1597,12 @@ mod tests {
             channels[1].values,
             vec![1.0, 1.0, 1.0, 1.0, 1.0, 0.2, 0.1, 1.0]
         );
+        assert_eq!(channels[2].target, ChannelTarget::Material(0));
+        assert_eq!(channels[2].property, dome_animation::Property::Metallic);
+        assert_eq!(channels[2].values, vec![1.0, 0.1]);
+        assert_eq!(channels[3].target, ChannelTarget::Material(0));
+        assert_eq!(channels[3].property, dome_animation::Property::Roughness);
+        assert_eq!(channels[3].values, vec![0.1, 0.85]);
     }
 
     #[test]
