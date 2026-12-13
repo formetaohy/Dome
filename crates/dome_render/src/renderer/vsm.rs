@@ -214,6 +214,7 @@ pub(crate) struct VirtualShadows {
     probe_gens: Vec<u32>,
     prev_keys: [Option<CascadeKey>; 4],
     demanded: Vec<bool>,
+    idle: Vec<u8>,
     dirty: Vec<bool>,
     tasks: Vec<PageTask>,
     probe_tasks: Vec<PageTask>,
@@ -265,6 +266,7 @@ impl VirtualShadows {
             probe_gens: vec![0; PROBE_SLOTS],
             prev_keys: [None, None, None, None],
             demanded: vec![false; TOTAL_VPAGES],
+            idle: vec![0; TOTAL_VPAGES],
             dirty: vec![false; TOTAL_VPAGES],
             tasks: Vec::new(),
             probe_tasks: Vec::new(),
@@ -299,6 +301,7 @@ impl VirtualShadows {
         if lost {
             self.table.iter_mut().for_each(|entry| *entry = 0);
             self.reverse.iter_mut().for_each(|entry| *entry = -1);
+            self.idle.iter_mut().for_each(|held| *held = 0);
             self.ring = 0;
         }
         self.demanded.iter_mut().for_each(|held| *held = false);
@@ -376,6 +379,7 @@ impl VirtualShadows {
             &mut self.table,
             &mut self.reverse,
             &self.demanded,
+            &mut self.idle,
             0..PROBE_BASE,
         );
         self.tasks.clear();
@@ -577,10 +581,16 @@ fn invalidate_undemanded(
     table: &mut [u32],
     reverse: &mut [i32],
     demanded: &[bool],
+    idle: &mut [u8],
     range: std::ops::Range<usize>,
 ) {
     for vpage in range {
         if demanded[vpage] {
+            idle[vpage] = 0;
+            continue;
+        }
+        idle[vpage] = idle[vpage].saturating_add(1);
+        if idle[vpage] <= 1 {
             continue;
         }
         let entry = table[vpage];
@@ -837,6 +847,7 @@ mod tests {
     fn undemanded_pages_lose_their_physical_homes() {
         let mut table = vec![0u32; 6];
         let mut reverse = vec![-1i32; 4];
+        let mut idle = vec![0u8; 6];
         table[0] = (7 << 16) | 2;
         reverse[1] = 0;
         table[2] = (7 << 16) | 4;
@@ -844,17 +855,36 @@ mod tests {
         table[4] = (9 << 16) | 1;
         reverse[0] = 4;
         let demanded = [true, false, false, false, true, false];
-        invalidate_undemanded(&mut table, &mut reverse, &demanded, 0..5);
+        invalidate_undemanded(&mut table, &mut reverse, &demanded, &mut idle, 0..5);
+        // one idle frame is grace: entries survive it
         assert_eq!(table[0], (7 << 16) | 2);
         assert_eq!(reverse[1], 0);
+        assert_eq!(table[2], (7 << 16) | 4);
+        assert_eq!(reverse[3], 2);
+        assert_eq!(table[4], (9 << 16) | 1);
+        assert_eq!(table[5], 0);
+        // a second idle frame invalidates them
+        invalidate_undemanded(&mut table, &mut reverse, &demanded, &mut idle, 0..5);
+        assert_eq!(table[0], (7 << 16) | 2);
         assert_eq!(table[2], 0);
         assert_eq!(reverse[3], -1);
         assert_eq!(table[4], (9 << 16) | 1);
-        assert_eq!(table[5], 0);
+        // demand again resets the counter before invalidation
         table[1] = (3 << 16) | 3;
         reverse[2] = 1;
-        let demanded = [false; 6];
-        invalidate_undemanded(&mut table, &mut reverse, &demanded, 0..6);
+        let mut demanded = [false; 6];
+        demanded[1] = true;
+        invalidate_undemanded(&mut table, &mut reverse, &demanded, &mut idle, 0..6);
+        assert_eq!(table[1], (3 << 16) | 3);
+        assert_eq!(table[0], (7 << 16) | 2);
+        assert_eq!(table[4], (9 << 16) | 1);
+        demanded[1] = false;
+        invalidate_undemanded(&mut table, &mut reverse, &demanded, &mut idle, 0..6);
+        assert_eq!(table[1], (3 << 16) | 3);
+        assert_eq!(table[0], 0);
+        assert_eq!(reverse[1], -1);
+        assert_eq!(table[4], 0);
+        invalidate_undemanded(&mut table, &mut reverse, &demanded, &mut idle, 0..6);
         assert!(table.iter().all(|held| *held == 0));
         assert!(reverse.iter().all(|held| *held == -1));
     }
