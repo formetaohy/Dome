@@ -40,6 +40,15 @@ const MIN_REFLECTION_GENERATIONS: u32 = 2;
 const MAX_REFLECTION_GENERATIONS: u32 = 4;
 const RELAX_STREAK: u32 = 3;
 
+fn smooth_gain_display(previous: Option<f32>, gain: f32) -> f32 {
+    match previous {
+        None => gain,
+        Some(previous) => {
+            previous + (gain - previous) * crate::abi::REFLECTION_GAIN_DISPLAY_SMOOTHING
+        }
+    }
+}
+
 fn next_reflection_generations(current: u32, gain: f32, streak: u32) -> (u32, u32) {
     if gain > crate::abi::REFLECTION_GAIN_ESCALATE {
         ((current + 1).min(MAX_REFLECTION_GENERATIONS), 0)
@@ -689,7 +698,6 @@ impl Renderer {
                 if bytes.len() == 4 && self.reflection_pixels > 0 {
                     let sum = f32::from_le_bytes(bytes.as_chunks::<4>().0[0]);
                     let gain = sum / (3.0 * self.reflection_pixels as f32);
-                    self.reflection_gain_last = Some(gain);
                     let (next, streak) = next_reflection_generations(
                         self.reflection_generations,
                         gain,
@@ -697,6 +705,8 @@ impl Renderer {
                     );
                     self.reflection_generations = next;
                     self.reflection_relax_streak = streak;
+                    self.reflection_gain_display =
+                        Some(smooth_gain_display(self.reflection_gain_display, gain));
                 }
             }
             Ok(None) => {}
@@ -828,6 +838,30 @@ mod tests {
         assert_eq!(
             next_reflection_generations(MIN_REFLECTION_GENERATIONS, 0.0, RELAX_STREAK - 1),
             (MIN_REFLECTION_GENERATIONS, 0)
+        );
+    }
+
+    #[test]
+    fn gain_display_smooths_toward_each_reading() {
+        assert_eq!(smooth_gain_display(None, 0.03), 0.03);
+        let mut shown = Some(0.0f32);
+        let mut previous = 0.0f32;
+        for _ in 0..50 {
+            shown = Some(smooth_gain_display(shown, 1.0));
+            let value = shown.unwrap();
+            assert!(
+                value > previous && value <= 1.0,
+                "monotone approach {value}"
+            );
+            previous = value;
+        }
+        assert!(
+            (previous - 1.0).abs() < 0.001,
+            "converges to the reading: {previous}",
+        );
+        assert_eq!(
+            smooth_gain_display(Some(0.0), 1.0),
+            crate::abi::REFLECTION_GAIN_DISPLAY_SMOOTHING,
         );
     }
 
