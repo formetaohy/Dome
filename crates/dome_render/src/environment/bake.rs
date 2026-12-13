@@ -26,9 +26,26 @@ pub struct Baked {
     pub irradiance: [Vec3; 9],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Prefilter(u32),
+    Irradiance,
+    Reduce,
+    Submitted,
+}
+
 pub(crate) struct BakeJob {
     radiance: Texture,
     readback: Readback,
+    panorama: Texture,
+    sampler: Sampler,
+    levels: GpuBuffer,
+    level_span: u64,
+    setup: GpuBuffer,
+    partials: GpuBuffer,
+    total: GpuBuffer,
+    accumulation: Texture,
+    stage: Stage,
 }
 
 pub(crate) struct Baker {
@@ -37,19 +54,11 @@ pub(crate) struct Baker {
     prefilter: GraphicsPipeline,
     integration: GraphicsPipeline,
     reduction: ComputePipeline,
-    accumulation: Texture,
-    levels: GpuBuffer,
-    level_span: u64,
-    setup: GpuBuffer,
-    partials: GpuBuffer,
-    total: GpuBuffer,
 }
 
 impl Baker {
     pub(crate) fn new(context: &Gpu) -> Self {
         let device = context.device().clone();
-        let storage = BufferUsages::STORAGE;
-        let level_span = crate::span::padded(device.binding_alignment(), LEVEL_BYTES);
         Self {
             prefilter: GraphicsPipeline::new(
                 &device,
@@ -64,35 +73,6 @@ impl Baker {
                 PipelineState::SCREEN,
             ),
             reduction: ComputePipeline::new(&device, program::irradiance_reduction_program()),
-            accumulation: Texture::new(
-                &device,
-                "dome irradiance",
-                IRRADIANCE_PARTIALS,
-                1,
-                1,
-                TextureFormat::R32Float,
-                TextureUsages::RENDER_ATTACHMENT,
-            ),
-            levels: GpuBuffer::new(
-                &device,
-                "dome bake levels",
-                u64::from(SPECULAR_LEVELS) * level_span,
-                storage | BufferUsages::COPY_DST,
-            ),
-            level_span,
-            setup: GpuBuffer::new(
-                &device,
-                "dome bake setup",
-                SETUP_BYTES,
-                storage | BufferUsages::COPY_DST,
-            ),
-            partials: GpuBuffer::new(&device, "dome bake partials", PARTIALS_BYTES, storage),
-            total: GpuBuffer::new(
-                &device,
-                "dome bake irradiance",
-                IRRADIANCE_TOTAL_BYTES,
-                storage | BufferUsages::COPY_SRC,
-            ),
             queue: Queue::of(&device),
             device,
         }
@@ -125,6 +105,14 @@ impl Baker {
             TextureFormat::Rgba16Float,
             TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
         );
+        let storage = BufferUsages::STORAGE;
+        let level_span = crate::span::padded(self.device.binding_alignment(), LEVEL_BYTES);
+        let levels_buffer = GpuBuffer::new(
+            &self.device,
+            "dome bake levels",
+            u64::from(SPECULAR_LEVELS) * level_span,
+            storage | BufferUsages::COPY_DST,
+        );
         let levels = (0..SPECULAR_LEVELS)
             .map(|level| BakeLevelRecord {
                 roughness: level as f32 / (SPECULAR_LEVELS - 1) as f32,
@@ -133,14 +121,20 @@ impl Baker {
                 pad1: 0,
             })
             .collect::<Vec<_>>();
-        let mut level_bytes = vec![0u8; (u64::from(SPECULAR_LEVELS) * self.level_span) as usize];
+        let mut level_bytes = vec![0u8; (u64::from(SPECULAR_LEVELS) * level_span) as usize];
         for (index, level) in levels.iter().enumerate() {
-            let start = index * self.level_span as usize;
+            let start = index * level_span as usize;
             level_bytes[start..start + LEVEL_BYTES as usize]
                 .copy_from_slice(bytemuck::bytes_of(level));
         }
-        self.levels.write(&self.queue, &level_bytes);
-        self.setup.write(
+        levels_buffer.write(&self.queue, &level_bytes);
+        let setup = GpuBuffer::new(
+            &self.device,
+            "dome bake setup",
+            SETUP_BYTES,
+            storage | BufferUsages::COPY_DST,
+        );
+        setup.write(
             &self.queue,
             bytemuck::bytes_of(&IrradianceSetupRecord {
                 width,
@@ -149,84 +143,135 @@ impl Baker {
                 partials: IRRADIANCE_PARTIALS,
             }),
         );
-        let mut readback =
-            Readback::new(&self.device, "dome bake readback", IRRADIANCE_TOTAL_BYTES);
-        let mut submission = Submission::new(&self.device, "dome environment");
-        let source = [
-            Binding::texture(program::PREFILTER_PANORAMA, panorama),
-            Binding::sampler(program::PREFILTER_SAMPLER, sampler),
-        ];
-        let source = self.prefilter.bind_group(1, &source);
-        for level in 0..SPECULAR_LEVELS {
-            let level_group = self.prefilter.bind_group(
-                0,
-                &[Binding::buffer(
-                    program::PREFILTER_LEVEL,
-                    self.levels
-                        .binding(u64::from(level) * self.level_span, LEVEL_BYTES),
-                )],
-            );
-            let groups = [level_group, source.clone()];
-            submission.render(
-                Pass::new("environment radiance", &radiance, CLEAR).level(level),
-                |render| {
-                    render.draw(Draw::new(&self.prefilter, &groups, FULLSCREEN_VERTICES));
-                },
-            );
-        }
-        let integration_source = [
-            Binding::texture(program::INTEGRATION_PANORAMA, panorama),
-            Binding::sampler(program::INTEGRATION_SAMPLER, sampler),
-        ];
-        let integration = [
-            self.integration.bind_group(
-                0,
-                &[
-                    Binding::buffer(
-                        program::INTEGRATION_SETUP,
-                        self.setup.binding(0, SETUP_BYTES),
-                    ),
-                    Binding::buffer(
-                        program::INTEGRATION_PARTIALS,
-                        self.partials.binding(0, PARTIALS_BYTES),
-                    ),
-                ],
+        BakeJob {
+            radiance,
+            readback: Readback::new(&self.device, "dome bake readback", IRRADIANCE_TOTAL_BYTES),
+            panorama: panorama.clone(),
+            sampler: sampler.clone(),
+            levels: levels_buffer,
+            level_span,
+            setup,
+            partials: GpuBuffer::new(&self.device, "dome bake partials", PARTIALS_BYTES, storage),
+            total: GpuBuffer::new(
+                &self.device,
+                "dome bake irradiance",
+                IRRADIANCE_TOTAL_BYTES,
+                storage | BufferUsages::COPY_SRC,
             ),
-            self.integration.bind_group(1, &integration_source),
-        ];
-        submission.render(
-            Pass::new("environment accumulation", &self.accumulation, CLEAR),
-            |render| {
-                render.draw(Draw::new(
-                    &self.integration,
-                    &integration,
-                    FULLSCREEN_VERTICES,
-                ));
-            },
-        );
-        let reduction = self.reduction.bind_group(
-            0,
-            &[
-                Binding::buffer(
-                    program::REDUCTION_PARTIALS,
-                    self.partials.binding(0, PARTIALS_BYTES),
-                ),
-                Binding::buffer(
-                    program::REDUCTION_TOTAL,
-                    self.total.binding(0, IRRADIANCE_TOTAL_BYTES),
-                ),
-            ],
-        );
-        submission.dispatch(&self.reduction, &reduction, [1, 1, 1]);
-        readback.copy(&mut submission, &self.total, IRRADIANCE_TOTAL_BYTES);
-        let committed = submission
-            .submit(&self.queue)
-            .unwrap_or_else(|failure| panic!("{failure}"));
-        readback.commit(&committed);
-        BakeJob { radiance, readback }
+            accumulation: Texture::new(
+                &self.device,
+                "dome irradiance",
+                IRRADIANCE_PARTIALS,
+                1,
+                1,
+                TextureFormat::R32Float,
+                TextureUsages::RENDER_ATTACHMENT,
+            ),
+            stage: Stage::Prefilter(0),
+        }
+    }
+
+    pub(crate) fn advance(&self, job: &mut BakeJob) -> bool {
+        match job.stage {
+            Stage::Prefilter(level) => {
+                let source = [
+                    Binding::texture(program::PREFILTER_PANORAMA, &job.panorama),
+                    Binding::sampler(program::PREFILTER_SAMPLER, &job.sampler),
+                ];
+                let source = self.prefilter.bind_group(1, &source);
+                let level_group = self.prefilter.bind_group(
+                    0,
+                    &[Binding::buffer(
+                        program::PREFILTER_LEVEL,
+                        job.levels
+                            .binding(u64::from(level) * job.level_span, LEVEL_BYTES),
+                    )],
+                );
+                let groups = [level_group, source];
+                let mut submission = Submission::new(&self.device, "dome environment");
+                submission.render(
+                    Pass::new("environment radiance", &job.radiance, CLEAR).level(level),
+                    |render| {
+                        render.draw(Draw::new(&self.prefilter, &groups, FULLSCREEN_VERTICES));
+                    },
+                );
+                submission
+                    .submit(&self.queue)
+                    .unwrap_or_else(|failure| panic!("{failure}"));
+                job.stage = if level + 1 < SPECULAR_LEVELS {
+                    Stage::Prefilter(level + 1)
+                } else {
+                    Stage::Irradiance
+                };
+                false
+            }
+            Stage::Irradiance => {
+                let source = [
+                    Binding::texture(program::INTEGRATION_PANORAMA, &job.panorama),
+                    Binding::sampler(program::INTEGRATION_SAMPLER, &job.sampler),
+                ];
+                let groups = [
+                    self.integration.bind_group(
+                        0,
+                        &[
+                            Binding::buffer(
+                                program::INTEGRATION_SETUP,
+                                job.setup.binding(0, SETUP_BYTES),
+                            ),
+                            Binding::buffer(
+                                program::INTEGRATION_PARTIALS,
+                                job.partials.binding(0, PARTIALS_BYTES),
+                            ),
+                        ],
+                    ),
+                    self.integration.bind_group(1, &source),
+                ];
+                let mut submission = Submission::new(&self.device, "dome environment");
+                submission.render(
+                    Pass::new("environment accumulation", &job.accumulation, CLEAR),
+                    |render| {
+                        render.draw(Draw::new(&self.integration, &groups, FULLSCREEN_VERTICES));
+                    },
+                );
+                submission
+                    .submit(&self.queue)
+                    .unwrap_or_else(|failure| panic!("{failure}"));
+                job.stage = Stage::Reduce;
+                false
+            }
+            Stage::Reduce => {
+                let reduction = self.reduction.bind_group(
+                    0,
+                    &[
+                        Binding::buffer(
+                            program::REDUCTION_PARTIALS,
+                            job.partials.binding(0, PARTIALS_BYTES),
+                        ),
+                        Binding::buffer(
+                            program::REDUCTION_TOTAL,
+                            job.total.binding(0, IRRADIANCE_TOTAL_BYTES),
+                        ),
+                    ],
+                );
+                let mut submission = Submission::new(&self.device, "dome environment");
+                submission.dispatch(&self.reduction, &reduction, [1, 1, 1]);
+                job.readback
+                    .copy(&mut submission, &job.total, IRRADIANCE_TOTAL_BYTES);
+                let committed = submission
+                    .submit(&self.queue)
+                    .unwrap_or_else(|failure| panic!("{failure}"));
+                job.readback.commit(&committed);
+                job.stage = Stage::Submitted;
+                true
+            }
+            Stage::Submitted => true,
+        }
     }
 
     pub(crate) fn take(&self, job: &mut BakeJob) -> Option<Baked> {
+        if job.stage != Stage::Submitted {
+            return None;
+        }
         match job.readback.take() {
             Ok(Some(bytes)) => Some(finish(job, bytes)),
             Ok(None) => None,
@@ -235,6 +280,7 @@ impl Baker {
     }
 
     pub(crate) fn wait(&self, job: &mut BakeJob) -> Baked {
+        while !self.advance(job) {}
         let submission = job
             .readback
             .submission()

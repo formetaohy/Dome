@@ -209,6 +209,7 @@ impl Renderer {
 
     pub fn take_baked(&mut self, request: &mut BakeRequest) -> Option<Baked> {
         let job = request.job()?;
+        self.baker.advance(job);
         let baked = self.baker.take(job)?;
         request.claim();
         Some(baked)

@@ -442,6 +442,7 @@ impl Renderer {
                 let Some(job) = request.job() else {
                     continue;
                 };
+                self.baker.advance(job);
                 let baked = self.baker.take(job);
                 if baked.is_some() {
                     request.claim();
