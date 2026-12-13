@@ -40,33 +40,44 @@ fn live_direction(ray: vec2<f32>, held_view: Sky) -> vec4<f32> {
     );
 }
 
-fn disc_antiderivative(y: f32, cy: f32, radius: f32) -> f32 {
-    let t = y - cy;
-    let h = sqrt(max(radius * radius - t * t, 0.0));
-    return 0.5 * (t * h + radius * radius * asin(clamp(t / radius, -1.0, 1.0)));
+fn disc_antiderivative(t: f32, k: f32, det: f32) -> f32 {
+    let h = sqrt(max(k - det * t * t, 0.0));
+    let root_det = sqrt(det);
+    return 0.5 * (t * h + (k / root_det) * asin(clamp(t * root_det / sqrt(k), -1.0, 1.0)));
 }
 
-fn disc_coverage(center: vec2<f32>, radius: f32) -> f32 {
-    let y_lo = max(-0.5, center.y - radius);
-    let y_hi = min(0.5, center.y + radius);
-    if (y_hi <= y_lo) {
+fn disc_coverage(center: vec2<f32>, g00: f32, g01: f32, g11: f32, radius: f32) -> f32 {
+    let det = g00 * g11 - g01 * g01;
+    if (det <= 0.0) {
         return 0.0;
     }
-    var cuts = array<f32, 6>(y_lo, y_hi, 0.0, 0.0, 0.0, 0.0);
+    let k = g00 * radius * radius;
+    let v_max = sqrt(k / det);
+    let v_lo = max(-0.5 - center.y, -v_max);
+    let v_hi = min(0.5 - center.y, v_max);
+    if (v_hi <= v_lo) {
+        return 0.0;
+    }
+    var cuts = array<f32, 8>(v_lo, v_hi, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     var count = 2u;
-    let edge_dists = array<f32, 2>(abs(center.x + 0.5), abs(0.5 - center.x));
-    for (var edge = 0u; edge < 2u; edge = edge + 1u) {
-        let d = edge_dists[edge];
-        if (d < radius) {
-            let s = sqrt(radius * radius - d * d);
-            let lo = center.y - s;
-            let hi = center.y + s;
-            if (lo > y_lo && lo < y_hi) {
-                cuts[count] = lo;
+    let shear = g01 / g00;
+    let edges = array<f32, 2>(-0.5, 0.5);
+    for (var e = 0u; e < 2u; e = e + 1u) {
+        let edge = edges[e];
+        let qa = shear * shear + det / (g00 * g00);
+        let qb = -2.0 * shear * (center.x - edge);
+        let qc = (center.x - edge) * (center.x - edge) - k / (g00 * g00);
+        let disc = qb * qb - 4.0 * qa * qc;
+        if (disc >= 0.0) {
+            let sq = sqrt(disc);
+            let r0 = (-qb - sq) / (2.0 * qa);
+            let r1 = (-qb + sq) / (2.0 * qa);
+            if (r0 > v_lo && r0 < v_hi) {
+                cuts[count] = r0;
                 count = count + 1u;
             }
-            if (hi > y_lo && hi < y_hi) {
-                cuts[count] = hi;
+            if (r1 > v_lo && r1 < v_hi) {
+                cuts[count] = r1;
                 count = count + 1u;
             }
         }
@@ -88,23 +99,24 @@ fn disc_coverage(center: vec2<f32>, radius: f32) -> f32 {
             continue;
         }
         let mid = 0.5 * (a + b);
-        let h = sqrt(max(radius * radius - (mid - center.y) * (mid - center.y), 0.0));
-        let lo = center.x - h;
-        let hi = center.x + h;
+        let hw = sqrt(max(k - det * mid * mid, 0.0)) / g00;
+        let m = center.x - shear * mid;
+        let lo = m - hw;
+        let hi = m + hw;
         if (hi < -0.5 || lo > 0.5) {
             continue;
         }
         let span = b - a;
-        let dh = disc_antiderivative(b, center.y, radius)
-            - disc_antiderivative(a, center.y, radius);
+        let dh = (disc_antiderivative(b, k, det) - disc_antiderivative(a, k, det)) / g00;
+        let int_m = center.x * span - shear * (b * b - a * a) * 0.5;
         if (lo >= -0.5 && hi <= 0.5) {
             area = area + 2.0 * dh;
         } else if (lo < -0.5 && hi > 0.5) {
             area = area + span;
         } else if (hi > 0.5) {
-            area = area + dh + (0.5 - center.x) * span;
+            area = area + 0.5 * span - int_m + dh;
         } else {
-            area = area + dh + (center.x + 0.5) * span;
+            area = area + int_m + 0.5 * span + dh;
         }
     }
     return area;
@@ -164,29 +176,23 @@ fn fragment(input: FragmentIn) -> @location(0) vec4<f32> {
     if (held.disk == 1u) {
         let step_x = dpdx(direction);
         let step_y = dpdy(direction);
-        let scale = 0.5 * (length3(step_x) + length3(step_y));
-        if (scale > 0.000001) {
-            let to_sun = held.sun - direction * dot3(direction, held.sun);
-            let g00 = dot3(step_x, step_x);
-            let g01 = dot3(step_x, step_y);
-            let g11 = dot3(step_y, step_y);
-            let det = g00 * g11 - g01 * g01;
-            if (det > 0.000000000001) {
-                let rhs = vec2<f32>(dot3(to_sun, step_x), dot3(to_sun, step_y));
-                let center = vec2<f32>(
-                    (rhs.x * g11 - rhs.y * g01) / det,
-                    (g00 * rhs.y - g01 * rhs.x) / det,
-                );
-                let radius = 0.004675 / scale;
-                let reach = length(center);
-                var coverage = 0.0;
-                if (reach - 0.70710678 < radius) {
-                    if (reach + 0.70710678 < radius) {
-                        coverage = 1.0;
-                    } else {
-                        coverage = disc_coverage(center, radius);
-                    }
-                }
+        let to_sun = held.sun - direction * dot3(direction, held.sun);
+        let g00 = dot3(step_x, step_x);
+        let g01 = dot3(step_x, step_y);
+        let g11 = dot3(step_y, step_y);
+        let det = g00 * g11 - g01 * g01;
+        if (det > 0.000000000001) {
+            let rhs = vec2<f32>(dot3(to_sun, step_x), dot3(to_sun, step_y));
+            let center = vec2<f32>(
+                (rhs.x * g11 - rhs.y * g01) / det,
+                (g00 * rhs.y - g01 * rhs.x) / det,
+            );
+            let trace = g00 + g11;
+            let spread = sqrt(max((g00 - g11) * (g00 - g11) + 4.0 * g01 * g01, 0.0));
+            let lambda_min = 0.5 * (trace - spread);
+            let r_max = 0.004675 / sqrt(max(lambda_min, 0.000000000001));
+            if (length(center) - 0.70710678 < r_max) {
+                let coverage = disc_coverage(center, g00, g01, g11, 0.004675);
                 if (coverage > 0.0) {
                     let disk = sampled(transmittance, lut_sampler, held.sun.y, held.altitude)
                         * (1.0 / (PI * 0.0000218556));
