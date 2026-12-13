@@ -12,6 +12,7 @@ pub struct EnvironmentRef {
     pub fog_height: f32,
     pub fog_scale: f32,
     pub fog_color: Vec3,
+    pub fog_volume: f32,
 }
 
 impl EnvironmentRef {
@@ -26,6 +27,7 @@ impl EnvironmentRef {
             fog_height: 0.0,
             fog_scale: 4.0,
             fog_color: Vec3::new(0.45, 0.5, 0.55),
+            fog_volume: 0.0,
         }
     }
 

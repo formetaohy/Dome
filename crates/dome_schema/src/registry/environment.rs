@@ -20,6 +20,7 @@ static RUNTIME_FIELDS: &[&str] = &[
     "fog_height",
     "fog_scale",
     "fog_color",
+    "fog_volume",
 ];
 
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
@@ -43,6 +44,7 @@ impl SceneComponent for EnvironmentRef {
             "fog_height" => Value::Number(self.fog_height),
             "fog_scale" => Value::Number(self.fog_scale),
             "fog_color" => Value::Vector(self.fog_color),
+            "fog_volume" => Value::Number(self.fog_volume),
             _ => return None,
         })
     }
@@ -113,6 +115,17 @@ impl SceneComponent for EnvironmentRef {
                 self.fog_color = color;
                 Ok(Effect::Value)
             }
+            "fog_volume" => {
+                no_axis(axis, "the environment volumetric fog density")?;
+                let density = value.number()?;
+                if !density.is_finite() || density < 0.0 {
+                    return Err(format!(
+                        "the environment volumetric fog density {density} lies outside its range"
+                    ));
+                }
+                self.fog_volume = density;
+                Ok(Effect::Value)
+            }
             _ => Err(format!("the environment holds no property {field}")),
         }
     }
@@ -128,6 +141,7 @@ impl SceneComponent for EnvironmentRef {
             ("fog_height", Toml::from(self.fog_height)),
             ("fog_scale", Toml::from(self.fog_scale)),
             ("fog_color", vector_toml(self.fog_color.to_array())),
+            ("fog_volume", Toml::from(self.fog_volume)),
         ])
     }
 
@@ -150,6 +164,7 @@ impl SceneComponent for EnvironmentRef {
             self.fog_height,
             self.fog_scale,
             self.fog_color,
+            self.fog_volume,
         );
         world.insert(entity, environment);
         if let Some(probe) = assets.capture(self.environment.as_str()) {
@@ -172,6 +187,8 @@ impl SceneComponent for EnvironmentRef {
             || !self.fog_height.is_finite()
             || !self.fog_scale.is_finite()
             || self.fog_scale <= 0.0
+            || !self.fog_volume.is_finite()
+            || self.fog_volume < 0.0
             || !self.fog_color.x.is_finite()
             || !self.fog_color.y.is_finite()
             || !self.fog_color.z.is_finite()
@@ -236,6 +253,10 @@ impl SceneComponent for EnvironmentRef {
             )?),
             None => dome_math::Vec3::new(0.45, 0.5, 0.55),
         };
+        let fog_volume = match fields.take("fog_volume") {
+            Some(value) => value.f32_value(&format!("the volumetric fog density of {what}"))?,
+            None => 0.0,
+        };
         fields.done()?;
         Ok(Self {
             environment,
@@ -247,6 +268,7 @@ impl SceneComponent for EnvironmentRef {
             fog_height,
             fog_scale,
             fog_color,
+            fog_volume,
         })
     }
 
@@ -262,6 +284,7 @@ impl SceneComponent for EnvironmentRef {
             fog_height: held.fog_height,
             fog_scale: held.fog_scale,
             fog_color: held.fog_color,
+            fog_volume: held.fog_volume,
         })
     }
 

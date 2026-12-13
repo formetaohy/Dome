@@ -274,6 +274,7 @@ struct Light {
     fog_density: f32,
     fog_height: f32,
     fog_scale: f32,
+    fog_volume: f32,
 };
 
 struct ProbeGrid {

@@ -186,13 +186,14 @@ impl Renderer {
             .map_or((Vec3::ZERO, Vec3::ZERO, Vec3::ZERO), |held| {
                 held.extinction()
             });
-        let (fog_color, fog_density, fog_height, fog_scale) =
-            environment.map_or((Vec3::ZERO, 0.0, 0.0, 1.0), |held| {
+        let (fog_color, fog_density, fog_height, fog_scale, fog_volume) =
+            environment.map_or((Vec3::ZERO, 0.0, 0.0, 1.0, 0.0), |held| {
                 (
                     held.fog_color,
                     held.fog_density,
                     held.fog_height,
                     held.fog_scale,
+                    held.fog_volume,
                 )
             });
         let environment_rotation = Mat4::from_quat(environment_transform.rotation().inverse());
@@ -225,7 +226,7 @@ impl Renderer {
                 fog_density,
                 fog_height,
                 fog_scale,
-                pad0: 0,
+                fog_volume,
             }],
         );
         let sky = environment.filter(|held| held.background);

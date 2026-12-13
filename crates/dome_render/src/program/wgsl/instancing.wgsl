@@ -1454,6 +1454,34 @@ fn shaded(input: FragmentIn, backed: bool) -> Shaded {
         fogged.z * hf_through + lamp.fog_color.z * (1.0 - hf_through),
         coverage,
     );
+    if (lamp.fog_volume > 0.0) {
+        let mu = dot3(normalized(fog_travel), sun_direction);
+        let phase = 0.35 + 0.65 * pow(max(mu, 0.0), 6.0);
+        let step_len = length3(fog_travel) / f32(VOLUMETRIC_STEPS);
+        var vol_through = 1.0;
+        var vol_scatter = vec3<f32>(0.0);
+        for (var step = 0u; step < VOLUMETRIC_STEPS; step = step + 1u) {
+            let at = (f32(step) + 0.5) / f32(VOLUMETRIC_STEPS);
+            let sample = vec4<f32>(
+                camera.eye.x + fog_travel.x * at,
+                camera.eye.y + fog_travel.y * at,
+                camera.eye.z + fog_travel.z * at,
+                1.0,
+            );
+            let rho = lamp.fog_volume * exp(0.0 - (sample.y - lamp.fog_height) / lamp.fog_scale);
+            let tau = rho * step_len;
+            let shade = sun_visibility(sample, unit, incidence, reach * at);
+            let gain = 1.0 - exp(0.0 - tau);
+            vol_scatter += vol_through * gain * shade * phase * lamp.fog_color.xyz * lamp.radiance.xyz;
+            vol_through *= exp(0.0 - tau);
+        }
+        fogged = vec4<f32>(
+            fogged.x * vol_through + vol_scatter.x,
+            fogged.y * vol_through + vol_scatter.y,
+            fogged.z * vol_through + vol_scatter.z,
+            coverage,
+        );
+    }
     let marker = select(0.0, 1.0, marked);
     let blended = entry.alpha_mode == ALPHA_BLEND;
     if blended && coverage > 0.0 {
