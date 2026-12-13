@@ -6,7 +6,7 @@ use dome_window::WindowConfig;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "the engine runs one command: new <folder> <name>, play <folder> [--debug] [--stats] [--shadow-grace <count>] [--cascade-grace <count>] [--point-grace <count>], headless <folder> --frames <count> [--debug] [--stats] [--shadow-grace <count>] [--cascade-grace <count>] [--point-grace <count>] [--record <file>] [--replay <file>] [--screenshot <file>] [--width <count>] [--height <count>] [--realtime], validate <folder> [--by-path]";
+const USAGE: &str = "the engine runs one command: new <folder> <name>, play <folder> [--debug] [--stats] [--shadow-grace <count>] [--cascade-grace <count>] [--point-grace <count>], headless <folder> --frames <count> [--debug] [--stats] [--shadow-grace <count>] [--cascade-grace <count>] [--point-grace <count>] [--record <file>] [--replay <file>] [--screenshot <file>] [--width <count>] [--height <count>] [--realtime], validate <folder> [--by-path | --by-kind]";
 const PLAY_WIDTH: u32 = 1280;
 const PLAY_HEIGHT: u32 = 720;
 
@@ -32,7 +32,7 @@ enum Command {
     },
     Validate {
         folder: PathBuf,
-        by_path: bool,
+        sort: validate::DetailSort,
     },
 }
 
@@ -118,8 +118,8 @@ fn run() -> Result<(), Failure> {
             record,
             replay,
         } => headless(project, capture, debug, record, replay)?,
-        Command::Validate { folder, by_path } => {
-            let summary = validate::validate(&folder, by_path).map_err(Failure::Run)?;
+        Command::Validate { folder, sort } => {
+            let summary = validate::validate(&folder, sort).map_err(Failure::Run)?;
             println!("{summary}");
         }
     }
@@ -263,10 +263,25 @@ fn parse(mut items: impl Iterator<Item = String>) -> Result<Command, Failure> {
                     .filter(|held| !held.starts_with("--"))
                     .ok_or_else(|| Failure::Usage(String::from("validate names a folder")))?,
             );
-            let mut by_path = false;
+            let mut sort = validate::DetailSort::Size;
             for extra in items {
                 match extra.as_str() {
-                    "--by-path" => by_path = true,
+                    "--by-path" => {
+                        if sort != validate::DetailSort::Size {
+                            return Err(Failure::Usage(String::from(
+                                "validate takes one sorting flag",
+                            )));
+                        }
+                        sort = validate::DetailSort::Path;
+                    }
+                    "--by-kind" => {
+                        if sort != validate::DetailSort::Size {
+                            return Err(Failure::Usage(String::from(
+                                "validate takes one sorting flag",
+                            )));
+                        }
+                        sort = validate::DetailSort::Kind;
+                    }
                     other => {
                         return Err(Failure::Usage(format!(
                             "validate holds no argument {other}"
@@ -274,7 +289,7 @@ fn parse(mut items: impl Iterator<Item = String>) -> Result<Command, Failure> {
                     }
                 }
             }
-            Ok(Command::Validate { folder, by_path })
+            Ok(Command::Validate { folder, sort })
         }
         other => Err(Failure::Usage(format!(
             "the engine holds no command {other}",
@@ -451,18 +466,25 @@ mod tests {
 
     #[test]
     fn validate_reads_by_path() {
-        let Command::Validate { by_path, .. } =
+        let Command::Validate { sort, .. } =
             parse(args(&["validate", "proj"])).expect("a plain validate parses")
         else {
             panic!("validate parses to a validate command");
         };
-        assert!(!by_path);
-        let Command::Validate { by_path, .. } =
+        assert_eq!(sort, validate::DetailSort::Size);
+        let Command::Validate { sort, .. } =
             parse(args(&["validate", "proj", "--by-path"])).expect("a by-path validate parses")
         else {
             panic!("validate parses to a validate command");
         };
-        assert!(by_path);
+        assert_eq!(sort, validate::DetailSort::Path);
+        let Command::Validate { sort, .. } =
+            parse(args(&["validate", "proj", "--by-kind"])).expect("a by-kind validate parses")
+        else {
+            panic!("validate parses to a validate command");
+        };
+        assert_eq!(sort, validate::DetailSort::Kind);
+        assert!(parse(args(&["validate", "proj", "--by-path", "--by-kind"])).is_err());
         assert!(parse(args(&["validate", "proj", "--by-size"])).is_err());
         assert!(parse(args(&["validate"])).is_err());
     }
