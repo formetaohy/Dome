@@ -38,14 +38,12 @@ pub(super) struct ChannelFrame<'a> {
 
 const MIN_REFLECTION_GENERATIONS: u32 = 2;
 const MAX_REFLECTION_GENERATIONS: u32 = 4;
-const GAIN_ESCALATE: f32 = 0.04;
-const GAIN_RELAX: f32 = 0.002;
 const RELAX_STREAK: u32 = 3;
 
 fn next_reflection_generations(current: u32, gain: f32, streak: u32) -> (u32, u32) {
-    if gain > GAIN_ESCALATE {
+    if gain > crate::abi::REFLECTION_GAIN_ESCALATE {
         ((current + 1).min(MAX_REFLECTION_GENERATIONS), 0)
-    } else if gain < GAIN_RELAX {
+    } else if gain < crate::abi::REFLECTION_GAIN_RELAX {
         let streak = streak + 1;
         if streak >= RELAX_STREAK {
             (current.saturating_sub(1).max(MIN_REFLECTION_GENERATIONS), 0)
@@ -799,19 +797,24 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::abi::{REFLECTION_GAIN_ESCALATE, REFLECTION_GAIN_RELAX};
 
     #[test]
     fn generations_escalate_on_high_gain_and_cap() {
         assert_eq!(
-            next_reflection_generations(2, GAIN_ESCALATE * 10.0, 0),
+            next_reflection_generations(2, REFLECTION_GAIN_ESCALATE * 10.0, 0),
             (3, 0)
         );
         assert_eq!(
-            next_reflection_generations(3, GAIN_ESCALATE * 10.0, 2),
+            next_reflection_generations(3, REFLECTION_GAIN_ESCALATE * 10.0, 2),
             (4, 0)
         );
         assert_eq!(
-            next_reflection_generations(MAX_REFLECTION_GENERATIONS, GAIN_ESCALATE * 10.0, 0),
+            next_reflection_generations(
+                MAX_REFLECTION_GENERATIONS,
+                REFLECTION_GAIN_ESCALATE * 10.0,
+                0
+            ),
             (MAX_REFLECTION_GENERATIONS, 0)
         );
     }
@@ -829,7 +832,7 @@ mod tests {
 
     #[test]
     fn generations_hold_between_thresholds() {
-        let mid = (GAIN_ESCALATE + GAIN_RELAX) * 0.5;
+        let mid = (REFLECTION_GAIN_ESCALATE + REFLECTION_GAIN_RELAX) * 0.5;
         assert_eq!(next_reflection_generations(2, mid, 0), (2, 0));
         assert_eq!(next_reflection_generations(3, mid, 1), (3, 0));
         assert_eq!(next_reflection_generations(4, mid, 2), (4, 0));
