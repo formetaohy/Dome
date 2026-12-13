@@ -369,6 +369,74 @@ fn sun_visibility(position: vec4<f32>, unit: vec4<f32>, incidence: f32, reach: f
     return visibility;
 }
 
+fn page_depth(
+    uv: vec2<f32>,
+    base: u32,
+    generation: u32,
+    near: f32,
+    far: f32,
+    distance: f32,
+    bias: f32,
+) -> f32 {
+    let pages_x = u32(POINT_PAGES_X);
+    let page_coord = min(vec2<u32>(uv * f32(pages_x)), vec2<u32>(pages_x - 1u));
+    let entry = shadow_pages[base + page_coord.y * pages_x + page_coord.x];
+    let phys_plus = entry & 0xFFFFu;
+    if phys_plus == 0u || (entry >> 16u) != (generation & 0xFFFFu) {
+        return 1.0;
+    }
+    let phys = phys_plus - 1u;
+    let pool_pages_x = u32(POOL_SIZE) / u32(PAGE_TEXELS);
+    let page_origin = vec2<u32>(phys % pool_pages_x, phys / pool_pages_x) * u32(PAGE_TEXELS);
+    let in_page = fract(uv * f32(pages_x));
+    let phys_uv = (vec2<f32>(page_origin) + in_page * f32(PAGE_TEXELS) + vec2<f32>(0.5)) / f32(POOL_SIZE);
+    let reach = max(distance - bias, near * 0.5);
+    let depth = clamp((reach - near) / (far - near), 0.0, 1.0);
+    let m = fetch_moments(phys_uv, page_origin);
+    let varh = max(m.y - m.x * m.x, 0.0);
+    let denom = max(far - m.x * (far - near), 0.000001);
+    let lin_mean = near * m.x / denom
+        + near * far * (far - near) * varh / (denom * denom * denom);
+    let slope_lin = near * far / (denom * denom);
+    let lin_var = slope_lin * slope_lin * varh;
+    return chebyshev(vec2<f32>(lin_mean, lin_mean * lin_mean + lin_var), depth);
+}
+
+fn spot_visibility(
+    fragment: vec4<f32>,
+    center: vec4<f32>,
+    shadow: vec4<f32>,
+    spot: vec4<f32>,
+    right: vec4<f32>,
+    up: vec4<f32>,
+    slope: f32,
+) -> f32 {
+    let base = u32(shadow.x + 0.5);
+    let generation = u32(shadow.y + 0.5);
+    let near = shadow.z;
+    let far = shadow.w;
+    if shadow.x < 0.0 {
+        return 1.0;
+    }
+    let d = vec3<f32>(fragment.x - center.x, fragment.y - center.y, fragment.z - center.z);
+    let local = vec3<f32>(dot(d, right.xyz), dot(d, up.xyz), dot(d, spot.xyz));
+    if local.z <= 0.0 {
+        return 0.0;
+    }
+    let outer = max(spot.w, 0.001);
+    let tan_outer = sqrt(max(1.0 - outer * outer, 0.0)) / outer;
+    let uv = vec2<f32>(
+        0.5 + 0.5 * local.x / (local.z * tan_outer),
+        0.5 - 0.5 * local.y / (local.z * tan_outer),
+    );
+    if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 {
+        return 0.0;
+    }
+    let distance = length(d);
+    let bias = local.z * tan_outer * (2.0 / f32(POINT_SHADOW_SIDE)) * (1.5 + 2.0 * slope);
+    return page_depth(uv, base, generation, near, far, distance, bias);
+}
+
 fn point_visibility(
     fragment: vec4<f32>,
     center: vec4<f32>,
@@ -419,29 +487,17 @@ fn point_visibility(
     let span = max(major, 0.000001);
     let uv = vec2<f32>(0.5 + 0.5 * horizontal / span, 0.5 - 0.5 * sideways / span);
     let pages_x = u32(POINT_PAGES_X);
-    let page_coord = min(vec2<u32>(uv * f32(pages_x)), vec2<u32>(pages_x - 1u));
-    let entry = shadow_pages[base + index * pages_x * pages_x + page_coord.y * pages_x + page_coord.x];
-    let phys_plus = entry & 0xFFFFu;
-    if phys_plus == 0u || (entry >> 16u) != (generation & 0xFFFFu) {
-        return 1.0;
-    }
-    let phys = phys_plus - 1u;
-    let pool_pages_x = u32(POOL_SIZE) / u32(PAGE_TEXELS);
-    let page_origin = vec2<u32>(phys % pool_pages_x, phys / pool_pages_x) * u32(PAGE_TEXELS);
-    let in_page = fract(uv * f32(pages_x));
-    let phys_uv = (vec2<f32>(page_origin) + in_page * f32(PAGE_TEXELS) + vec2<f32>(0.5)) / f32(POOL_SIZE);
     let bias = span * (2.0 / f32(POINT_SHADOW_SIDE)) * (1.5 + 2.0 * slope);
     let distance = sqrt(dx * dx + dy * dy + dz * dz);
-    let reach = max(distance - bias, near * 0.5);
-    let depth = clamp((reach - near) / (far - near), 0.0, 1.0);
-    let m = fetch_moments(phys_uv, page_origin);
-    let varh = max(m.y - m.x * m.x, 0.0);
-    let denom = max(far - m.x * (far - near), 0.000001);
-    let lin_mean = near * m.x / denom
-        + near * far * (far - near) * varh / (denom * denom * denom);
-    let slope_lin = near * far / (denom * denom);
-    let lin_var = slope_lin * slope_lin * varh;
-    return chebyshev(vec2<f32>(lin_mean, lin_mean * lin_mean + lin_var), depth);
+    return page_depth(
+        uv,
+        base + index * pages_x * pages_x,
+        generation,
+        near,
+        far,
+        distance,
+        bias,
+    );
 }
 
 struct VertexOut {
@@ -550,7 +606,25 @@ fn point_term(
         bitcast<f32>(point_light[at + 4u]),
         bitcast<f32>(point_light[at + 5u]),
         bitcast<f32>(point_light[at + 6u]),
-        0.0,
+        bitcast<f32>(point_light[at + 7u]),
+    );
+    let spot = vec4<f32>(
+        bitcast<f32>(point_light[at + 12u]),
+        bitcast<f32>(point_light[at + 13u]),
+        bitcast<f32>(point_light[at + 14u]),
+        bitcast<f32>(point_light[at + 15u]),
+    );
+    let spot_right = vec4<f32>(
+        bitcast<f32>(point_light[at + 16u]),
+        bitcast<f32>(point_light[at + 17u]),
+        bitcast<f32>(point_light[at + 18u]),
+        bitcast<f32>(point_light[at + 19u]),
+    );
+    let spot_up = vec4<f32>(
+        bitcast<f32>(point_light[at + 20u]),
+        bitcast<f32>(point_light[at + 21u]),
+        bitcast<f32>(point_light[at + 22u]),
+        bitcast<f32>(point_light[at + 23u]),
     );
     let shadow = vec4<f32>(
         bitcast<f32>(point_light[at + 8u]),
@@ -574,14 +648,34 @@ fn point_term(
     }
     let attenuation = falloff * falloff / max(distance2, 0.0001);
     let slope = sqrt(max(0.0, 1.0 - n_dot_l * n_dot_l)) / max(n_dot_l, 0.2);
-    let visible = point_visibility(
-        position,
-        vec4<f32>(point.x, point.y, point.z, 0.0),
-        shadow,
-        slope,
+    var cone = 1.0;
+    if spot.w >= 0.0 {
+        let cos_theta = dot3(vec4<f32>(-direction.x, -direction.y, -direction.z, 0.0), spot);
+        cone = smoothstep(spot.w, max(radiance.w, spot.w + 0.0001), cos_theta);
+        if cone <= 0.0 {
+            return vec4<f32>(0.0);
+        }
+    }
+    let visible = select(
+        point_visibility(
+            position,
+            vec4<f32>(point.x, point.y, point.z, 0.0),
+            shadow,
+            slope,
+        ),
+        spot_visibility(
+            position,
+            vec4<f32>(point.x, point.y, point.z, 0.0),
+            shadow,
+            spot,
+            spot_right,
+            spot_up,
+            slope,
+        ),
+        spot.w >= 0.0,
     );
     let term = pbr(normal, eye_direction, direction, base, metallic, roughness, dielectric);
-    let shaded = n_dot_l * attenuation * visible;
+    let shaded = n_dot_l * attenuation * visible * cone;
     return vec4<f32>(
         term.x * radiance.x * shaded,
         term.y * radiance.y * shaded,

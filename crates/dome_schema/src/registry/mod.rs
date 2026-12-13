@@ -17,6 +17,7 @@ mod joint;
 mod mesh;
 mod point_light;
 mod skin;
+mod spot_light;
 
 use crate::body::BodyRef;
 use crate::character::CharacterRef;
@@ -32,7 +33,7 @@ pub use audio_reverb::AudioReverbRef;
 pub use audio_source::AudioSourceRef;
 pub use camera::CAMERA;
 use dome_ecs::{Entity, Hidden, World};
-use dome_render::{Camera, DirectionalLight, PointLight};
+use dome_render::{Camera, DirectionalLight, PointLight, SpotLight};
 use dome_scene::Scene;
 use dome_scene::Value;
 use dome_scene::field::Axis;
@@ -356,6 +357,7 @@ impl Default for Registry {
             .register::<DirectionalLight>()
             .register::<crate::environment::EnvironmentRef>()
             .register::<PointLight>()
+            .register::<SpotLight>()
             .register::<MeshRef>()
             .register::<SkinRef>()
             .register::<AnimationRef>()

@@ -48,7 +48,7 @@ use crate::growing::Growing;
 use crate::hzb::{CullTarget, Hzb, HzbPipelines};
 use crate::instance::MeshInstance;
 use crate::instances::Instances;
-use crate::light::PointLight;
+use crate::light::{PointLight, SpotLight};
 use crate::line::Lines;
 use crate::material::{AlphaMode, Material, MaterialDesc, MaterialLibrary};
 use crate::mesh::{GeometryError, Mesh, MeshLibrary};

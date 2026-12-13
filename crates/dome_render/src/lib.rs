@@ -47,7 +47,7 @@ pub use dome_gpu::{
 };
 pub use environment::{Baked, Environment};
 pub use instance::MeshInstance;
-pub use light::{DirectionalLight, PointLight};
+pub use light::{DirectionalLight, PointLight, SpotLight};
 pub use line::{Line, Lines};
 pub use material::{
     AlphaMode, Material, MaterialDesc, MaterialImage, TextureCoordinate, TextureTransform,

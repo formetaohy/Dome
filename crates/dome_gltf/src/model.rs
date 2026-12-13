@@ -27,6 +27,7 @@ pub(crate) const LIGHTS_PUNCTUAL: &str = "KHR_lights_punctual";
 pub enum LightKind {
     Directional,
     Point,
+    Spot { inner: f32, outer: f32 },
 }
 
 pub struct Light {
@@ -48,7 +49,14 @@ struct LightDef {
     color: Option<[f32; 3]>,
     intensity: Option<f32>,
     range: Option<f32>,
-    spot: Option<serde_json::Value>,
+    spot: Option<SpotDef>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SpotDef {
+    inner_cone_angle: Option<f32>,
+    outer_cone_angle: Option<f32>,
 }
 const DECODE_BUDGET: u64 = 64 << 20;
 
@@ -298,13 +306,37 @@ fn lights(document: &Document, what: &str) -> Result<Vec<Light>, String> {
     let mut lights = Vec::with_capacity(held.lights.len());
     for (index, def) in held.lights.into_iter().enumerate() {
         let at = format!("light {index} of {what}");
-        if def.spot.is_some() {
-            return Err(format!("{at} is a spot light"));
-        }
         let kind = match def.kind.as_str() {
-            "directional" => LightKind::Directional,
-            "point" => LightKind::Point,
-            "spot" => return Err(format!("{at} is a spot light")),
+            "directional" => {
+                if def.spot.is_some() {
+                    return Err(format!("{at} is a directional light with a spot cone"));
+                }
+                LightKind::Directional
+            }
+            "point" => {
+                if def.spot.is_some() {
+                    return Err(format!("{at} is a point light with a spot cone"));
+                }
+                LightKind::Point
+            }
+            "spot" => {
+                let held = def.spot.unwrap_or(SpotDef {
+                    inner_cone_angle: None,
+                    outer_cone_angle: None,
+                });
+                let inner = held.inner_cone_angle.unwrap_or(0.0);
+                let outer = held.outer_cone_angle.unwrap_or(std::f32::consts::FRAC_PI_4);
+                if !inner.is_finite()
+                    || !outer.is_finite()
+                    || inner < 0.0
+                    || outer <= 0.0
+                    || inner > outer
+                    || outer > std::f32::consts::FRAC_PI_2
+                {
+                    return Err(format!("{at} holds the cone angles {inner} and {outer}"));
+                }
+                LightKind::Spot { inner, outer }
+            }
             other => return Err(format!("{at} is the light type {other}")),
         };
         let color = Vec3::from_array(def.color.unwrap_or([1.0; 3]));

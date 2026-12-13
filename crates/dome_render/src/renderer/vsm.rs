@@ -41,6 +41,13 @@ pub(crate) fn point_generation(record: &PointLightRecord) -> u32 {
     let mut hash = quantize(record.position.x) ^ quantize(record.position.y).rotate_left(8);
     hash ^= quantize(record.position.z).rotate_left(16);
     hash ^= record.position.w.to_bits().rotate_left(24);
+    if record.spot.w >= 0.0 {
+        hash ^= quantize(record.spot.x).rotate_left(5);
+        hash ^= quantize(record.spot.y).rotate_left(13);
+        hash ^= quantize(record.spot.z).rotate_left(21);
+        hash ^= record.spot.w.to_bits().rotate_left(28);
+        hash ^= record.radiance.w.to_bits().rotate_left(9);
+    }
     let folded = (hash ^ (hash >> 16)) & 0xFFFF;
     if folded == 0 { 1 } else { folded }
 }
@@ -235,39 +242,53 @@ impl VirtualShadows {
                 }
             }
         }
-        let face_clips: Vec<[Mat4; POINT_SHADOW_FACES as usize]> = points
+        let point_faces: Vec<Vec<(usize, Mat4, Vec3)>> = points
             .iter()
             .map(|(_, record)| {
                 let near = record.shadow.z;
                 let far = record.shadow.w;
                 let eye = Vec3::new(record.position.x, record.position.y, record.position.z);
+                if record.spot.w >= 0.0 {
+                    let forward = Vec3::new(record.spot.x, record.spot.y, record.spot.z);
+                    let up = Vec3::new(record.spot_up.x, record.spot_up.y, record.spot_up.z);
+                    let outer = record.spot.w.clamp(-1.0, 1.0).acos();
+                    let projection = Mat4::perspective(2.0 * outer, 1.0, near, far);
+                    return vec![(
+                        0,
+                        projection * Mat4::look_at(eye, eye + forward, up),
+                        forward,
+                    )];
+                }
                 let projection = Mat4::perspective(WIDE, 1.0, near, far);
-                std::array::from_fn(|face| {
-                    let (forward, up) = FACES[face];
-                    projection * Mat4::look_at(eye, eye + forward, up)
-                })
+                FACES
+                    .iter()
+                    .enumerate()
+                    .map(|(face, (forward, up))| {
+                        (
+                            face * POINT_PAGES_PER_FACE,
+                            projection * Mat4::look_at(eye, eye + *forward, *up),
+                            *forward,
+                        )
+                    })
+                    .collect()
             })
             .collect();
         for (at, (slot, record)) in points.iter().enumerate() {
             let eye = Vec3::new(record.position.x, record.position.y, record.position.z);
             let far = record.shadow.w;
             let face_base = POINT_BASE + *slot as usize * POINT_SLOT_PAGE_COUNT;
-            for (face, (forward, _)) in FACES.iter().enumerate() {
-                let base = face_base + face * POINT_PAGES_PER_FACE;
+            for (offset, clip, forward) in &point_faces[at] {
+                let base = face_base + *offset;
                 for instance in instances.slots() {
                     let Some(bounds) = instance.bounds else {
                         continue;
                     };
-                    if let Some(rect) =
-                        project_face(face_clips[at][face], eye, *forward, far, bounds)
-                    {
+                    if let Some(rect) = project_face(*clip, eye, *forward, far, bounds) {
                         mark_at(&mut self.demanded, base, POINT_PAGES_X, rect);
                     }
                 }
                 for &(center, radius) in swept {
-                    if let Some(rect) =
-                        project_face(face_clips[at][face], eye, *forward, far, (center, radius))
-                    {
+                    if let Some(rect) = project_face(*clip, eye, *forward, far, (center, radius)) {
                         mark_at(&mut self.dirty, base, POINT_PAGES_X, rect);
                     }
                 }
@@ -300,12 +321,10 @@ impl VirtualShadows {
         for (at, (slot, record)) in points.iter().enumerate() {
             let generation = point_generation(record);
             let face_base = POINT_BASE + *slot as usize * POINT_SLOT_PAGE_COUNT;
-            for (face, face_clip) in face_clips[at].iter().enumerate() {
+            for (offset, face_clip, _) in &point_faces[at] {
                 for py in 0..POINT_PAGES_X {
                     for px in 0..POINT_PAGES_X {
-                        let vpage = face_base
-                            + face * POINT_PAGES_PER_FACE
-                            + (py * POINT_PAGES_X + px) as usize;
+                        let vpage = face_base + *offset + (py * POINT_PAGES_X + px) as usize;
                         if !self.demanded[vpage] {
                             continue;
                         }
@@ -616,6 +635,24 @@ mod tests {
                 y: 0.0,
                 z: 0.1,
                 w: range,
+            },
+            spot: crate::abi::Fvec4 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: -1.0,
+            },
+            spot_right: crate::abi::Fvec4 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 0.0,
+            },
+            spot_up: crate::abi::Fvec4 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 0.0,
             },
         }
     }

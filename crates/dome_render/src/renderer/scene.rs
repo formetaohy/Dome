@@ -496,6 +496,80 @@ fn fill_lights(world: &World, phase: f32, eye: Vec3, slot: &mut PointSlot, out: 
                         z: 0.0,
                         w: 0.0,
                     },
+                    spot: Fvec4 {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                        w: -1.0,
+                    },
+                    spot_right: Fvec4 {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                        w: 0.0,
+                    },
+                    spot_up: Fvec4 {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                        w: 0.0,
+                    },
+                },
+            ));
+        }
+    }
+    if let (Some(transforms), Some(spot_column)) = (transforms, world.column::<SpotLight>()) {
+        for (entity, light) in spot_column.iter() {
+            if hidden.is_some_and(|column| column.contains(entity)) {
+                continue;
+            }
+            let Some(transform) =
+                posed_transform(Some(transforms), previous_transforms, entity, phase)
+            else {
+                continue;
+            };
+            let rotated = transform * dome_math::Vec4::new(0.0, 0.0, -1.0, 0.0);
+            let forward = Vec3::new(rotated.x, rotated.y, rotated.z).normalize();
+            let (right, up) = crate::light::spot_basis(forward);
+            gathered.push((
+                entity,
+                PointLightRecord {
+                    position: Fvec4 {
+                        x: transform.translation().x,
+                        y: transform.translation().y,
+                        z: transform.translation().z,
+                        w: light.range,
+                    },
+                    radiance: Fvec4 {
+                        x: light.color.x * light.intensity,
+                        y: light.color.y * light.intensity,
+                        z: light.color.z * light.intensity,
+                        w: light.inner.cos(),
+                    },
+                    shadow: Fvec4 {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                        w: 0.0,
+                    },
+                    spot: Fvec4 {
+                        x: forward.x,
+                        y: forward.y,
+                        z: forward.z,
+                        w: light.outer.cos(),
+                    },
+                    spot_right: Fvec4 {
+                        x: right.x,
+                        y: right.y,
+                        z: right.z,
+                        w: 0.0,
+                    },
+                    spot_up: Fvec4 {
+                        x: up.x,
+                        y: up.y,
+                        z: up.z,
+                        w: 0.0,
+                    },
                 },
             ));
         }

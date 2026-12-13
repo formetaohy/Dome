@@ -4,7 +4,7 @@ use dome_gltf::{AlphaMode, Filter, LightKind, Model, Sampler, TextureSlot, Wrap}
 use dome_math::Vec3;
 use dome_render::{
     AddressMode, DirectionalLight, FilterMode, MipFilter, PointLight, SamplerDesc,
-    SkinVertexRecord, TextureCoordinate, TextureTransform,
+    SkinVertexRecord, SpotLight, TextureCoordinate, TextureTransform,
 };
 use dome_scene::{
     AnimationAsset, AnimationEntry, ImageEntry, MaterialAsset, MaterialEntry, MaterialTexture,
@@ -277,6 +277,15 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
                         held_light.color,
                         held_light.intensity,
                         held_light.range.unwrap_or(1000.0),
+                    ));
+                }
+                LightKind::Spot { inner, outer } => {
+                    node.insert(SpotLight::new(
+                        held_light.color,
+                        held_light.intensity,
+                        held_light.range.unwrap_or(1000.0),
+                        inner,
+                        outer,
                     ));
                 }
             }

@@ -155,6 +155,9 @@ struct PointLight {
     position: vec4<f32>,
     radiance: vec4<f32>,
     shadow: vec4<f32>,
+    spot: vec4<f32>,
+    spot_right: vec4<f32>,
+    spot_up: vec4<f32>,
 };
 
 struct Cascade {
