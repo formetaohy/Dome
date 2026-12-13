@@ -175,4 +175,64 @@ mod tests {
         let error = decode(b"not an image").err().unwrap();
         assert!(error.contains("neither a PNG nor a JPEG"), "{error}");
     }
+
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        let mut signed = kind.to_vec();
+        signed.extend_from_slice(data);
+        out.extend_from_slice(&crc32(&signed).to_be_bytes());
+    }
+
+    fn zlib(data: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    fn craft(width: u32, color: u8, middle: &[(&[u8; 4], Vec<u8>)], scanline: &[u8]) -> Vec<u8> {
+        let mut png = PNG_MAGIC.to_vec();
+        let mut header = Vec::new();
+        header.extend_from_slice(&width.to_be_bytes());
+        header.extend_from_slice(&1u32.to_be_bytes());
+        header.extend_from_slice(&[8, color, 0, 0, 0]);
+        chunk(&mut png, b"IHDR", &header);
+        for (kind, data) in middle {
+            chunk(&mut png, kind, data);
+        }
+        chunk(&mut png, b"IDAT", &zlib(scanline));
+        chunk(&mut png, b"IEND", &[]);
+        png
+    }
+
+    #[test]
+    fn palette_index_out_of_range_fails() {
+        let png = craft(1, 3, &[(b"PLTE", vec![255, 0, 0])], &[0, 5]);
+        let error = decode(&png).err().unwrap();
+        assert!(error.contains("palette index 5"), "{error}");
+        let mut images = decode(&craft(1, 3, &[(b"PLTE", vec![255, 0, 0])], &[0, 0])).unwrap();
+        assert_eq!(images.take(ColorSpace::Srgb).rgba(), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn invalid_filter_byte_fails() {
+        let png = craft(1, 6, &[], &[5, 10, 20, 30, 40]);
+        let error = decode(&png).err().unwrap();
+        assert!(error.contains("filter 5"), "{error}");
+    }
+
+    #[test]
+    fn corrupt_zlib_stream_fails() {
+        let mut png = PNG_MAGIC.to_vec();
+        let mut header = Vec::new();
+        header.extend_from_slice(&1u32.to_be_bytes());
+        header.extend_from_slice(&1u32.to_be_bytes());
+        header.extend_from_slice(&[8, 6, 0, 0, 0]);
+        chunk(&mut png, b"IHDR", &header);
+        chunk(&mut png, b"IDAT", &[0xFFu8; 16]);
+        chunk(&mut png, b"IEND", &[]);
+        assert!(decode(&png).is_err());
+    }
 }

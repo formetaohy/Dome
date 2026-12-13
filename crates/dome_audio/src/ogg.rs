@@ -198,7 +198,13 @@ impl Index {
             }
             link.origin = origin;
             link.start = Page::new(audio, origin, false);
-            link.frames = u64::try_from(previous.unwrap() - origin).map_err(|error| {
+            let previous = previous.ok_or_else(|| {
+                format!(
+                    "{what} holds a stream {} at {} of no sample frame",
+                    link.serial, link.bos,
+                )
+            })?;
+            link.frames = u64::try_from(previous - origin).map_err(|error| {
                 format!(
                     "{what} holds a stream {} at {} of no sample frame: {error}",
                     link.serial, link.bos,

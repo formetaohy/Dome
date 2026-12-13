@@ -879,6 +879,58 @@ mod tests {
     }
 
     #[test]
+    fn accessor_past_its_view_fails() {
+        let document = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+            "buffers": [{"byteLength": 48}],
+            "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 48}],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 100, "type": "VEC3"}
+            ]
+        });
+        let bytes = container(&document, &[0u8; 48]);
+        let error = Model::open(&bytes, Path::new("wide.glb"), &crate::blobs::Files)
+            .err()
+            .unwrap();
+        assert!(error.contains("beyond its buffer view"), "{error}");
+    }
+
+    #[test]
+    fn sparse_index_past_the_accessor_fails() {
+        let mut bin = vec![0u8; 48];
+        bin.extend_from_slice(&99u16.to_le_bytes());
+        bin.extend_from_slice(&[0u8; 12]);
+        let document = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 48},
+                {"buffer": 0, "byteOffset": 48, "byteLength": 2},
+                {"buffer": 0, "byteOffset": 50, "byteLength": 12}
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3",
+                 "sparse": {"count": 1,
+                            "indices": {"bufferView": 1, "componentType": 5123},
+                            "values": {"bufferView": 2}}}
+            ]
+        });
+        let bytes = container(&document, &bin);
+        let error = Model::open(&bytes, Path::new("sparse.glb"), &crate::blobs::Files)
+            .err()
+            .unwrap();
+        assert!(error.contains("replacing the element 99"), "{error}");
+    }
+
+    #[test]
     fn unreadable_document_fails() {
         assert!(
             Model::open(

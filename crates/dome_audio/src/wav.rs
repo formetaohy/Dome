@@ -284,3 +284,112 @@ fn floats64(data: &[u8]) -> Vec<f32> {
         .map(|held| f64::from_le_bytes(*held) as f32)
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chunk(id: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut held = Vec::new();
+        held.extend_from_slice(id);
+        held.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        held.extend_from_slice(payload);
+        if payload.len() % 2 == 1 {
+            held.push(0);
+        }
+        held
+    }
+
+    fn fmt_chunk(tag: u16, channels: u16, sample_rate: u32, bits: u16, block: u16) -> Vec<u8> {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&tag.to_le_bytes());
+        payload.extend_from_slice(&channels.to_le_bytes());
+        payload.extend_from_slice(&sample_rate.to_le_bytes());
+        payload.extend_from_slice(&(sample_rate * u32::from(block)).to_le_bytes());
+        payload.extend_from_slice(&block.to_le_bytes());
+        payload.extend_from_slice(&bits.to_le_bytes());
+        chunk(b"fmt ", &payload)
+    }
+
+    fn wave(chunks: Vec<Vec<u8>>) -> Vec<u8> {
+        let body: Vec<u8> = chunks.concat();
+        let mut held = Vec::new();
+        held.extend_from_slice(b"RIFF");
+        held.extend_from_slice(&((body.len() + 4) as u32).to_le_bytes());
+        held.extend_from_slice(b"WAVE");
+        held.extend_from_slice(&body);
+        held
+    }
+
+    fn mono16(data: [i16; 3]) -> Vec<u8> {
+        let mut payload = Vec::new();
+        for sample in data {
+            payload.extend_from_slice(&sample.to_le_bytes());
+        }
+        wave(vec![
+            fmt_chunk(PCM, 1, 8000, 16, 2),
+            chunk(b"data", &payload),
+        ])
+    }
+
+    #[test]
+    fn valid_mono16_decodes() {
+        let sound = decode(&mono16([0, 16384, -32768]), "the sound").unwrap();
+        assert_eq!(sound.sample_rate(), 8000);
+        assert_eq!(sound.channels(), Channels::Mono);
+        assert_eq!(sound.frame_count(), 3);
+        assert_eq!(sound.samples(), [0.0, 0.5, -1.0]);
+    }
+
+    #[test]
+    fn truncated_header_fails() {
+        assert!(decode(&[], "the sound").is_err());
+        assert!(decode(b"RIFF", "the sound").is_err());
+        assert!(decode(b"RIFXxxxxWAVE", "the sound").is_err());
+        assert!(decode(&mono16([0, 0, 0])[..20], "the sound").is_err());
+    }
+
+    #[test]
+    fn unsupported_layouts_fail() {
+        let bits = wave(vec![
+            fmt_chunk(PCM, 1, 8000, 12, 2),
+            chunk(b"data", &[0, 0, 0, 0, 0, 0]),
+        ]);
+        assert!(decode(&bits, "the sound").err().unwrap().contains("12 bit"));
+        let channels = wave(vec![
+            fmt_chunk(PCM, 3, 8000, 16, 6),
+            chunk(b"data", &[0u8; 12]),
+        ]);
+        assert!(decode(&channels, "the sound").is_err());
+        let block = wave(vec![
+            fmt_chunk(PCM, 1, 8000, 16, 99),
+            chunk(b"data", &[0u8; 6]),
+        ]);
+        assert!(decode(&block, "the sound").is_err());
+    }
+
+    #[test]
+    fn short_format_chunk_fails() {
+        let held = wave(vec![
+            chunk(b"fmt ", &[1, 0, 1, 0, 0, 0, 0, 0]),
+            chunk(b"data", &[0u8; 6]),
+        ]);
+        assert!(decode(&held, "the sound").is_err());
+    }
+
+    #[test]
+    fn data_without_format_fails() {
+        let held = wave(vec![chunk(b"data", &[0u8; 6])]);
+        let error = decode(&held, "the sound").err().unwrap();
+        assert!(error.contains("no format chunk"), "{error}");
+    }
+
+    #[test]
+    fn short_extensible_format_fails() {
+        let held = wave(vec![
+            fmt_chunk(EXTENSIBLE, 1, 8000, 16, 2),
+            chunk(b"data", &[0u8; 6]),
+        ]);
+        assert!(decode(&held, "the sound").is_err());
+    }
+}

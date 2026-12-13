@@ -442,3 +442,41 @@ fn stereo(samples: &[f32], channels: Channels) -> Vec<[f32; 2]> {
             .collect(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sound::Sound;
+    use std::path::PathBuf;
+
+    fn temp(name: &str, bytes: &[u8]) -> PathBuf {
+        let held =
+            std::env::temp_dir().join(format!("dome-audio-test-{name}-{}.bin", std::process::id()));
+        std::fs::write(&held, bytes).unwrap();
+        held
+    }
+
+    #[test]
+    fn unknown_magic_fails() {
+        let path = temp("magic", b"not a sound at all");
+        let error = describe(&path).err().unwrap();
+        assert!(error.contains("no waveform or vorbis stream"), "{error}");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn short_stream_fails() {
+        let path = temp("short", b"RI");
+        assert!(describe(&path).is_err());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn truncated_ogg_page_fails() {
+        let path = temp("ogg", b"OggS\x00\x02");
+        assert!(describe(&path).is_err());
+        std::fs::remove_file(path).unwrap();
+        assert!(Sound::decode(b"OggS", "the sound").is_err());
+        assert!(Sound::decode(b"OggS\x00\x02garbagegarbagegarbage", "the sound").is_err());
+    }
+}
