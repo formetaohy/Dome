@@ -17,7 +17,7 @@ const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 const MOTION_BYTES: u64 = size_of::<MotionRecord>() as u64;
 const TEMPORAL_BYTES: u64 = size_of::<TemporalRecord>() as u64;
 const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
-const SAMPLE_COUNT: u32 = 8;
+pub(crate) const SAMPLE_COUNT: u32 = 8;
 const DEPTH_TOLERANCE: f32 = 0.02;
 
 #[derive(Clone, Copy)]
@@ -432,3 +432,17 @@ const _: () = assert!(
     TEMPORAL_BYTES == size_of::<TemporalRecord>() as u64,
     "the temporal record keeps the layout its shader reads",
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ssao_step_spans_one_golden_turn_per_history_cycle() {
+        let span = crate::abi::SSAO_ROTATION_STEP * SAMPLE_COUNT as f32;
+        assert!(
+            (span - 0.618_034).abs() < 0.000_001,
+            "one cycle of {SAMPLE_COUNT} frames rotates {span} turns",
+        );
+    }
+}

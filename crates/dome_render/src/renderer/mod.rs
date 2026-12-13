@@ -450,6 +450,8 @@ impl Renderer {
             reflection_gain: self.reflection_gain_last,
             cascade_grace,
             point_grace,
+            ssao_step: crate::abi::SSAO_ROTATION_STEP,
+            temporal_samples: crate::temporality::SAMPLE_COUNT,
         };
         self.commit(submission, timings, surface, queued, drawn);
         if let Some(bake) = frame.bake {

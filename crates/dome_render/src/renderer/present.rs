@@ -11,6 +11,8 @@ pub(super) struct Queued {
     pub(super) reflection_gain: Option<f32>,
     pub(super) cascade_grace: u32,
     pub(super) point_grace: u32,
+    pub(super) ssao_step: f32,
+    pub(super) temporal_samples: u32,
 }
 
 pub(super) fn spot_cone_gap(lights: &[PointLightRecord]) -> Option<f32> {
@@ -72,6 +74,8 @@ fn stats_of(
         reflection_gain: queued.reflection_gain,
         cascade_grace: queued.cascade_grace,
         point_grace: queued.point_grace,
+        ssao_step: queued.ssao_step,
+        temporal_samples: queued.temporal_samples,
         memory,
     }
 }

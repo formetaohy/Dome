@@ -142,6 +142,8 @@ pub struct FrameStats {
     pub reflection_gain: Option<f32>,
     pub cascade_grace: u32,
     pub point_grace: u32,
+    pub ssao_step: f32,
+    pub temporal_samples: u32,
     pub memory: Memory,
 }
 
