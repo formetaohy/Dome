@@ -124,7 +124,7 @@ fn summary(root: &Path, documents: &[PathBuf], scenes: &[Arc<Scene>]) -> Result<
             .replace('\\', "/");
         detail.push((shown, len));
     }
-    detail.sort();
+    detail.sort_by(|first, second| second.1.cmp(&first.1).then_with(|| first.0.cmp(&second.0)));
     let mut lines = vec![format!(
         "assets: {} files {} bytes (documents {}, models {}, images {}, sounds {}, environments {})",
         files.len(),
@@ -235,6 +235,150 @@ mesh = { mesh = \"cube\", material = \"grey\", tint = [1.0, 1.0, 1.0] }
             summary,
             format!(
                 "1 scene validates\nassets: 1 files {bytes} bytes (documents 1, models 0, images 0, sounds 0, environments 0)\nscenes/main.scene.toml {bytes}"
+            )
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn png(width: u32) -> Vec<u8> {
+        fn crc32(bytes: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for byte in bytes {
+                crc ^= u32::from(*byte);
+                for _ in 0..8 {
+                    crc = (crc >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(crc & 1));
+                }
+            }
+            crc ^ 0xFFFF_FFFF
+        }
+        fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            out.extend_from_slice(kind);
+            out.extend_from_slice(data);
+            let mut body = Vec::with_capacity(4 + data.len());
+            body.extend_from_slice(kind);
+            body.extend_from_slice(data);
+            out.extend_from_slice(&crc32(&body).to_be_bytes());
+        }
+        let mut raw = vec![0u8];
+        for _ in 0..width {
+            raw.extend_from_slice(&[255, 0, 0, 255]);
+        }
+        let (mut a, mut b) = (1u32, 0u32);
+        for byte in &raw {
+            a = (a + u32::from(*byte)) % 65521;
+            b = (b + a) % 65521;
+        }
+        let mut data = vec![0x78u8, 0x01, 0x01];
+        data.extend_from_slice(&(raw.len() as u16).to_le_bytes());
+        data.extend_from_slice(&(!(raw.len() as u16)).to_le_bytes());
+        data.extend_from_slice(&raw);
+        data.extend_from_slice(&((b << 16) | a).to_be_bytes());
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&1u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        chunk(&mut out, b"IHDR", &ihdr);
+        chunk(&mut out, b"IDAT", &data);
+        chunk(&mut out, b"IEND", &[]);
+        out
+    }
+
+    #[test]
+    fn detail_lines_sort_by_size_descending() {
+        let root = std::env::temp_dir().join(format!("dome-validate-size-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let scenes = root.join("scenes");
+        let assets = root.join("assets");
+        fs::create_dir_all(&scenes).unwrap();
+        fs::create_dir_all(&assets).unwrap();
+        let image = |id: &str, file: &str| {
+            format!(
+                "{{ id = \"{id}\", path = \"assets/{file}\", min_filter = \"linear\", mag_filter = \"linear\", mip_filter = \"linear\", wrap_u = \"repeat\", wrap_v = \"repeat\" }}"
+            )
+        };
+        let text = format!(
+            "\
+format = \"dome_scene\"
+models = []
+images = [{}, {}]
+sounds = []
+environments = []
+animations = []
+graphs = []
+
+[[meshes]]
+id = \"cube\"
+shape = \"cube\"
+
+[[materials]]
+id = \"small_mat\"
+base_color = [1.0, 1.0, 1.0]
+alpha = 1.0
+alpha_mode = \"opaque\"
+alpha_cutoff = 0.5
+metallic = 0.0
+roughness = 0.6
+normal_scale = 1.0
+occlusion_strength = 1.0
+emissive = [0.0, 0.0, 0.0]
+base_color_image = \"small\"
+
+[[materials]]
+id = \"big_mat\"
+base_color = [1.0, 1.0, 1.0]
+alpha = 1.0
+alpha_mode = \"opaque\"
+alpha_cutoff = 0.5
+metallic = 0.0
+roughness = 0.6
+normal_scale = 1.0
+occlusion_strength = 1.0
+emissive = [0.0, 0.0, 0.0]
+base_color_image = \"big\"
+
+[[nodes]]
+id = \"camera\"
+transform = {{ translation = [0.0, 1.0, 4.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [1.0, 1.0, 1.0] }}
+camera = {{ vertical_fov = 60.0, near = 0.1, far = 1000.0 }}
+audio_listener = {{}}
+
+[[nodes]]
+id = \"master\"
+audio_bus = {{ gain_db = 0.0, mute = false, send_db = 0.0 }}
+
+[[nodes]]
+id = \"small_cube\"
+mesh = {{ mesh = \"cube\", material = \"small_mat\", tint = [1.0, 1.0, 1.0] }}
+
+[[nodes]]
+id = \"big_cube\"
+mesh = {{ mesh = \"cube\", material = \"big_mat\", tint = [1.0, 1.0, 1.0] }}
+",
+            image("small", "small.png"),
+            image("big", "big.png")
+        );
+        let document = scenes.join("main.scene.toml");
+        fs::write(&document, text).unwrap();
+        fs::write(assets.join("small.png"), png(1)).unwrap();
+        fs::write(assets.join("big.png"), png(800)).unwrap();
+        let summary = validate(&root).unwrap();
+        let len = |path: &Path| fs::metadata(path).unwrap().len();
+        let (doc, small, big) = (
+            len(&document),
+            len(&assets.join("small.png")),
+            len(&assets.join("big.png")),
+        );
+        assert!(
+            big > doc && doc > small,
+            "fixture sizes {big} {doc} {small}"
+        );
+        assert_eq!(
+            summary,
+            format!(
+                "1 scene validates\nassets: 3 files {} bytes (documents 1, models 0, images 2, sounds 0, environments 0)\nassets/big.png {big}\nscenes/main.scene.toml {doc}\nassets/small.png {small}",
+                big + doc + small
             )
         );
         fs::remove_dir_all(&root).unwrap();
