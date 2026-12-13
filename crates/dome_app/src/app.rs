@@ -35,6 +35,7 @@ pub struct AppConfig {
     pub audio: bool,
     pub debug: bool,
     pub stats: bool,
+    pub shadow_grace: Option<u8>,
     pub record: Option<PathBuf>,
     pub replay: Option<PathBuf>,
     pub registry: Arc<Registry>,
@@ -51,6 +52,7 @@ impl Default for AppConfig {
             audio: true,
             debug: false,
             stats: false,
+            shadow_grace: None,
             record: None,
             replay: None,
             registry: Arc::new(Registry::default()),
@@ -507,7 +509,12 @@ fn device_error(error: GpuUnavailable) -> String {
 }
 
 impl Session {
-    fn window(window: &Window, request: &GpuRequest, profiling: bool) -> Result<Self, String> {
+    fn window(
+        window: &Window,
+        request: &GpuRequest,
+        profiling: bool,
+        shadow_grace: Option<u8>,
+    ) -> Result<Self, String> {
         let context = Gpu::open_window(request, window.target()).map_err(device_error)?;
         let (width, height) = window.size();
         let surface = context.surface(width, height);
@@ -515,6 +522,9 @@ impl Session {
         let events = context.events();
         let mut renderer = Renderer::new(&context, format).map_err(device_error)?;
         renderer.profile(profiling);
+        if let Some(frames) = shadow_grace {
+            renderer.set_shadow_grace_frames(frames);
+        }
         let shot_readback = Readbacks::new(context.device());
         Ok(Self {
             context,
@@ -534,6 +544,7 @@ impl Session {
         height: u32,
         request: &GpuRequest,
         profiling: bool,
+        shadow_grace: Option<u8>,
     ) -> Result<Self, String> {
         if width == 0 || height == 0 {
             return Err(format!(
@@ -554,6 +565,9 @@ impl Session {
         let events = context.events();
         let mut renderer = Renderer::new(&context, format).map_err(device_error)?;
         renderer.profile(profiling);
+        if let Some(frames) = shadow_grace {
+            renderer.set_shadow_grace_frames(frames);
+        }
         let shot_readback = Readbacks::new(context.device());
         Ok(Self {
             context,
@@ -821,6 +835,7 @@ impl App {
             config.height,
             &self.config.gpu,
             self.config.stats,
+            self.config.shadow_grace,
         )?;
         self.start(&mut session, true, config.asset_timeout);
         let step = self
@@ -915,6 +930,7 @@ impl App {
                 config.height,
                 &self.config.gpu,
                 self.config.stats,
+                self.config.shadow_grace,
             )?,
             Some(previous),
             AssetLoad {
@@ -1307,7 +1323,12 @@ impl Handler for App {
     fn opened(&mut self, window: &Window, waker: Waker) -> Result<(), String> {
         self.wake = Some(waker);
         self.occluded = false;
-        let session = Session::window(window, &self.config.gpu, self.config.stats)?;
+        let session = Session::window(
+            window,
+            &self.config.gpu,
+            self.config.stats,
+            self.config.shadow_grace,
+        )?;
         if self.started {
             self.session = Some(self.reopen(
                 session,
@@ -1398,7 +1419,12 @@ impl App {
     }
 
     fn recover_window(&mut self, window: &Window, previous: Session) -> Result<(), String> {
-        let session = Session::window(window, &self.config.gpu, self.config.stats)?;
+        let session = Session::window(
+            window,
+            &self.config.gpu,
+            self.config.stats,
+            self.config.shadow_grace,
+        )?;
         self.session = Some(self.reopen(
             session,
             Some(previous),

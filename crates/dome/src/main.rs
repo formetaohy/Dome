@@ -6,7 +6,7 @@ use dome_window::WindowConfig;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "the engine runs one command: new <folder> <name>, play <folder> [--debug] [--stats], headless <folder> --frames <count> [--debug] [--stats] [--record <file>] [--replay <file>] [--screenshot <file>] [--width <count>] [--height <count>] [--realtime], validate <folder>";
+const USAGE: &str = "the engine runs one command: new <folder> <name>, play <folder> [--debug] [--stats] [--shadow-grace <count>], headless <folder> --frames <count> [--debug] [--stats] [--shadow-grace <count>] [--record <file>] [--replay <file>] [--screenshot <file>] [--width <count>] [--height <count>] [--realtime], validate <folder>";
 const PLAY_WIDTH: u32 = 1280;
 const PLAY_HEIGHT: u32 = 720;
 
@@ -19,6 +19,7 @@ enum Command {
         project: Project,
         debug: bool,
         stats: bool,
+        shadow_grace: Option<u8>,
     },
     Headless {
         project: Project,
@@ -39,6 +40,7 @@ struct Capture {
     width: u32,
     height: u32,
     stats: bool,
+    shadow_grace: Option<u8>,
 }
 
 impl Capture {
@@ -50,10 +52,12 @@ impl Capture {
             width: PLAY_WIDTH,
             height: PLAY_HEIGHT,
             stats: false,
+            shadow_grace: None,
         }
     }
 }
 
+#[derive(Debug)]
 enum Failure {
     Usage(String),
     Run(String),
@@ -89,7 +93,8 @@ fn run() -> Result<(), Failure> {
             project,
             debug,
             stats,
-        } => play(project, debug, stats)?,
+            shadow_grace,
+        } => play(project, debug, stats, shadow_grace)?,
         Command::Headless {
             project,
             capture,
@@ -105,12 +110,18 @@ fn run() -> Result<(), Failure> {
     Ok(())
 }
 
-fn play(project: Project, debug: bool, stats: bool) -> Result<(), Failure> {
+fn play(
+    project: Project,
+    debug: bool,
+    stats: bool,
+    shadow_grace: Option<u8>,
+) -> Result<(), Failure> {
     let app = App::with_config(AppConfig {
         window: WindowConfig::new(project.name(), PLAY_WIDTH, PLAY_HEIGHT),
         scene: Some(scene_of(&project)),
         debug,
         stats,
+        shadow_grace,
         ..Default::default()
     })?;
     app.run()?;
@@ -128,6 +139,7 @@ fn headless(
         scene: Some(scene_of(&project)),
         debug,
         stats: capture.stats,
+        shadow_grace: capture.shadow_grace,
         record,
         replay: replay.clone(),
         ..Default::default()
@@ -182,12 +194,13 @@ fn parse(mut items: impl Iterator<Item = String>) -> Result<Command, Failure> {
             Ok(Command::New { root, name })
         }
         "play" => {
-            let (root, debug, stats) = flags(items)?;
+            let (root, debug, stats, shadow_grace) = flags(items)?;
             let project = open_project(&root)?;
             Ok(Command::Play {
                 project,
                 debug,
                 stats,
+                shadow_grace,
             })
         }
         "headless" => {
@@ -238,14 +251,18 @@ fn parse(mut items: impl Iterator<Item = String>) -> Result<Command, Failure> {
     }
 }
 
-fn flags(items: impl Iterator<Item = String>) -> Result<(PathBuf, bool, bool), Failure> {
+fn flags(
+    mut items: impl Iterator<Item = String>,
+) -> Result<(PathBuf, bool, bool, Option<u8>), Failure> {
     let mut root = None;
     let mut debug = false;
     let mut stats = false;
-    for item in items {
+    let mut shadow_grace = None;
+    while let Some(item) = items.next() {
         match item.as_str() {
             "--debug" => debug = true,
             "--stats" => stats = true,
+            "--shadow-grace" => shadow_grace = Some(grace(&mut items)?),
             other if other.starts_with("--") => {
                 return Err(Failure::Usage(format!("play holds no flag {other}")));
             }
@@ -259,7 +276,16 @@ fn flags(items: impl Iterator<Item = String>) -> Result<(PathBuf, bool, bool), F
         }
     }
     let root = root.ok_or_else(|| Failure::Usage(String::from("play names a project folder")))?;
-    Ok((root, debug, stats))
+    Ok((root, debug, stats, shadow_grace))
+}
+
+fn grace(items: &mut impl Iterator<Item = String>) -> Result<u8, Failure> {
+    let value = file(items, "--shadow-grace")?;
+    value.parse::<u8>().map_err(|_| {
+        Failure::Usage(format!(
+            "--shadow-grace holds {value}, which is no whole number"
+        ))
+    })
 }
 
 struct Headless {
@@ -281,6 +307,7 @@ fn headless_flags(
         match item.as_str() {
             "--debug" => debug = true,
             "--stats" => capture.held.stats = true,
+            "--shadow-grace" => capture.held.shadow_grace = Some(grace(&mut items)?),
             "--realtime" => capture.held.realtime = true,
             "--record" => record = Some(PathBuf::from(file(&mut items, "--record")?)),
             "--replay" => replay = Some(PathBuf::from(file(&mut items, "--replay")?)),
@@ -330,4 +357,36 @@ fn count(items: &mut impl Iterator<Item = String>, flag: &str) -> Result<u32, Fa
         return Err(Failure::Usage(format!("{flag} holds a count of no pixel")));
     }
     Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(values: &[&str]) -> impl Iterator<Item = String> {
+        values.iter().map(|value| String::from(*value))
+    }
+
+    #[test]
+    fn play_flags_read_shadow_grace() {
+        let (_, _, _, grace) = flags(args(&["proj", "--shadow-grace", "0"])).unwrap();
+        assert_eq!(grace, Some(0));
+        let (_, _, _, grace) = flags(args(&["proj", "--shadow-grace", "7"])).unwrap();
+        assert_eq!(grace, Some(7));
+        let (_, _, _, grace) = flags(args(&["proj"])).unwrap();
+        assert_eq!(grace, None);
+        assert!(flags(args(&["proj", "--shadow-grace", "x"])).is_err());
+        assert!(flags(args(&["proj", "--shadow-grace", "256"])).is_err());
+        assert!(flags(args(&["proj", "--shadow-grace"])).is_err());
+    }
+
+    #[test]
+    fn headless_flags_read_shadow_grace() {
+        let (capture, _, _, _) =
+            headless_flags(args(&["proj", "--frames", "3", "--shadow-grace", "5"])).unwrap();
+        assert_eq!(capture.held.shadow_grace, Some(5));
+        let (capture, _, _, _) = headless_flags(args(&["proj", "--frames", "3"])).unwrap();
+        assert_eq!(capture.held.shadow_grace, None);
+        assert!(headless_flags(args(&["proj", "--shadow-grace", "-1"])).is_err());
+    }
 }
