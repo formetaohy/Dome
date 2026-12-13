@@ -411,7 +411,10 @@ fn page_depth(
         + near * far * (far - near) * varh / (denom * denom * denom);
     let slope_lin = near * far / (denom * denom);
     let lin_var = slope_lin * slope_lin * varh;
-    return chebyshev(vec2<f32>(lin_mean, lin_mean * lin_mean + lin_var), depth);
+    let softened = chebyshev(vec2<f32>(lin_mean, lin_mean * lin_mean + lin_var), depth);
+    let compressed = far / (far - near) - near * far / ((far - near) * max(reach, 0.000001));
+    let compared = textureSampleCompareLevel(shadows, shadower, phys_uv, compressed);
+    return max(softened, compared);
 }
 
 fn spot_visibility(
@@ -499,8 +502,13 @@ fn point_visibility(
     let span = max(major, 0.000001);
     let uv = vec2<f32>(0.5 + 0.5 * horizontal / span, 0.5 - 0.5 * sideways / span);
     let pages_x = u32(POINT_PAGES_X);
-    let bias = span * (2.0 / f32(POINT_SHADOW_SIDE)) * (1.5 + 2.0 * slope);
+    let footprint = length(dpdx(fragment)) + length(dpdy(fragment));
+    let bias = max(
+        span * (2.0 / f32(POINT_SHADOW_SIDE)) * (2.0 + 8.0 * slope),
+        footprint * 40.0,
+    );
     let distance = sqrt(dx * dx + dy * dy + dz * dz);
+    let cosine = span / max(distance, 0.000001);
     return page_depth(
         uv,
         base + index * pages_x * pages_x,
@@ -508,7 +516,7 @@ fn point_visibility(
         near,
         far,
         distance,
-        bias,
+        bias / max(cosine * cosine, 0.25),
     );
 }
 
