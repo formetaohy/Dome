@@ -815,6 +815,8 @@ fn cone_track(
     }
 }
 
+const SPOT_CONE_TOLERANCE: f32 = 0.00001;
+
 fn validate_spot_pairs(channels: &[Channel], lights: &[Light], what: &str) -> Result<(), String> {
     for (index, light) in lights.iter().enumerate() {
         let LightKind::Spot {
@@ -847,7 +849,11 @@ fn validate_spot_pairs(channels: &[Channel], lights: &[Light], what: &str) -> Re
         let crossing = |time: f32| {
             let inner_value = inner.sample(time);
             let outer_value = outer.sample(time);
-            (inner_value > outer_value + 1e-6).then_some((time, inner_value, outer_value))
+            (inner_value > outer_value + SPOT_CONE_TOLERANCE).then_some((
+                time,
+                inner_value,
+                outer_value,
+            ))
         };
         let mut violated: Option<(f32, f32, f32)> = None;
         if times.len() == 1 {
@@ -1942,6 +1948,38 @@ mod tests {
             open(&cubic)
                 .err()
                 .expect("cubic overshoot past the outer fails")
+                .contains("past the outer")
+        );
+        let hard_edge = cone_doc(
+            0.5,
+            0.5,
+            &[
+                ("/lights/0/innerConeAngle", "LINEAR", vec![0.5, 0.5]),
+                ("/lights/0/outerConeAngle", "LINEAR", vec![0.5, 0.5]),
+            ],
+        );
+        assert!(open(&hard_edge).is_ok());
+        let within_tolerance = cone_doc(
+            0.5,
+            0.5,
+            &[
+                ("/lights/0/innerConeAngle", "LINEAR", vec![0.5, 0.500_005]),
+                ("/lights/0/outerConeAngle", "LINEAR", vec![0.5, 0.5]),
+            ],
+        );
+        assert!(open(&within_tolerance).is_ok());
+        let beyond_tolerance = cone_doc(
+            0.5,
+            0.5,
+            &[
+                ("/lights/0/innerConeAngle", "LINEAR", vec![0.5, 0.500_1]),
+                ("/lights/0/outerConeAngle", "LINEAR", vec![0.5, 0.5]),
+            ],
+        );
+        assert!(
+            open(&beyond_tolerance)
+                .err()
+                .expect("crossing past tolerance fails")
                 .contains("past the outer")
         );
     }
