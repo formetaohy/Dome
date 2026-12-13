@@ -488,6 +488,14 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
         .f32_value(&format!("the occlusion strength of {what}"))?;
     let emissive = color(fields.need("emissive")?, &format!("the emissive of {what}"))?;
     let emissive_image = material_texture(&mut fields, "emissive", what)?;
+    let emissive_strength = match fields.take("emissive_strength") {
+        Some(value) => value.f32_value(&format!("the emissive strength of {what}"))?,
+        None => 1.0,
+    };
+    let dielectric = match fields.take("dielectric") {
+        Some(value) => value.f32_value(&format!("the dielectric reflectance of {what}"))?,
+        None => 0.04,
+    };
     fields.done()?;
     Ok(MaterialEntry::new(
         id,
@@ -507,8 +515,8 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
             occlusion_strength,
             emissive,
             emissive_image,
-            emissive_strength: 1.0,
-            dielectric: 0.04,
+            emissive_strength,
+            dielectric,
         },
     ))
 }
