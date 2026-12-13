@@ -32,7 +32,7 @@ impl Renderer {
         let blur_bounds = GpuBuffer::new(
             &device,
             "dome shadow blur bounds",
-            16,
+            BLUR_BOUND_STRIDE * u64::from(crate::renderer::vsm::POOL_PAGES),
             BufferUsages::STORAGE | BufferUsages::COPY_DST,
         );
         let ssao = ComputePipeline::new(&device, program::ssao());

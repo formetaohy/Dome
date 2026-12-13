@@ -105,27 +105,98 @@ pub(crate) struct PageTask {
 pub(crate) struct BlurBounds {
     pub origin: [u32; 2],
     pub extent: [u32; 2],
+    pub left: [i32; 2],
+    pub right: [i32; 2],
+    pub up: [i32; 2],
+    pub down: [i32; 2],
 }
 
-pub(crate) fn page_bounds(tasks: &[PageTask]) -> Option<BlurBounds> {
-    let first = tasks.first()?;
-    let pages_x = POOL_SIZE / PAGE_TEXELS;
-    let mut low = (first.phys % pages_x, first.phys / pages_x);
-    let mut high = low;
-    for task in tasks {
-        let page = (task.phys % pages_x, task.phys / pages_x);
-        low.0 = low.0.min(page.0);
-        low.1 = low.1.min(page.1);
-        high.0 = high.0.max(page.0);
-        high.1 = high.1.max(page.1);
+pub(crate) const BLUR_BOUND_STRIDE: u64 = 256;
+
+fn locate(
+    vpage: usize,
+    cascade_pages: &[u32; 4],
+    cascade_gens: &[u32; 4],
+    point_gens: &[u32],
+    probe_gens: &[u32],
+) -> Option<(usize, u32, u32, u32, u32)> {
+    if vpage < POINT_BASE {
+        let at = vpage / CASCADE_PAGE_STRIDE as usize;
+        let pages = cascade_pages.get(at).copied().filter(|held| *held > 0)?;
+        let local = (vpage % CASCADE_PAGE_STRIDE as usize) as u32;
+        if local >= pages * pages {
+            return None;
+        }
+        return Some((
+            at * CASCADE_PAGE_STRIDE as usize,
+            pages,
+            local % pages,
+            local / pages,
+            cascade_gens.get(at).copied().unwrap_or(0),
+        ));
     }
-    Some(BlurBounds {
-        origin: [low.0 * PAGE_TEXELS, low.1 * PAGE_TEXELS],
-        extent: [
-            (high.0 - low.0 + 1) * PAGE_TEXELS,
-            (high.1 - low.1 + 1) * PAGE_TEXELS,
-        ],
-    })
+    if vpage < PROBE_BASE {
+        let relative = vpage - POINT_BASE;
+        let slot = relative / POINT_SLOT_PAGE_COUNT;
+        let within = relative % POINT_SLOT_PAGE_COUNT;
+        let face = within / POINT_PAGES_PER_FACE;
+        let cell = (within % POINT_PAGES_PER_FACE) as u32;
+        return Some((
+            POINT_BASE + slot * POINT_SLOT_PAGE_COUNT + face * POINT_PAGES_PER_FACE,
+            POINT_PAGES_X,
+            cell % POINT_PAGES_X,
+            cell / POINT_PAGES_X,
+            point_gens.get(slot).copied().unwrap_or(0),
+        ));
+    }
+    let relative = vpage - PROBE_BASE;
+    let slot = relative / PROBE_PAGES_PER_SLOT;
+    let cell = (relative % PROBE_PAGES_PER_SLOT) as u32;
+    Some((
+        PROBE_BASE + slot * PROBE_PAGES_PER_SLOT,
+        PROBE_PAGES_X,
+        cell % PROBE_PAGES_X,
+        cell / PROBE_PAGES_X,
+        probe_gens.get(slot).copied().unwrap_or(0),
+    ))
+}
+
+fn neighbors_of(
+    table: &[u32],
+    vpage: usize,
+    cascade_pages: &[u32; 4],
+    cascade_gens: &[u32; 4],
+    point_gens: &[u32],
+    probe_gens: &[u32],
+) -> ([i32; 2], [i32; 2], [i32; 2], [i32; 2]) {
+    let Some((base, pages_x, px, py, generation)) =
+        locate(vpage, cascade_pages, cascade_gens, point_gens, probe_gens)
+    else {
+        return ([-1, -1], [-1, -1], [-1, -1], [-1, -1]);
+    };
+    let pool_x = (POOL_SIZE / PAGE_TEXELS) as i64;
+    let origin_of = |x: i64, y: i64| -> [i32; 2] {
+        if x < 0 || y < 0 || x >= i64::from(pages_x) || y >= i64::from(pages_x) {
+            return [-1, -1];
+        }
+        let entry = table[base + (y as usize) * pages_x as usize + x as usize];
+        let phys_plus = entry & 0xFFFF;
+        if phys_plus == 0 || (entry >> 16) != (generation & 0xFFFF) {
+            return [-1, -1];
+        }
+        let phys = i64::from(phys_plus - 1);
+        [
+            ((phys % pool_x) * i64::from(PAGE_TEXELS)) as i32,
+            ((phys / pool_x) * i64::from(PAGE_TEXELS)) as i32,
+        ]
+    };
+    let (px, py) = (i64::from(px), i64::from(py));
+    (
+        origin_of(px - 1, py),
+        origin_of(px + 1, py),
+        origin_of(px, py - 1),
+        origin_of(px, py + 1),
+    )
 }
 
 pub(crate) struct VirtualShadows {
@@ -138,6 +209,9 @@ pub(crate) struct VirtualShadows {
     reverse: Vec<i32>,
     ring: u32,
     gens: [u32; 4],
+    cascade_pages: [u32; 4],
+    point_gens: Vec<u32>,
+    probe_gens: Vec<u32>,
     prev_keys: [Option<CascadeKey>; 4],
     demanded: Vec<bool>,
     dirty: Vec<bool>,
@@ -186,6 +260,9 @@ impl VirtualShadows {
             reverse: vec![-1; POOL_PAGES as usize],
             ring: 0,
             gens: [1, 1, 1, 1],
+            cascade_pages: [0; 4],
+            point_gens: vec![0; POINT_SLOTS],
+            probe_gens: vec![0; PROBE_SLOTS],
             prev_keys: [None, None, None, None],
             demanded: vec![false; TOTAL_VPAGES],
             dirty: vec![false; TOTAL_VPAGES],
@@ -297,6 +374,7 @@ impl VirtualShadows {
         }
         self.tasks.clear();
         for (at, cascade) in cascades.iter().enumerate() {
+            self.cascade_pages[at] = cascade.pages_x;
             let generation = cascade.generation & 0xFFFF;
             for py in 0..cascade.pages_x {
                 for px in 0..cascade.pages_x {
@@ -321,6 +399,7 @@ impl VirtualShadows {
         }
         for (at, (slot, record)) in points.iter().enumerate() {
             let generation = point_generation(record);
+            self.point_gens[*slot as usize] = generation;
             let face_base = POINT_BASE + *slot as usize * POINT_SLOT_PAGE_COUNT;
             for (offset, face_clip, _) in &point_faces[at] {
                 for py in 0..POINT_PAGES_X {
@@ -381,6 +460,39 @@ impl VirtualShadows {
         &self.probe_tasks
     }
 
+    pub(crate) fn blur_tasks(&self, tasks: &[PageTask]) -> Vec<BlurBounds> {
+        let pool_x = POOL_SIZE / PAGE_TEXELS;
+        tasks
+            .iter()
+            .map(|task| {
+                let vpage = self.reverse[task.phys as usize];
+                let (left, right, up, down) = if vpage >= 0 {
+                    neighbors_of(
+                        &self.table,
+                        vpage as usize,
+                        &self.cascade_pages,
+                        &self.gens,
+                        &self.point_gens,
+                        &self.probe_gens,
+                    )
+                } else {
+                    ([-1, -1], [-1, -1], [-1, -1], [-1, -1])
+                };
+                BlurBounds {
+                    origin: [
+                        (task.phys % pool_x) * PAGE_TEXELS,
+                        (task.phys / pool_x) * PAGE_TEXELS,
+                    ],
+                    extent: [PAGE_TEXELS, PAGE_TEXELS],
+                    left,
+                    right,
+                    up,
+                    down,
+                }
+            })
+            .collect()
+    }
+
     pub(crate) fn prepare_probe(
         &mut self,
         queue: &Queue,
@@ -392,6 +504,7 @@ impl VirtualShadows {
     ) {
         self.probe_tasks.clear();
         let generation = cascade.generation & 0xFFFF;
+        self.probe_gens[slot as usize] = generation;
         let base = PROBE_BASE + slot as usize * PROBE_PAGES_PER_SLOT;
         let pages = cascade.pages_x;
         for py in 0..pages {
@@ -690,5 +803,41 @@ mod tests {
         .expect("a sphere ahead projects");
         assert!((ahead.0 - 0.4).abs() < 1e-6, "{ahead:?}");
         assert!((ahead.2 - 0.6).abs() < 1e-6, "{ahead:?}");
+    }
+
+    #[test]
+    fn cascade_neighbors_resolve_physical_origins() {
+        let mut table = vec![0u32; TOTAL_VPAGES];
+        table[0] = (7 << 16) | 6;
+        table[1] = (7 << 16) | 10;
+        table[2] = (9 << 16) | 3;
+        table[3] = (7 << 16) | 20;
+        let (left, right, up, down) =
+            neighbors_of(&table, 0, &[2, 0, 0, 0], &[7, 1, 1, 1], &[], &[]);
+        assert_eq!(left, [-1, -1]);
+        assert_eq!(right, [9 * PAGE_TEXELS as i32, 0]);
+        assert_eq!(up, [-1, -1]);
+        assert_eq!(down, [-1, -1]);
+        let (_, _, _, down) = neighbors_of(&table, 1, &[2, 0, 0, 0], &[7, 1, 1, 1], &[], &[]);
+        assert_eq!(down, [19 * PAGE_TEXELS as i32, 0]);
+        let (left, _, _, _) = neighbors_of(&table, 1, &[2, 0, 0, 0], &[7, 1, 1, 1], &[], &[]);
+        assert_eq!(left, [5 * PAGE_TEXELS as i32, 0]);
+    }
+
+    #[test]
+    fn point_neighbors_stay_inside_the_face() {
+        let mut table = vec![0u32; TOTAL_VPAGES];
+        let first = POINT_BASE;
+        let second = POINT_BASE + 2;
+        table[first] = (3 << 16) | 4;
+        table[second] = (3 << 16) | 8;
+        let gens = [3u32; POINT_SLOTS];
+        let (_, right, _, _) = neighbors_of(&table, second, &[0; 4], &[1, 1, 1, 1], &gens, &[]);
+        assert_eq!(right, [-1, -1]);
+        let (left, _, up, _) = neighbors_of(&table, second, &[0; 4], &[1, 1, 1, 1], &gens, &[]);
+        assert_eq!(left, [-1, -1]);
+        assert_eq!(up, [3 * PAGE_TEXELS as i32, 0]);
+        let stale = neighbors_of(&table, first, &[0; 4], &[1, 1, 1, 1], &[9], &[]);
+        assert_eq!(stale.1, [-1, -1]);
     }
 }

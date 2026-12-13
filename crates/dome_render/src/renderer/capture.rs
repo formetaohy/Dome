@@ -283,37 +283,48 @@ impl Renderer {
                     },
                 );
             }
-            if let Some(bounds) = page_bounds(self.vsm.probe_tasks()) {
-                self.blur_bounds
-                    .write(&self.queue, bytemuck::bytes_of(&bounds));
-                let bound = self.blur_bounds.binding(0, 16);
+            let blur = self.vsm.blur_tasks(self.vsm.probe_tasks());
+            if !blur.is_empty() {
+                self.write_blur_bounds(&blur);
                 let mut compute = submission.timed_compute("capture shadow blur", None);
-                let horizontal = self.blur_horizontal.bind_group(
-                    0,
-                    &[
-                        Binding::texture(program::VSM_SOURCE, self.vsm.depth()),
-                        Binding::texture(program::VSM_DEST, self.vsm.moments_a()),
-                        Binding::buffer(program::VSM_BOUNDS, bound),
-                    ],
-                );
-                compute.dispatch(
-                    &self.blur_horizontal,
-                    &horizontal,
-                    [bounds.extent[0] / 16, bounds.extent[1] / 16, 1],
-                );
-                let vertical = self.blur_vertical.bind_group(
-                    0,
-                    &[
-                        Binding::texture(program::VSM_SOURCE, self.vsm.moments_a()),
-                        Binding::texture(program::VSM_DEST, self.vsm.moments_b()),
-                        Binding::buffer(program::VSM_BOUNDS, bound),
-                    ],
-                );
-                compute.dispatch(
-                    &self.blur_vertical,
-                    &vertical,
-                    [bounds.extent[0] / 16, bounds.extent[1] / 16, 1],
-                );
+                for (at, bounds) in blur.iter().enumerate() {
+                    let bound = self.blur_bounds.binding(
+                        at as u64 * BLUR_BOUND_STRIDE,
+                        std::mem::size_of::<BlurBounds>() as u64,
+                    );
+                    let horizontal = self.blur_horizontal.bind_group(
+                        0,
+                        &[
+                            Binding::texture(program::VSM_SOURCE, self.vsm.depth()),
+                            Binding::texture(program::VSM_DEST, self.vsm.moments_a()),
+                            Binding::buffer(program::VSM_BOUNDS, bound),
+                        ],
+                    );
+                    compute.dispatch(
+                        &self.blur_horizontal,
+                        &horizontal,
+                        [bounds.extent[0] / 16, bounds.extent[1] / 16, 1],
+                    );
+                }
+                for (at, bounds) in blur.iter().enumerate() {
+                    let bound = self.blur_bounds.binding(
+                        at as u64 * BLUR_BOUND_STRIDE,
+                        std::mem::size_of::<BlurBounds>() as u64,
+                    );
+                    let vertical = self.blur_vertical.bind_group(
+                        0,
+                        &[
+                            Binding::texture(program::VSM_SOURCE, self.vsm.moments_a()),
+                            Binding::texture(program::VSM_DEST, self.vsm.moments_b()),
+                            Binding::buffer(program::VSM_BOUNDS, bound),
+                        ],
+                    );
+                    compute.dispatch(
+                        &self.blur_vertical,
+                        &vertical,
+                        [bounds.extent[0] / 16, bounds.extent[1] / 16, 1],
+                    );
+                }
             }
         }
         submission.clear(&self.captures.heads, 0, self.captures.heads.size());
