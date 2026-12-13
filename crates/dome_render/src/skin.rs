@@ -2,6 +2,9 @@ use dome_ecs::Entity;
 use dome_math::Mat4;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkinAnchor(pub Entity);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Joint {
     entity: Entity,
     inverse_bind: Mat4,

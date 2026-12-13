@@ -205,6 +205,17 @@ impl Renderer {
                         geometry.joint_bound.saturating_sub(1),
                         skin.joints().len(),
                     );
+                    let lift = world
+                        .column::<SkinAnchor>()
+                        .and_then(|column| column.get(entity))
+                        .and_then(|anchor| {
+                            let mine =
+                                posed_transform(transforms, previous_transforms, entity, phase)?;
+                            let host =
+                                posed_transform(transforms, previous_transforms, anchor.0, phase)?;
+                            Some(mine * host.inverse())
+                        })
+                        .unwrap_or(Mat4::IDENTITY);
                     joints.clear();
                     for joint in skin.joints() {
                         let held = posed_transform(
@@ -219,7 +230,7 @@ impl Renderer {
                                 joint.entity().index(),
                             )
                         });
-                        joints.push((held, joint.inverse_bind()));
+                        joints.push((lift * held, joint.inverse_bind()));
                     }
                     let posed = palettes
                         .try_reuse(entity, joints, geometry.center, geometry.radius)

@@ -60,7 +60,7 @@ use crate::probe::Probes;
 use crate::program;
 use crate::shading::Shading;
 use crate::shadow::{self, Cascade, CascadeKey, Travel};
-use crate::skin::Skin;
+use crate::skin::{Skin, SkinAnchor};
 use crate::span;
 use crate::statistics::Statistics;
 use crate::stats::{Footprint, FrameStats, LightWorkload, Memory, Workload};

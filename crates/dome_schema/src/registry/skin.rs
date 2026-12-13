@@ -1,8 +1,9 @@
 use crate::assets::Assets;
 use crate::component::SceneComponent;
 use crate::node::SkinRef;
+use dome_ecs::Parent;
 use dome_ecs::{Entity, World};
-use dome_render::Skin;
+use dome_render::{Skin, SkinAnchor};
 use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::SkinId;
@@ -63,6 +64,16 @@ impl SceneComponent for SkinRef {
             .iter()
             .map(|joint| (nodes.entity(joint.node().as_str()), joint.inverse_bind()));
         world.insert(entity, Skin::new(self.skin.as_str(), joints));
+        let anchor = world.get::<Parent>(entity).and_then(|parent| {
+            let host = world.get::<crate::node::SceneNode>(parent.entity())?;
+            let suffix = node.strip_prefix(host.id.as_str())?;
+            let at = suffix.strip_prefix("_i")?;
+            (suffix.len() > 2 && at.bytes().all(|byte| byte.is_ascii_digit()))
+                .then_some(parent.entity())
+        });
+        if let Some(anchor) = anchor {
+            world.insert(entity, SkinAnchor(anchor));
+        }
     }
 
     fn validate(&self, scene: &Scene, node: &str) -> Result<(), String> {
@@ -93,6 +104,7 @@ impl SceneComponent for SkinRef {
 
     fn remove(world: &mut World, entity: Entity) {
         world.remove::<Skin>(entity);
+        world.remove::<SkinAnchor>(entity);
     }
 
     fn references(&self, kind: ReferenceKind, id: &str) -> bool {

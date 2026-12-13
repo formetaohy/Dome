@@ -55,6 +55,6 @@ pub use material::{
 pub use mesh::{GeometryError, Mesh, MorphTarget};
 pub use pick::Pick;
 pub use renderer::{Renderer, Target};
-pub use skin::{Joint, Skin};
+pub use skin::{Joint, Skin, SkinAnchor};
 pub use stats::{Footprint, FrameStats, Memory};
 pub use view::View;
