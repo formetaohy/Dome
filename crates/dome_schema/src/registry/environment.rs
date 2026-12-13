@@ -6,12 +6,21 @@ use dome_render::Environment;
 use dome_scene::EnvironmentId;
 use dome_scene::Scene;
 use dome_scene::SceneValue;
-use dome_scene::field::{Axis, no_axis, positive};
+use dome_scene::field::{Axis, no_axis, non_negative, positive, vector_toml, with_axis};
 use dome_scene::{ComponentSpec, Reach, ReferenceKind};
 use dome_scene::{Effect, Value};
 use dome_toml::{Fields, Toml};
 
-static RUNTIME_FIELDS: &[&str] = &["intensity", "sky", "local", "blend"];
+static RUNTIME_FIELDS: &[&str] = &[
+    "intensity",
+    "sky",
+    "local",
+    "blend",
+    "fog_density",
+    "fog_height",
+    "fog_scale",
+    "fog_color",
+];
 
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "environment",
@@ -30,6 +39,10 @@ impl SceneComponent for EnvironmentRef {
             "sky" => Value::Bool(self.sky),
             "local" => Value::Bool(self.local),
             "blend" => Value::Number(self.blend),
+            "fog_density" => Value::Number(self.fog_density),
+            "fog_height" => Value::Number(self.fog_height),
+            "fog_scale" => Value::Number(self.fog_scale),
+            "fog_color" => Value::Vector(self.fog_color),
             _ => return None,
         })
     }
@@ -61,6 +74,45 @@ impl SceneComponent for EnvironmentRef {
                 self.blend = positive(value.number()?, "the environment blend")?;
                 Ok(Effect::Value)
             }
+            "fog_density" => {
+                no_axis(axis, "the environment fog density")?;
+                let density = value.number()?;
+                if !density.is_finite() || density < 0.0 {
+                    return Err(format!(
+                        "the environment fog density {density} lies outside its range"
+                    ));
+                }
+                self.fog_density = density;
+                Ok(Effect::Value)
+            }
+            "fog_height" => {
+                no_axis(axis, "the environment fog height")?;
+                let height = value.number()?;
+                if !height.is_finite() {
+                    return Err(format!(
+                        "the environment fog height {height} lies outside its range"
+                    ));
+                }
+                self.fog_height = height;
+                Ok(Effect::Value)
+            }
+            "fog_scale" => {
+                no_axis(axis, "the environment fog scale")?;
+                let scale = value.number()?;
+                if !scale.is_finite() || scale <= 0.0 {
+                    return Err(format!(
+                        "the environment fog scale {scale} lies outside its range"
+                    ));
+                }
+                self.fog_scale = scale;
+                Ok(Effect::Value)
+            }
+            "fog_color" => {
+                let color = with_axis(self.fog_color, axis, value, "the environment fog color")?;
+                non_negative(color, "the environment fog color")?;
+                self.fog_color = color;
+                Ok(Effect::Value)
+            }
             _ => Err(format!("the environment holds no property {field}")),
         }
     }
@@ -72,6 +124,10 @@ impl SceneComponent for EnvironmentRef {
             ("sky", Toml::boolean(self.sky)),
             ("local", Toml::boolean(self.local)),
             ("blend", Toml::from(self.blend)),
+            ("fog_density", Toml::from(self.fog_density)),
+            ("fog_height", Toml::from(self.fog_height)),
+            ("fog_scale", Toml::from(self.fog_scale)),
+            ("fog_color", vector_toml(self.fog_color.to_array())),
         ])
     }
 
@@ -89,7 +145,12 @@ impl SceneComponent for EnvironmentRef {
     ) {
         let environment = assets.environment(self.environment.as_str());
         let intensity = environment.intensity * self.intensity;
-        let environment = environment.lit(intensity, self.sky);
+        let environment = environment.lit(intensity, self.sky).fog(
+            self.fog_density,
+            self.fog_height,
+            self.fog_scale,
+            self.fog_color,
+        );
         world.insert(entity, environment);
         if let Some(probe) = assets.capture(self.environment.as_str()) {
             world.insert(entity, probe);
@@ -106,6 +167,23 @@ impl SceneComponent for EnvironmentRef {
         }
         positive(self.intensity, &format!("the environment of node {node}"))?;
         positive(self.blend, &format!("the environment blend of node {node}"))?;
+        if !self.fog_density.is_finite()
+            || self.fog_density < 0.0
+            || !self.fog_height.is_finite()
+            || !self.fog_scale.is_finite()
+            || self.fog_scale <= 0.0
+            || !self.fog_color.x.is_finite()
+            || !self.fog_color.y.is_finite()
+            || !self.fog_color.z.is_finite()
+            || self.fog_color.x < 0.0
+            || self.fog_color.y < 0.0
+            || self.fog_color.z < 0.0
+        {
+            return Err(format!(
+                "the environment of node {node} holds fog of density {} at height {} over scale {} in color {:?}",
+                self.fog_density, self.fog_height, self.fog_scale, self.fog_color,
+            ));
+        }
         Ok(())
     }
 
@@ -139,6 +217,25 @@ impl SceneComponent for EnvironmentRef {
         let blend = fields
             .need("blend")?
             .f32_value(&format!("the blend of {what}"))?;
+        let fog_density = match fields.take("fog_density") {
+            Some(value) => value.f32_value(&format!("the fog density of {what}"))?,
+            None => 0.0,
+        };
+        let fog_height = match fields.take("fog_height") {
+            Some(value) => value.f32_value(&format!("the fog height of {what}"))?,
+            None => 0.0,
+        };
+        let fog_scale = match fields.take("fog_scale") {
+            Some(value) => value.f32_value(&format!("the fog scale of {what}"))?,
+            None => 4.0,
+        };
+        let fog_color = match fields.take("fog_color") {
+            Some(value) => dome_math::Vec3::from_array(dome_toml::floats::<3>(
+                value,
+                &format!("the fog color of {what}"),
+            )?),
+            None => dome_math::Vec3::new(0.45, 0.5, 0.55),
+        };
         fields.done()?;
         Ok(Self {
             environment,
@@ -146,6 +243,10 @@ impl SceneComponent for EnvironmentRef {
             sky,
             local,
             blend,
+            fog_density,
+            fog_height,
+            fog_scale,
+            fog_color,
         })
     }
 
@@ -157,6 +258,10 @@ impl SceneComponent for EnvironmentRef {
             sky: held.background,
             local: held.local,
             blend: held.blend,
+            fog_density: held.fog_density,
+            fog_height: held.fog_height,
+            fog_scale: held.fog_scale,
+            fog_color: held.fog_color,
         })
     }
 

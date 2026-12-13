@@ -52,6 +52,10 @@ pub struct Environment {
     pub background: bool,
     pub local: bool,
     pub blend: f32,
+    pub fog_density: f32,
+    pub fog_height: f32,
+    pub fog_scale: f32,
+    pub fog_color: Vec3,
     pub atmosphere: Option<Atmosphere>,
     pub(crate) reach: Option<Texture>,
 }
@@ -94,6 +98,10 @@ impl Environment {
             background: true,
             local: false,
             blend: 1.0,
+            fog_density: 0.0,
+            fog_height: 0.0,
+            fog_scale: 1.0,
+            fog_color: Vec3::ZERO,
             atmosphere: None,
             reach: None,
         }
@@ -111,6 +119,28 @@ impl Environment {
         );
         self.intensity = intensity;
         self.background = background;
+        self
+    }
+
+    pub fn fog(mut self, density: f32, height: f32, scale: f32, color: Vec3) -> Self {
+        assert!(
+            density.is_finite()
+                && density >= 0.0
+                && height.is_finite()
+                && scale.is_finite()
+                && scale > 0.0
+                && color.x.is_finite()
+                && color.y.is_finite()
+                && color.z.is_finite()
+                && color.x >= 0.0
+                && color.y >= 0.0
+                && color.z >= 0.0,
+            "an environment fog of density {density} at height {height} over scale {scale} in color {color:?} lies outside its range",
+        );
+        self.fog_density = density;
+        self.fog_height = height;
+        self.fog_scale = scale;
+        self.fog_color = color;
         self
     }
 

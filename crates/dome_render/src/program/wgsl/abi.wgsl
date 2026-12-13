@@ -270,10 +270,10 @@ struct Light {
     levels: f32,
     vertical: f32,
     probes: u32,
-    pad0: u32,
-    pad1: u32,
-    pad2: u32,
-    pad3: u32,
+    fog_color: vec4<f32>,
+    fog_density: f32,
+    fog_height: f32,
+    fog_scale: f32,
 };
 
 struct ProbeGrid {

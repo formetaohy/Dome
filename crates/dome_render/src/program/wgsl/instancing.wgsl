@@ -1438,10 +1438,20 @@ fn shaded(input: FragmentIn, backed: bool) -> Shaded {
         equirect(fog_toward),
         min(1.0, lamp.levels),
     ) * lamp.intensity;
-    let fogged = vec4<f32>(
+    var fogged = vec4<f32>(
         lit.x * fog_through.x + fog_sky.x * (1.0 - fog_through.x),
         lit.y * fog_through.y + fog_sky.y * (1.0 - fog_through.y),
         lit.z * fog_through.z + fog_sky.z * (1.0 - fog_through.z),
+        coverage,
+    );
+    let hf_floor = min(camera.eye.y, position.y) - lamp.fog_height;
+    let hf_depth = lamp.fog_density
+        * optical(position.y - camera.eye.y, hf_floor, length3(fog_travel), lamp.fog_scale);
+    let hf_through = exp(0.0 - hf_depth);
+    fogged = vec4<f32>(
+        fogged.x * hf_through + lamp.fog_color.x * (1.0 - hf_through),
+        fogged.y * hf_through + lamp.fog_color.y * (1.0 - hf_through),
+        fogged.z * hf_through + lamp.fog_color.z * (1.0 - hf_through),
         coverage,
     );
     let marker = select(0.0, 1.0, marked);
