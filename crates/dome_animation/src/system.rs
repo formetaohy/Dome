@@ -1,8 +1,10 @@
 use crate::AnimationMachine;
 use dome_ecs::{
-    BaseColorOverride, ColorOverride, DispersionOverride, EmissiveOverride,
-    EmissiveStrengthOverride, Entity, IntensityOverride, LocalTransform, MetallicOverride,
-    MorphWeights, RangeOverride, RoughnessOverride, SpotInnerOverride, SpotOuterOverride, World,
+    BaseColorOverride, ClearcoatOverride, ClearcoatRoughnessOverride, ColorOverride,
+    DispersionOverride, EmissiveOverride, EmissiveStrengthOverride, Entity, IntensityOverride,
+    IridescenceOverride, LocalTransform, MetallicOverride, MorphWeights, RangeOverride,
+    RoughnessOverride, SheenColorOverride, SheenRoughnessOverride, SpotInnerOverride,
+    SpotOuterOverride, World,
 };
 use dome_math::{Transform, Vec3, Vec4};
 
@@ -32,6 +34,18 @@ pub fn apply(world: &mut World, machine: &mut AnimationMachine) {
     let cleared_spot_outers: Vec<Entity> = machine.cleared_spot_outers().to_vec();
     let dispersions: Vec<(Entity, (f32, f32))> = machine.posed_dispersions().to_vec();
     let cleared_dispersions: Vec<Entity> = machine.cleared_dispersions().to_vec();
+    let sheen_colors: Vec<(Entity, (Vec3, f32))> = machine.posed_sheen_colors().to_vec();
+    let cleared_sheen_colors: Vec<Entity> = machine.cleared_sheen_colors().to_vec();
+    let sheen_roughnesses: Vec<(Entity, (f32, f32))> = machine.posed_sheen_roughnesses().to_vec();
+    let cleared_sheen_roughnesses: Vec<Entity> = machine.cleared_sheen_roughnesses().to_vec();
+    let clearcoats: Vec<(Entity, (f32, f32))> = machine.posed_clearcoats().to_vec();
+    let cleared_clearcoats: Vec<Entity> = machine.cleared_clearcoats().to_vec();
+    let clearcoat_roughnesses: Vec<(Entity, (f32, f32))> =
+        machine.posed_clearcoat_roughnesses().to_vec();
+    let cleared_clearcoat_roughnesses: Vec<Entity> =
+        machine.cleared_clearcoat_roughnesses().to_vec();
+    let iridescences: Vec<(Entity, (f32, f32))> = machine.posed_iridescences().to_vec();
+    let cleared_iridescences: Vec<Entity> = machine.cleared_iridescences().to_vec();
     for (target, transform) in transforms {
         let held = LocalTransform(transform);
         if world.get::<LocalTransform>(target) != Some(&held) {
@@ -151,6 +165,51 @@ pub fn apply(world: &mut World, machine: &mut AnimationMachine) {
     }
     for target in cleared_dispersions {
         world.remove::<DispersionOverride>(target);
+    }
+    for (target, (value, weight)) in sheen_colors {
+        let held = SheenColorOverride { value, weight };
+        if world.get::<SheenColorOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_sheen_colors {
+        world.remove::<SheenColorOverride>(target);
+    }
+    for (target, (value, weight)) in sheen_roughnesses {
+        let held = SheenRoughnessOverride { value, weight };
+        if world.get::<SheenRoughnessOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_sheen_roughnesses {
+        world.remove::<SheenRoughnessOverride>(target);
+    }
+    for (target, (value, weight)) in clearcoats {
+        let held = ClearcoatOverride { value, weight };
+        if world.get::<ClearcoatOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_clearcoats {
+        world.remove::<ClearcoatOverride>(target);
+    }
+    for (target, (value, weight)) in clearcoat_roughnesses {
+        let held = ClearcoatRoughnessOverride { value, weight };
+        if world.get::<ClearcoatRoughnessOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_clearcoat_roughnesses {
+        world.remove::<ClearcoatRoughnessOverride>(target);
+    }
+    for (target, (value, weight)) in iridescences {
+        let held = IridescenceOverride { value, weight };
+        if world.get::<IridescenceOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_iridescences {
+        world.remove::<IridescenceOverride>(target);
     }
 }
 

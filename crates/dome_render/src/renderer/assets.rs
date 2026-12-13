@@ -273,6 +273,55 @@ impl Renderer {
         }
     }
 
+    pub(crate) fn set_sheen_color_override(
+        &mut self,
+        material: Material,
+        value: Option<(dome_math::Vec3, f32)>,
+    ) {
+        if self.materials.set_sheen_color_override(material, value) {
+            self.pick_frame = None;
+        }
+    }
+
+    pub(crate) fn set_sheen_roughness_override(
+        &mut self,
+        material: Material,
+        value: Option<(f32, f32)>,
+    ) {
+        if self.materials.set_sheen_roughness_override(material, value) {
+            self.pick_frame = None;
+        }
+    }
+
+    pub(crate) fn set_clearcoat_override(&mut self, material: Material, value: Option<(f32, f32)>) {
+        if self.materials.set_clearcoat_override(material, value) {
+            self.pick_frame = None;
+        }
+    }
+
+    pub(crate) fn set_clearcoat_roughness_override(
+        &mut self,
+        material: Material,
+        value: Option<(f32, f32)>,
+    ) {
+        if self
+            .materials
+            .set_clearcoat_roughness_override(material, value)
+        {
+            self.pick_frame = None;
+        }
+    }
+
+    pub(crate) fn set_iridescence_override(
+        &mut self,
+        material: Material,
+        value: Option<(f32, f32)>,
+    ) {
+        if self.materials.set_iridescence_override(material, value) {
+            self.pick_frame = None;
+        }
+    }
+
     pub(crate) fn set_base_color_override(
         &mut self,
         material: Material,

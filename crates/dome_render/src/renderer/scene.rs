@@ -44,6 +44,11 @@ impl Renderer {
             let metallics = world.column::<MetallicOverride>();
             let roughnesses = world.column::<RoughnessOverride>();
             let dispersions = world.column::<DispersionOverride>();
+            let sheen_colors = world.column::<SheenColorOverride>();
+            let sheen_roughnesses = world.column::<SheenRoughnessOverride>();
+            let clearcoats = world.column::<ClearcoatOverride>();
+            let clearcoat_roughnesses = world.column::<ClearcoatRoughnessOverride>();
+            let iridescences = world.column::<IridescenceOverride>();
             for (entity, binding) in bindings.iter() {
                 let value = overrides
                     .and_then(|column| column.get(entity))
@@ -69,6 +74,26 @@ impl Renderer {
                     .and_then(|column| column.get(entity))
                     .map(|held| (held.value, held.weight));
                 self.set_dispersion_override(binding.0, dispersion);
+                let sheen_color = sheen_colors
+                    .and_then(|column| column.get(entity))
+                    .map(|held| (held.value, held.weight));
+                self.set_sheen_color_override(binding.0, sheen_color);
+                let sheen_roughness = sheen_roughnesses
+                    .and_then(|column| column.get(entity))
+                    .map(|held| (held.value, held.weight));
+                self.set_sheen_roughness_override(binding.0, sheen_roughness);
+                let clearcoat = clearcoats
+                    .and_then(|column| column.get(entity))
+                    .map(|held| (held.value, held.weight));
+                self.set_clearcoat_override(binding.0, clearcoat);
+                let clearcoat_roughness = clearcoat_roughnesses
+                    .and_then(|column| column.get(entity))
+                    .map(|held| (held.value, held.weight));
+                self.set_clearcoat_roughness_override(binding.0, clearcoat_roughness);
+                let iridescence = iridescences
+                    .and_then(|column| column.get(entity))
+                    .map(|held| (held.value, held.weight));
+                self.set_iridescence_override(binding.0, iridescence);
             }
         }
         let Renderer {

@@ -515,7 +515,13 @@ fn pointer_target(
                 && parts[3] == "extensions"
                 && ((parts[4] == "KHR_materials_emissive_strength"
                     && parts[5] == "emissiveStrength")
-                    || (parts[4] == "KHR_materials_dispersion" && parts[5] == "dispersion"))));
+                    || (parts[4] == "KHR_materials_dispersion" && parts[5] == "dispersion")
+                    || (parts[4] == "KHR_materials_sheen"
+                        && matches!(parts[5], "sheenColorFactor" | "sheenRoughnessFactor"))
+                    || (parts[4] == "KHR_materials_clearcoat"
+                        && matches!(parts[5], "clearcoatFactor" | "clearcoatRoughnessFactor"))
+                    || (parts[4] == "KHR_materials_iridescence"
+                        && parts[5] == "iridescenceFactor"))));
     if !well_formed {
         return Err(format!("{what} animates the pointer {}", pointed.pointer));
     }
@@ -567,6 +573,11 @@ fn animations(
                     "emissiveFactor" => Property::Emissive,
                     "emissiveStrength" => Property::EmissiveStrength,
                     "dispersion" => Property::Dispersion,
+                    "sheenColorFactor" => Property::SheenColor,
+                    "sheenRoughnessFactor" => Property::SheenRoughness,
+                    "clearcoatFactor" => Property::Clearcoat,
+                    "clearcoatRoughnessFactor" => Property::ClearcoatRoughness,
+                    "iridescenceFactor" => Property::Iridescence,
                     "baseColorFactor" => Property::BaseColor,
                     "metallicFactor" => Property::Metallic,
                     "roughnessFactor" => Property::Roughness,
@@ -612,6 +623,11 @@ fn animations(
                                 | Property::Metallic
                                 | Property::Roughness
                                 | Property::Dispersion
+                                | Property::SheenColor
+                                | Property::SheenRoughness
+                                | Property::Clearcoat
+                                | Property::ClearcoatRoughness
+                                | Property::Iridescence
                         ) {
                             return Err(format!(
                                 "{channel_what} animates the {} of material {index}",
@@ -739,7 +755,12 @@ fn animations(
                     Property::Color
                     | Property::BaseColor
                     | Property::Metallic
-                    | Property::Roughness => (0.0..=1.0).contains(&value),
+                    | Property::Roughness
+                    | Property::SheenColor
+                    | Property::SheenRoughness
+                    | Property::Clearcoat
+                    | Property::ClearcoatRoughness
+                    | Property::Iridescence => (0.0..=1.0).contains(&value),
                     Property::Range => value > 0.0,
                     Property::SpotInner => {
                         (0.0..=std::f32::consts::FRAC_PI_2).contains(&value)
@@ -1544,6 +1565,81 @@ mod tests {
         assert_eq!(channels[0].target, ChannelTarget::Material(0));
         assert_eq!(channels[0].property, dome_animation::Property::Dispersion);
         assert_eq!(channels[0].values, vec![0.0, 1.5]);
+    }
+
+    #[test]
+    fn factor_extension_pointers_load() {
+        let mut bin = Vec::new();
+        let mut views = Vec::new();
+        let mut accessors = Vec::new();
+        let mut push = |values: &[f32], kind: &str| {
+            let offset = bin.len() as u32;
+            for value in values {
+                bin.extend_from_slice(&value.to_le_bytes());
+            }
+            views.push(serde_json::json!({
+                "buffer": 0, "byteOffset": offset, "byteLength": values.len() * 4
+            }));
+            accessors.push(serde_json::json!({
+                "bufferView": views.len() - 1, "componentType": 5126,
+                "count": if kind == "VEC3" { values.len() / 3 } else { values.len() },
+                "type": kind
+            }));
+        };
+        push(&[0.0, 1.0], "SCALAR");
+        push(&[0.0, 0.0, 0.0, 1.0, 0.6, 0.3], "VEC3");
+        push(&[0.0, 0.5], "SCALAR");
+        push(&[0.0, 1.0], "SCALAR");
+        push(&[0.2, 0.8], "SCALAR");
+        push(&[0.0, 1.0], "SCALAR");
+        let pointers = [
+            "/materials/0/extensions/KHR_materials_sheen/sheenColorFactor",
+            "/materials/0/extensions/KHR_materials_sheen/sheenRoughnessFactor",
+            "/materials/0/extensions/KHR_materials_clearcoat/clearcoatFactor",
+            "/materials/0/extensions/KHR_materials_clearcoat/clearcoatRoughnessFactor",
+            "/materials/0/extensions/KHR_materials_iridescence/iridescenceFactor",
+        ];
+        let channels: Vec<_> = pointers
+            .iter()
+            .enumerate()
+            .map(|(at, pointer)| {
+                serde_json::json!({
+                    "sampler": at, "target": {"extensions": {
+                        "KHR_animation_pointer": {"pointer": pointer}
+                    }}
+                })
+            })
+            .collect();
+        let samplers: Vec<_> = (0..5)
+            .map(|at| serde_json::json!({"input": 0, "output": at + 1}))
+            .collect();
+        let document = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": ["KHR_animation_pointer", "KHR_materials_sheen", "KHR_materials_clearcoat", "KHR_materials_iridescence"],
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{}],
+            "materials": [{}],
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": views,
+            "accessors": accessors,
+            "animations": [{"channels": channels, "samplers": samplers}]
+        });
+        let bytes = container(&document, &bin);
+        let model = Model::open(&bytes, Path::new("animated.glb"), &crate::blobs::Files).unwrap();
+        let channels = &model.animations[0].channels;
+        let expected = [
+            dome_animation::Property::SheenColor,
+            dome_animation::Property::SheenRoughness,
+            dome_animation::Property::Clearcoat,
+            dome_animation::Property::ClearcoatRoughness,
+            dome_animation::Property::Iridescence,
+        ];
+        for (channel, property) in channels.iter().zip(expected) {
+            assert_eq!(channel.target, ChannelTarget::Material(0));
+            assert_eq!(channel.property, property);
+        }
+        assert_eq!(channels[0].values, vec![0.0, 0.0, 0.0, 1.0, 0.6, 0.3]);
     }
 
     #[test]

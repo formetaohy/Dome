@@ -65,3 +65,33 @@ pub struct DispersionOverride {
     pub value: f32,
     pub weight: f32,
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SheenColorOverride {
+    pub value: Vec3,
+    pub weight: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SheenRoughnessOverride {
+    pub value: f32,
+    pub weight: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ClearcoatOverride {
+    pub value: f32,
+    pub weight: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ClearcoatRoughnessOverride {
+    pub value: f32,
+    pub weight: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct IridescenceOverride {
+    pub value: f32,
+    pub weight: f32,
+}

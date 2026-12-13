@@ -274,6 +274,46 @@ impl AnimationMachine {
         self.player.cleared_dispersions()
     }
 
+    pub fn posed_sheen_colors(&self) -> &[(Entity, (dome_math::Vec3, f32))] {
+        self.player.posed_sheen_colors()
+    }
+
+    pub fn cleared_sheen_colors(&self) -> &[Entity] {
+        self.player.cleared_sheen_colors()
+    }
+
+    pub fn posed_sheen_roughnesses(&self) -> &[(Entity, (f32, f32))] {
+        self.player.posed_sheen_roughnesses()
+    }
+
+    pub fn cleared_sheen_roughnesses(&self) -> &[Entity] {
+        self.player.cleared_sheen_roughnesses()
+    }
+
+    pub fn posed_clearcoats(&self) -> &[(Entity, (f32, f32))] {
+        self.player.posed_clearcoats()
+    }
+
+    pub fn cleared_clearcoats(&self) -> &[Entity] {
+        self.player.cleared_clearcoats()
+    }
+
+    pub fn posed_clearcoat_roughnesses(&self) -> &[(Entity, (f32, f32))] {
+        self.player.posed_clearcoat_roughnesses()
+    }
+
+    pub fn cleared_clearcoat_roughnesses(&self) -> &[Entity] {
+        self.player.cleared_clearcoat_roughnesses()
+    }
+
+    pub fn posed_iridescences(&self) -> &[(Entity, (f32, f32))] {
+        self.player.posed_iridescences()
+    }
+
+    pub fn cleared_iridescences(&self) -> &[Entity] {
+        self.player.cleared_iridescences()
+    }
+
     pub fn stale(&self) -> bool {
         self.player.stale()
     }

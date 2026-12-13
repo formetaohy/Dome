@@ -959,6 +959,11 @@ struct Held {
     emissive: Vec3,
     emissive_strength: f32,
     dispersion: f32,
+    sheen_color: Vec3,
+    sheen_roughness: f32,
+    clearcoat: f32,
+    clearcoat_roughness: f32,
+    iridescence: f32,
     base_color: Vec3,
     alpha: f32,
     shadow: ShadowMaterial,
@@ -1490,6 +1495,124 @@ impl MaterialLibrary {
         }
     }
 
+    pub(crate) fn set_sheen_color_override(
+        &mut self,
+        material: Material,
+        value: Option<(Vec3, f32)>,
+    ) -> bool {
+        let authored = self.held(material).sheen_color;
+        let factor = value.map_or(authored, |(held, weight)| {
+            authored + (held - authored) * weight
+        });
+        assert!(
+            (0.0..=1.0).contains(&factor.x)
+                && (0.0..=1.0).contains(&factor.y)
+                && (0.0..=1.0).contains(&factor.z),
+            "a material sheen color {factor:?} lies outside the unit cube",
+        );
+        let record = &mut self.records[material.index as usize];
+        let patched = vector(factor);
+        if record.sheen_color != patched {
+            record.sheen_color = patched;
+            self.touch(material.index);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn set_sheen_roughness_override(
+        &mut self,
+        material: Material,
+        value: Option<(f32, f32)>,
+    ) -> bool {
+        let authored = self.held(material).sheen_roughness;
+        let roughness = value.map_or(authored, |(held, weight)| {
+            authored + (held - authored) * weight
+        });
+        assert!(
+            (0.0..=1.0).contains(&roughness),
+            "a material sheen roughness {roughness} lies outside the unit range",
+        );
+        let record = &mut self.records[material.index as usize];
+        if record.sheen_roughness != roughness {
+            record.sheen_roughness = roughness;
+            self.touch(material.index);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn set_clearcoat_override(
+        &mut self,
+        material: Material,
+        value: Option<(f32, f32)>,
+    ) -> bool {
+        let authored = self.held(material).clearcoat;
+        let clearcoat = value.map_or(authored, |(held, weight)| {
+            authored + (held - authored) * weight
+        });
+        assert!(
+            (0.0..=1.0).contains(&clearcoat),
+            "a material clearcoat {clearcoat} lies outside the unit range",
+        );
+        let record = &mut self.records[material.index as usize];
+        if record.clearcoat != clearcoat {
+            record.clearcoat = clearcoat;
+            self.touch(material.index);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn set_clearcoat_roughness_override(
+        &mut self,
+        material: Material,
+        value: Option<(f32, f32)>,
+    ) -> bool {
+        let authored = self.held(material).clearcoat_roughness;
+        let roughness = value.map_or(authored, |(held, weight)| {
+            authored + (held - authored) * weight
+        });
+        assert!(
+            (0.0..=1.0).contains(&roughness),
+            "a material clearcoat roughness {roughness} lies outside the unit range",
+        );
+        let record = &mut self.records[material.index as usize];
+        if record.clearcoat_roughness != roughness {
+            record.clearcoat_roughness = roughness;
+            self.touch(material.index);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn set_iridescence_override(
+        &mut self,
+        material: Material,
+        value: Option<(f32, f32)>,
+    ) -> bool {
+        let authored = self.held(material).iridescence;
+        let iridescence = value.map_or(authored, |(held, weight)| {
+            authored + (held - authored) * weight
+        });
+        assert!(
+            (0.0..=1.0).contains(&iridescence),
+            "a material iridescence {iridescence} lies outside the unit range",
+        );
+        let record = &mut self.records[material.index as usize];
+        if record.iridescence != iridescence {
+            record.iridescence = iridescence;
+            self.touch(material.index);
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) fn set_base_color_override(
         &mut self,
         material: Material,
@@ -1589,6 +1712,11 @@ fn held_of(page: u32, desc: &MaterialDesc) -> Held {
         emissive: desc.emissive,
         emissive_strength: desc.emissive_strength,
         dispersion: desc.dispersion,
+        sheen_color: desc.sheen_color,
+        sheen_roughness: desc.sheen_roughness,
+        clearcoat: desc.clearcoat,
+        clearcoat_roughness: desc.clearcoat_roughness,
+        iridescence: desc.iridescence,
         base_color: desc.base_color,
         alpha: desc.alpha,
         shadow: ShadowMaterial::of(desc),

@@ -46,6 +46,21 @@ pub(crate) struct Pose {
     dispersions: Vec<(Entity, (f32, f32))>,
     cleared_dispersions: Vec<Entity>,
     held_dispersions: Vec<Entity>,
+    sheen_colors: Vec<(Entity, (Vec3, f32))>,
+    cleared_sheen_colors: Vec<Entity>,
+    held_sheen_colors: Vec<Entity>,
+    sheen_roughnesses: Vec<(Entity, (f32, f32))>,
+    cleared_sheen_roughnesses: Vec<Entity>,
+    held_sheen_roughnesses: Vec<Entity>,
+    clearcoats: Vec<(Entity, (f32, f32))>,
+    cleared_clearcoats: Vec<Entity>,
+    held_clearcoats: Vec<Entity>,
+    clearcoat_roughnesses: Vec<(Entity, (f32, f32))>,
+    cleared_clearcoat_roughnesses: Vec<Entity>,
+    held_clearcoat_roughnesses: Vec<Entity>,
+    iridescences: Vec<(Entity, (f32, f32))>,
+    cleared_iridescences: Vec<Entity>,
+    held_iridescences: Vec<Entity>,
     posed: Vec<Entity>,
     target: Vec<Entity>,
     slot: Vec<usize>,
@@ -78,6 +93,11 @@ struct Entry {
     spot_inner: Blend<f32>,
     spot_outer: Blend<f32>,
     dispersion: Blend<f32>,
+    sheen_color: Blend<Vec3>,
+    sheen_roughness: Blend<f32>,
+    clearcoat: Blend<f32>,
+    clearcoat_roughness: Blend<f32>,
+    iridescence: Blend<f32>,
 }
 
 #[derive(Clone, Debug)]
@@ -190,6 +210,11 @@ impl Entry {
             spot_inner: Blend::new(),
             spot_outer: Blend::new(),
             dispersion: Blend::new(),
+            sheen_color: Blend::new(),
+            sheen_roughness: Blend::new(),
+            clearcoat: Blend::new(),
+            clearcoat_roughness: Blend::new(),
+            iridescence: Blend::new(),
         }
     }
 }
@@ -236,6 +261,21 @@ impl Pose {
             dispersions: Vec::new(),
             cleared_dispersions: Vec::new(),
             held_dispersions: Vec::new(),
+            sheen_colors: Vec::new(),
+            cleared_sheen_colors: Vec::new(),
+            held_sheen_colors: Vec::new(),
+            sheen_roughnesses: Vec::new(),
+            cleared_sheen_roughnesses: Vec::new(),
+            held_sheen_roughnesses: Vec::new(),
+            clearcoats: Vec::new(),
+            cleared_clearcoats: Vec::new(),
+            held_clearcoats: Vec::new(),
+            clearcoat_roughnesses: Vec::new(),
+            cleared_clearcoat_roughnesses: Vec::new(),
+            held_clearcoat_roughnesses: Vec::new(),
+            iridescences: Vec::new(),
+            cleared_iridescences: Vec::new(),
+            held_iridescences: Vec::new(),
             posed: Vec::new(),
             target: Vec::new(),
             slot: Vec::new(),
@@ -352,6 +392,46 @@ impl Pose {
         &self.cleared_dispersions
     }
 
+    pub(crate) fn posed_sheen_colors(&self) -> &[(Entity, (Vec3, f32))] {
+        &self.sheen_colors
+    }
+
+    pub(crate) fn cleared_sheen_colors(&self) -> &[Entity] {
+        &self.cleared_sheen_colors
+    }
+
+    pub(crate) fn posed_sheen_roughnesses(&self) -> &[(Entity, (f32, f32))] {
+        &self.sheen_roughnesses
+    }
+
+    pub(crate) fn cleared_sheen_roughnesses(&self) -> &[Entity] {
+        &self.cleared_sheen_roughnesses
+    }
+
+    pub(crate) fn posed_clearcoats(&self) -> &[(Entity, (f32, f32))] {
+        &self.clearcoats
+    }
+
+    pub(crate) fn cleared_clearcoats(&self) -> &[Entity] {
+        &self.cleared_clearcoats
+    }
+
+    pub(crate) fn posed_clearcoat_roughnesses(&self) -> &[(Entity, (f32, f32))] {
+        &self.clearcoat_roughnesses
+    }
+
+    pub(crate) fn cleared_clearcoat_roughnesses(&self) -> &[Entity] {
+        &self.cleared_clearcoat_roughnesses
+    }
+
+    pub(crate) fn posed_iridescences(&self) -> &[(Entity, (f32, f32))] {
+        &self.iridescences
+    }
+
+    pub(crate) fn cleared_iridescences(&self) -> &[Entity] {
+        &self.cleared_iridescences
+    }
+
     pub(crate) fn resolve(
         &mut self,
         world: &World,
@@ -450,6 +530,11 @@ impl Pose {
             entry.spot_inner = Blend::new();
             entry.spot_outer = Blend::new();
             entry.dispersion = Blend::new();
+            entry.sheen_color = Blend::new();
+            entry.sheen_roughness = Blend::new();
+            entry.clearcoat = Blend::new();
+            entry.clearcoat_roughness = Blend::new();
+            entry.iridescence = Blend::new();
         }
     }
 
@@ -478,6 +563,7 @@ impl Pose {
                         Property::Scale => entry.scale.add(vector, weight),
                         Property::Emissive => entry.emissive.add(vector, weight),
                         Property::Color => entry.color.add(vector, weight),
+                        Property::SheenColor => entry.sheen_color.add(vector, weight),
                         Property::Rotation
                         | Property::Weights
                         | Property::Intensity
@@ -488,6 +574,10 @@ impl Pose {
                         | Property::SpotInner
                         | Property::SpotOuter
                         | Property::Dispersion
+                        | Property::SheenRoughness
+                        | Property::Clearcoat
+                        | Property::ClearcoatRoughness
+                        | Property::Iridescence
                         | Property::BaseColor => {
                             unreachable!(
                                 "a rotation, weights, intensity, strength, metallic, roughness or base color track samples a vector"
@@ -503,6 +593,12 @@ impl Pose {
                         Property::SpotInner => entry.spot_inner.add(value, weight),
                         Property::SpotOuter => entry.spot_outer.add(value, weight),
                         Property::Dispersion => entry.dispersion.add(value, weight),
+                        Property::SheenRoughness => entry.sheen_roughness.add(value, weight),
+                        Property::Clearcoat => entry.clearcoat.add(value, weight),
+                        Property::ClearcoatRoughness => {
+                            entry.clearcoat_roughness.add(value, weight)
+                        }
+                        Property::Iridescence => entry.iridescence.add(value, weight),
                         _ => unreachable!("the track of {} samples a scalar", track.target()),
                     },
                     Sample::Vector4(values) => {
@@ -569,6 +665,16 @@ impl Pose {
         self.cleared_spot_outers.clear();
         self.dispersions.clear();
         self.cleared_dispersions.clear();
+        self.sheen_colors.clear();
+        self.cleared_sheen_colors.clear();
+        self.sheen_roughnesses.clear();
+        self.cleared_sheen_roughnesses.clear();
+        self.clearcoats.clear();
+        self.cleared_clearcoats.clear();
+        self.clearcoat_roughnesses.clear();
+        self.cleared_clearcoat_roughnesses.clear();
+        self.iridescences.clear();
+        self.cleared_iridescences.clear();
         let mut restoring = self.restoring.iter().peekable();
         for entry in &self.entries {
             while let Some(held) = restoring.peek() {
@@ -621,6 +727,21 @@ impl Pose {
             }
             if let Some(value) = entry.dispersion.weighted() {
                 self.dispersions.push((entry.entity, value));
+            }
+            if let Some(value) = entry.sheen_color.weighted() {
+                self.sheen_colors.push((entry.entity, value));
+            }
+            if let Some(value) = entry.sheen_roughness.weighted() {
+                self.sheen_roughnesses.push((entry.entity, value));
+            }
+            if let Some(value) = entry.clearcoat.weighted() {
+                self.clearcoats.push((entry.entity, value));
+            }
+            if let Some(value) = entry.clearcoat_roughness.weighted() {
+                self.clearcoat_roughnesses.push((entry.entity, value));
+            }
+            if let Some(value) = entry.iridescence.weighted() {
+                self.iridescences.push((entry.entity, value));
             }
         }
         self.output.extend(restoring.copied());
@@ -684,6 +805,31 @@ impl Pose {
             &mut self.held_dispersions,
             &self.dispersions,
             &mut self.cleared_dispersions,
+        );
+        settle(
+            &mut self.held_sheen_colors,
+            &self.sheen_colors,
+            &mut self.cleared_sheen_colors,
+        );
+        settle(
+            &mut self.held_sheen_roughnesses,
+            &self.sheen_roughnesses,
+            &mut self.cleared_sheen_roughnesses,
+        );
+        settle(
+            &mut self.held_clearcoats,
+            &self.clearcoats,
+            &mut self.cleared_clearcoats,
+        );
+        settle(
+            &mut self.held_clearcoat_roughnesses,
+            &self.clearcoat_roughnesses,
+            &mut self.cleared_clearcoat_roughnesses,
+        );
+        settle(
+            &mut self.held_iridescences,
+            &self.iridescences,
+            &mut self.cleared_iridescences,
         );
     }
 }

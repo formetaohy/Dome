@@ -256,6 +256,46 @@ impl AnimationPlayer {
         self.pose.cleared_dispersions()
     }
 
+    pub(crate) fn posed_sheen_colors(&self) -> &[(Entity, (dome_math::Vec3, f32))] {
+        self.pose.posed_sheen_colors()
+    }
+
+    pub(crate) fn cleared_sheen_colors(&self) -> &[Entity] {
+        self.pose.cleared_sheen_colors()
+    }
+
+    pub(crate) fn posed_sheen_roughnesses(&self) -> &[(Entity, (f32, f32))] {
+        self.pose.posed_sheen_roughnesses()
+    }
+
+    pub(crate) fn cleared_sheen_roughnesses(&self) -> &[Entity] {
+        self.pose.cleared_sheen_roughnesses()
+    }
+
+    pub(crate) fn posed_clearcoats(&self) -> &[(Entity, (f32, f32))] {
+        self.pose.posed_clearcoats()
+    }
+
+    pub(crate) fn cleared_clearcoats(&self) -> &[Entity] {
+        self.pose.cleared_clearcoats()
+    }
+
+    pub(crate) fn posed_clearcoat_roughnesses(&self) -> &[(Entity, (f32, f32))] {
+        self.pose.posed_clearcoat_roughnesses()
+    }
+
+    pub(crate) fn cleared_clearcoat_roughnesses(&self) -> &[Entity] {
+        self.pose.cleared_clearcoat_roughnesses()
+    }
+
+    pub(crate) fn posed_iridescences(&self) -> &[(Entity, (f32, f32))] {
+        self.pose.posed_iridescences()
+    }
+
+    pub(crate) fn cleared_iridescences(&self) -> &[Entity] {
+        self.pose.cleared_iridescences()
+    }
+
     pub(crate) fn stale(&self) -> bool {
         self.pose.stale()
     }

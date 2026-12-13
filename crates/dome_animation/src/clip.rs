@@ -17,13 +17,18 @@ pub enum Property {
     SpotInner,
     SpotOuter,
     Dispersion,
+    SheenColor,
+    SheenRoughness,
+    Clearcoat,
+    ClearcoatRoughness,
+    Iridescence,
 }
 
 impl Property {
     pub fn components(self) -> usize {
         match self {
             Self::Rotation | Self::Weights | Self::BaseColor => 4,
-            Self::Translation | Self::Scale | Self::Emissive | Self::Color => 3,
+            Self::Translation | Self::Scale | Self::Emissive | Self::Color | Self::SheenColor => 3,
             Self::Intensity
             | Self::EmissiveStrength
             | Self::Metallic
@@ -31,7 +36,11 @@ impl Property {
             | Self::Range
             | Self::SpotInner
             | Self::SpotOuter
-            | Self::Dispersion => 1,
+            | Self::Dispersion
+            | Self::SheenRoughness
+            | Self::Clearcoat
+            | Self::ClearcoatRoughness
+            | Self::Iridescence => 1,
         }
     }
 
@@ -52,6 +61,11 @@ impl Property {
             Self::SpotInner => "innerConeAngle",
             Self::SpotOuter => "outerConeAngle",
             Self::Dispersion => "dispersion",
+            Self::SheenColor => "sheenColorFactor",
+            Self::SheenRoughness => "sheenRoughnessFactor",
+            Self::Clearcoat => "clearcoatFactor",
+            Self::ClearcoatRoughness => "clearcoatRoughnessFactor",
+            Self::Iridescence => "iridescenceFactor",
         }
     }
 }
@@ -213,7 +227,12 @@ impl Track {
                 | Property::Range
                 | Property::SpotInner
                 | Property::SpotOuter
-                | Property::Dispersion => {}
+                | Property::Dispersion
+                | Property::SheenColor
+                | Property::SheenRoughness
+                | Property::Clearcoat
+                | Property::ClearcoatRoughness
+                | Property::Iridescence => {}
             }
         }
         Ok(())
@@ -309,6 +328,10 @@ impl Track {
                 | Property::SpotInner
                 | Property::SpotOuter
                 | Property::Dispersion
+                | Property::SheenRoughness
+                | Property::Clearcoat
+                | Property::ClearcoatRoughness
+                | Property::Iridescence
         ) {
             return Sample::Scalar(self.values[a] * (1.0 - phase) + self.values[b] * phase);
         }
@@ -363,6 +386,10 @@ impl Track {
                 | Property::SpotInner
                 | Property::SpotOuter
                 | Property::Dispersion
+                | Property::SheenRoughness
+                | Property::Clearcoat
+                | Property::ClearcoatRoughness
+                | Property::Iridescence
         ) {
             return Sample::Scalar(mix(0));
         }
@@ -388,6 +415,10 @@ impl Track {
                 | Property::SpotInner
                 | Property::SpotOuter
                 | Property::Dispersion
+                | Property::SheenRoughness
+                | Property::Clearcoat
+                | Property::ClearcoatRoughness
+                | Property::Iridescence
         ) {
             Sample::Scalar(self.values[at])
         } else if self.property == Property::BaseColor {
