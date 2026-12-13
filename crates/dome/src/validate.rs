@@ -153,14 +153,19 @@ fn summary(
         }),
     }
     let mut lines = vec![format!(
-        "assets: {} files {} bytes (documents {}, models {}, images {}, sounds {}, environments {})",
+        "assets: {} files {} bytes (documents {} files {} bytes, models {} files {} bytes, images {} files {} bytes, sounds {} files {} bytes, environments {} files {} bytes)",
         files.len(),
         bytes,
         counts[DOCUMENT],
+        kind_bytes[DOCUMENT],
         counts[MODEL],
+        kind_bytes[MODEL],
         counts[IMAGE],
+        kind_bytes[IMAGE],
         counts[SOUND],
+        kind_bytes[SOUND],
         counts[ENVIRONMENT],
+        kind_bytes[ENVIRONMENT],
     )];
     let mut grouped = usize::MAX;
     for (shown, len, kind) in detail {
@@ -278,7 +283,7 @@ mesh = { mesh = \"cube\", material = \"grey\", tint = [1.0, 1.0, 1.0] }
         assert_eq!(
             summary,
             format!(
-                "1 scene validates\nassets: 1 files {bytes} bytes (documents 1, models 0, images 0, sounds 0, environments 0)\nscenes/main.scene.toml {bytes}"
+                "1 scene validates\nassets: 1 files {bytes} bytes (documents 1 files {bytes} bytes, models 0 files 0 bytes, images 0 files 0 bytes, sounds 0 files 0 bytes, environments 0 files 0 bytes)\nscenes/main.scene.toml {bytes}"
             )
         );
         fs::remove_dir_all(&root).unwrap();
@@ -421,24 +426,27 @@ mesh = {{ mesh = \"cube\", material = \"big_mat\", tint = [1.0, 1.0, 1.0] }}
         assert_eq!(
             summary,
             format!(
-                "1 scene validates\nassets: 3 files {} bytes (documents 1, models 0, images 2, sounds 0, environments 0)\nassets/big.png {big}\nscenes/main.scene.toml {doc}\nassets/small.png {small}",
-                big + doc + small
+                "1 scene validates\nassets: 3 files {} bytes (documents 1 files {doc} bytes, models 0 files 0 bytes, images 2 files {} bytes, sounds 0 files 0 bytes, environments 0 files 0 bytes)\nassets/big.png {big}\nscenes/main.scene.toml {doc}\nassets/small.png {small}",
+                big + doc + small,
+                big + small
             )
         );
         let by_path = validate(&root, DetailSort::Path).unwrap();
         assert_eq!(
             by_path,
             format!(
-                "1 scene validates\nassets: 3 files {} bytes (documents 1, models 0, images 2, sounds 0, environments 0)\nassets/big.png {big}\nassets/small.png {small}\nscenes/main.scene.toml {doc}",
-                big + doc + small
+                "1 scene validates\nassets: 3 files {} bytes (documents 1 files {doc} bytes, models 0 files 0 bytes, images 2 files {} bytes, sounds 0 files 0 bytes, environments 0 files 0 bytes)\nassets/big.png {big}\nassets/small.png {small}\nscenes/main.scene.toml {doc}",
+                big + doc + small,
+                big + small
             )
         );
         let by_kind = validate(&root, DetailSort::Kind).unwrap();
         assert_eq!(
             by_kind,
             format!(
-                "1 scene validates\nassets: 3 files {} bytes (documents 1, models 0, images 2, sounds 0, environments 0)\ndocuments:\nscenes/main.scene.toml {doc}\ndocuments total: {doc} bytes\nimages:\nassets/big.png {big}\nassets/small.png {small}\nimages total: {} bytes",
+                "1 scene validates\nassets: 3 files {} bytes (documents 1 files {doc} bytes, models 0 files 0 bytes, images 2 files {} bytes, sounds 0 files 0 bytes, environments 0 files 0 bytes)\ndocuments:\nscenes/main.scene.toml {doc}\ndocuments total: {doc} bytes\nimages:\nassets/big.png {big}\nassets/small.png {small}\nimages total: {} bytes",
                 big + doc + small,
+                big + small,
                 big + small
             )
         );
