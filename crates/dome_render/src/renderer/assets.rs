@@ -199,6 +199,10 @@ impl Renderer {
         Sampler::new(&self.device, desc)
     }
 
+    pub fn set_shadow_grace_frames(&mut self, frames: u8) {
+        self.vsm.set_grace(frames);
+    }
+
     pub fn bake(&mut self, panorama: &Texture, sampler: &Sampler) -> BakeRequest {
         BakeRequest::new(self.baker.submit(panorama, sampler))
     }

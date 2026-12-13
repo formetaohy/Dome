@@ -27,6 +27,8 @@ pub(crate) const SHADOW_BATCH: usize = 8;
 const TOTAL_VPAGES: usize = PROBE_BASE + PROBE_SLOTS * PROBE_PAGES_PER_SLOT;
 const VIEW_BYTES: u64 = std::mem::size_of::<ViewRecord>() as u64;
 const WIDE: f32 = std::f32::consts::FRAC_PI_2;
+const DEFAULT_GRACE_FRAMES: u8 = 1;
+const MAX_GRACE_BONUS: u8 = 3;
 
 const FACES: [(Vec3, Vec3); POINT_SHADOW_FACES as usize] = [
     (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0)),
@@ -215,6 +217,8 @@ pub(crate) struct VirtualShadows {
     prev_keys: [Option<CascadeKey>; 4],
     demanded: Vec<bool>,
     idle: Vec<u8>,
+    jitter: Vec<u8>,
+    grace: u8,
     dirty: Vec<bool>,
     tasks: Vec<PageTask>,
     probe_tasks: Vec<PageTask>,
@@ -267,6 +271,8 @@ impl VirtualShadows {
             prev_keys: [None, None, None, None],
             demanded: vec![false; TOTAL_VPAGES],
             idle: vec![0; TOTAL_VPAGES],
+            jitter: vec![0; TOTAL_VPAGES],
+            grace: DEFAULT_GRACE_FRAMES,
             dirty: vec![false; TOTAL_VPAGES],
             tasks: Vec::new(),
             probe_tasks: Vec::new(),
@@ -282,6 +288,10 @@ impl VirtualShadows {
             }
             cascade.generation = self.gens[at];
         }
+    }
+
+    pub(crate) fn set_grace(&mut self, grace: u8) {
+        self.grace = grace;
     }
 
     pub(crate) fn cascade_key(&self, at: usize) -> Option<CascadeKey> {
@@ -302,6 +312,7 @@ impl VirtualShadows {
             self.table.iter_mut().for_each(|entry| *entry = 0);
             self.reverse.iter_mut().for_each(|entry| *entry = -1);
             self.idle.iter_mut().for_each(|held| *held = 0);
+            self.jitter.iter_mut().for_each(|held| *held = 0);
             self.ring = 0;
         }
         self.demanded.iter_mut().for_each(|held| *held = false);
@@ -380,6 +391,8 @@ impl VirtualShadows {
             &mut self.reverse,
             &self.demanded,
             &mut self.idle,
+            &mut self.jitter,
+            self.grace,
             0..PROBE_BASE,
         );
         self.tasks.clear();
@@ -582,15 +595,23 @@ fn invalidate_undemanded(
     reverse: &mut [i32],
     demanded: &[bool],
     idle: &mut [u8],
+    jitter: &mut [u8],
+    grace: u8,
     range: std::ops::Range<usize>,
 ) {
     for vpage in range {
         if demanded[vpage] {
+            if idle[vpage] > 0 {
+                jitter[vpage] = jitter[vpage].saturating_add(1).min(MAX_GRACE_BONUS);
+            } else {
+                jitter[vpage] = jitter[vpage].saturating_sub(1);
+            }
             idle[vpage] = 0;
             continue;
         }
         idle[vpage] = idle[vpage].saturating_add(1);
-        if idle[vpage] <= 1 {
+        let allowed = grace.saturating_add(jitter[vpage].min(MAX_GRACE_BONUS));
+        if idle[vpage] <= allowed {
             continue;
         }
         let entry = table[vpage];
@@ -848,6 +869,7 @@ mod tests {
         let mut table = vec![0u32; 6];
         let mut reverse = vec![-1i32; 4];
         let mut idle = vec![0u8; 6];
+        let mut jitter = vec![0u8; 6];
         table[0] = (7 << 16) | 2;
         reverse[1] = 0;
         table[2] = (7 << 16) | 4;
@@ -855,7 +877,15 @@ mod tests {
         table[4] = (9 << 16) | 1;
         reverse[0] = 4;
         let demanded = [true, false, false, false, true, false];
-        invalidate_undemanded(&mut table, &mut reverse, &demanded, &mut idle, 0..5);
+        invalidate_undemanded(
+            &mut table,
+            &mut reverse,
+            &demanded,
+            &mut idle,
+            &mut jitter,
+            1,
+            0..5,
+        );
         // one idle frame is grace: entries survive it
         assert_eq!(table[0], (7 << 16) | 2);
         assert_eq!(reverse[1], 0);
@@ -864,7 +894,15 @@ mod tests {
         assert_eq!(table[4], (9 << 16) | 1);
         assert_eq!(table[5], 0);
         // a second idle frame invalidates them
-        invalidate_undemanded(&mut table, &mut reverse, &demanded, &mut idle, 0..5);
+        invalidate_undemanded(
+            &mut table,
+            &mut reverse,
+            &demanded,
+            &mut idle,
+            &mut jitter,
+            1,
+            0..5,
+        );
         assert_eq!(table[0], (7 << 16) | 2);
         assert_eq!(table[2], 0);
         assert_eq!(reverse[3], -1);
@@ -874,19 +912,145 @@ mod tests {
         reverse[2] = 1;
         let mut demanded = [false; 6];
         demanded[1] = true;
-        invalidate_undemanded(&mut table, &mut reverse, &demanded, &mut idle, 0..6);
+        invalidate_undemanded(
+            &mut table,
+            &mut reverse,
+            &demanded,
+            &mut idle,
+            &mut jitter,
+            1,
+            0..6,
+        );
         assert_eq!(table[1], (3 << 16) | 3);
         assert_eq!(table[0], (7 << 16) | 2);
         assert_eq!(table[4], (9 << 16) | 1);
         demanded[1] = false;
-        invalidate_undemanded(&mut table, &mut reverse, &demanded, &mut idle, 0..6);
+        invalidate_undemanded(
+            &mut table,
+            &mut reverse,
+            &demanded,
+            &mut idle,
+            &mut jitter,
+            1,
+            0..6,
+        );
         assert_eq!(table[1], (3 << 16) | 3);
         assert_eq!(table[0], 0);
         assert_eq!(reverse[1], -1);
         assert_eq!(table[4], 0);
-        invalidate_undemanded(&mut table, &mut reverse, &demanded, &mut idle, 0..6);
+        invalidate_undemanded(
+            &mut table,
+            &mut reverse,
+            &demanded,
+            &mut idle,
+            &mut jitter,
+            1,
+            0..6,
+        );
+        // the re-demand earned one bonus frame of grace
+        assert_eq!(table[1], (3 << 16) | 3);
+        invalidate_undemanded(
+            &mut table,
+            &mut reverse,
+            &demanded,
+            &mut idle,
+            &mut jitter,
+            1,
+            0..6,
+        );
         assert!(table.iter().all(|held| *held == 0));
         assert!(reverse.iter().all(|held| *held == -1));
+    }
+
+    #[test]
+    fn configured_grace_frames_are_honored() {
+        let mut table = vec![(5 << 16) | 1, (5 << 16) | 2];
+        let mut reverse = vec![0, 1];
+        let mut idle = vec![0u8; 2];
+        let mut jitter = vec![0u8; 2];
+        let demanded = [false, false];
+        invalidate_undemanded(
+            &mut table,
+            &mut reverse,
+            &demanded,
+            &mut idle,
+            &mut jitter,
+            0,
+            0..2,
+        );
+        assert_eq!(table, vec![0, 0]);
+        assert_eq!(reverse, vec![-1, -1]);
+
+        let mut table = vec![(5 << 16) | 1];
+        let mut reverse = vec![0];
+        let mut idle = vec![0u8; 1];
+        let mut jitter = vec![0u8; 1];
+        let demanded = [false];
+        for _ in 0..3 {
+            invalidate_undemanded(
+                &mut table,
+                &mut reverse,
+                &demanded,
+                &mut idle,
+                &mut jitter,
+                3,
+                0..1,
+            );
+            assert_eq!(table[0], (5 << 16) | 1);
+        }
+        invalidate_undemanded(
+            &mut table,
+            &mut reverse,
+            &demanded,
+            &mut idle,
+            &mut jitter,
+            3,
+            0..1,
+        );
+        assert_eq!(table[0], 0);
+        assert_eq!(reverse[0], -1);
+    }
+
+    #[test]
+    fn toggling_pages_earn_grace_and_stable_pages_lose_it() {
+        let mut table = vec![(5 << 16) | 1];
+        let mut reverse = vec![0];
+        let mut idle = vec![0u8; 1];
+        let mut jitter = vec![0u8; 1];
+        let run = |table: &mut Vec<u32>,
+                   reverse: &mut Vec<i32>,
+                   idle: &mut Vec<u8>,
+                   jitter: &mut Vec<u8>,
+                   demanded: bool| {
+            invalidate_undemanded(table, reverse, &[demanded], idle, jitter, 1, 0..1);
+        };
+        // three evict-and-return cycles earn the full bonus
+        for _ in 0..3 {
+            run(&mut table, &mut reverse, &mut idle, &mut jitter, false);
+            run(&mut table, &mut reverse, &mut idle, &mut jitter, false);
+            table[0] = (5 << 16) | 1;
+            reverse[0] = 0;
+            run(&mut table, &mut reverse, &mut idle, &mut jitter, true);
+        }
+        assert_eq!(jitter[0], 3);
+        // with the bonus the page survives four idle frames
+        for _ in 0..4 {
+            run(&mut table, &mut reverse, &mut idle, &mut jitter, false);
+            assert_eq!(table[0], (5 << 16) | 1);
+        }
+        run(&mut table, &mut reverse, &mut idle, &mut jitter, false);
+        assert_eq!(table[0], 0);
+        // stable demand decays the bonus back to the configured base
+        table[0] = (5 << 16) | 1;
+        reverse[0] = 0;
+        for _ in 0..4 {
+            run(&mut table, &mut reverse, &mut idle, &mut jitter, true);
+        }
+        assert_eq!(jitter[0], 0);
+        run(&mut table, &mut reverse, &mut idle, &mut jitter, false);
+        assert_eq!(table[0], (5 << 16) | 1);
+        run(&mut table, &mut reverse, &mut idle, &mut jitter, false);
+        assert_eq!(table[0], 0);
     }
 
     #[test]
