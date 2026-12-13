@@ -12,6 +12,7 @@ impl Renderer {
             )));
         }
         let device = context.device().clone();
+        let reflection_device = device.clone();
         let tables = program::table_capacity(&device)?;
         if CLUSTER_ARENA_BYTES > device.limits().max_storage_buffer_binding_size {
             return Err(GpuUnavailable::NoAdapter(format!(
@@ -428,6 +429,9 @@ impl Renderer {
             transparency_statistics,
             capture_overflow_statistics,
             frame: 0,
+            reflection_generations: 2,
+            reflection_gain: Readback::new(&reflection_device, "dome reflection gain readback", 4),
+            reflection_pixels: 0,
             memory: Memory::default(),
             journal_reader: None,
             mesh_generation: 0,

@@ -125,6 +125,37 @@ const TEMPORAL_RESOLVE: GraphicsShader = GraphicsShader {
     tables: None,
 };
 
+const REFLECTION_GAIN_TILES: ComputeShader = ComputeShader {
+    label: "reflection gain tiles",
+    source: shader!(reflection_gain_tiles),
+    entry: "tiles",
+    bindings: &[
+        BindingSpec::sampled_texture(0, GAIN_CURRENT),
+        BindingSpec::sampled_texture(0, GAIN_PREVIOUS),
+        BindingSpec::writable_storage(0, GAIN_PARTIALS),
+    ],
+    workgroup: crate::abi::WORKGROUP,
+};
+
+const REFLECTION_GAIN_REDUCE: ComputeShader = ComputeShader {
+    label: "reflection gain reduce",
+    source: shader!(reflection_gain_reduce),
+    entry: "reduce",
+    bindings: &[
+        BindingSpec::storage(0, GAIN_REDUCE_PARTIALS),
+        BindingSpec::writable_storage(0, GAIN_TOTAL),
+    ],
+    workgroup: 1,
+};
+
+pub(crate) fn reflection_gain_tiles() -> &'static ComputeShader {
+    &REFLECTION_GAIN_TILES
+}
+
+pub(crate) fn reflection_gain_reduce() -> &'static ComputeShader {
+    &REFLECTION_GAIN_REDUCE
+}
+
 pub(crate) fn transparency_resolve() -> &'static GraphicsShader {
     &TRANSPARENCY_RESOLVE
 }

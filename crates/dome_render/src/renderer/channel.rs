@@ -36,6 +36,21 @@ pub(super) struct ChannelFrame<'a> {
     pub(super) pool: Option<BindGroup>,
 }
 
+const MIN_REFLECTION_GENERATIONS: u32 = 2;
+const MAX_REFLECTION_GENERATIONS: u32 = 4;
+const GAIN_ESCALATE: f32 = 0.02;
+const GAIN_RELAX: f32 = 0.002;
+
+fn next_reflection_generations(current: u32, gain: f32) -> u32 {
+    if gain > GAIN_ESCALATE {
+        (current + 1).min(MAX_REFLECTION_GENERATIONS)
+    } else if gain < GAIN_RELAX {
+        current.saturating_sub(1).max(MIN_REFLECTION_GENERATIONS)
+    } else {
+        current.clamp(MIN_REFLECTION_GENERATIONS, MAX_REFLECTION_GENERATIONS)
+    }
+}
+
 impl Renderer {
     pub(super) fn prepare_stage(
         &mut self,
@@ -653,6 +668,18 @@ impl Renderer {
                 }
             },
         );
+        match self.reflection_gain.take() {
+            Ok(Some(bytes)) => {
+                if bytes.len() == 4 && self.reflection_pixels > 0 {
+                    let sum = f32::from_le_bytes(bytes.as_chunks::<4>().0[0]);
+                    let gain = sum / (3.0 * self.reflection_pixels as f32);
+                    self.reflection_generations =
+                        next_reflection_generations(self.reflection_generations, gain);
+                }
+            }
+            Ok(None) => {}
+            Err(failure) => panic!("{failure}"),
+        }
         if scene {
             let reflective = self
                 .all_runs
@@ -660,31 +687,35 @@ impl Renderer {
                 .any(|run| run.reflective && !run.transmissive);
             self.post.transmit(submission, &scene_depth);
             if reflective {
-                submission.render(
-                    Pass::keep("reflection", self.post.hdr())
-                        .kept(self.temporality.target())
-                        .depth(&scene_depth, DepthOps::KEEP),
-                    |render| {
-                        for run in &self.all_runs {
-                            if run.reflective && !run.transmissive {
-                                self.draw_run(render, run, &draw, &main_view, &pool);
+                let generations = self
+                    .reflection_generations
+                    .clamp(MIN_REFLECTION_GENERATIONS, MAX_REFLECTION_GENERATIONS);
+                let measure = self.reflection_gain.free();
+                for generation in 0..generations {
+                    submission.render(
+                        Pass::keep("reflection", self.post.hdr())
+                            .kept(self.temporality.target())
+                            .depth(&scene_depth, DepthOps::KEEP),
+                        |render| {
+                            for run in &self.all_runs {
+                                if run.reflective && !run.transmissive {
+                                    self.draw_run(render, run, &draw, &main_view, &pool);
+                                }
                             }
-                        }
-                    },
-                );
-                self.post.transmit(submission, &scene_depth);
-                submission.render(
-                    Pass::keep("reflection", self.post.hdr())
-                        .kept(self.temporality.target())
-                        .depth(&scene_depth, DepthOps::KEEP),
-                    |render| {
-                        for run in &self.all_runs {
-                            if run.reflective && !run.transmissive {
-                                self.draw_run(render, run, &draw, &main_view, &pool);
-                            }
-                        }
-                    },
-                );
+                        },
+                    );
+                    if generation + 1 == generations {
+                        break;
+                    }
+                    if measure && generation + 2 == generations {
+                        self.post.snapshot(submission);
+                    }
+                    self.post.transmit(submission, &scene_depth);
+                }
+                if measure {
+                    self.reflection_pixels = frame.texture.width() * frame.texture.height();
+                    self.post.measure(submission, &mut self.reflection_gain);
+                }
             }
             submission.render(
                 Pass::keep("transmission", self.post.hdr())
@@ -739,5 +770,38 @@ impl Renderer {
                 }
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generations_escalate_on_high_gain_and_cap() {
+        assert_eq!(next_reflection_generations(2, GAIN_ESCALATE * 10.0), 3);
+        assert_eq!(next_reflection_generations(3, GAIN_ESCALATE * 10.0), 4);
+        assert_eq!(
+            next_reflection_generations(MAX_REFLECTION_GENERATIONS, GAIN_ESCALATE * 10.0),
+            MAX_REFLECTION_GENERATIONS
+        );
+    }
+
+    #[test]
+    fn generations_relax_on_low_gain_and_floor() {
+        assert_eq!(next_reflection_generations(4, 0.0), 3);
+        assert_eq!(next_reflection_generations(3, GAIN_RELAX * 0.1), 2);
+        assert_eq!(
+            next_reflection_generations(MIN_REFLECTION_GENERATIONS, 0.0),
+            MIN_REFLECTION_GENERATIONS
+        );
+    }
+
+    #[test]
+    fn generations_hold_between_thresholds() {
+        let mid = (GAIN_ESCALATE + GAIN_RELAX) * 0.5;
+        assert_eq!(next_reflection_generations(2, mid), 2);
+        assert_eq!(next_reflection_generations(3, mid), 3);
+        assert_eq!(next_reflection_generations(4, mid), 4);
     }
 }

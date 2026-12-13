@@ -76,8 +76,8 @@ use dome_ecs::{
 use dome_gpu::{
     AddressMode, BindGroup, BufferUsages, ColorTarget, CompareFunction, ComputePipeline, Culling,
     DepthOps, Device, Draw, FilterMode, Gpu, GpuBuffer, GpuUnavailable, GraphicsPipeline,
-    MipFilter, Pass, PipelineState, Queue, Sampler, SamplerDesc, Submission, SubmissionIndex,
-    SurfaceFrame, Texture, TextureFormat, TextureUsages, Timestamps, Viewport,
+    MipFilter, Pass, PipelineState, Queue, Readback, Sampler, SamplerDesc, Submission,
+    SubmissionIndex, SurfaceFrame, Texture, TextureFormat, TextureUsages, Timestamps, Viewport,
 };
 use dome_math::{Mat4, Vec2, Vec3};
 use std::collections::VecDeque;
@@ -251,6 +251,9 @@ pub struct Renderer {
     transparency_statistics: u32,
     capture_overflow_statistics: u32,
     frame: u64,
+    reflection_generations: u32,
+    reflection_gain: Readback,
+    reflection_pixels: u32,
     memory: Memory,
     journal_reader: Option<usize>,
     mesh_generation: u64,

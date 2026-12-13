@@ -1,9 +1,10 @@
 use crate::abi::{BloomRecord, BloomUpRecord, TonemapRecord};
 use crate::program;
 use dome_gpu::{
-    AddressMode, Binding, BufferUsages, ColorTarget, Device, Draw, FilterMode, GpuBuffer,
-    GraphicsPipeline, MipFilter, Pass, PipelineState, Queue, Resident, Sampler, SamplerDesc,
-    Submission, Texture, TextureFormat, TextureUsages, Timestamps, Timing,
+    AddressMode, Binding, BufferUsages, ColorTarget, ComputePipeline, Device, Draw, FilterMode,
+    GpuBuffer, GraphicsPipeline, MipFilter, Pass, PipelineState, Queue, Readback, Resident,
+    Sampler, SamplerDesc, Submission, Texture, TextureFormat, TextureRegion, TextureUsages,
+    Timestamps, Timing,
 };
 use std::mem::size_of;
 
@@ -40,6 +41,9 @@ struct Screen {
     down: Vec<Texture>,
     up: Vec<Texture>,
     settings: Settings,
+    gain_partials: GpuBuffer,
+    gain_total: GpuBuffer,
+    gain_tiles: u32,
 }
 
 struct Layout {
@@ -63,6 +67,8 @@ pub(crate) struct Post {
     tonemap: GraphicsPipeline,
     transmit: GraphicsPipeline,
     depth_copy: GraphicsPipeline,
+    gain_tiles: ComputePipeline,
+    gain_reduce: ComputePipeline,
     nearest: Sampler,
     filter: Sampler,
     scene_filter: Sampler,
@@ -117,6 +123,8 @@ impl Post {
                 &[ColorTarget::opaque(TextureFormat::R32Float)],
                 PipelineState::SCREEN,
             ),
+            gain_tiles: ComputePipeline::new(device, program::reflection_gain_tiles()),
+            gain_reduce: ComputePipeline::new(device, program::reflection_gain_reduce()),
             nearest: Sampler::new(
                 device,
                 SamplerDesc {
@@ -172,8 +180,9 @@ impl Post {
             return;
         }
         let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
-        let hdr = Texture::new(device, "dome hdr", width, height, 1, HDR_FORMAT, usage);
-        let lit = Texture::new(device, "dome lit", width, height, 1, HDR_FORMAT, usage);
+        let copyable = usage | TextureUsages::COPY_SRC | TextureUsages::COPY_DST;
+        let hdr = Texture::new(device, "dome hdr", width, height, 1, HDR_FORMAT, copyable);
+        let lit = Texture::new(device, "dome lit", width, height, 1, HDR_FORMAT, copyable);
         let transmission = Texture::new(
             device,
             "dome transmission",
@@ -283,6 +292,19 @@ impl Post {
             BufferUsages::STORAGE | BufferUsages::COPY_DST,
         );
         buffer.write(queue, &layout.bytes);
+        let gain_tiles = width.div_ceil(8) * height.div_ceil(8);
+        let gain_partials = GpuBuffer::new(
+            device,
+            "dome reflection gain partials",
+            u64::from(gain_tiles.max(1)) * 4,
+            BufferUsages::STORAGE,
+        );
+        let gain_total = GpuBuffer::new(
+            device,
+            "dome reflection gain",
+            4,
+            BufferUsages::STORAGE | BufferUsages::COPY_SRC,
+        );
         self.screen = Some(Screen {
             hdr,
             lit,
@@ -290,6 +312,9 @@ impl Post {
             depth_copy,
             down: levels,
             up: ups,
+            gain_partials,
+            gain_total,
+            gain_tiles,
             settings: Settings {
                 buffer,
                 extract,
@@ -395,6 +420,59 @@ impl Post {
                 },
             );
         }
+    }
+
+    pub(crate) fn snapshot(&self, submission: &mut Submission) {
+        let screen = self
+            .screen
+            .as_ref()
+            .expect("a post pipeline holds the frame it renders");
+        submission.copy_texture_region(
+            &screen.hdr,
+            TextureRegion::new(0, 0, screen.hdr.width(), screen.hdr.height()),
+            &screen.lit,
+            0,
+            0,
+        );
+    }
+
+    pub(crate) fn measure(&self, submission: &mut Submission, readback: &mut Readback) {
+        let screen = self
+            .screen
+            .as_ref()
+            .expect("a post pipeline holds the frame it renders");
+        let tiles = self.gain_tiles.bind_group(
+            0,
+            &[
+                Binding::texture(program::GAIN_CURRENT, &screen.hdr),
+                Binding::texture(program::GAIN_PREVIOUS, &screen.lit),
+                Binding::buffer(
+                    program::GAIN_PARTIALS,
+                    screen
+                        .gain_partials
+                        .binding(0, u64::from(screen.gain_tiles.max(1)) * 4),
+                ),
+            ],
+        );
+        submission.dispatch(
+            &self.gain_tiles,
+            &tiles,
+            [screen.gain_tiles.div_ceil(64).max(1), 1, 1],
+        );
+        let reduce = self.gain_reduce.bind_group(
+            0,
+            &[
+                Binding::buffer(
+                    program::GAIN_REDUCE_PARTIALS,
+                    screen
+                        .gain_partials
+                        .binding(0, u64::from(screen.gain_tiles.max(1)) * 4),
+                ),
+                Binding::buffer(program::GAIN_TOTAL, screen.gain_total.binding(0, 4)),
+            ],
+        );
+        submission.dispatch(&self.gain_reduce, &reduce, [1, 1, 1]);
+        readback.copy(submission, &screen.gain_total, 4);
     }
 
     pub(crate) fn resolve(

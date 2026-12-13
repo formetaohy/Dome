@@ -177,6 +177,9 @@ impl Renderer {
             .unwrap_or_else(|failure| panic!("{failure}"));
         self.transparency.committed(&committed);
         self.captures.committed(&committed);
+        if self.reflection_gain.staged() {
+            self.reflection_gain.commit(&committed);
+        }
         if let Some(held) = timings {
             held.committed(&committed);
         }
