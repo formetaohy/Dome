@@ -64,7 +64,7 @@ pub fn validate(root: &Path) -> Result<String, String> {
         1 => String::from("1 scene validates"),
         count => format!("{count} scenes validate"),
     };
-    let assets = summary(&documents, &scenes)?;
+    let assets = summary(&root, &documents, &scenes)?;
     Ok(format!("{headline}\n{assets}"))
 }
 
@@ -74,7 +74,7 @@ const IMAGE: usize = 2;
 const SOUND: usize = 3;
 const ENVIRONMENT: usize = 4;
 
-fn summary(documents: &[PathBuf], scenes: &[Arc<Scene>]) -> Result<String, String> {
+fn summary(root: &Path, documents: &[PathBuf], scenes: &[Arc<Scene>]) -> Result<String, String> {
     let mut files: HashMap<PathBuf, usize> = HashMap::new();
     let mut add = |path: PathBuf, kind: usize| -> Result<(), String> {
         let canonical = path
@@ -106,13 +106,26 @@ fn summary(documents: &[PathBuf], scenes: &[Arc<Scene>]) -> Result<String, Strin
     }
     let mut counts = [0usize; 5];
     let mut bytes = 0u64;
+    let mut detail = Vec::with_capacity(files.len());
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|error| format!("the folder {} resolves: {error}", root.display()))?;
     for (path, kind) in &files {
         counts[*kind] += 1;
-        bytes += fs::metadata(path)
+        let len = fs::metadata(path)
             .map_err(|error| format!("the asset {} sizes: {error}", path.display()))?
             .len();
+        bytes += len;
+        let shown = path
+            .strip_prefix(&canonical_root)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        detail.push((shown, len));
     }
-    Ok(format!(
+    detail.sort();
+    let mut lines = vec![format!(
         "assets: {} files {} bytes (documents {}, models {}, images {}, sounds {}, environments {})",
         files.len(),
         bytes,
@@ -121,7 +134,11 @@ fn summary(documents: &[PathBuf], scenes: &[Arc<Scene>]) -> Result<String, Strin
         counts[IMAGE],
         counts[SOUND],
         counts[ENVIRONMENT],
-    ))
+    )];
+    for (shown, len) in detail {
+        lines.push(format!("{shown} {len}"));
+    }
+    Ok(lines.join("\n"))
 }
 
 fn collect(
@@ -217,7 +234,7 @@ mesh = { mesh = \"cube\", material = \"grey\", tint = [1.0, 1.0, 1.0] }
         assert_eq!(
             summary,
             format!(
-                "1 scene validates\nassets: 1 files {bytes} bytes (documents 1, models 0, images 0, sounds 0, environments 0)"
+                "1 scene validates\nassets: 1 files {bytes} bytes (documents 1, models 0, images 0, sounds 0, environments 0)\nscenes/main.scene.toml {bytes}"
             )
         );
         fs::remove_dir_all(&root).unwrap();
