@@ -51,7 +51,7 @@ pub(crate) struct Instances {
     dense: Vec<Slot>,
     sparse: Vec<u32>,
     spheres: Vec<(Vec3, f32)>,
-    dirty: Vec<u32>,
+    dirty: std::collections::BTreeSet<u32>,
     removed: Vec<Entity>,
     removed_bounds: Vec<(Vec3, f32)>,
     structure: bool,
@@ -64,7 +64,7 @@ impl Instances {
             dense: Vec::new(),
             sparse: Vec::new(),
             spheres: Vec::new(),
-            dirty: Vec::new(),
+            dirty: std::collections::BTreeSet::new(),
             removed: Vec::new(),
             removed_bounds: Vec::new(),
             structure: false,
@@ -128,7 +128,7 @@ impl Instances {
         if at != last {
             let moved = self.dense[at].entity;
             self.sparse[moved.index() as usize] = dense;
-            self.dirty.push(dense);
+            self.dirty.insert(dense);
         }
         self.structure = true;
         Some(removed)
@@ -164,7 +164,7 @@ impl Instances {
         (self.dense.get(dense as usize).map(|slot| slot.entity) == Some(entity)).then_some(dense)
     }
 
-    pub(crate) fn dirty(&self) -> &[u32] {
+    pub(crate) fn dirty(&self) -> &std::collections::BTreeSet<u32> {
         &self.dirty
     }
 
@@ -189,7 +189,7 @@ impl Instances {
     }
 
     pub(crate) fn mark(&mut self, index: usize) {
-        self.dirty.push(index as u32);
+        self.dirty.insert(index as u32);
     }
 
     pub(crate) fn set_sphere(&mut self, index: usize, bounds: (Vec3, f32)) {
@@ -231,6 +231,19 @@ mod tests {
         assert_eq!(instances.removed(), &[b]);
         assert!(instances.dirty().contains(&1));
         assert!(instances.remove(b).is_none());
+    }
+
+    #[test]
+    fn dirty_marks_are_sorted_and_unique() {
+        let mut instances = Instances::new();
+        instances.mark(4);
+        instances.mark(1);
+        instances.mark(4);
+        instances.mark(2);
+        let collected: Vec<u32> = instances.dirty().iter().copied().collect();
+        assert_eq!(collected, [1, 2, 4]);
+        instances.begin();
+        assert!(instances.dirty().is_empty());
     }
 
     #[test]

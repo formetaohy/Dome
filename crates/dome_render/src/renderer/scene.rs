@@ -364,9 +364,7 @@ impl Renderer {
         );
         swept.extend_from_slice(instances.removed_bounds());
         dirty.clear();
-        dirty.extend_from_slice(instances.dirty());
-        dirty.sort_unstable();
-        dirty.dedup();
+        dirty.extend(instances.dirty().iter().copied());
         records.clear();
         runs.clear();
         crate::runs::of(dirty, runs);

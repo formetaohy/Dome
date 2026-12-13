@@ -93,6 +93,7 @@ pub(crate) struct Palettes {
     runs: Vec<(u32, u32, u32)>,
     dirty: Vec<(u32, Entity)>,
     whole: Vec<(u32, Entity)>,
+    changed: bool,
 }
 
 impl Palettes {
@@ -110,6 +111,7 @@ impl Palettes {
             runs: Vec::new(),
             dirty: Vec::new(),
             whole: Vec::new(),
+            changed: true,
         }
     }
 
@@ -139,6 +141,7 @@ impl Palettes {
         if let Some(released) = self.held.remove(&entity) {
             self.release(released.range);
             self.coalesce();
+            self.changed = true;
         }
     }
 
@@ -149,6 +152,7 @@ impl Palettes {
         center: Vec3,
         radius: f32,
     ) -> Posed {
+        self.changed = true;
         assert!(
             !joints.is_empty(),
             "a skinned instance poses at least one joint",
@@ -207,6 +211,10 @@ impl Palettes {
     }
 
     pub(crate) fn commit(&mut self, device: &Device, queue: &Queue) {
+        if !self.changed {
+            return;
+        }
+        self.changed = false;
         self.fit(device, queue, self.used);
         self.posed = self.base();
         let at = self.at;
