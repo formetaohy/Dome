@@ -17,7 +17,7 @@ mod record;
 use channel::ChannelFrame;
 use graph::Graph;
 use groups::Groups;
-use present::Queued;
+use present::{Queued, spot_cone_gap};
 use record::{FrameRecord, FrameShared};
 use scene::Collection;
 use scratch::Scratch;
@@ -441,6 +441,7 @@ impl Renderer {
             } else {
                 collection.batches.len() as u32
             },
+            spot_gap: spot_cone_gap(collection.lights),
         };
         self.commit(submission, timings, surface, queued, drawn);
         if let Some(bake) = frame.bake {

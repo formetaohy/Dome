@@ -6,6 +6,17 @@ pub(super) struct Queued {
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) batches: u32,
+    pub(super) spot_gap: Option<f32>,
+}
+
+pub(super) fn spot_cone_gap(lights: &[PointLightRecord]) -> Option<f32> {
+    lights
+        .iter()
+        .filter(|record| record.spot.w >= 0.0)
+        .map(|record| {
+            record.spot.w.clamp(-1.0, 1.0).acos() - record.radiance.w.clamp(-1.0, 1.0).acos()
+        })
+        .reduce(f32::min)
 }
 
 #[derive(Clone, Copy)]
@@ -52,6 +63,7 @@ fn stats_of(
         lights: lights(regions.cluster).joined(lights(regions.capture_cluster)),
         transparency: counted[regions.transparency as usize][0],
         capture_overflow: counted[regions.capture_overflow as usize][0],
+        spot_cone_gap: queued.spot_gap,
         memory,
     }
 }
@@ -196,5 +208,62 @@ impl Renderer {
             Some(held) if held.0 == self.frame => held.1 = index,
             _ => self.frames.push_back((self.frame, index)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::abi::{Fvec4, PointLightRecord};
+
+    fn record(inner: f32, outer: f32, spot: bool) -> PointLightRecord {
+        PointLightRecord {
+            position: Fvec4 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 10.0,
+            },
+            radiance: Fvec4 {
+                x: 1.0,
+                y: 1.0,
+                z: 1.0,
+                w: inner.cos(),
+            },
+            shadow: Fvec4 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 0.0,
+            },
+            spot: Fvec4 {
+                x: 0.0,
+                y: 0.0,
+                z: -1.0,
+                w: if spot { outer.cos() } else { -1.0 },
+            },
+            spot_right: Fvec4 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 0.0,
+            },
+            spot_up: Fvec4 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 0.0,
+            },
+        }
+    }
+
+    #[test]
+    fn spot_cone_gap_takes_the_minimum_over_spots() {
+        assert_eq!(spot_cone_gap(&[]), None);
+        assert_eq!(spot_cone_gap(&[record(0.1, 0.9, false)]), None);
+        let gap = spot_cone_gap(&[record(0.1, 0.9, true), record(0.3, 0.8, true)]).expect("spots");
+        assert!((gap - 0.5).abs() < 1e-6, "{gap}");
+        let single = spot_cone_gap(&[record(0.25, 0.75, true)]).expect("one spot");
+        assert!((single - 0.5).abs() < 1e-6, "{single}");
     }
 }
