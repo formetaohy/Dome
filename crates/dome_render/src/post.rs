@@ -29,11 +29,13 @@ struct Settings {
     down: Vec<u64>,
     up: Vec<u64>,
     tonemap: u64,
+    transmit: Vec<u64>,
 }
 
 struct Screen {
     hdr: Texture,
     lit: Texture,
+    transmission: Texture,
     down: Vec<Texture>,
     up: Vec<Texture>,
     settings: Settings,
@@ -58,7 +60,9 @@ pub(crate) struct Post {
     down: GraphicsPipeline,
     up: GraphicsPipeline,
     tonemap: GraphicsPipeline,
+    transmit: GraphicsPipeline,
     filter: Sampler,
+    scene_filter: Sampler,
     vertical: f32,
     screen: Option<Screen>,
     extract_settings: Resident,
@@ -98,12 +102,29 @@ impl Post {
                 &[ColorTarget::opaque(format)],
                 PipelineState::SCREEN,
             ),
+            transmit: GraphicsPipeline::new(
+                device,
+                program::transmission_down(),
+                &[ColorTarget::opaque(HDR_FORMAT)],
+                PipelineState::SCREEN,
+            ),
             filter: Sampler::new(
                 device,
                 SamplerDesc {
                     min_filter: FilterMode::Linear,
                     mag_filter: FilterMode::Linear,
                     mip_filter: MipFilter::Nearest,
+                    address_mode_u: AddressMode::ClampToEdge,
+                    address_mode_v: AddressMode::ClampToEdge,
+                    compare: None,
+                },
+            ),
+            scene_filter: Sampler::new(
+                device,
+                SamplerDesc {
+                    min_filter: FilterMode::Linear,
+                    mag_filter: FilterMode::Linear,
+                    mip_filter: MipFilter::Linear,
                     address_mode_u: AddressMode::ClampToEdge,
                     address_mode_v: AddressMode::ClampToEdge,
                     compare: None,
@@ -133,6 +154,15 @@ impl Post {
         let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
         let hdr = Texture::new(device, "dome hdr", width, height, 1, HDR_FORMAT, usage);
         let lit = Texture::new(device, "dome lit", width, height, 1, HDR_FORMAT, usage);
+        let transmission = Texture::new(
+            device,
+            "dome transmission",
+            width,
+            height,
+            Texture::full_mip_levels(width, height),
+            HDR_FORMAT,
+            usage,
+        );
         let dimensions = dimensions_of(width, height);
         let levels = dimensions
             .iter()
@@ -201,6 +231,22 @@ impl Post {
             source_width: width as f32,
             source_height: height as f32,
         }));
+        let transmit = (0..transmission.mip_count())
+            .map(|level| {
+                let (source_width, source_height) = if level == 0 {
+                    (width, height)
+                } else {
+                    transmission.level_extent(level - 1)
+                };
+                layout.push(bytemuck::bytes_of(&BloomRecord {
+                    source_width: source_width as f32,
+                    source_height: source_height as f32,
+                    vertical: self.vertical,
+                    threshold: 0.0,
+                    knee: 0.0,
+                }))
+            })
+            .collect();
         let buffer = GpuBuffer::new(
             device,
             "dome post settings",
@@ -211,6 +257,7 @@ impl Post {
         self.screen = Some(Screen {
             hdr,
             lit,
+            transmission,
             down: levels,
             up: ups,
             settings: Settings {
@@ -219,6 +266,7 @@ impl Post {
                 down,
                 up,
                 tonemap,
+                transmit,
             },
         });
     }
@@ -237,6 +285,55 @@ impl Post {
             .as_ref()
             .expect("a post pipeline holds the frame it renders")
             .lit
+    }
+
+    pub(crate) fn transmission(&self) -> &Texture {
+        &self
+            .screen
+            .as_ref()
+            .expect("a post pipeline holds the frame it renders")
+            .transmission
+    }
+
+    pub(crate) fn transmission_sampler(&self) -> &Sampler {
+        &self.scene_filter
+    }
+
+    pub(crate) fn transmit(&mut self, submission: &mut Submission) {
+        let screen = self
+            .screen
+            .as_ref()
+            .expect("a post pipeline holds the frame it renders");
+        for level in 0..screen.transmission.mip_count() {
+            let source = if level == 0 {
+                screen.hdr.clone()
+            } else {
+                screen.transmission.level(level - 1)
+            };
+            let frame_entries = [Binding::buffer(
+                program::BLOOM_SETTINGS,
+                screen
+                    .settings
+                    .buffer
+                    .binding(screen.settings.transmit[level as usize], BLOOM_BYTES),
+            )];
+            let frame = self.transmit.bind_group(0, &frame_entries);
+            let source_entries = [
+                Binding::texture(program::TRANSMIT_SOURCE, &source),
+                Binding::sampler(program::TRANSMIT_FILTER, &self.filter),
+            ];
+            let source_group = self.transmit.bind_group(1, &source_entries);
+            submission.render(
+                Pass::new("transmission", &screen.transmission, CLEAR).level(level),
+                |render| {
+                    render.draw(Draw::new(
+                        &self.transmit,
+                        &[frame, source_group],
+                        FULLSCREEN_VERTICES,
+                    ));
+                },
+            );
+        }
     }
 
     pub(crate) fn resolve(

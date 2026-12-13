@@ -479,6 +479,23 @@ fn material_rule(scene: &Scene, material: &MaterialEntry, what: &str) -> Result<
             material.id, material.asset.anisotropy_rotation,
         ));
     }
+    if !(0.0..=1.0).contains(&material.asset.transmission)
+        || !material.asset.ior.is_finite()
+        || material.asset.ior < 1.0
+        || !material.asset.thickness.is_finite()
+        || material.asset.thickness < 0.0
+        || material.asset.attenuation_distance.is_nan()
+        || material.asset.attenuation_distance <= 0.0
+    {
+        return Err(format!(
+            "{what} holds the material {} of transmission {} at index of refraction {} and thickness {} over attenuation distance {}",
+            material.id,
+            material.asset.transmission,
+            material.asset.ior,
+            material.asset.thickness,
+            material.asset.attenuation_distance,
+        ));
+    }
     if !(0.0..=1.0).contains(&material.asset.occlusion_strength) {
         return Err(format!(
             "{what} holds the material {} of occlusion strength {}",
@@ -489,6 +506,7 @@ fn material_rule(scene: &Scene, material: &MaterialEntry, what: &str) -> Result<
         ("base color", material.asset.base_color),
         ("emissive", material.asset.emissive),
         ("sheen color", material.asset.sheen_color),
+        ("attenuation color", material.asset.attenuation_color),
     ] {
         if !(0.0..=1.0).contains(&color.x)
             || !(0.0..=1.0).contains(&color.y)

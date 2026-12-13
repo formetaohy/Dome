@@ -64,6 +64,13 @@ pub struct MaterialAsset {
     pub anisotropy: f32,
     pub anisotropy_rotation: f32,
     pub anisotropy_image: Option<MaterialTexture>,
+    pub ior: f32,
+    pub transmission: f32,
+    pub transmission_image: Option<MaterialTexture>,
+    pub thickness: f32,
+    pub thickness_image: Option<MaterialTexture>,
+    pub attenuation_color: Vec3,
+    pub attenuation_distance: f32,
 }
 
 impl MaterialAsset {
@@ -102,6 +109,13 @@ impl MaterialAsset {
             anisotropy: 0.0,
             anisotropy_rotation: 0.0,
             anisotropy_image: None,
+            ior: 1.5,
+            transmission: 0.0,
+            transmission_image: None,
+            thickness: 0.0,
+            thickness_image: None,
+            attenuation_color: Vec3::ONE,
+            attenuation_distance: f32::INFINITY,
         }
     }
 
@@ -112,7 +126,7 @@ impl MaterialAsset {
             .any(|held| held.image.as_str() == id)
     }
 
-    pub fn textures(&self) -> [&Option<MaterialTexture>; 12] {
+    pub fn textures(&self) -> [&Option<MaterialTexture>; 14] {
         [
             &self.base_color_image,
             &self.metallic_roughness_image,
@@ -126,6 +140,8 @@ impl MaterialAsset {
             &self.sheen_color_image,
             &self.sheen_roughness_image,
             &self.anisotropy_image,
+            &self.transmission_image,
+            &self.thickness_image,
         ]
     }
 }

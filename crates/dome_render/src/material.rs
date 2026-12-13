@@ -15,7 +15,7 @@ const ANISOTROPY_DEFAULT: [u8; 4] = [255, 128, 255, 255];
 
 pub(crate) const DEFAULT_TEXTURES: u32 = 4;
 pub(crate) const DEFAULT_SAMPLERS: u32 = 1;
-pub(crate) const IMAGE_SLOTS: u32 = 12;
+pub(crate) const IMAGE_SLOTS: u32 = 14;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AlphaMode {
@@ -185,6 +185,13 @@ pub struct MaterialDesc {
     anisotropy: f32,
     anisotropy_rotation: f32,
     anisotropy_image: Option<MaterialImage>,
+    ior: f32,
+    transmission: f32,
+    transmission_image: Option<MaterialImage>,
+    thickness: f32,
+    thickness_image: Option<MaterialImage>,
+    attenuation_color: Vec3,
+    attenuation_distance: f32,
 }
 
 impl MaterialDesc {
@@ -228,6 +235,13 @@ impl MaterialDesc {
             anisotropy: 0.0,
             anisotropy_rotation: 0.0,
             anisotropy_image: None,
+            ior: 1.5,
+            transmission: 0.0,
+            transmission_image: None,
+            thickness: 0.0,
+            thickness_image: None,
+            attenuation_color: Vec3::ONE,
+            attenuation_distance: f32::INFINITY,
         }
     }
 
@@ -420,6 +434,44 @@ impl MaterialDesc {
         self
     }
 
+    pub fn transmission(
+        mut self,
+        transmission: f32,
+        ior: f32,
+        thickness: f32,
+        attenuation_color: Vec3,
+        attenuation_distance: f32,
+    ) -> Self {
+        assert!(
+            (0.0..=1.0).contains(&transmission)
+                && ior.is_finite()
+                && ior >= 1.0
+                && thickness.is_finite()
+                && thickness >= 0.0
+                && (0.0..=1.0).contains(&attenuation_color.x)
+                && (0.0..=1.0).contains(&attenuation_color.y)
+                && (0.0..=1.0).contains(&attenuation_color.z)
+                && attenuation_distance > 0.0,
+            "a material transmission of {transmission} at index of refraction {ior} and thickness {thickness} over attenuation distance {attenuation_distance} lies outside its range",
+        );
+        self.transmission = transmission;
+        self.ior = ior;
+        self.thickness = thickness;
+        self.attenuation_color = attenuation_color;
+        self.attenuation_distance = attenuation_distance;
+        self
+    }
+
+    pub fn transmission_image(mut self, image: MaterialImage) -> Self {
+        self.transmission_image = Some(image);
+        self
+    }
+
+    pub fn thickness_image(mut self, image: MaterialImage) -> Self {
+        self.thickness_image = Some(image);
+        self
+    }
+
     pub fn dielectric(mut self, dielectric: f32) -> Self {
         assert!(
             (0.0..=1.0).contains(&dielectric),
@@ -443,6 +495,8 @@ impl MaterialDesc {
             self.sheen_color_image.as_ref(),
             self.sheen_roughness_image.as_ref(),
             self.anisotropy_image.as_ref(),
+            self.transmission_image.as_ref(),
+            self.thickness_image.as_ref(),
         ]
     }
 }
@@ -592,6 +646,12 @@ impl Page {
                 anisotropy_default,
                 clamp,
             ),
+            transmission_texture: self.texture(
+                desc.transmission_image.as_ref(),
+                white_linear,
+                clamp,
+            ),
+            thickness_texture: self.texture(desc.thickness_image.as_ref(), white_linear, clamp),
             metallic: desc.metallic,
             roughness: desc.roughness,
             normal_scale: desc.normal_scale,
@@ -609,6 +669,11 @@ impl Page {
             sheen_roughness: desc.sheen_roughness,
             anisotropy: desc.anisotropy,
             anisotropy_rotation: desc.anisotropy_rotation,
+            attenuation_color: vector(desc.attenuation_color),
+            transmission: desc.transmission,
+            ior: desc.ior,
+            thickness: desc.thickness,
+            attenuation_distance: desc.attenuation_distance,
             pad0: 0,
             pad1: 0,
             pad2: 0,
@@ -718,6 +783,8 @@ impl Page {
             record.sheen_color_texture,
             record.sheen_roughness_texture,
             record.anisotropy_texture,
+            record.transmission_texture,
+            record.thickness_texture,
         ] {
             self.release_texture(held.image);
             self.release_sampler(held.sampler);
@@ -798,6 +865,7 @@ struct Held {
     page: u32,
     mode: AlphaMode,
     sided: bool,
+    transmissive: bool,
     shadow: ShadowMaterial,
     shadow_texture: Option<(Texture, u64)>,
 }
@@ -1145,6 +1213,14 @@ impl MaterialLibrary {
                 &desc.anisotropy_image,
                 "a material samples an anisotropy image of another format",
             ),
+            (
+                &desc.transmission_image,
+                "a material samples a transmission image of another format",
+            ),
+            (
+                &desc.thickness_image,
+                "a material samples a thickness image of another format",
+            ),
         ] {
             assert!(
                 image
@@ -1171,6 +1247,10 @@ impl MaterialLibrary {
 
     pub(crate) fn double_sided(&self, material: Material) -> bool {
         self.held(material).sided
+    }
+
+    pub(crate) fn transmissive(&self, material: Material) -> bool {
+        self.held(material).transmissive
     }
 
     pub(crate) fn page(&self, material: Material) -> u32 {
@@ -1228,6 +1308,7 @@ fn held_of(page: u32, desc: &MaterialDesc) -> Held {
         page,
         mode: desc.alpha_mode,
         sided: desc.double_sided,
+        transmissive: desc.transmission > 0.0 && desc.alpha_mode != AlphaMode::Blend,
         shadow: ShadowMaterial::of(desc),
         shadow_texture: shadow_texture_of(desc),
     }

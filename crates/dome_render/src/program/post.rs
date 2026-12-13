@@ -140,6 +140,24 @@ pub(crate) fn bloom_down() -> &'static GraphicsShader {
 pub(crate) fn bloom_up() -> &'static GraphicsShader {
     &BLOOM_UP
 }
+const TRANSMISSION_DOWN: GraphicsShader = GraphicsShader {
+    label: "transmission_down",
+    source: shader!(transmission_down),
+    vertex: "vertex",
+    fragment: "fragment",
+    bindings: &[
+        BindingSpec::storage(0, BLOOM_SETTINGS),
+        BindingSpec::sampled_texture(1, TRANSMIT_SOURCE),
+        BindingSpec::filtering_sampler(1, TRANSMIT_FILTER),
+    ],
+    targets: 1,
+    tables: None,
+};
+
+pub(crate) fn transmission_down() -> &'static GraphicsShader {
+    &TRANSMISSION_DOWN
+}
+
 const SSAO_BLUR: GraphicsShader = GraphicsShader {
     label: "ssao blur",
     source: shader!(ssao_blur),

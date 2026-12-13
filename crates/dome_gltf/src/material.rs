@@ -12,7 +12,8 @@ const UNLIT: &str = "KHR_materials_unlit";
 const CLEARCOAT: &str = "KHR_materials_clearcoat";
 const SHEEN: &str = "KHR_materials_sheen";
 const ANISOTROPY: &str = "KHR_materials_anisotropy";
-const MATERIAL_EXTENSIONS: [&str; 7] = [
+const TRANSMISSION: &str = "KHR_materials_transmission";
+const MATERIAL_EXTENSIONS: [&str; 8] = [
     EMISSIVE_STRENGTH,
     SPECULAR,
     IOR,
@@ -20,6 +21,7 @@ const MATERIAL_EXTENSIONS: [&str; 7] = [
     CLEARCOAT,
     SHEEN,
     ANISOTROPY,
+    TRANSMISSION,
 ];
 
 #[derive(serde::Deserialize)]
@@ -58,6 +60,17 @@ struct Sheen {
     sheen_color_texture: Option<TextureInfo>,
     sheen_roughness_factor: Option<f32>,
     sheen_roughness_texture: Option<TextureInfo>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Transmission {
+    transmission_factor: Option<f32>,
+    transmission_texture: Option<TextureInfo>,
+    thickness_factor: Option<f32>,
+    thickness_texture: Option<TextureInfo>,
+    attenuation_distance: Option<f32>,
+    attenuation_color: Option<[f32; 3]>,
 }
 
 #[derive(serde::Deserialize)]
@@ -154,10 +167,17 @@ pub struct Material {
     pub anisotropy: f32,
     pub anisotropy_rotation: f32,
     pub anisotropy_texture: Option<TextureSlot>,
+    pub ior: f32,
+    pub transmission: f32,
+    pub transmission_texture: Option<TextureSlot>,
+    pub thickness: f32,
+    pub thickness_texture: Option<TextureSlot>,
+    pub attenuation_color: Vec3,
+    pub attenuation_distance: f32,
 }
 
 impl Material {
-    pub fn slots(&self) -> [Option<TextureSlot>; 12] {
+    pub fn slots(&self) -> [Option<TextureSlot>; 14] {
         [
             self.base_color_texture,
             self.metallic_roughness_texture,
@@ -171,6 +191,8 @@ impl Material {
             self.sheen_color_texture,
             self.sheen_roughness_texture,
             self.anisotropy_texture,
+            self.transmission_texture,
+            self.thickness_texture,
         ]
     }
 
@@ -299,6 +321,13 @@ pub(crate) fn build(
                 anisotropy: held_ext.anisotropy,
                 anisotropy_rotation: held_ext.anisotropy_rotation,
                 anisotropy_texture: held_ext.anisotropy_texture,
+                ior: held_ext.ior,
+                transmission: held_ext.transmission,
+                transmission_texture: held_ext.transmission_texture,
+                thickness: held_ext.thickness,
+                thickness_texture: held_ext.thickness_texture,
+                attenuation_color: held_ext.attenuation_color,
+                attenuation_distance: held_ext.attenuation_distance,
             })
         })
         .collect()
@@ -316,6 +345,11 @@ struct Resolved {
     sheen_roughness: f32,
     anisotropy: f32,
     anisotropy_rotation: f32,
+    ior: f32,
+    transmission: f32,
+    thickness: f32,
+    attenuation_color: Vec3,
+    attenuation_distance: f32,
     specular_texture: Option<TextureSlot>,
     clearcoat_texture: Option<TextureSlot>,
     clearcoat_roughness_texture: Option<TextureSlot>,
@@ -323,6 +357,8 @@ struct Resolved {
     sheen_color_texture: Option<TextureSlot>,
     sheen_roughness_texture: Option<TextureSlot>,
     anisotropy_texture: Option<TextureSlot>,
+    transmission_texture: Option<TextureSlot>,
+    thickness_texture: Option<TextureSlot>,
 }
 
 impl Default for Resolved {
@@ -346,6 +382,13 @@ impl Default for Resolved {
             sheen_color_texture: None,
             sheen_roughness_texture: None,
             anisotropy_texture: None,
+            ior: 1.5,
+            transmission: 0.0,
+            thickness: 0.0,
+            attenuation_color: Vec3::ONE,
+            attenuation_distance: f32::INFINITY,
+            transmission_texture: None,
+            thickness_texture: None,
         }
     }
 }
@@ -393,6 +436,7 @@ fn extensions(
     }
     let ratio = (ior - 1.0) / (ior + 1.0);
     held.dielectric = ratio * ratio;
+    held.ior = ior;
     if let Some(specular) = extensions
         .parse::<Specular>(SPECULAR)
         .map_err(|error| format!("{what} holds the specular extension {error}"))?
@@ -490,6 +534,45 @@ fn extensions(
         }
         held.anisotropy_texture = anisotropy
             .anisotropy_texture
+            .as_ref()
+            .map(|info| slot(info, textures, what))
+            .transpose()?;
+    }
+    if let Some(transmission) = extensions
+        .parse::<Transmission>(TRANSMISSION)
+        .map_err(|error| format!("{what} holds the transmission extension {error}"))?
+    {
+        held.transmission = unit(
+            transmission.transmission_factor.unwrap_or(0.0),
+            what,
+            "transmission",
+        )?;
+        held.thickness = transmission.thickness_factor.unwrap_or(0.0);
+        if !held.thickness.is_finite() || held.thickness < 0.0 {
+            return Err(format!(
+                "{what} holds the thickness factor {}",
+                held.thickness
+            ));
+        }
+        held.attenuation_distance = transmission.attenuation_distance.unwrap_or(f32::INFINITY);
+        if held.attenuation_distance.is_nan() || held.attenuation_distance <= 0.0 {
+            return Err(format!(
+                "{what} holds the attenuation distance {}",
+                held.attenuation_distance
+            ));
+        }
+        let color = transmission.attenuation_color.unwrap_or([1.0; 3]);
+        if !color.iter().all(|value| (0.0..=1.0).contains(value)) {
+            return Err(format!("{what} holds the attenuation color {color:?}"));
+        }
+        held.attenuation_color = Vec3::new(color[0], color[1], color[2]);
+        held.transmission_texture = transmission
+            .transmission_texture
+            .as_ref()
+            .map(|info| slot(info, textures, what))
+            .transpose()?;
+        held.thickness_texture = transmission
+            .thickness_texture
             .as_ref()
             .map(|info| slot(info, textures, what))
             .transpose()?;

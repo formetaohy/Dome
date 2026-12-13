@@ -15,6 +15,7 @@ pub(crate) struct Batch {
     pub(crate) id: u32,
     pub(crate) mesh: Mesh,
     pub(crate) blended: bool,
+    pub(crate) transmissive: bool,
     pub(crate) two_sided: bool,
     pub(crate) page: u32,
 }
@@ -248,6 +249,7 @@ pub(crate) struct Run {
     pub(crate) count: u32,
     pub(crate) page: u32,
     pub(crate) blended: bool,
+    pub(crate) transmissive: bool,
     pub(crate) two_sided: bool,
 }
 
@@ -266,6 +268,7 @@ pub(crate) fn runs(
                 if run.start + run.count == at as u32
                     && run.page == batch.page
                     && run.blended == batch.blended
+                    && run.transmissive == batch.transmissive
                     && run.two_sided == batch.two_sided =>
             {
                 run.count += 1;
@@ -275,6 +278,7 @@ pub(crate) fn runs(
                 count: 1,
                 page: batch.page,
                 blended: batch.blended,
+                transmissive: batch.transmissive,
                 two_sided: batch.two_sided,
             }),
         }

@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const SUPPORTED_EXTENSIONS: [&str; 13] = [
+const SUPPORTED_EXTENSIONS: [&str; 14] = [
     "KHR_texture_transform",
     "KHR_materials_emissive_strength",
     "KHR_materials_specular",
@@ -21,6 +21,7 @@ const SUPPORTED_EXTENSIONS: [&str; 13] = [
     "KHR_materials_clearcoat",
     "KHR_materials_sheen",
     "KHR_materials_anisotropy",
+    "KHR_materials_transmission",
     "KHR_lights_punctual",
     "EXT_meshopt_compression",
     "EXT_texture_webp",
@@ -1019,7 +1020,9 @@ mod tests {
                 "KHR_materials_specular",
                 "KHR_materials_clearcoat",
                 "KHR_materials_sheen",
-                "KHR_materials_anisotropy"
+                "KHR_materials_anisotropy",
+                "KHR_materials_transmission",
+                "KHR_materials_ior"
             ],
             "buffers": [{"byteLength": png.len()}],
             "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": png.len()}],
@@ -1047,6 +1050,15 @@ mod tests {
                         "anisotropyStrength": 0.6,
                         "anisotropyRotation": 1.5,
                         "anisotropyTexture": {"index": 0}
+                    },
+                    "KHR_materials_ior": {"ior": 1.33},
+                    "KHR_materials_transmission": {
+                        "transmissionFactor": 0.9,
+                        "transmissionTexture": {"index": 0},
+                        "thicknessFactor": 0.25,
+                        "thicknessTexture": {"index": 0},
+                        "attenuationDistance": 0.5,
+                        "attenuationColor": [0.2, 0.5, 0.8]
                     }
                 }
             }]
@@ -1054,7 +1066,7 @@ mod tests {
         let bytes = container(&document, &png);
         let model = Model::open(&bytes, Path::new("extended.glb"), &crate::blobs::Files).unwrap();
         let material = &model.materials[0];
-        assert!((material.dielectric - 0.02).abs() < 0.001);
+        assert!((material.dielectric - 0.01).abs() < 0.001);
         assert_eq!(material.specular, 0.5);
         assert!(material.specular_texture.is_some());
         assert_eq!(material.clearcoat, 0.8);
@@ -1068,13 +1080,20 @@ mod tests {
         assert_eq!(material.anisotropy, 0.6);
         assert_eq!(material.anisotropy_rotation, 1.5);
         assert!(material.anisotropy_texture.is_some());
+        assert_eq!(material.ior, 1.33);
+        assert_eq!(material.transmission, 0.9);
+        assert!(material.transmission_texture.is_some());
+        assert_eq!(material.thickness, 0.25);
+        assert!(material.thickness_texture.is_some());
+        assert_eq!(material.attenuation_distance, 0.5);
+        assert_eq!(material.attenuation_color.y, 0.5);
         assert_eq!(
             material
                 .slots()
                 .iter()
                 .filter(|slot| slot.is_some())
                 .count(),
-            5
+            7
         );
     }
 

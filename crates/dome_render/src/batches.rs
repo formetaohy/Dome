@@ -10,6 +10,7 @@ use std::mem::size_of;
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Identity {
     pub(crate) blended: bool,
+    pub(crate) transmissive: bool,
     pub(crate) page: u32,
     pub(crate) mesh: Mesh,
     pub(crate) two_sided: bool,
@@ -18,9 +19,19 @@ pub(crate) struct Identity {
 }
 
 impl Identity {
-    fn order(&self) -> (bool, u32, bool, u32, u32, u32) {
+    fn phase(&self) -> u8 {
+        if self.blended {
+            2
+        } else if self.transmissive {
+            1
+        } else {
+            0
+        }
+    }
+
+    fn order(&self) -> (u8, u32, bool, u32, u32, u32) {
         (
-            self.blended,
+            self.phase(),
             self.page,
             self.two_sided,
             self.mesh.index(),
@@ -30,7 +41,7 @@ impl Identity {
     }
 
     fn same_group(&self, other: &Identity) -> bool {
-        self.blended == other.blended
+        self.phase() == other.phase()
             && self.page == other.page
             && self.mesh == other.mesh
             && self.two_sided == other.two_sided
@@ -355,10 +366,11 @@ impl Batches {
                 id: *id,
                 mesh: slot.identity.mesh,
                 blended: slot.identity.blended,
+                transmissive: slot.identity.transmissive,
                 two_sided: slot.identity.two_sided,
                 page: slot.identity.page,
             });
-            if !slot.identity.blended {
+            if slot.identity.phase() == 0 {
                 self.depth = position as u32 + 1;
             }
         }
@@ -496,6 +508,7 @@ mod tests {
     fn identity(mesh: u32, blended: bool) -> Identity {
         Identity {
             blended,
+            transmissive: false,
             page: 0,
             mesh: Mesh::independent(mesh),
             two_sided: false,
@@ -539,6 +552,30 @@ mod tests {
         assert_eq!(batches.table().len(), 1);
         assert!(batches.table()[0].blended);
         assert_eq!(batches.depth(), 0);
+    }
+
+    #[test]
+    fn transmissive_batches_sort_between_opaque_and_blended() {
+        let mut batches = Batches::new();
+        let blended = identity(1, true);
+        let glass = Identity {
+            transmissive: true,
+            ..identity(2, false)
+        };
+        let opaque = identity(3, false);
+        for held in [blended, glass, opaque] {
+            batches.ensure(held, &cluster(0), &geometry(10));
+            batches.adjust(held, 1);
+        }
+        assert!(batches.settle(1));
+        let table = batches.table();
+        assert_eq!(table[0].mesh, opaque.mesh);
+        assert!(!table[0].transmissive && !table[0].blended);
+        assert_eq!(table[1].mesh, glass.mesh);
+        assert!(table[1].transmissive && !table[1].blended);
+        assert_eq!(table[2].mesh, blended.mesh);
+        assert!(table[2].blended);
+        assert_eq!(batches.depth(), 1);
     }
 
     #[test]

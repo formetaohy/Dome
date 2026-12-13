@@ -155,6 +155,13 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
                     anisotropy: material.anisotropy,
                     anisotropy_rotation: material.anisotropy_rotation,
                     anisotropy_image: material.anisotropy_texture.map(&texture),
+                    ior: material.ior,
+                    transmission: material.transmission,
+                    transmission_image: material.transmission_texture.map(&texture),
+                    thickness: material.thickness,
+                    thickness_image: material.thickness_texture.map(&texture),
+                    attenuation_color: material.attenuation_color,
+                    attenuation_distance: material.attenuation_distance,
                 },
             )
         })

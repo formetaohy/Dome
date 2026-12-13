@@ -549,6 +549,28 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
         None => 0.0,
     };
     let anisotropy_image = material_texture(&mut fields, "anisotropy", what)?;
+    let ior = match fields.take("ior") {
+        Some(value) => value.f32_value(&format!("the index of refraction of {what}"))?,
+        None => 1.5,
+    };
+    let transmission = match fields.take("transmission") {
+        Some(value) => value.f32_value(&format!("the transmission factor of {what}"))?,
+        None => 0.0,
+    };
+    let transmission_image = material_texture(&mut fields, "transmission", what)?;
+    let thickness = match fields.take("thickness") {
+        Some(value) => value.f32_value(&format!("the thickness factor of {what}"))?,
+        None => 0.0,
+    };
+    let thickness_image = material_texture(&mut fields, "thickness", what)?;
+    let attenuation_color = match fields.take("attenuation_color") {
+        Some(value) => color(value, &format!("the attenuation color of {what}"))?,
+        None => dome_math::Vec3::ONE,
+    };
+    let attenuation_distance = match fields.take("attenuation_distance") {
+        Some(value) => value.f32_value(&format!("the attenuation distance of {what}"))?,
+        None => f32::INFINITY,
+    };
     fields.done()?;
     Ok(MaterialEntry::new(
         id,
@@ -586,6 +608,13 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
             anisotropy,
             anisotropy_rotation,
             anisotropy_image,
+            ior,
+            transmission,
+            transmission_image,
+            thickness,
+            thickness_image,
+            attenuation_color,
+            attenuation_distance,
         },
     ))
 }
@@ -814,7 +843,7 @@ mod tests {
 
     #[test]
     fn extended_material_fields_parse() {
-        let text = "id = \"m\"\nbase_color = [1, 1, 1]\nalpha = 1\nalpha_mode = \"opaque\"\nalpha_cutoff = 0.5\nmetallic = 0\nroughness = 0.5\nnormal_scale = 1\nocclusion_strength = 1\nemissive = [0, 0, 0]\nspecular = 0.5\nspecular_image = \"img\"\nclearcoat = 0.8\nclearcoat_image = \"img\"\nclearcoat_normal_scale = 2\nsheen_color = [0.9, 0.8, 0.7]\nsheen_roughness = 0.4\nanisotropy = 0.6\nanisotropy_rotation = 1.5\nanisotropy_image = \"img\"\n";
+        let text = "id = \"m\"\nbase_color = [1, 1, 1]\nalpha = 1\nalpha_mode = \"opaque\"\nalpha_cutoff = 0.5\nmetallic = 0\nroughness = 0.5\nnormal_scale = 1\nocclusion_strength = 1\nemissive = [0, 0, 0]\nspecular = 0.5\nspecular_image = \"img\"\nclearcoat = 0.8\nclearcoat_image = \"img\"\nclearcoat_normal_scale = 2\nsheen_color = [0.9, 0.8, 0.7]\nsheen_roughness = 0.4\nanisotropy = 0.6\nanisotropy_rotation = 1.5\nanisotropy_image = \"img\"\nior = 1.33\ntransmission = 0.9\ntransmission_image = \"img\"\nthickness = 0.25\nthickness_image = \"img\"\nattenuation_color = [0.2, 0.5, 0.8]\nattenuation_distance = 0.5\n";
         let entry = material(Toml::parse(text, "the material").unwrap(), "the material").unwrap();
         let asset = &entry.asset;
         assert_eq!(asset.specular, 0.5);
@@ -827,5 +856,12 @@ mod tests {
         assert_eq!(asset.anisotropy, 0.6);
         assert_eq!(asset.anisotropy_rotation, 1.5);
         assert!(asset.anisotropy_image.is_some());
+        assert_eq!(asset.ior, 1.33);
+        assert_eq!(asset.transmission, 0.9);
+        assert!(asset.transmission_image.is_some());
+        assert_eq!(asset.thickness, 0.25);
+        assert!(asset.thickness_image.is_some());
+        assert_eq!(asset.attenuation_color.y, 0.5);
+        assert_eq!(asset.attenuation_distance, 0.5);
     }
 }

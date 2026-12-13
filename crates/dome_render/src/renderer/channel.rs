@@ -577,6 +577,32 @@ impl Renderer {
         let clear = frame.clear;
         let sky = frame.sky;
         let scene_depth = frame.depth.clone();
+        let transmissive = self.all_runs.iter().any(|run| run.transmissive);
+        let draw_run = |render: &mut dome_gpu::Render<'_>, run: &crate::frame::Run| {
+            let pipeline = match (run.blended, run.two_sided) {
+                (false, false) => &self.draw,
+                (false, true) => &self.draw_two_sided,
+                (true, false) => &self.transparent_draw,
+                (true, true) => &self.transparent_draw_two_sided,
+            };
+            render.draw(Draw::indirect(
+                pipeline,
+                &[
+                    draw.clone(),
+                    self.page_tables[run.page as usize]
+                        .clone()
+                        .expect("a drawn run names a page its tables hold"),
+                    main_view.clone(),
+                    pool.clone(),
+                ],
+                self.meshes.index_binding(),
+                self.main_arguments.buffer().binding(
+                    u64::from(run.start) * ARGUMENT_BYTES,
+                    u64::from(run.count) * ARGUMENT_BYTES,
+                ),
+                run.count,
+            ));
+        };
         submission.render(
             Pass::new(
                 "forward",
@@ -588,29 +614,10 @@ impl Renderer {
             .timed(timings.map(|held| held.pass("forward"))),
             |render| {
                 for run in &self.all_runs {
-                    let pipeline = match (run.blended, run.two_sided) {
-                        (false, false) => &self.draw,
-                        (false, true) => &self.draw_two_sided,
-                        (true, false) => &self.transparent_draw,
-                        (true, true) => &self.transparent_draw_two_sided,
-                    };
-                    render.draw(Draw::indirect(
-                        pipeline,
-                        &[
-                            draw.clone(),
-                            self.page_tables[run.page as usize]
-                                .clone()
-                                .expect("a drawn run names a page its tables hold"),
-                            main_view.clone(),
-                            pool.clone(),
-                        ],
-                        self.meshes.index_binding(),
-                        self.main_arguments.buffer().binding(
-                            u64::from(run.start) * ARGUMENT_BYTES,
-                            u64::from(run.count) * ARGUMENT_BYTES,
-                        ),
-                        run.count,
-                    ));
+                    if transmissive && (run.transmissive || run.blended) {
+                        continue;
+                    }
+                    draw_run(render, run);
                 }
                 if sky {
                     render.draw(Draw::new(&self.sky, &sky_groups, SKY_VERTICES));
@@ -624,6 +631,21 @@ impl Renderer {
                 }
             },
         );
+        if transmissive {
+            self.post.transmit(submission);
+            submission.render(
+                Pass::keep("transmission", self.post.hdr())
+                    .kept(self.temporality.target())
+                    .depth(&scene_depth, DepthOps::KEEP),
+                |render| {
+                    for run in &self.all_runs {
+                        if run.transmissive || run.blended {
+                            draw_run(render, run);
+                        }
+                    }
+                },
+            );
+        }
     }
 
     pub(super) fn sky_stage(

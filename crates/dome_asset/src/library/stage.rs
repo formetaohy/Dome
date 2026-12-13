@@ -751,6 +751,13 @@ impl Staging {
             .clearcoat_normal_scale(asset.clearcoat_normal_scale)
             .sheen(asset.sheen_color, asset.sheen_roughness)
             .anisotropy(asset.anisotropy, asset.anisotropy_rotation)
+            .transmission(
+                asset.transmission,
+                asset.ior,
+                asset.thickness,
+                asset.attenuation_color,
+                asset.attenuation_distance,
+            )
             .emissive(asset.emissive * asset.emissive_strength);
         if let Some(image) = self.material_texture(
             library,
@@ -847,6 +854,22 @@ impl Staging {
             ColorSpace::Linear,
         )? {
             desc = desc.anisotropy_image(image);
+        }
+        if let Some(image) = self.material_texture(
+            library,
+            renderer,
+            asset.transmission_image.as_ref(),
+            ColorSpace::Linear,
+        )? {
+            desc = desc.transmission_image(image);
+        }
+        if let Some(image) = self.material_texture(
+            library,
+            renderer,
+            asset.thickness_image.as_ref(),
+            ColorSpace::Linear,
+        )? {
+            desc = desc.thickness_image(image);
         }
         Ok(desc)
     }

@@ -43,6 +43,8 @@ pub(crate) struct DrawScene<'a> {
     pub(crate) moments: &'a Texture,
     pub(crate) pages: BufferBinding<'a>,
     pub(crate) ao: &'a Texture,
+    pub(crate) transmission: &'a Texture,
+    pub(crate) transmission_sampler: &'a Sampler,
 }
 
 impl<'a> DrawScene<'a> {
@@ -50,7 +52,7 @@ impl<'a> DrawScene<'a> {
         &self,
         shading: &'a Shading,
         shadow: (&'a Texture, &'a Sampler),
-    ) -> [Binding<'a>; 26] {
+    ) -> [Binding<'a>; 28] {
         [
             Binding::buffer(program::DRAW_LIGHT, self.light),
             Binding::buffer(program::DRAW_CASCADES, self.cascades),
@@ -78,6 +80,11 @@ impl<'a> DrawScene<'a> {
             Binding::texture(program::DRAW_PROBE_ATLAS, self.atlas),
             Binding::texture(program::DRAW_AO, self.ao),
             Binding::texture(program::DRAW_PROBE_WIDE, self.wide_atlas),
+            Binding::texture(program::DRAW_TRANSMISSION, self.transmission),
+            Binding::sampler(
+                program::DRAW_TRANSMISSION_SAMPLER,
+                self.transmission_sampler,
+            ),
         ]
     }
 }

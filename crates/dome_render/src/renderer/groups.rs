@@ -126,6 +126,8 @@ impl Renderer {
             moments: self.vsm.moments_b(),
             pages: self.vsm.table_binding(),
             ao: self.temporality.ao(),
+            transmission: self.post.transmission(),
+            transmission_sampler: self.post.transmission_sampler(),
         };
         let entries = scene.entries(&self.shading, (self.vsm.depth(), &self.shadow_sampler));
         let layout = self.draw.group_layout(0);
@@ -157,6 +159,8 @@ impl Renderer {
             moments: self.vsm.moments_b(),
             pages: self.vsm.table_binding(),
             ao: self.temporality.ao(),
+            transmission: self.post.transmission(),
+            transmission_sampler: self.post.transmission_sampler(),
         };
         let entries = scene.entries(&self.shading, (self.vsm.depth(), &self.shadow_sampler));
         let layout = self.capture_draw.group_layout(0);

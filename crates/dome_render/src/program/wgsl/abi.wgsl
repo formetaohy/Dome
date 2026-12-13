@@ -158,6 +158,13 @@ struct Material {
     sheen_roughness: f32,
     anisotropy: f32,
     anisotropy_rotation: f32,
+    transmission_texture: MaterialTexture,
+    thickness_texture: MaterialTexture,
+    attenuation_color: vec4<f32>,
+    transmission: f32,
+    ior: f32,
+    thickness: f32,
+    attenuation_distance: f32,
 };
 
 fn placed_uv(held: MaterialTexture, first: vec2<f32>, second: vec2<f32>) -> vec2<f32> {

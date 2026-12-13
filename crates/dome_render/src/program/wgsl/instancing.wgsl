@@ -39,6 +39,11 @@ fn split_sum(f0: f32, split: vec4<f32>) -> f32 {
     return first + first * energy * average / max(1.0 - energy * average, 0.0001);
 }
 
+struct Brdf {
+    diffuse: vec4<f32>,
+    specular: vec4<f32>,
+};
+
 fn pbr(
     normal: vec4<f32>,
     view: vec4<f32>,
@@ -56,7 +61,7 @@ fn pbr(
     anisotropy: f32,
     tangent: vec4<f32>,
     bitangent: vec4<f32>,
-) -> vec4<f32> {
+) -> Brdf {
     let pi = PI;
     let n_dot_v = max(dot3(normal, view), 0.0001);
     let n_dot_l = max(dot3(normal, light), 0.0);
@@ -150,12 +155,7 @@ fn pbr(
         (1.0 - fresnel.z) * albedo.z / pi,
         0.0,
     );
-    return vec4<f32>(
-        diffuse.x + specular.x,
-        diffuse.y + specular.y,
-        diffuse.z + specular.z,
-        0.0,
-    );
+    return Brdf(diffuse, specular);
 }
 
 fn encoded_fixed(value: f32, ceiling: f32) -> u32 {
@@ -683,13 +683,13 @@ struct FragmentOut {
 
 @fragment
 fn fragment(input: FragmentIn) -> FragmentOut {
-    let held = shaded(input);
+    let held = shaded(input, true);
     return FragmentOut(held.color, held.motion);
 }
 
 @fragment
 fn capturing(input: FragmentIn) -> @location(0) vec4<f32> {
-    return shaded(input).color;
+    return shaded(input, false).color;
 }
 
 struct Shaded {
@@ -714,6 +714,7 @@ fn point_term(
     anisotropy: f32,
     tangent: vec4<f32>,
     bitangent: vec4<f32>,
+    through: f32,
     light: u32,
 ) -> vec4<f32> {
     let at = light * POINT_LIGHT_WORDS;
@@ -815,9 +816,9 @@ fn point_term(
     );
     let shaded = n_dot_l * attenuation * visible * cone;
     return vec4<f32>(
-        term.x * radiance.x * shaded,
-        term.y * radiance.y * shaded,
-        term.z * radiance.z * shaded,
+        (term.diffuse.x * through + term.specular.x) * radiance.x * shaded,
+        (term.diffuse.y * through + term.specular.y) * radiance.y * shaded,
+        (term.diffuse.z * through + term.specular.z) * radiance.z * shaded,
         0.0,
     );
 }
@@ -906,7 +907,7 @@ fn grid_irradiance(position: vec4<f32>, direction_in: vec4<f32>, roughness: f32,
     return vec4<f32>(sum, total);
 }
 
-fn shaded(input: FragmentIn) -> Shaded {
+fn shaded(input: FragmentIn, backed: bool) -> Shaded {
     let position = input.world;
     let direction = input.surface;
     let tint = input.shaded;
@@ -1022,6 +1023,55 @@ fn shaded(input: FragmentIn) -> Shaded {
     if masked(entry, sampled) {
         discard;
     }
+    let transmission_tex = sampled_texture(entry.transmission_texture, first, second);
+    let thickness_tex = sampled_texture(entry.thickness_texture, first, second);
+    let transmission = select(
+        clamped(entry.transmission * transmission_tex.x, 0.0, 1.0) * (1.0 - metallic),
+        0.0,
+        backed == false || entry.alpha_mode == ALPHA_BLEND,
+    );
+    let thickness = entry.thickness * thickness_tex.y;
+    var transmitted = vec4<f32>(0.0);
+    if (transmission > 0.0) {
+        var bent = refract(-eye_direction, normal, 1.0 / max(entry.ior, 1.0));
+        if (dot3(bent, bent) < 0.000001) {
+            bent = -eye_direction;
+        }
+        let hit = vec4<f32>(
+            position.x + bent.x * reach,
+            position.y + bent.y * reach,
+            position.z + bent.z * reach,
+            0.0,
+        );
+        let hclip = camera.clip0 * hit.x + camera.clip1 * hit.y + camera.clip2 * hit.z + camera.clip3;
+        let huv = clamp(
+            vec2<f32>(hclip.x / hclip.w * 0.5 + 0.5, hclip.y / hclip.w * camera.vertical + 0.5),
+            vec2<f32>(0.0),
+            vec2<f32>(1.0),
+        );
+        let dims = vec2<f32>(textureDimensions(scene_transmission));
+        let levels = floor(log2(max(dims.x, dims.y))) + 1.0;
+        let behind = textureSampleLevel(
+            scene_transmission,
+            transmission_sampler,
+            huv,
+            roughness * max(levels - 1.0, 0.0),
+        );
+        let shelter = pow(
+            vec3<f32>(
+                max(entry.attenuation_color.x, 0.00001),
+                max(entry.attenuation_color.y, 0.00001),
+                max(entry.attenuation_color.z, 0.00001),
+            ),
+            vec3<f32>(thickness / entry.attenuation_distance),
+        );
+        transmitted = vec4<f32>(
+            behind.x * shelter.x * base.x,
+            behind.y * shelter.y * base.y,
+            behind.z * shelter.z * base.z,
+            0.0,
+        ) * transmission;
+    }
     let albedo = vec4<f32>(
         base.x * (1.0 - metallic),
         base.y * (1.0 - metallic),
@@ -1059,9 +1109,9 @@ fn shaded(input: FragmentIn) -> Shaded {
             aniso_bitangent,
         );
         sun = vec4<f32>(
-            direct.x * lamp.radiance.x * incidence * visibility,
-            direct.y * lamp.radiance.y * incidence * visibility,
-            direct.z * lamp.radiance.z * incidence * visibility,
+            (direct.specular.x + direct.diffuse.x * (1.0 - transmission)) * lamp.radiance.x * incidence * visibility,
+            (direct.specular.y + direct.diffuse.y * (1.0 - transmission)) * lamp.radiance.y * incidence * visibility,
+            (direct.specular.z + direct.diffuse.z * (1.0 - transmission)) * lamp.radiance.z * incidence * visibility,
             0.0,
         );
     }
@@ -1136,14 +1186,14 @@ fn shaded(input: FragmentIn) -> Shaded {
             * (1.0 / PI),
         vec4<f32>(0.0),
     );
-    let global_diffuse = environment_diffuse * (lamp.intensity * openness);
+    let global_diffuse = environment_diffuse * (lamp.intensity * openness * (1.0 - transmission));
     let global_specular = environment_specular * (lamp.intensity * glint * specular);
     let grid = grid_irradiance(position, normal, 0.0, true);
     let grid_specular = grid_irradiance(position, reflected, roughness, false);
     let grid_diffuse = vec4<f32>(grid.rgb, 0.0) * albedo * (1.0 / PI);
-    var local_red = grid_diffuse.x * openness;
-    var local_green = grid_diffuse.y * openness;
-    var local_blue = grid_diffuse.z * openness;
+    var local_red = grid_diffuse.x * openness * (1.0 - transmission);
+    var local_green = grid_diffuse.y * openness * (1.0 - transmission);
+    var local_blue = grid_diffuse.z * openness * (1.0 - transmission);
     let local_specular = vec4<f32>(
         grid_specular.x * split_sum(f0.x, split) * specular,
         grid_specular.y * split_sum(f0.y, split) * specular,
@@ -1221,15 +1271,16 @@ fn shaded(input: FragmentIn) -> Shaded {
                 anisotropy,
                 aniso_tangent,
                 aniso_bitangent,
+                1.0 - transmission,
                 light_ids[entry * 2u],
             );
             link = light_ids[entry * 2u + 1u];
         }
     }
     var lit = vec4<f32>(
-        sun.x + emitted.x + ambient.x + emissive.x,
-        sun.y + emitted.y + ambient.y + emissive.y,
-        sun.z + emitted.z + ambient.z + emissive.z,
+        sun.x + emitted.x + ambient.x + emissive.x + transmitted.x,
+        sun.y + emitted.y + ambient.y + emissive.y + transmitted.y,
+        sun.z + emitted.z + ambient.z + emissive.z + transmitted.z,
         coverage,
     );
     lit = select(lit, vec4<f32>(base.x, base.y, base.z, coverage), entry.unlit != 0u);
