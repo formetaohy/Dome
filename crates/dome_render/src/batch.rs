@@ -33,6 +33,7 @@ pub(crate) struct DrawScene<'a> {
     pub(crate) grid: BufferBinding<'a>,
     pub(crate) slots: BufferBinding<'a>,
     pub(crate) atlas: &'a Texture,
+    pub(crate) wide_atlas: &'a Texture,
     pub(crate) ranges: BufferBinding<'a>,
     pub(crate) light_ids: BufferBinding<'a>,
     pub(crate) point_light: BufferBinding<'a>,
@@ -49,7 +50,7 @@ impl<'a> DrawScene<'a> {
         &self,
         shading: &'a Shading,
         shadow: (&'a Texture, &'a Sampler),
-    ) -> [Binding<'a>; 25] {
+    ) -> [Binding<'a>; 26] {
         [
             Binding::buffer(program::DRAW_LIGHT, self.light),
             Binding::buffer(program::DRAW_CASCADES, self.cascades),
@@ -76,6 +77,7 @@ impl<'a> DrawScene<'a> {
             Binding::buffer(program::DRAW_PROBE_SLOTS, self.slots),
             Binding::texture(program::DRAW_PROBE_ATLAS, self.atlas),
             Binding::texture(program::DRAW_AO, self.ao),
+            Binding::texture(program::DRAW_PROBE_WIDE, self.wide_atlas),
         ]
     }
 }

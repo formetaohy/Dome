@@ -842,27 +842,15 @@ fn fetch_probe(slot: u32, direction: vec3<f32>, wide: bool) -> vec3<f32> {
     let tile = vec2<f32>(f32(slot % 32u), f32(slot / 32u));
     let uv = octa_encode(direction);
     let inset = 0.5 / f32(PROBE_TILE);
-    let texel = 1.0 / f32(PROBE_TILE);
     let scale = vec2<f32>(
         f32(PROBE_TILE) / f32(PROBE_ATLAS_WIDTH),
         f32(PROBE_TILE) / f32(PROBE_ATLAS_HEIGHT),
     );
-    if !wide {
-        let clamped_uv = clamp(uv, vec2<f32>(inset), vec2<f32>(1.0 - inset));
-        return textureSampleLevel(probe_atlas, radiance_sampler, (tile + clamped_uv) * scale, 0.0).rgb;
+    let clamped_uv = clamp(uv, vec2<f32>(inset), vec2<f32>(1.0 - inset));
+    if wide {
+        return textureSampleLevel(probe_wide_atlas, radiance_sampler, (tile + clamped_uv) * scale, 0.0).rgb;
     }
-    var sum = vec3<f32>(0.0);
-    for (var oy = -1; oy <= 1; oy = oy + 1) {
-        for (var ox = -1; ox <= 1; ox = ox + 1) {
-            let tapped = clamp(
-                uv + vec2<f32>(f32(ox), f32(oy)) * texel,
-                vec2<f32>(inset),
-                vec2<f32>(1.0 - inset),
-            );
-            sum += textureSampleLevel(probe_atlas, radiance_sampler, (tile + tapped) * scale, 0.0).rgb;
-        }
-    }
-    return sum * (1.0 / 9.0);
+    return textureSampleLevel(probe_atlas, radiance_sampler, (tile + clamped_uv) * scale, 0.0).rgb;
 }
 
 fn grid_irradiance(position: vec4<f32>, direction_in: vec4<f32>, roughness: f32, wide: bool) -> vec4<f32> {

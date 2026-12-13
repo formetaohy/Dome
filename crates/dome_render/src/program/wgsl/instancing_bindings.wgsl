@@ -8,6 +8,7 @@
 @group(0) @binding(DRAW_PROBE_GRID) var<storage, read> probe_grid: array<ProbeGrid>;
 @group(0) @binding(DRAW_PROBE_SLOTS) var<storage, read> probe_slots: array<u32, PROBE_GRID_CELLS>;
 @group(0) @binding(DRAW_PROBE_ATLAS) var probe_atlas: texture_2d<f32>;
+@group(0) @binding(DRAW_PROBE_WIDE) var probe_wide_atlas: texture_2d<f32>;
 @group(0) @binding(DRAW_LIGHTS) var<storage, read> ranges: array<u32>;
 @group(0) @binding(DRAW_LIGHT_IDS) var<storage, read> light_ids: array<u32>;
 @group(0) @binding(DRAW_POINT_LIGHTS) var<storage, read> point_light: array<u32>;

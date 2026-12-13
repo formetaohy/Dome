@@ -94,6 +94,21 @@ pub(crate) fn octa_blending() -> &'static ComputeShader {
     &OCTA_BLEND
 }
 
+const PROBE_WIDE_BLUR: ComputeShader = ComputeShader {
+    label: "probe wide blur",
+    source: shader!(probe_wide_blur),
+    entry: "blur",
+    bindings: &[
+        BindingSpec::unfilterable_texture(0, PROBEWIDE_SOURCE),
+        BindingSpec::storage_texture_rgba16(0, PROBEWIDE_DEST),
+    ],
+    workgroup: WORKGROUP,
+};
+
+pub(crate) fn probe_wide_blur() -> &'static ComputeShader {
+    &PROBE_WIDE_BLUR
+}
+
 const SSAO: ComputeShader = ComputeShader {
     label: "ssao",
     source: shader!(ssao),

@@ -56,13 +56,16 @@ struct CellKey {
 pub(crate) struct Probes {
     device: Device,
     atlas: Texture,
+    wide_atlas: Texture,
     staging: Texture,
+    wide_staging: Texture,
     blended: Texture,
     blend_params: GpuBuffer,
     grid_buffer: GpuBuffer,
     slots_buffer: GpuBuffer,
     bake: GraphicsPipeline,
     blend: ComputePipeline,
+    wide_blur: ComputePipeline,
     pool: Vec<Entity>,
     cell_of_slot: Vec<Option<CellKey>>,
     slot_of_cell: HashMap<CellKey, u32>,
@@ -89,6 +92,15 @@ impl Probes {
                 TextureFormat::Rgba16Float,
                 TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
             ),
+            wide_atlas: Texture::new(
+                device,
+                "dome probe wide atlas",
+                PROBE_ATLAS_WIDTH,
+                PROBE_ATLAS_HEIGHT,
+                1,
+                TextureFormat::Rgba16Float,
+                TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            ),
             staging: Texture::new(
                 device,
                 "dome probe tile",
@@ -97,6 +109,15 @@ impl Probes {
                 1,
                 TextureFormat::Rgba16Float,
                 TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            ),
+            wide_staging: Texture::new(
+                device,
+                "dome probe wide tile",
+                TILE,
+                TILE,
+                1,
+                TextureFormat::Rgba16Float,
+                TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
             ),
             blended: Texture::new(
                 device,
@@ -122,6 +143,7 @@ impl Probes {
                 PipelineState::SCREEN,
             ),
             blend: ComputePipeline::new(device, program::octa_blending()),
+            wide_blur: ComputePipeline::new(device, program::probe_wide_blur()),
             pool: Vec::new(),
             cell_of_slot: Vec::new(),
             slot_of_cell: HashMap::new(),
@@ -371,6 +393,34 @@ impl Probes {
             origin_x,
             origin_y,
         );
+        let wide_group = self.wide_blur.bind_group(
+            0,
+            &[
+                Binding::texture(program::PROBEWIDE_SOURCE, &self.staging),
+                Binding::texture(program::PROBEWIDE_DEST, &self.wide_staging),
+            ],
+        );
+        submission.dispatch(&self.wide_blur, &wide_group, [TILE / 8, TILE / 8, 1]);
+        let wide_blend_group = self.blend.bind_group(
+            0,
+            &[
+                Binding::texture(program::OCTBLEND_SOURCE, &self.wide_staging),
+                Binding::texture(program::OCTBLEND_ATLAS, &self.wide_atlas),
+                Binding::texture(program::OCTBLEND_DEST, &self.blended),
+                Binding::buffer(
+                    program::OCTBLEND_PARAMS,
+                    self.blend_params.binding(0, BLEND_BYTES),
+                ),
+            ],
+        );
+        submission.dispatch(&self.blend, &wide_blend_group, [TILE / 8, TILE / 8, 1]);
+        submission.copy_texture_region(
+            &self.blended,
+            dome_gpu::TextureRegion::new(0, 0, TILE, TILE),
+            &self.wide_atlas,
+            origin_x,
+            origin_y,
+        );
         let _committed = submission
             .submit(queue)
             .unwrap_or_else(|failure| panic!("{failure}"));
@@ -380,6 +430,10 @@ impl Probes {
 
     pub(crate) fn atlas(&self) -> &Texture {
         &self.atlas
+    }
+
+    pub(crate) fn wide_atlas(&self) -> &Texture {
+        &self.wide_atlas
     }
 
     pub(crate) fn grid_binding(&self) -> BufferBinding<'_> {

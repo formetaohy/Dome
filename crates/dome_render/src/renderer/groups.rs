@@ -110,6 +110,7 @@ impl Renderer {
             grid: self.probes.grid_binding(),
             slots: self.probes.slots_binding(),
             atlas: self.probes.atlas(),
+            wide_atlas: self.probes.wide_atlas(),
             ranges: self
                 .cluster_ranges
                 .buffer()
@@ -146,6 +147,7 @@ impl Renderer {
             grid: self.probes.grid_binding(),
             slots: self.probes.slots_binding(),
             atlas: self.probes.atlas(),
+            wide_atlas: self.probes.wide_atlas(),
             ranges: self.captures.ranges(),
             light_ids: self.captures.light_ids(),
             point_light: self.captures.point_lights(),

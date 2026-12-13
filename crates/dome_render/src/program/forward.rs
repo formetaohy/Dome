@@ -28,6 +28,7 @@ const DRAW_BINDINGS: &[BindingSpec] = &[
     BindingSpec::storage(0, DRAW_PROBE_SLOTS),
     BindingSpec::sampled_texture(0, DRAW_PROBE_ATLAS),
     BindingSpec::sampled_texture(0, DRAW_AO),
+    BindingSpec::sampled_texture(0, DRAW_PROBE_WIDE),
     BindingSpec::texture_table(1, TABLE_TEXTURES),
     BindingSpec::sampler_table(1, TABLE_SAMPLERS),
     BindingSpec::storage(2, VIEW_VIEW),
