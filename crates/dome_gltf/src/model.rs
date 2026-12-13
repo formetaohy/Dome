@@ -824,18 +824,23 @@ fn validate_camera_refs(document: &Document, what: &str) -> Result<(), String> {
 }
 
 fn roots(document: &Document, nodes: &[Node]) -> Result<Vec<usize>, String> {
+    if let Some(index) = document.scene
+        && index >= document.scenes.len()
+    {
+        return Err(format!("the model holds no scene {index}"));
+    }
     if !document.scenes.is_empty() {
-        let index = document.scene.unwrap_or(0);
-        let scene = document
-            .scenes
-            .get(index)
-            .ok_or_else(|| format!("the model holds no scene {index}"))?;
-        let roots = scene.nodes.clone().unwrap_or_default();
-        for root in &roots {
-            if *root >= nodes.len() {
-                return Err(format!(
-                    "scene {index} of the model names the node {root}, which the model does not hold"
-                ));
+        let mut roots = Vec::new();
+        for (index, scene) in document.scenes.iter().enumerate() {
+            for root in scene.nodes.iter().flatten() {
+                if *root >= nodes.len() {
+                    return Err(format!(
+                        "scene {index} of the model names the node {root}, which the model does not hold"
+                    ));
+                }
+                if !roots.contains(root) {
+                    roots.push(*root);
+                }
             }
         }
         return Ok(roots);
@@ -1197,6 +1202,44 @@ mod tests {
                 znear: 0.1,
                 zfar: Some(100.0),
             }
+        );
+    }
+
+    #[test]
+    fn roots_union_all_scenes() {
+        let bytes = bare(serde_json::json!({
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0, 1]}, {"nodes": [1, 2]}],
+            "nodes": [{}, {}, {}]
+        }));
+        let model = Model::open(&bytes, Path::new("scenes.glb"), &crate::blobs::Files).unwrap();
+        assert_eq!(model.roots, [0, 1, 2]);
+    }
+
+    #[test]
+    fn bad_scene_references_fail() {
+        let bytes = bare(serde_json::json!({
+            "asset": {"version": "2.0"},
+            "scene": 5,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{}]
+        }));
+        let error = Model::open(&bytes, Path::new("scenes.glb"), &crate::blobs::Files)
+            .err()
+            .unwrap();
+        assert!(error.contains("holds no scene 5"), "{error}");
+        let bytes = bare(serde_json::json!({
+            "asset": {"version": "2.0"},
+            "scenes": [{"nodes": [0]}, {"nodes": [9]}],
+            "nodes": [{}]
+        }));
+        let error = Model::open(&bytes, Path::new("scenes.glb"), &crate::blobs::Files)
+            .err()
+            .unwrap();
+        assert!(
+            error.contains("scene 1 of the model names the node 9"),
+            "{error}"
         );
     }
 

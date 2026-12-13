@@ -547,6 +547,9 @@ fn reach(model: &Model) -> Result<Reach, String> {
         stack: Vec::new(),
     };
     for root in &model.roots {
+        if walk.state[*root] == 2 {
+            continue;
+        }
         walk.enter(*root, None)?;
         walk.descend()?;
     }
@@ -636,6 +639,69 @@ mod tests {
             .unwrap();
         assert!((camera.vertical_fov - 0.9).abs() < 0.0001);
         assert_eq!((camera.near, camera.far), (0.1, 100.0));
+    }
+
+    #[test]
+    fn second_scene_nodes_and_animations_expand() {
+        use dome_animation::{Interpolation, Property};
+        use dome_gltf::{Mesh, Primitive, Vertex};
+        let vertex = |position: [f32; 3]| Vertex {
+            position,
+            normal: [0.0, 0.0, 1.0],
+            uv: [0.0, 0.0],
+            uv1: [0.0, 0.0],
+            color: [1.0, 1.0, 1.0, 1.0],
+            tangent: [0.0; 4],
+        };
+        let node = |mesh: Option<usize>| dome_gltf::Node {
+            name: None,
+            transform: Transform::IDENTITY,
+            mesh,
+            skin: None,
+            camera: None,
+            weights: None,
+            light: None,
+            children: Vec::new(),
+        };
+        let held = Model {
+            images: Vec::new(),
+            textures: Vec::new(),
+            materials: Vec::new(),
+            meshes: vec![Mesh {
+                primitives: vec![Primitive {
+                    vertices: vec![
+                        vertex([0.0, 0.0, 0.0]),
+                        vertex([1.0, 0.0, 0.0]),
+                        vertex([0.0, 1.0, 0.0]),
+                    ],
+                    indices: vec![0, 1, 2],
+                    skin: None,
+                    morphs: Vec::new(),
+                    material: None,
+                }],
+                weights: [0.0; 4],
+            }],
+            skins: Vec::new(),
+            animations: vec![dome_gltf::Animation {
+                name: None,
+                channels: vec![dome_gltf::Channel {
+                    node: 1,
+                    property: Property::Translation,
+                    interpolation: Interpolation::Linear,
+                    times: vec![0.0, 1.0],
+                    values: vec![0.0; 6],
+                }],
+            }],
+            nodes: vec![node(None), node(Some(0))],
+            lights: Vec::new(),
+            cameras: Vec::new(),
+            roots: vec![0, 1],
+        };
+        let instance = Node::new("inst");
+        let entry = ModelEntry::new("m", "m.glb");
+        let expansion = expand(&instance, &entry, &held).unwrap();
+        assert_eq!(expansion.nodes.len(), 2);
+        assert_eq!(expansion.animations.len(), 1);
     }
 
     #[test]
