@@ -7,7 +7,7 @@ mod pose;
 mod source;
 mod system;
 
-pub use clip::{Clip, Interpolation, Property, Track};
+pub use clip::{Clip, Interpolation, Property, Sample, Track};
 pub use graph::{
     AnimationGraph, Comparison, ConditionDesc, Parameter, ParameterDesc, State, StateDesc,
     TransitionDesc,

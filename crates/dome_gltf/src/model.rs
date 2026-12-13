@@ -764,12 +764,138 @@ fn animations(
                     values,
                 });
             }
+            validate_spot_pairs(&channels, lights, &held)?;
             Ok(Animation {
                 name: animation.name.clone(),
                 channels,
             })
         })
         .collect()
+}
+
+enum ConeTrack {
+    Track(dome_animation::Track),
+    Constant(f32),
+}
+
+impl ConeTrack {
+    fn sample(&self, time: f32) -> f32 {
+        match self {
+            ConeTrack::Track(track) => match track.sample(time) {
+                dome_animation::Sample::Scalar(value) => value,
+                _ => unreachable!("a spot cone track samples a scalar"),
+            },
+            ConeTrack::Constant(value) => *value,
+        }
+    }
+}
+
+fn cone_track(
+    channel: Option<&Channel>,
+    property: Property,
+    authored: f32,
+    light: usize,
+) -> Result<ConeTrack, String> {
+    match channel {
+        Some(channel) => {
+            let track = dome_animation::Track::new(
+                format!("light {light}"),
+                property,
+                channel.interpolation,
+                channel.times.clone(),
+                channel.values.clone(),
+            )?;
+            Ok(ConeTrack::Track(track))
+        }
+        None => Ok(ConeTrack::Constant(authored)),
+    }
+}
+
+fn validate_spot_pairs(channels: &[Channel], lights: &[Light], what: &str) -> Result<(), String> {
+    for (index, light) in lights.iter().enumerate() {
+        let LightKind::Spot {
+            inner: authored_inner,
+            outer: authored_outer,
+        } = light.kind
+        else {
+            continue;
+        };
+        let inner_channel = channels.iter().find(|channel| {
+            channel.target == ChannelTarget::Light(index) && channel.property == Property::SpotInner
+        });
+        let outer_channel = channels.iter().find(|channel| {
+            channel.target == ChannelTarget::Light(index) && channel.property == Property::SpotOuter
+        });
+        if inner_channel.is_none() && outer_channel.is_none() {
+            continue;
+        }
+        let inner = cone_track(inner_channel, Property::SpotInner, authored_inner, index)?;
+        let outer = cone_track(outer_channel, Property::SpotOuter, authored_outer, index)?;
+        let mut times: Vec<f32> = Vec::new();
+        if let Some(channel) = inner_channel {
+            times.extend_from_slice(&channel.times);
+        }
+        if let Some(channel) = outer_channel {
+            times.extend_from_slice(&channel.times);
+        }
+        times.sort_by(|first, second| first.total_cmp(second));
+        times.dedup();
+        let crossing = |time: f32| {
+            let inner_value = inner.sample(time);
+            let outer_value = outer.sample(time);
+            (inner_value > outer_value + 1e-6).then_some((time, inner_value, outer_value))
+        };
+        let mut violated: Option<(f32, f32, f32)> = None;
+        if times.len() == 1 {
+            violated = crossing(times[0]);
+        }
+        for window in times.windows(2) {
+            let (start, end) = (window[0], window[1]);
+            if let Some(hit) = crossing(start).or_else(|| crossing(end)) {
+                violated = Some(hit);
+                break;
+            }
+            // fit the difference cubic from four samples and probe its critical points
+            let span = end - start;
+            let at = |phase: f32| {
+                inner.sample(start + span * phase) - outer.sample(start + span * phase)
+            };
+            let (s0, s1, s2, s3) = (at(0.0), at(1.0 / 3.0), at(2.0 / 3.0), at(1.0));
+            let (f1, f2, f3) = (s1 - s0, s2 - s0, s3 - s0);
+            let a = (9.0 * f3 - 27.0 * f2 + 27.0 * f1) * 0.5;
+            let b = (9.0 * f3 - 27.0 * f1 - 8.0 * a) / 6.0;
+            let c = f3 - a - b;
+            let mut roots: Vec<f32> = Vec::new();
+            if a.abs() > 1e-12 {
+                let disc = 4.0 * b * b - 12.0 * a * c;
+                if disc >= 0.0 {
+                    let root = disc.sqrt();
+                    roots.push((-2.0 * b + root) / (6.0 * a));
+                    roots.push((-2.0 * b - root) / (6.0 * a));
+                }
+            } else if b.abs() > 1e-12 {
+                roots.push(-c / (2.0 * b));
+            }
+            for phase in roots {
+                if (0.0..=1.0).contains(&phase) {
+                    let time = start + span * phase;
+                    if let Some(hit) = crossing(time) {
+                        violated = Some(hit);
+                        break;
+                    }
+                }
+            }
+            if violated.is_some() {
+                break;
+            }
+        }
+        if let Some((time, inner_value, outer_value)) = violated {
+            return Err(format!(
+                "{what} animates light {index} with the inner cone angle {inner_value} past the outer {outer_value} at {time}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn validate_skins(
@@ -1629,6 +1755,121 @@ mod tests {
         assert!(error.contains("range"), "{error}");
         let error = open(spot, "/lights/0/range", [0.0, 5.0]).err().unwrap();
         assert!(error.contains("range"), "{error}");
+    }
+
+    #[test]
+    fn spot_cone_pairs_validate() {
+        fn cone_doc(
+            inner_angle: f32,
+            outer_angle: f32,
+            tracks: &[(&str, &str, Vec<f32>)],
+        ) -> Vec<u8> {
+            let mut bin = Vec::new();
+            for value in [0.0f32, 1.0] {
+                bin.extend_from_slice(&value.to_le_bytes());
+            }
+            let mut views =
+                vec![serde_json::json!({"buffer": 0, "byteOffset": 0, "byteLength": 8})];
+            let mut accessors = vec![
+                serde_json::json!({"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR"}),
+            ];
+            let mut channels = Vec::new();
+            let mut samplers = Vec::new();
+            for (at, (pointer, interpolation, values)) in tracks.iter().enumerate() {
+                let offset = bin.len() as u32;
+                for value in values {
+                    bin.extend_from_slice(&value.to_le_bytes());
+                }
+                views.push(serde_json::json!({
+                    "buffer": 0, "byteOffset": offset, "byteLength": values.len() * 4
+                }));
+                accessors.push(serde_json::json!({
+                    "bufferView": at + 1, "componentType": 5126, "count": values.len(), "type": "SCALAR"
+                }));
+                channels.push(serde_json::json!({
+                    "sampler": at, "target": {"extensions": {
+                        "KHR_animation_pointer": {"pointer": pointer}
+                    }}
+                }));
+                samplers.push(serde_json::json!({
+                    "input": 0, "output": at + 1, "interpolation": interpolation
+                }));
+            }
+            let document = serde_json::json!({
+                "asset": {"version": "2.0"},
+                "extensionsUsed": ["KHR_animation_pointer", "KHR_lights_punctual"],
+                "extensions": {"KHR_lights_punctual": {"lights": [{
+                    "type": "spot", "intensity": 1.0, "range": 5.0,
+                    "spot": {"innerConeAngle": inner_angle, "outerConeAngle": outer_angle}
+                }]}},
+                "scene": 0,
+                "scenes": [{"nodes": [0]}],
+                "nodes": [{"extensions": {"KHR_lights_punctual": {"light": 0}}}],
+                "buffers": [{"byteLength": bin.len()}],
+                "bufferViews": views,
+                "accessors": accessors,
+                "animations": [{"channels": channels, "samplers": samplers}]
+            });
+            container(&document, &bin)
+        }
+        let open =
+            |bytes: &[u8]| Model::open(bytes, Path::new("animated.glb"), &crate::blobs::Files);
+        let valid = cone_doc(
+            0.2,
+            0.9,
+            &[
+                ("/lights/0/innerConeAngle", "LINEAR", vec![0.05, 0.8]),
+                ("/lights/0/outerConeAngle", "LINEAR", vec![0.25, 1.1]),
+            ],
+        );
+        assert!(open(&valid).is_ok());
+        let crossing = cone_doc(
+            0.2,
+            0.9,
+            &[
+                ("/lights/0/innerConeAngle", "LINEAR", vec![0.1, 1.0]),
+                ("/lights/0/outerConeAngle", "LINEAR", vec![0.9, 0.2]),
+            ],
+        );
+        let error = open(&crossing).err().expect("crossing cones fail");
+        assert!(error.contains("past the outer"), "{error}");
+        let single_inner = cone_doc(
+            0.2,
+            0.9,
+            &[("/lights/0/innerConeAngle", "LINEAR", vec![0.1, 1.2])],
+        );
+        assert!(
+            open(&single_inner)
+                .err()
+                .expect("inner past authored outer fails")
+                .contains("past the outer")
+        );
+        let single_outer = cone_doc(
+            0.2,
+            0.9,
+            &[("/lights/0/outerConeAngle", "LINEAR", vec![0.5, 0.1])],
+        );
+        assert!(
+            open(&single_outer)
+                .err()
+                .expect("outer below authored inner fails")
+                .contains("past the outer")
+        );
+        let cubic = cone_doc(
+            0.05,
+            0.5,
+            &[(
+                "/lights/0/innerConeAngle",
+                "CUBICSPLINE",
+                vec![0.0, 0.1, 10.0, -10.0, 0.1, 0.0],
+            )],
+        );
+        assert!(
+            open(&cubic)
+                .err()
+                .expect("cubic overshoot past the outer fails")
+                .contains("past the outer")
+        );
     }
 
     #[test]
