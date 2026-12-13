@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 const MAX_DEPTH: usize = 32;
 
-pub fn validate(root: &Path) -> Result<String, String> {
+pub fn validate(root: &Path, by_path: bool) -> Result<String, String> {
     let root = std::path::absolute(root)
         .map_err(|error| format!("the folder {} resolves: {error}", root.display()))?;
     if !root.is_dir() {
@@ -64,7 +64,7 @@ pub fn validate(root: &Path) -> Result<String, String> {
         1 => String::from("1 scene validates"),
         count => format!("{count} scenes validate"),
     };
-    let assets = summary(&root, &documents, &scenes)?;
+    let assets = summary(&root, &documents, &scenes, by_path)?;
     Ok(format!("{headline}\n{assets}"))
 }
 
@@ -74,7 +74,12 @@ const IMAGE: usize = 2;
 const SOUND: usize = 3;
 const ENVIRONMENT: usize = 4;
 
-fn summary(root: &Path, documents: &[PathBuf], scenes: &[Arc<Scene>]) -> Result<String, String> {
+fn summary(
+    root: &Path,
+    documents: &[PathBuf],
+    scenes: &[Arc<Scene>],
+    by_path: bool,
+) -> Result<String, String> {
     let mut files: HashMap<PathBuf, usize> = HashMap::new();
     let mut add = |path: PathBuf, kind: usize| -> Result<(), String> {
         let canonical = path
@@ -124,7 +129,11 @@ fn summary(root: &Path, documents: &[PathBuf], scenes: &[Arc<Scene>]) -> Result<
             .replace('\\', "/");
         detail.push((shown, len));
     }
-    detail.sort_by(|first, second| second.1.cmp(&first.1).then_with(|| first.0.cmp(&second.0)));
+    if by_path {
+        detail.sort();
+    } else {
+        detail.sort_by(|first, second| second.1.cmp(&first.1).then_with(|| first.0.cmp(&second.0)));
+    }
     let mut lines = vec![format!(
         "assets: {} files {} bytes (documents {}, models {}, images {}, sounds {}, environments {})",
         files.len(),
@@ -229,7 +238,7 @@ mesh = { mesh = \"cube\", material = \"grey\", tint = [1.0, 1.0, 1.0] }
 ";
         let document = scenes.join("main.scene.toml");
         fs::write(&document, text).unwrap();
-        let summary = validate(&root).unwrap();
+        let summary = validate(&root, false).unwrap();
         let bytes = fs::metadata(&document).unwrap().len();
         assert_eq!(
             summary,
@@ -363,7 +372,7 @@ mesh = {{ mesh = \"cube\", material = \"big_mat\", tint = [1.0, 1.0, 1.0] }}
         fs::write(&document, text).unwrap();
         fs::write(assets.join("small.png"), png(1)).unwrap();
         fs::write(assets.join("big.png"), png(800)).unwrap();
-        let summary = validate(&root).unwrap();
+        let summary = validate(&root, false).unwrap();
         let len = |path: &Path| fs::metadata(path).unwrap().len();
         let (doc, small, big) = (
             len(&document),
@@ -378,6 +387,14 @@ mesh = {{ mesh = \"cube\", material = \"big_mat\", tint = [1.0, 1.0, 1.0] }}
             summary,
             format!(
                 "1 scene validates\nassets: 3 files {} bytes (documents 1, models 0, images 2, sounds 0, environments 0)\nassets/big.png {big}\nscenes/main.scene.toml {doc}\nassets/small.png {small}",
+                big + doc + small
+            )
+        );
+        let by_path = validate(&root, true).unwrap();
+        assert_eq!(
+            by_path,
+            format!(
+                "1 scene validates\nassets: 3 files {} bytes (documents 1, models 0, images 2, sounds 0, environments 0)\nassets/big.png {big}\nassets/small.png {small}\nscenes/main.scene.toml {doc}",
                 big + doc + small
             )
         );

@@ -6,7 +6,7 @@ use dome_window::WindowConfig;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "the engine runs one command: new <folder> <name>, play <folder> [--debug] [--stats] [--shadow-grace <count>], headless <folder> --frames <count> [--debug] [--stats] [--shadow-grace <count>] [--record <file>] [--replay <file>] [--screenshot <file>] [--width <count>] [--height <count>] [--realtime], validate <folder>";
+const USAGE: &str = "the engine runs one command: new <folder> <name>, play <folder> [--debug] [--stats] [--shadow-grace <count>], headless <folder> --frames <count> [--debug] [--stats] [--shadow-grace <count>] [--record <file>] [--replay <file>] [--screenshot <file>] [--width <count>] [--height <count>] [--realtime], validate <folder> [--by-path]";
 const PLAY_WIDTH: u32 = 1280;
 const PLAY_HEIGHT: u32 = 720;
 
@@ -30,6 +30,7 @@ enum Command {
     },
     Validate {
         folder: PathBuf,
+        by_path: bool,
     },
 }
 
@@ -102,8 +103,8 @@ fn run() -> Result<(), Failure> {
             record,
             replay,
         } => headless(project, capture, debug, record, replay)?,
-        Command::Validate { folder } => {
-            let summary = validate::validate(&folder).map_err(Failure::Run)?;
+        Command::Validate { folder, by_path } => {
+            let summary = validate::validate(&folder, by_path).map_err(Failure::Run)?;
             println!("{summary}");
         }
     }
@@ -236,14 +237,21 @@ fn parse(mut items: impl Iterator<Item = String>) -> Result<Command, Failure> {
             let folder = PathBuf::from(
                 items
                     .next()
+                    .filter(|held| !held.starts_with("--"))
                     .ok_or_else(|| Failure::Usage(String::from("validate names a folder")))?,
             );
-            if let Some(extra) = items.next() {
-                return Err(Failure::Usage(format!(
-                    "validate holds no argument {extra}"
-                )));
+            let mut by_path = false;
+            for extra in items {
+                match extra.as_str() {
+                    "--by-path" => by_path = true,
+                    other => {
+                        return Err(Failure::Usage(format!(
+                            "validate holds no argument {other}"
+                        )));
+                    }
+                }
             }
-            Ok(Command::Validate { folder })
+            Ok(Command::Validate { folder, by_path })
         }
         other => Err(Failure::Usage(format!(
             "the engine holds no command {other}",
@@ -378,6 +386,24 @@ mod tests {
         assert!(flags(args(&["proj", "--shadow-grace", "x"])).is_err());
         assert!(flags(args(&["proj", "--shadow-grace", "256"])).is_err());
         assert!(flags(args(&["proj", "--shadow-grace"])).is_err());
+    }
+
+    #[test]
+    fn validate_reads_by_path() {
+        let Command::Validate { by_path, .. } =
+            parse(args(&["validate", "proj"])).expect("a plain validate parses")
+        else {
+            panic!("validate parses to a validate command");
+        };
+        assert!(!by_path);
+        let Command::Validate { by_path, .. } =
+            parse(args(&["validate", "proj", "--by-path"])).expect("a by-path validate parses")
+        else {
+            panic!("validate parses to a validate command");
+        };
+        assert!(by_path);
+        assert!(parse(args(&["validate", "proj", "--by-size"])).is_err());
+        assert!(parse(args(&["validate"])).is_err());
     }
 
     #[test]
