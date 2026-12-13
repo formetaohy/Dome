@@ -7,6 +7,8 @@ pub(super) struct Queued {
     pub(super) height: u32,
     pub(super) batches: u32,
     pub(super) spot_gap: Option<f32>,
+    pub(super) reflection_generations: u32,
+    pub(super) reflection_gain: Option<f32>,
 }
 
 pub(super) fn spot_cone_gap(lights: &[PointLightRecord]) -> Option<f32> {
@@ -64,6 +66,8 @@ fn stats_of(
         transparency: counted[regions.transparency as usize][0],
         capture_overflow: counted[regions.capture_overflow as usize][0],
         spot_cone_gap: queued.spot_gap,
+        reflection_generations: queued.reflection_generations,
+        reflection_gain: queued.reflection_gain,
         memory,
     }
 }

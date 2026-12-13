@@ -254,6 +254,7 @@ pub struct Renderer {
     frame: u64,
     reflection_generations: u32,
     reflection_relax_streak: u32,
+    reflection_gain_last: Option<f32>,
     reflection_gain: Readback,
     reflection_pixels: u32,
     memory: Memory,
@@ -443,6 +444,8 @@ impl Renderer {
                 collection.batches.len() as u32
             },
             spot_gap: spot_cone_gap(collection.lights),
+            reflection_generations: self.reflection_generations,
+            reflection_gain: self.reflection_gain_last,
         };
         self.commit(submission, timings, surface, queued, drawn);
         if let Some(bake) = frame.bake {

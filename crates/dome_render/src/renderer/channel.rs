@@ -689,6 +689,7 @@ impl Renderer {
                 if bytes.len() == 4 && self.reflection_pixels > 0 {
                     let sum = f32::from_le_bytes(bytes.as_chunks::<4>().0[0]);
                     let gain = sum / (3.0 * self.reflection_pixels as f32);
+                    self.reflection_gain_last = Some(gain);
                     let (next, streak) = next_reflection_generations(
                         self.reflection_generations,
                         gain,
