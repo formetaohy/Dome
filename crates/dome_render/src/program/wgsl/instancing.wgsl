@@ -1181,10 +1181,11 @@ fn shaded(input: FragmentIn, backed: bool) -> Shaded {
         if (dot3(bent, bent) < 0.000001) {
             bent = -eye_direction;
         }
+        let ray = bent * thickness;
         let hit = vec4<f32>(
-            position.x + bent.x * reach,
-            position.y + bent.y * reach,
-            position.z + bent.z * reach,
+            position.x + ray.x,
+            position.y + ray.y,
+            position.z + ray.z,
             0.0,
         );
         let hclip = camera.clip0 * hit.x + camera.clip1 * hit.y + camera.clip2 * hit.z + camera.clip3;
@@ -1199,7 +1200,7 @@ fn shaded(input: FragmentIn, backed: bool) -> Shaded {
             scene_transmission,
             transmission_sampler,
             huv,
-            roughness * max(levels - 1.0, 0.0),
+            roughness * clamp(entry.ior * 2.0 - 2.0, 0.0, 1.0) * max(levels - 1.0, 0.0),
         );
         let shelter = pow(
             vec3<f32>(
@@ -1207,7 +1208,7 @@ fn shaded(input: FragmentIn, backed: bool) -> Shaded {
                 max(entry.attenuation_color.y, 0.00001),
                 max(entry.attenuation_color.z, 0.00001),
             ),
-            vec3<f32>(thickness / entry.attenuation_distance),
+            vec3<f32>(length3(ray) / entry.attenuation_distance),
         );
         transmitted = vec4<f32>(
             behind.x * shelter.x * base.x,
