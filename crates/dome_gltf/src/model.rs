@@ -218,13 +218,6 @@ fn check_version(document: &Document, what: &str) -> Result<(), String> {
     {
         return Err(format!("{what} requires the extension {held}"));
     }
-    if let Some(held) = document
-        .extensions_used
-        .iter()
-        .find(|held| !SUPPORTED_EXTENSIONS.contains(&held.as_str()))
-    {
-        return Err(format!("{what} uses the extension {held}"));
-    }
     Ok(())
 }
 
@@ -832,5 +825,53 @@ mod tests {
     fn compressed_view_of_the_wrong_length_fails() {
         let bytes = compressed(119);
         assert!(Model::open(&bytes, Path::new("compressed.glb"), &crate::blobs::Files).is_err());
+    }
+
+    fn bare(document: serde_json::Value) -> Vec<u8> {
+        container(&document, &[])
+    }
+
+    #[test]
+    fn optional_unknown_extension_loads() {
+        let bytes = bare(serde_json::json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": ["EXT_totally_unknown_optional"]
+        }));
+        let model = Model::open(&bytes, Path::new("bare.glb"), &crate::blobs::Files).unwrap();
+        assert!(model.meshes.is_empty());
+    }
+
+    #[test]
+    fn required_supported_with_unknown_optional_loads() {
+        let bytes = bare(serde_json::json!({
+            "asset": {"version": "2.0"},
+            "extensionsRequired": ["EXT_meshopt_compression"],
+            "extensionsUsed": ["EXT_totally_unknown_optional", "EXT_meshopt_compression"]
+        }));
+        assert!(Model::open(&bytes, Path::new("bare.glb"), &crate::blobs::Files).is_ok());
+    }
+
+    #[test]
+    fn required_unknown_extension_fails() {
+        let bytes = bare(serde_json::json!({
+            "asset": {"version": "2.0"},
+            "extensionsRequired": ["EXT_totally_unknown_optional"]
+        }));
+        let error = Model::open(&bytes, Path::new("bare.glb"), &crate::blobs::Files)
+            .err()
+            .unwrap();
+        assert!(error.contains("requires the extension EXT_totally_unknown_optional"));
+    }
+
+    #[test]
+    fn wrong_version_fails_despite_optional_extension() {
+        let bytes = bare(serde_json::json!({
+            "asset": {"version": "1.0"},
+            "extensionsUsed": ["EXT_totally_unknown_optional"]
+        }));
+        let error = Model::open(&bytes, Path::new("bare.glb"), &crate::blobs::Files)
+            .err()
+            .unwrap();
+        assert!(error.contains("holds the glTF version 1.0"));
     }
 }

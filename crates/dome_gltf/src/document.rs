@@ -34,8 +34,6 @@ pub(crate) struct Document {
     pub(crate) cameras: Vec<serde_json::Value>,
     pub(crate) extensions_required: Option<Vec<String>>,
     pub(crate) extensions: Option<Extensions>,
-    #[serde(default)]
-    pub(crate) extensions_used: Vec<String>,
 }
 
 #[derive(Deserialize)]
