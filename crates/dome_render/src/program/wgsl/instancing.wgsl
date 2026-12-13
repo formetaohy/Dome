@@ -228,22 +228,71 @@ fn cascade_band(index: u32) -> vec2<f32> {
     return vec2<f32>(near, cascades[index].split);
 }
 
-fn fetch_moments(uv: vec2<f32>, page_origin: vec2<u32>) -> vec2<f32> {
+fn moment_at(
+    coord: vec2<i32>,
+    page_origin: vec2<i32>,
+    page_coord: vec2<i32>,
+    base: u32,
+    generation: u32,
+    pages_x: u32,
+) -> vec2<f32> {
+    let high_page = page_origin + vec2<i32>(i32(PAGE_TEXELS) - 1);
+    let rel = coord - page_origin;
+    var vpage = page_coord;
+    var inside = rel;
+    if rel.x < 0 {
+        vpage.x -= 1;
+        inside.x = i32(PAGE_TEXELS) - 1;
+    } else if rel.x >= i32(PAGE_TEXELS) {
+        vpage.x += 1;
+        inside.x = 0;
+    }
+    if rel.y < 0 {
+        vpage.y -= 1;
+        inside.y = i32(PAGE_TEXELS) - 1;
+    } else if rel.y >= i32(PAGE_TEXELS) {
+        vpage.y += 1;
+        inside.y = 0;
+    }
+    if vpage.x == page_coord.x && vpage.y == page_coord.y {
+        return textureLoad(moments, clamp(coord, page_origin, high_page), 0).xy;
+    }
+    if vpage.x < 0 || vpage.y < 0 || vpage.x >= i32(pages_x) || vpage.y >= i32(pages_x) {
+        return textureLoad(moments, clamp(coord, page_origin, high_page), 0).xy;
+    }
+    let entry = shadow_pages[base + u32(vpage.y) * pages_x + u32(vpage.x)];
+    let phys_plus = entry & 0xFFFFu;
+    if phys_plus == 0u || (entry >> 16u) != (generation & 0xFFFFu) {
+        return textureLoad(moments, clamp(coord, page_origin, high_page), 0).xy;
+    }
+    let phys = phys_plus - 1u;
+    let pool_pages_x = u32(POOL_SIZE) / u32(PAGE_TEXELS);
+    let neighbor = vec2<i32>(
+        i32(phys % pool_pages_x) * i32(PAGE_TEXELS),
+        i32(phys / pool_pages_x) * i32(PAGE_TEXELS),
+    );
+    return textureLoad(moments, neighbor + inside, 0).xy;
+}
+
+fn fetch_moments(
+    uv: vec2<f32>,
+    page_origin: vec2<u32>,
+    page_coord: vec2<u32>,
+    base: u32,
+    generation: u32,
+    pages_x: u32,
+) -> vec2<f32> {
     let size = vec2<f32>(f32(POOL_SIZE), f32(POOL_SIZE));
     let coord = uv * size - vec2<f32>(0.5);
-    let base = floor(coord);
-    let frac = coord - base;
-    let low_page = vec2<i32>(i32(page_origin.x), i32(page_origin.y));
-    let high_page = low_page + vec2<i32>(i32(PAGE_TEXELS) - 1);
-    let base_i = vec2<i32>(i32(base.x), i32(base.y));
-    let c00 = clamp(base_i, low_page, high_page);
-    let c10 = clamp(base_i + vec2<i32>(1, 0), low_page, high_page);
-    let c01 = clamp(base_i + vec2<i32>(0, 1), low_page, high_page);
-    let c11 = clamp(base_i + vec2<i32>(1, 1), low_page, high_page);
-    let m00 = textureLoad(moments, c00, 0).xy;
-    let m10 = textureLoad(moments, c10, 0).xy;
-    let m01 = textureLoad(moments, c01, 0).xy;
-    let m11 = textureLoad(moments, c11, 0).xy;
+    let base_cell = floor(coord);
+    let frac = coord - base_cell;
+    let origin_i = vec2<i32>(i32(page_origin.x), i32(page_origin.y));
+    let coord_i = vec2<i32>(i32(base_cell.x), i32(base_cell.y));
+    let page_i = vec2<i32>(i32(page_coord.x), i32(page_coord.y));
+    let m00 = moment_at(coord_i, origin_i, page_i, base, generation, pages_x);
+    let m10 = moment_at(coord_i + vec2<i32>(1, 0), origin_i, page_i, base, generation, pages_x);
+    let m01 = moment_at(coord_i + vec2<i32>(0, 1), origin_i, page_i, base, generation, pages_x);
+    let m11 = moment_at(coord_i + vec2<i32>(1, 1), origin_i, page_i, base, generation, pages_x);
     return mix(mix(m00, m10, frac.x), mix(m01, m11, frac.x), frac.y);
 }
 
@@ -300,7 +349,10 @@ fn cascade_visibility_vsm(
     let phys_uv = (vec2<f32>(page_origin) + in_page * f32(PAGE_TEXELS) + vec2<f32>(0.5)) / f32(POOL_SIZE);
     let slope = sqrt(max(0.0, 1.0 - incidence * incidence)) / max(incidence, 0.1);
     let depth = placed.z * inverse - 0.0005 - held.texel / held.depth_span * slope;
-    return chebyshev(fetch_moments(phys_uv, page_origin), depth);
+    return chebyshev(
+        fetch_moments(phys_uv, page_origin, page_coord, base, held.pad0 & 0xFFFFu, pages_x),
+        depth,
+    );
 }
 
 fn cascade_visibility_depth(
@@ -403,16 +455,9 @@ fn page_depth(
     let in_page = fract(uv * f32(pages_x));
     let phys_uv = (vec2<f32>(page_origin) + in_page * f32(PAGE_TEXELS) + vec2<f32>(0.5)) / f32(POOL_SIZE);
     let reach = max(distance - bias, near * 0.5);
-    let depth = clamp((reach - near) / (far - near), 0.0, 1.0);
-    let m = fetch_moments(phys_uv, page_origin);
-    let varh = max(m.y - m.x * m.x, 0.0);
-    let denom = max(far - m.x * (far - near), 0.000001);
-    let lin_mean = near * m.x / denom
-        + near * far * (far - near) * varh / (denom * denom * denom);
-    let slope_lin = near * far / (denom * denom);
-    let lin_var = slope_lin * slope_lin * varh;
-    let softened = chebyshev(vec2<f32>(lin_mean, lin_mean * lin_mean + lin_var), depth);
+    let m = fetch_moments(phys_uv, page_origin, page_coord, base, generation, pages_x);
     let compressed = far / (far - near) - near * far / ((far - near) * max(reach, 0.000001));
+    let softened = chebyshev(m, compressed);
     let compared = textureSampleCompareLevel(shadows, shadower, phys_uv, compressed);
     return max(softened, compared);
 }
