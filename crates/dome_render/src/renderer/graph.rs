@@ -146,6 +146,7 @@ pub(super) enum Kind {
     Hzb,
     Visibility,
     Ssao,
+    SsaoBlur,
     Shadow,
     TransparencyPrepare,
     Forward,
@@ -269,6 +270,13 @@ impl Graph {
                 &[
                     (Resource::SceneDepth, Read),
                     (Resource::AmbientOcclusion, Write),
+                ],
+            );
+            self.step(
+                Kind::SsaoBlur,
+                &[
+                    (Resource::SceneDepth, Read),
+                    (Resource::AmbientOcclusion, ReadWrite),
                 ],
             );
             self.step(
@@ -520,6 +528,7 @@ impl Renderer {
             Kind::Hzb => self.hzb_stage(submission, frame, timings),
             Kind::Visibility => self.visibility_stage(submission, frame, timings),
             Kind::Ssao => self.ssao_stage(submission, frame, timings),
+            Kind::SsaoBlur => self.ssao_blur_stage(submission, frame, timings),
             Kind::Shadow => self.shadow_stage(submission, frame, timings),
             Kind::TransparencyPrepare => self.transparency.prepare(submission),
             Kind::Forward => self.forward_stage(submission, frame, timings),

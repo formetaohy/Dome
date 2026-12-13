@@ -55,7 +55,7 @@ fn occlusion(@builtin(global_invocation_id) global: vec3<u32>) {
     }
     let center_depth = textureLoad(depth, at, 0);
     if center_depth >= 0.999999 {
-        textureStore(dest, vec2<i32>(global.xy), vec4<f32>(1.0));
+        textureStore(dest, vec2<i32>(global.xy), vec4<f32>(1.0, 0.0, 0.0, 0.0));
         return;
     }
     let position = view_position(at);
@@ -105,16 +105,18 @@ fn occlusion(@builtin(global_invocation_id) global: vec3<u32>) {
             sample_depth * 2.0 - 1.0,
             1.0,
         );
-        let sample_world = frame.inverse0 * sample_clip.x + frame.inverse1 * sample_clip.y
-            + frame.inverse2 * sample_clip.z + frame.inverse3 * sample_clip.w;
-        let sample_view = (sample_world.xyz / max(sample_world.w, 0.000001)) - frame.eye.xyz;
-        let range_check = smoothstep(0.0, 1.0, radius / max(abs(sample_view.z - position.z), 0.000001));
-        if sample_view.z >= sample_pos.z + 0.02 {
+        let sample_w = frame.inverse0.w * sample_clip.x + frame.inverse1.w * sample_clip.y
+            + frame.inverse2.w * sample_clip.z + frame.inverse3.w * sample_clip.w;
+        let sample_z = (frame.inverse0.z * sample_clip.x + frame.inverse1.z * sample_clip.y
+            + frame.inverse2.z * sample_clip.z + frame.inverse3.z)
+            / max(sample_w, 0.000001) - frame.eye.z;
+        let range_check = smoothstep(0.0, 1.0, radius / max(abs(sample_z - position.z), 0.000001));
+        if sample_z >= sample_pos.z + 0.02 {
             occluded += range_check;
         }
     }
     let ambient = clamp(1.0 - occluded / 16.0, 0.0, 1.0);
     let facing = clamp(-dot(normal, view_dir), 0.0, 1.0);
     let faded = mix(1.0, ambient, smoothstep(0.15, 0.5, facing));
-    textureStore(dest, vec2<i32>(global.xy), vec4<f32>(faded));
+    textureStore(dest, vec2<i32>(global.xy), vec4<f32>(faded, 0.0, 0.0, 0.0));
 }

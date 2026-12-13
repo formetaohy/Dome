@@ -90,6 +90,7 @@ pub(crate) struct Temporality {
     temporal_record: GpuBuffer,
     screen: Option<Screen>,
     ao: Option<Texture>,
+    ao_raw: Option<Texture>,
     frame: u32,
     previous: Option<Pose>,
     record_group: Resident,
@@ -142,6 +143,7 @@ impl Temporality {
             ),
             screen: None,
             ao: None,
+            ao_raw: None,
             frame: 0,
             previous: None,
             record_group: Resident::default(),
@@ -173,6 +175,9 @@ impl Temporality {
             Texture::new(device, "dome motion", width, height, 1, FORMAT, usage),
             Texture::new(device, "dome motion", width, height, 1, FORMAT, usage),
         ];
+        let ao_usage = TextureUsages::TEXTURE_BINDING
+            | TextureUsages::STORAGE_BINDING
+            | TextureUsages::RENDER_ATTACHMENT;
         let ao = Texture::new(
             device,
             "dome ambient occlusion",
@@ -180,19 +185,29 @@ impl Temporality {
             (height / 2).max(1),
             1,
             FORMAT,
-            TextureUsages::TEXTURE_BINDING
-                | TextureUsages::STORAGE_BINDING
-                | TextureUsages::RENDER_ATTACHMENT,
+            ao_usage,
+        );
+        let ao_raw = Texture::new(
+            device,
+            "dome ambient occlusion raw",
+            (width / 2).max(1),
+            (height / 2).max(1),
+            1,
+            FORMAT,
+            ao_usage,
         );
         let mut submission = Submission::new(device, "dome history clear");
         for texture in history.iter().chain(motion.iter()) {
             submission.render(Pass::new("history clear", texture, CLEAR), |_| {});
         }
-        submission.render(
-            Pass::new("ambient occlusion clear", &ao, [1.0, 1.0, 1.0, 1.0]),
-            |_| {},
-        );
+        for texture in [&ao, &ao_raw] {
+            submission.render(
+                Pass::new("ambient occlusion clear", texture, [1.0, 1.0, 1.0, 1.0]),
+                |_| {},
+            );
+        }
         self.ao = Some(ao);
+        self.ao_raw = Some(ao_raw);
         submission
             .submit(queue)
             .unwrap_or_else(|failure| panic!("{failure}"));
@@ -216,6 +231,12 @@ impl Temporality {
         self.ao
             .as_ref()
             .expect("a prepared frame holds its ambient occlusion target")
+    }
+
+    pub(crate) fn ao_raw(&self) -> &Texture {
+        self.ao_raw
+            .as_ref()
+            .expect("a prepared frame holds its raw ambient occlusion target")
     }
 
     pub(crate) fn target(&self) -> &Texture {

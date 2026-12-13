@@ -110,6 +110,23 @@ pub(crate) fn ssao() -> &'static ComputeShader {
     &SSAO
 }
 
+const SSAO_BLUR: ComputeShader = ComputeShader {
+    label: "ssao blur",
+    source: shader!(ssao_blur),
+    entry: "blur",
+    bindings: &[
+        BindingSpec::storage(0, SSAO_FRAME),
+        BindingSpec::depth_texture(0, SSAO_DEPTH),
+        BindingSpec::sampled_texture(0, SSAO_SOURCE),
+        BindingSpec::storage_texture_rgba16(0, SSAO_DEST),
+    ],
+    workgroup: WORKGROUP,
+};
+
+pub(crate) fn ssao_blur() -> &'static ComputeShader {
+    &SSAO_BLUR
+}
+
 pub(crate) fn vsm_blur_horizontal() -> &'static ComputeShader {
     &VSM_BLUR_HORIZONTAL
 }
