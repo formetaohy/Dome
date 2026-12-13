@@ -34,6 +34,15 @@ pub(crate) struct Pose {
     roughnesses: Vec<(Entity, f32)>,
     cleared_roughnesses: Vec<Entity>,
     held_roughnesses: Vec<Entity>,
+    ranges: Vec<(Entity, f32)>,
+    cleared_ranges: Vec<Entity>,
+    held_ranges: Vec<Entity>,
+    spot_inners: Vec<(Entity, f32)>,
+    cleared_spot_inners: Vec<Entity>,
+    held_spot_inners: Vec<Entity>,
+    spot_outers: Vec<(Entity, f32)>,
+    cleared_spot_outers: Vec<Entity>,
+    held_spot_outers: Vec<Entity>,
     posed: Vec<Entity>,
     target: Vec<Entity>,
     slot: Vec<usize>,
@@ -62,6 +71,9 @@ struct Entry {
     base_color: Blend<[f32; 4]>,
     metallic: Blend<f32>,
     roughness: Blend<f32>,
+    range: Blend<f32>,
+    spot_inner: Blend<f32>,
+    spot_outer: Blend<f32>,
 }
 
 #[derive(Clone, Debug)]
@@ -173,6 +185,9 @@ impl Entry {
             base_color: Blend::new(),
             metallic: Blend::new(),
             roughness: Blend::new(),
+            range: Blend::new(),
+            spot_inner: Blend::new(),
+            spot_outer: Blend::new(),
         }
     }
 }
@@ -207,6 +222,15 @@ impl Pose {
             roughnesses: Vec::new(),
             cleared_roughnesses: Vec::new(),
             held_roughnesses: Vec::new(),
+            ranges: Vec::new(),
+            cleared_ranges: Vec::new(),
+            held_ranges: Vec::new(),
+            spot_inners: Vec::new(),
+            cleared_spot_inners: Vec::new(),
+            held_spot_inners: Vec::new(),
+            spot_outers: Vec::new(),
+            cleared_spot_outers: Vec::new(),
+            held_spot_outers: Vec::new(),
             posed: Vec::new(),
             target: Vec::new(),
             slot: Vec::new(),
@@ -289,6 +313,30 @@ impl Pose {
 
     pub(crate) fn cleared_roughnesses(&self) -> &[Entity] {
         &self.cleared_roughnesses
+    }
+
+    pub(crate) fn posed_ranges(&self) -> &[(Entity, f32)] {
+        &self.ranges
+    }
+
+    pub(crate) fn cleared_ranges(&self) -> &[Entity] {
+        &self.cleared_ranges
+    }
+
+    pub(crate) fn posed_spot_inners(&self) -> &[(Entity, f32)] {
+        &self.spot_inners
+    }
+
+    pub(crate) fn cleared_spot_inners(&self) -> &[Entity] {
+        &self.cleared_spot_inners
+    }
+
+    pub(crate) fn posed_spot_outers(&self) -> &[(Entity, f32)] {
+        &self.spot_outers
+    }
+
+    pub(crate) fn cleared_spot_outers(&self) -> &[Entity] {
+        &self.cleared_spot_outers
     }
 
     pub(crate) fn resolve(
@@ -385,6 +433,9 @@ impl Pose {
             entry.base_color = Blend::new();
             entry.metallic = Blend::new();
             entry.roughness = Blend::new();
+            entry.range = Blend::new();
+            entry.spot_inner = Blend::new();
+            entry.spot_outer = Blend::new();
         }
     }
 
@@ -419,6 +470,9 @@ impl Pose {
                         | Property::EmissiveStrength
                         | Property::Metallic
                         | Property::Roughness
+                        | Property::Range
+                        | Property::SpotInner
+                        | Property::SpotOuter
                         | Property::BaseColor => {
                             unreachable!(
                                 "a rotation, weights, intensity, strength, metallic, roughness or base color track samples a vector"
@@ -430,6 +484,9 @@ impl Pose {
                         Property::EmissiveStrength => entry.strength.add(value, weight),
                         Property::Metallic => entry.metallic.add(value, weight),
                         Property::Roughness => entry.roughness.add(value, weight),
+                        Property::Range => entry.range.add(value, weight),
+                        Property::SpotInner => entry.spot_inner.add(value, weight),
+                        Property::SpotOuter => entry.spot_outer.add(value, weight),
                         _ => unreachable!("the track of {} samples a scalar", track.target()),
                     },
                     Sample::Vector4(values) => {
@@ -488,6 +545,12 @@ impl Pose {
         self.cleared_metallics.clear();
         self.roughnesses.clear();
         self.cleared_roughnesses.clear();
+        self.ranges.clear();
+        self.cleared_ranges.clear();
+        self.spot_inners.clear();
+        self.cleared_spot_inners.clear();
+        self.spot_outers.clear();
+        self.cleared_spot_outers.clear();
         let mut restoring = self.restoring.iter().peekable();
         for entry in &self.entries {
             while let Some(held) = restoring.peek() {
@@ -528,6 +591,15 @@ impl Pose {
             }
             if let Some(value) = entry.roughness.posed() {
                 self.roughnesses.push((entry.entity, value));
+            }
+            if let Some(value) = entry.range.posed() {
+                self.ranges.push((entry.entity, value));
+            }
+            if let Some(value) = entry.spot_inner.posed() {
+                self.spot_inners.push((entry.entity, value));
+            }
+            if let Some(value) = entry.spot_outer.posed() {
+                self.spot_outers.push((entry.entity, value));
             }
         }
         self.output.extend(restoring.copied());
@@ -571,6 +643,21 @@ impl Pose {
             &mut self.held_roughnesses,
             &self.roughnesses,
             &mut self.cleared_roughnesses,
+        );
+        settle(
+            &mut self.held_ranges,
+            &self.ranges,
+            &mut self.cleared_ranges,
+        );
+        settle(
+            &mut self.held_spot_inners,
+            &self.spot_inners,
+            &mut self.cleared_spot_inners,
+        );
+        settle(
+            &mut self.held_spot_outers,
+            &self.spot_outers,
+            &mut self.cleared_spot_outers,
         );
     }
 }

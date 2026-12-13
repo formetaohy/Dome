@@ -1,7 +1,8 @@
 use crate::AnimationMachine;
 use dome_ecs::{
     BaseColorOverride, ColorOverride, EmissiveOverride, EmissiveStrengthOverride, Entity,
-    IntensityOverride, LocalTransform, MetallicOverride, MorphWeights, RoughnessOverride, World,
+    IntensityOverride, LocalTransform, MetallicOverride, MorphWeights, RangeOverride,
+    RoughnessOverride, SpotInnerOverride, SpotOuterOverride, World,
 };
 use dome_math::{Transform, Vec3, Vec4};
 
@@ -23,6 +24,12 @@ pub fn apply(world: &mut World, machine: &mut AnimationMachine) {
     let cleared_metallics: Vec<Entity> = machine.cleared_metallics().to_vec();
     let roughnesses: Vec<(Entity, f32)> = machine.posed_roughnesses().to_vec();
     let cleared_roughnesses: Vec<Entity> = machine.cleared_roughnesses().to_vec();
+    let ranges: Vec<(Entity, f32)> = machine.posed_ranges().to_vec();
+    let cleared_ranges: Vec<Entity> = machine.cleared_ranges().to_vec();
+    let spot_inners: Vec<(Entity, f32)> = machine.posed_spot_inners().to_vec();
+    let cleared_spot_inners: Vec<Entity> = machine.cleared_spot_inners().to_vec();
+    let spot_outers: Vec<(Entity, f32)> = machine.posed_spot_outers().to_vec();
+    let cleared_spot_outers: Vec<Entity> = machine.cleared_spot_outers().to_vec();
     for (target, transform) in transforms {
         let held = LocalTransform(transform);
         if world.get::<LocalTransform>(target) != Some(&held) {
@@ -100,6 +107,33 @@ pub fn apply(world: &mut World, machine: &mut AnimationMachine) {
     }
     for target in cleared_roughnesses {
         world.remove::<RoughnessOverride>(target);
+    }
+    for (target, value) in ranges {
+        let held = RangeOverride(value);
+        if world.get::<RangeOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_ranges {
+        world.remove::<RangeOverride>(target);
+    }
+    for (target, value) in spot_inners {
+        let held = SpotInnerOverride(value);
+        if world.get::<SpotInnerOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_spot_inners {
+        world.remove::<SpotInnerOverride>(target);
+    }
+    for (target, value) in spot_outers {
+        let held = SpotOuterOverride(value);
+        if world.get::<SpotOuterOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_spot_outers {
+        world.remove::<SpotOuterOverride>(target);
     }
 }
 

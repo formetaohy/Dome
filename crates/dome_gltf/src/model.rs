@@ -209,7 +209,7 @@ impl Model {
         let meshes = meshes(&document, &store, &materials, &what, &mut budget)?;
         let skins = skins(&document, &store, &what)?;
         let lights = lights(&document, &what)?;
-        let animations = animations(&document, &store, lights.len(), &what)?;
+        let animations = animations(&document, &store, &lights, &what)?;
         let nodes = node::build(&document, &store, lights.len(), &what)?;
         validate_nodes(&nodes, &document, &skins, &what)?;
         validate_skins(&nodes, &meshes, &skins, &what)?;
@@ -498,7 +498,11 @@ fn pointer_target(
             && ((parts[1] == "nodes"
                 && matches!(parts[3], "translation" | "rotation" | "scale" | "weights"))
                 || (parts[1] == "materials" && parts[3] == "emissiveFactor")
-                || (parts[1] == "lights" && matches!(parts[3], "intensity" | "color"))))
+                || (parts[1] == "lights"
+                    && matches!(
+                        parts[3],
+                        "intensity" | "color" | "range" | "innerConeAngle" | "outerConeAngle"
+                    ))))
             || (parts.len() == 5
                 && parts[1] == "materials"
                 && parts[3] == "pbrMetallicRoughness"
@@ -531,7 +535,7 @@ fn pointer_target(
 fn animations(
     document: &Document,
     store: &Store<'_>,
-    light_count: usize,
+    lights: &[Light],
     what: &str,
 ) -> Result<Vec<Animation>, String> {
     document
@@ -566,6 +570,9 @@ fn animations(
                     "roughnessFactor" => Property::Roughness,
                     "intensity" => Property::Intensity,
                     "color" => Property::Color,
+                    "range" => Property::Range,
+                    "innerConeAngle" => Property::SpotInner,
+                    "outerConeAngle" => Property::SpotOuter,
                     other => return Err(format!("{channel_what} animates the property {other}")),
                 };
                 let named = match target {
@@ -611,12 +618,21 @@ fn animations(
                         format!("material {index}")
                     }
                     ChannelTarget::Light(index) => {
-                        if index >= light_count {
+                        if index >= lights.len() {
                             return Err(format!(
                                 "{channel_what} animates the light {index}, which the model does not hold"
                             ));
                         }
-                        if !matches!(property, Property::Intensity | Property::Color) {
+                        let kind = lights[index].kind;
+                        let kind_ok = match property {
+                            Property::Intensity | Property::Color => true,
+                            Property::Range => !matches!(kind, LightKind::Directional),
+                            Property::SpotInner | Property::SpotOuter => {
+                                matches!(kind, LightKind::Spot { .. })
+                            }
+                            _ => false,
+                        };
+                        if !kind_ok {
                             return Err(format!(
                                 "{channel_what} animates the {} of light {index}",
                                 property.name(),
@@ -720,6 +736,13 @@ fn animations(
                     | Property::BaseColor
                     | Property::Metallic
                     | Property::Roughness => (0.0..=1.0).contains(&value),
+                    Property::Range => value > 0.0,
+                    Property::SpotInner => {
+                        (0.0..=std::f32::consts::FRAC_PI_2).contains(&value)
+                    }
+                    Property::SpotOuter => {
+                        value > 0.0 && value <= std::f32::consts::FRAC_PI_2
+                    }
                     _ => true,
                 };
                 for (at, value) in values.iter().enumerate() {
@@ -1527,6 +1550,85 @@ mod tests {
         assert_eq!(channels[2].target, ChannelTarget::Light(0));
         assert_eq!(channels[2].property, dome_animation::Property::Color);
         assert_eq!(channels[2].values, vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn light_range_and_cone_pointers_load() {
+        fn decay_bytes(light: serde_json::Value, pointer: &str, values: [f32; 2]) -> Vec<u8> {
+            let mut bin = Vec::new();
+            for value in [0.0f32, 1.0, values[0], values[1]] {
+                bin.extend_from_slice(&value.to_le_bytes());
+            }
+            let document = serde_json::json!({
+                "asset": {"version": "2.0"},
+                "extensionsUsed": ["KHR_animation_pointer", "KHR_lights_punctual"],
+                "extensions": {"KHR_lights_punctual": {"lights": [light]}},
+                "scene": 0,
+                "scenes": [{"nodes": [0]}],
+                "nodes": [{"extensions": {"KHR_lights_punctual": {"light": 0}}}],
+                "buffers": [{"byteLength": bin.len()}],
+                "bufferViews": [
+                    {"buffer": 0, "byteOffset": 0, "byteLength": 8},
+                    {"buffer": 0, "byteOffset": 8, "byteLength": 8}
+                ],
+                "accessors": [
+                    {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR"},
+                    {"bufferView": 1, "componentType": 5126, "count": 2, "type": "SCALAR"}
+                ],
+                "animations": [{
+                    "channels": [
+                        {"sampler": 0, "target": {"extensions": {
+                            "KHR_animation_pointer": {"pointer": pointer}
+                        }}}
+                    ],
+                    "samplers": [{"input": 0, "output": 1}]
+                }]
+            });
+            container(&document, &bin)
+        }
+        let spot = serde_json::json!({
+            "type": "spot", "intensity": 1.0, "range": 5.0,
+            "spot": {"innerConeAngle": 0.2, "outerConeAngle": 0.9}
+        });
+        let open = |light: serde_json::Value, pointer: &str, values: [f32; 2]| {
+            Model::open(
+                &decay_bytes(light, pointer, values),
+                Path::new("animated.glb"),
+                &crate::blobs::Files,
+            )
+        };
+        let model = open(spot.clone(), "/lights/0/range", [12.0, 3.0]).unwrap();
+        assert_eq!(
+            model.animations[0].channels[0].target,
+            ChannelTarget::Light(0)
+        );
+        assert_eq!(
+            model.animations[0].channels[0].property,
+            dome_animation::Property::Range
+        );
+        assert_eq!(model.animations[0].channels[0].values, vec![12.0, 3.0]);
+        let model = open(spot.clone(), "/lights/0/innerConeAngle", [0.1, 0.85]).unwrap();
+        assert_eq!(
+            model.animations[0].channels[0].property,
+            dome_animation::Property::SpotInner
+        );
+        let model = open(spot.clone(), "/lights/0/outerConeAngle", [0.5, 1.2]).unwrap();
+        assert_eq!(
+            model.animations[0].channels[0].property,
+            dome_animation::Property::SpotOuter
+        );
+        let point = serde_json::json!({"type": "point", "intensity": 1.0});
+        let error = open(point, "/lights/0/innerConeAngle", [0.1, 0.2])
+            .err()
+            .unwrap();
+        assert!(error.contains("innerConeAngle"), "{error}");
+        let directional = serde_json::json!({"type": "directional", "intensity": 1.0});
+        let error = open(directional, "/lights/0/range", [3.0, 5.0])
+            .err()
+            .unwrap();
+        assert!(error.contains("range"), "{error}");
+        let error = open(spot, "/lights/0/range", [0.0, 5.0]).err().unwrap();
+        assert!(error.contains("range"), "{error}");
     }
 
     #[test]

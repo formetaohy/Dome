@@ -20,3 +20,12 @@ pub struct MetallicOverride(pub f32);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RoughnessOverride(pub f32);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RangeOverride(pub f32);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpotInnerOverride(pub f32);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpotOuterOverride(pub f32);

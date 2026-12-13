@@ -224,6 +224,30 @@ impl AnimationPlayer {
         self.pose.cleared_roughnesses()
     }
 
+    pub(crate) fn posed_ranges(&self) -> &[(Entity, f32)] {
+        self.pose.posed_ranges()
+    }
+
+    pub(crate) fn cleared_ranges(&self) -> &[Entity] {
+        self.pose.cleared_ranges()
+    }
+
+    pub(crate) fn posed_spot_inners(&self) -> &[(Entity, f32)] {
+        self.pose.posed_spot_inners()
+    }
+
+    pub(crate) fn cleared_spot_inners(&self) -> &[Entity] {
+        self.pose.cleared_spot_inners()
+    }
+
+    pub(crate) fn posed_spot_outers(&self) -> &[(Entity, f32)] {
+        self.pose.posed_spot_outers()
+    }
+
+    pub(crate) fn cleared_spot_outers(&self) -> &[Entity] {
+        self.pose.cleared_spot_outers()
+    }
+
     pub(crate) fn stale(&self) -> bool {
         self.pose.stale()
     }

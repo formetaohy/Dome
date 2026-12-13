@@ -13,6 +13,9 @@ pub enum Property {
     BaseColor,
     Metallic,
     Roughness,
+    Range,
+    SpotInner,
+    SpotOuter,
 }
 
 impl Property {
@@ -20,7 +23,13 @@ impl Property {
         match self {
             Self::Rotation | Self::Weights | Self::BaseColor => 4,
             Self::Translation | Self::Scale | Self::Emissive | Self::Color => 3,
-            Self::Intensity | Self::EmissiveStrength | Self::Metallic | Self::Roughness => 1,
+            Self::Intensity
+            | Self::EmissiveStrength
+            | Self::Metallic
+            | Self::Roughness
+            | Self::Range
+            | Self::SpotInner
+            | Self::SpotOuter => 1,
         }
     }
 
@@ -37,6 +46,9 @@ impl Property {
             Self::BaseColor => "baseColorFactor",
             Self::Metallic => "metallicFactor",
             Self::Roughness => "roughnessFactor",
+            Self::Range => "range",
+            Self::SpotInner => "innerConeAngle",
+            Self::SpotOuter => "outerConeAngle",
         }
     }
 }
@@ -194,7 +206,10 @@ impl Track {
                 | Property::EmissiveStrength
                 | Property::BaseColor
                 | Property::Metallic
-                | Property::Roughness => {}
+                | Property::Roughness
+                | Property::Range
+                | Property::SpotInner
+                | Property::SpotOuter => {}
             }
         }
         Ok(())
@@ -286,6 +301,9 @@ impl Track {
                 | Property::EmissiveStrength
                 | Property::Metallic
                 | Property::Roughness
+                | Property::Range
+                | Property::SpotInner
+                | Property::SpotOuter
         ) {
             return Sample::Scalar(self.values[a] * (1.0 - phase) + self.values[b] * phase);
         }
@@ -336,6 +354,9 @@ impl Track {
                 | Property::EmissiveStrength
                 | Property::Metallic
                 | Property::Roughness
+                | Property::Range
+                | Property::SpotInner
+                | Property::SpotOuter
         ) {
             return Sample::Scalar(mix(0));
         }
@@ -357,6 +378,9 @@ impl Track {
                 | Property::EmissiveStrength
                 | Property::Metallic
                 | Property::Roughness
+                | Property::Range
+                | Property::SpotInner
+                | Property::SpotOuter
         ) {
             Sample::Scalar(self.values[at])
         } else if self.property == Property::BaseColor {

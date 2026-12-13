@@ -21,7 +21,8 @@ pub use hierarchy::{
 pub use morph::MorphWeights;
 pub use overrides::{
     BaseColorOverride, ColorOverride, EmissiveOverride, EmissiveStrengthOverride,
-    IntensityOverride, MetallicOverride, RoughnessOverride,
+    IntensityOverride, MetallicOverride, RangeOverride, RoughnessOverride, SpotInnerOverride,
+    SpotOuterOverride,
 };
 pub use resource::Resource;
 pub use schedule::Schedule;

@@ -523,6 +523,9 @@ pub(super) struct LightCache {
     hidden_generation: u64,
     intensity_generation: u64,
     color_generation: u64,
+    range_generation: u64,
+    spot_inner_generation: u64,
+    spot_outer_generation: u64,
     eye: Vec3,
     phase: f32,
     moving: bool,
@@ -537,6 +540,9 @@ impl LightCache {
             || self.hidden_generation != world.generation::<EffectiveHidden>()
             || self.intensity_generation != world.generation::<IntensityOverride>()
             || self.color_generation != world.generation::<ColorOverride>()
+            || self.range_generation != world.generation::<RangeOverride>()
+            || self.spot_inner_generation != world.generation::<SpotInnerOverride>()
+            || self.spot_outer_generation != world.generation::<SpotOuterOverride>()
             || (self.moving && phase != self.phase)
             || (eye - self.eye).length_squared() > LIGHT_EYE_SPAN_SQUARED
             || candidates
@@ -556,6 +562,9 @@ impl LightCache {
         self.hidden_generation = world.generation::<EffectiveHidden>();
         self.intensity_generation = world.generation::<IntensityOverride>();
         self.color_generation = world.generation::<ColorOverride>();
+        self.range_generation = world.generation::<RangeOverride>();
+        self.spot_inner_generation = world.generation::<SpotInnerOverride>();
+        self.spot_outer_generation = world.generation::<SpotOuterOverride>();
         self.eye = eye;
         self.phase = phase;
         self.moving = moving;
@@ -593,7 +602,10 @@ fn fill_lights(
     )>();
     let intensities = world.column::<IntensityOverride>();
     let colors = world.column::<ColorOverride>();
-    let effective = |entity: Entity, color: Vec3, intensity: f32| {
+    let ranges = world.column::<RangeOverride>();
+    let spot_inners = world.column::<SpotInnerOverride>();
+    let spot_outers = world.column::<SpotOuterOverride>();
+    let effective = |entity: Entity, color: Vec3, intensity: f32, range: f32| {
         (
             colors
                 .and_then(|column| column.get(entity))
@@ -601,6 +613,9 @@ fn fill_lights(
             intensities
                 .and_then(|column| column.get(entity))
                 .map_or(intensity, |held| held.0),
+            ranges
+                .and_then(|column| column.get(entity))
+                .map_or(range, |held| held.0.max(0.0001)),
         )
     };
     if let (Some(transforms), Some(light_column)) = (transforms, light_column) {
@@ -622,7 +637,8 @@ fn fill_lights(
             {
                 moving = true;
             }
-            let (color, intensity) = effective(entity, light.color, light.intensity);
+            let (color, intensity, range) =
+                effective(entity, light.color, light.intensity, light.range);
             gathered.push((
                 entity,
                 PointLightRecord {
@@ -630,7 +646,7 @@ fn fill_lights(
                         x: transform.translation().x,
                         y: transform.translation().y,
                         z: transform.translation().z,
-                        w: light.range,
+                        w: range,
                     },
                     radiance: Fvec4 {
                         x: color.x * intensity,
@@ -688,7 +704,15 @@ fn fill_lights(
             let rotated = transform * dome_math::Vec4::new(0.0, 0.0, -1.0, 0.0);
             let forward = Vec3::new(rotated.x, rotated.y, rotated.z).normalize();
             let (right, up) = crate::light::spot_basis(forward);
-            let (color, intensity) = effective(entity, light.color, light.intensity);
+            let (color, intensity, range) =
+                effective(entity, light.color, light.intensity, light.range);
+            let outer = spot_outers
+                .and_then(|column| column.get(entity))
+                .map_or(light.outer, |held| held.0.max(0.0001));
+            let inner = spot_inners
+                .and_then(|column| column.get(entity))
+                .map_or(light.inner, |held| held.0)
+                .min(outer);
             gathered.push((
                 entity,
                 PointLightRecord {
@@ -696,13 +720,13 @@ fn fill_lights(
                         x: transform.translation().x,
                         y: transform.translation().y,
                         z: transform.translation().z,
-                        w: light.range,
+                        w: range,
                     },
                     radiance: Fvec4 {
                         x: color.x * intensity,
                         y: color.y * intensity,
                         z: color.z * intensity,
-                        w: light.inner.cos(),
+                        w: inner.cos(),
                     },
                     shadow: Fvec4 {
                         x: 0.0,
@@ -714,7 +738,7 @@ fn fill_lights(
                         x: forward.x,
                         y: forward.y,
                         z: forward.z,
-                        w: light.outer.cos(),
+                        w: outer.cos(),
                     },
                     spot_right: Fvec4 {
                         x: right.x,
@@ -848,6 +872,22 @@ mod tests {
         let (mut world, entity) = world_with_light();
         let cache = stored(&world, entity, false);
         world.insert(entity, EffectiveHidden);
+        assert!(cache.stale(&world, &[], Vec3::ZERO, 0.5));
+    }
+
+    #[test]
+    fn range_and_spot_overrides_are_stale() {
+        let (mut world, entity) = world_with_light();
+        let cache = stored(&world, entity, false);
+        world.insert(entity, RangeOverride(4.0));
+        assert!(cache.stale(&world, &[], Vec3::ZERO, 0.5));
+        let (mut world, entity) = world_with_light();
+        let cache = stored(&world, entity, false);
+        world.insert(entity, SpotInnerOverride(0.2));
+        assert!(cache.stale(&world, &[], Vec3::ZERO, 0.5));
+        let (mut world, entity) = world_with_light();
+        let cache = stored(&world, entity, false);
+        world.insert(entity, SpotOuterOverride(0.4));
         assert!(cache.stale(&world, &[], Vec3::ZERO, 0.5));
     }
 

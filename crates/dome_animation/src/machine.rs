@@ -242,6 +242,30 @@ impl AnimationMachine {
         self.player.cleared_roughnesses()
     }
 
+    pub fn posed_ranges(&self) -> &[(Entity, f32)] {
+        self.player.posed_ranges()
+    }
+
+    pub fn cleared_ranges(&self) -> &[Entity] {
+        self.player.cleared_ranges()
+    }
+
+    pub fn posed_spot_inners(&self) -> &[(Entity, f32)] {
+        self.player.posed_spot_inners()
+    }
+
+    pub fn cleared_spot_inners(&self) -> &[Entity] {
+        self.player.cleared_spot_inners()
+    }
+
+    pub fn posed_spot_outers(&self) -> &[(Entity, f32)] {
+        self.player.posed_spot_outers()
+    }
+
+    pub fn cleared_spot_outers(&self) -> &[Entity] {
+        self.player.cleared_spot_outers()
+    }
+
     pub fn stale(&self) -> bool {
         self.player.stale()
     }
