@@ -1,6 +1,8 @@
 use super::*;
 use crate::statistics::Region;
 
+const MAX_IN_FLIGHT_FRAMES: usize = 8;
+
 pub(super) struct Queued {
     pub(super) frame: u64,
     pub(super) width: u32,
@@ -229,6 +231,15 @@ impl Renderer {
         match self.frames.back_mut() {
             Some(held) if held.0 == self.frame => held.1 = index,
             _ => self.frames.push_back((self.frame, index)),
+        }
+        if self.frames.len() > MAX_IN_FLIGHT_FRAMES {
+            let (_, oldest) = self
+                .frames
+                .front()
+                .expect("a bounded queue holds its oldest frame");
+            self.queue
+                .wait(oldest.clone(), std::time::Duration::from_secs(5))
+                .unwrap_or_else(|failure| panic!("{failure}"));
         }
     }
 }
