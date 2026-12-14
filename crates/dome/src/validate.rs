@@ -286,6 +286,13 @@ mesh = { mesh = \"cube\", material = \"grey\", tint = [1.0, 1.0, 1.0] }
                 "1 scene validates\nassets: 1 files {bytes} bytes (documents 1 files {bytes} bytes, models 0 files 0 bytes, images 0 files 0 bytes, sounds 0 files 0 bytes, environments 0 files 0 bytes)\nscenes/main.scene.toml {bytes}"
             )
         );
+        assert!(
+            summary
+                .lines()
+                .nth(1)
+                .unwrap()
+                .contains(&format!("documents 1 files {bytes} bytes"))
+        );
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -450,6 +457,14 @@ mesh = {{ mesh = \"cube\", material = \"big_mat\", tint = [1.0, 1.0, 1.0] }}
                 big + small
             )
         );
+        let headline = |text: &str| text.lines().nth(1).unwrap().to_owned();
+        assert_eq!(headline(&summary), headline(&by_path));
+        assert_eq!(headline(&summary), headline(&by_kind));
+        assert!(headline(&by_kind).contains(&format!("documents 1 files {doc} bytes")));
+        assert!(headline(&by_kind).contains(&format!("images 2 files {} bytes", big + small)));
+        assert!(by_kind.contains(&format!("documents total: {doc} bytes")));
+        assert!(by_kind.contains(&format!("images total: {} bytes", big + small)));
+        assert_eq!(doc + (big + small), big + doc + small);
         fs::remove_dir_all(&root).unwrap();
     }
 }
