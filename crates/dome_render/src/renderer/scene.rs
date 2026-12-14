@@ -984,6 +984,38 @@ mod tests {
     }
 
     #[test]
+    fn light_cache_carries_spot_angles() {
+        let (world, entity) = world_with_light();
+        let mut cache = LightCache::default();
+        cache.store(
+            &world,
+            0.5,
+            Vec3::ZERO,
+            false,
+            Stored {
+                entities: &[entity],
+                lights: &[],
+                casting: &[],
+                angles: &[(0.1, 0.5), (0.3, 0.8)],
+            },
+        );
+        assert_eq!(cache.angles, [(0.1, 0.5), (0.3, 0.8)]);
+        cache.store(
+            &world,
+            0.5,
+            Vec3::ZERO,
+            false,
+            Stored {
+                entities: &[entity],
+                lights: &[],
+                casting: &[],
+                angles: &[],
+            },
+        );
+        assert!(cache.angles.is_empty());
+    }
+
+    #[test]
     fn morph_blend_runs_from_authored_to_override() {
         let authored = [1.0, 0.5, 0.0, 0.25];
         assert_eq!(morph_blend(authored, None), authored);
