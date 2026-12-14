@@ -24,7 +24,8 @@ pub(super) fn spot_cone_gap(lights: &[PointLightRecord]) -> Option<f32> {
         .iter()
         .filter(|record| record.spot.w >= 0.0)
         .map(|record| {
-            record.spot.w.clamp(-1.0, 1.0).acos() - record.radiance.w.clamp(-1.0, 1.0).acos()
+            (record.spot.w.clamp(-1.0, 1.0).acos() - record.radiance.w.clamp(-1.0, 1.0).acos())
+                .max(0.0)
         })
         .reduce(f32::min)
 }
@@ -275,6 +276,39 @@ mod tests {
                 w: 0.0,
             },
         }
+    }
+
+    #[test]
+    fn cone_gap_telemetry_error_stays_calibrated() {
+        let inners = [
+            0.0001f64, 0.0003, 0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 0.7, 1.2,
+        ];
+        let gaps = [0.0f64, 0.00001, 0.0001, 0.001, 0.01, 0.1, 0.5];
+        for inner in inners {
+            let mut worst = 0.0f32;
+            for gap in gaps {
+                let outer = inner + gap;
+                if outer > std::f64::consts::FRAC_PI_2 {
+                    continue;
+                }
+                let ci = (inner as f32).cos();
+                let co = (outer as f32).cos();
+                let shown = (co.acos() - ci.acos()).max(0.0);
+                worst = worst.max((shown - gap as f32).abs());
+            }
+            let bound = if inner >= 0.1 {
+                0.000_001
+            } else if inner >= 0.01 {
+                0.000_005
+            } else {
+                0.000_2
+            };
+            assert!(
+                worst < bound,
+                "inner {inner:e} telemetry error {worst:e} past {bound:e}",
+            );
+        }
+        assert_eq!(spot_cone_gap(&[record(0.5, 0.4, true)]), Some(0.0));
     }
 
     #[test]
