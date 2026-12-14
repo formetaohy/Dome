@@ -40,7 +40,7 @@ pub use graph::{
     GraphAsset, GraphCondition, GraphEntry, GraphParameter, GraphState, GraphTransition,
 };
 pub use image::{ImageEntry, ImageSource};
-pub use material::{MaterialAsset, MaterialEntry, MaterialTexture};
+pub use material::{MaterialAsset, MaterialEntry, MaterialTexture, TEXTURE_SLOTS};
 pub use mesh::{Geometry, MeshAsset, MeshEntry, MeshSkin};
 pub use model::{ModelEntry, ModelExpansion};
 pub use node::{InstanceOverride, Node};

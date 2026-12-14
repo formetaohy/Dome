@@ -2,6 +2,8 @@ use crate::reference::ImageId;
 use dome_math::Vec3;
 use dome_render::{AlphaMode, TextureCoordinate, TextureTransform};
 
+pub const TEXTURE_SLOTS: usize = 17;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterialTexture {
     pub image: ImageId,
@@ -144,7 +146,7 @@ impl MaterialAsset {
             .any(|held| held.image.as_str() == id)
     }
 
-    pub fn textures(&self) -> [&Option<MaterialTexture>; 17] {
+    pub fn textures(&self) -> [&Option<MaterialTexture>; TEXTURE_SLOTS] {
         [
             &self.base_color_image,
             &self.metallic_roughness_image,

@@ -410,7 +410,14 @@ pub(super) fn texture_key(id: &str, color: ColorSpace) -> TextureKey {
     (String::from(id), format_of(color), color)
 }
 
-pub(super) fn image_modes(entry: &MaterialEntry) -> [(Option<&str>, ColorSpace); 17] {
+const _: () = assert!(
+    std::mem::size_of::<[Option<dome_gltf::TextureSlot>; dome_scene::TEXTURE_SLOTS]>()
+        == std::mem::size_of::<[Option<dome_gltf::TextureSlot>; 17]>()
+);
+
+pub(super) fn image_modes(
+    entry: &MaterialEntry,
+) -> [(Option<&str>, ColorSpace); dome_scene::TEXTURE_SLOTS] {
     let asset = &entry.asset;
     [
         (
