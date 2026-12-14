@@ -148,6 +148,7 @@ pub struct FrameStats {
     pub irradiance_texels: u64,
     pub irradiance_windows: u32,
     pub prefilter_levels: u32,
+    pub bake_jobs: u32,
     pub memory: Memory,
 }
 

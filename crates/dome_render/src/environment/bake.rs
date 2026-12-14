@@ -34,6 +34,7 @@ pub(crate) struct WindowTelemetry {
     pub(crate) texels: u64,
     pub(crate) windows: u32,
     pub(crate) levels: u32,
+    pub(crate) jobs: u32,
 }
 
 impl WindowTelemetry {
@@ -44,6 +45,10 @@ impl WindowTelemetry {
 
     fn record_levels(&mut self, rendered: u32) {
         self.levels = self.levels.saturating_add(rendered);
+    }
+
+    fn record_job(&mut self) {
+        self.jobs = self.jobs.saturating_add(1);
     }
 }
 
@@ -197,6 +202,9 @@ impl Baker {
             storage | BufferUsages::COPY_DST,
         );
         partials.write(&self.queue, &vec![0u8; PARTIALS_BYTES as usize]);
+        let mut held = self.telemetry.get();
+        held.record_job();
+        self.telemetry.set(held);
         BakeJob {
             radiance,
             readback: Readback::new(&self.device, "dome bake readback", IRRADIANCE_TOTAL_BYTES),
@@ -493,6 +501,10 @@ mod tests {
         held.record_levels(8);
         held.record_levels(3);
         assert_eq!(held.levels, 11);
+        assert_eq!(held.jobs, 0);
+        held.record_job();
+        held.record_job();
+        assert_eq!(held.jobs, 2);
     }
 
     #[test]

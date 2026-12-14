@@ -468,6 +468,7 @@ impl Renderer {
             irradiance_texels: telemetry.texels,
             irradiance_windows: telemetry.windows,
             prefilter_levels: telemetry.levels,
+            bake_jobs: telemetry.jobs,
         };
         self.commit(submission, timings, surface, queued, drawn);
         if let Some(bake) = frame.bake {
