@@ -2322,6 +2322,23 @@ mod tests {
             }
         }
 
+        fn margin(rng: &mut Rng, cap: f32) -> f32 {
+            let roll = rng.next();
+            let gap = if roll < 0.3 {
+                rng.range(0.0, 0.002)
+            } else {
+                rng.range(0.002, 0.5)
+            };
+            gap.min(cap.max(0.0))
+        }
+
+        fn first_value(interpolation: Interpolation, values: &[f32]) -> f32 {
+            match interpolation {
+                Interpolation::CubicSpline => values[1],
+                _ => values[0],
+            }
+        }
+
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
         let kinds = [
             Interpolation::Linear,
@@ -2333,7 +2350,13 @@ mod tests {
         let mut kept = 0u32;
         let mut skipped = 0u32;
         let mut false_rejects = 0u32;
-        for seed in 0..900u32 {
+        let mut combos = [[0u32; 3]; 3];
+        let mut kept_constant_inner = 0u32;
+        let mut kept_constant_outer = 0u32;
+        for seed in 0..1800u32 {
+            let constant_side = seed % 3 == 2;
+            let inner_constant = constant_side && (seed / 3) % 2 == 0;
+            let outer_constant = constant_side && (seed / 3) % 2 == 1;
             let inner_interp = kinds[(seed % 3) as usize];
             let outer_interp = kinds[((seed / 3) % 3) as usize];
             let inner_keys = 2 + (seed % 3) as usize;
@@ -2346,102 +2369,198 @@ mod tests {
             for _ in 1..outer_keys {
                 outer_times.push(outer_times.last().unwrap() + rng.range(0.3, 2.0));
             }
-            let mut inner_key_values = vec![rng.range(0.05, 0.9)];
-            for _ in 1..inner_keys {
-                let next =
-                    (inner_key_values.last().unwrap() + rng.range(-0.4, 0.4)).clamp(0.01, 1.1);
-                inner_key_values.push(next);
-            }
-            let inner_vals = track_values(&mut rng, inner_interp, &inner_key_values);
-            let inner_times64: Vec<f64> = inner_times.iter().map(|v| f64::from(*v)).collect();
-            let inner_vals64: Vec<f64> = inner_vals.iter().map(|v| f64::from(*v)).collect();
-            let mut outer_vals: Vec<f32> = Vec::new();
-            for outer_time in &outer_times {
-                let time = f64::from(*outer_time);
-                let base = eval(&inner_times64, &inner_vals64, inner_interp, time);
-                let roll = rng.next();
-                let margin = if roll < 0.3 {
-                    rng.range(0.0, 0.002)
-                } else {
-                    rng.range(0.002, 0.5)
-                };
-                let outer_value = (base + f64::from(margin)).clamp(base.min(1.5), 1.5) as f32;
-                match outer_interp {
-                    Interpolation::CubicSpline => {
-                        let slope =
-                            derivative(&inner_times64, &inner_vals64, inner_interp, time) as f32;
-                        outer_vals.push(slope + rng.range(-0.3, 0.3));
-                        outer_vals.push(outer_value);
-                        outer_vals.push(slope + rng.range(-0.3, 0.3));
+            let (channels, lights, true_min, engine) = if inner_constant {
+                let authored_inner = rng.range(0.05, 1.0);
+                let outer_key_values: Vec<f32> = (0..outer_keys)
+                    .map(|_| authored_inner + margin(&mut rng, 1.5 - authored_inner))
+                    .collect();
+                let outer_vals = track_values(&mut rng, outer_interp, &outer_key_values);
+                let outer_times64: Vec<f64> = outer_times.iter().map(|v| f64::from(*v)).collect();
+                let outer_vals64: Vec<f64> = outer_vals.iter().map(|v| f64::from(*v)).collect();
+                let end = *outer_times64.last().unwrap();
+                let mut smallest = f64::MAX;
+                for step in 0..=800u32 {
+                    let time = end * step as f64 / 800.0;
+                    let gap = eval(&outer_times64, &outer_vals64, outer_interp, time)
+                        - f64::from(authored_inner);
+                    if gap < smallest {
+                        smallest = gap;
                     }
-                    _ => outer_vals.push(outer_value),
                 }
-            }
-            let outer_times64: Vec<f64> = outer_times.iter().map(|v| f64::from(*v)).collect();
-            let outer_vals64: Vec<f64> = outer_vals.iter().map(|v| f64::from(*v)).collect();
-            let end = inner_times64
-                .last()
-                .copied()
-                .unwrap()
-                .max(*outer_times64.last().unwrap());
-            let mut true_min = f64::MAX;
-            for step in 0..=800u32 {
-                let time = end * step as f64 / 800.0;
-                let gap = eval(&outer_times64, &outer_vals64, outer_interp, time)
-                    - eval(&inner_times64, &inner_vals64, inner_interp, time);
-                if gap < true_min {
-                    true_min = gap;
+                let channels = vec![Channel {
+                    target: ChannelTarget::Light(0),
+                    property: Property::SpotOuter,
+                    interpolation: outer_interp,
+                    times: outer_times.clone(),
+                    values: outer_vals,
+                }];
+                let lights = vec![Light {
+                    kind: LightKind::Spot {
+                        inner: authored_inner,
+                        outer: first_value(outer_interp, &channels[0].values),
+                    },
+                    color: Vec3::ZERO,
+                    intensity: 1.0,
+                    range: None,
+                }];
+                (channels, lights, smallest, true)
+            } else if outer_constant {
+                let authored_outer = rng.range(0.3, 1.45);
+                let inner_key_values: Vec<f32> = (0..inner_keys)
+                    .map(|_| authored_outer - margin(&mut rng, authored_outer - 0.01))
+                    .collect();
+                let inner_vals = track_values(&mut rng, inner_interp, &inner_key_values);
+                let inner_times64: Vec<f64> = inner_times.iter().map(|v| f64::from(*v)).collect();
+                let inner_vals64: Vec<f64> = inner_vals.iter().map(|v| f64::from(*v)).collect();
+                let end = *inner_times64.last().unwrap();
+                let mut smallest = f64::MAX;
+                for step in 0..=800u32 {
+                    let time = end * step as f64 / 800.0;
+                    let gap = f64::from(authored_outer)
+                        - eval(&inner_times64, &inner_vals64, inner_interp, time);
+                    if gap < smallest {
+                        smallest = gap;
+                    }
                 }
-            }
+                let channels = vec![Channel {
+                    target: ChannelTarget::Light(0),
+                    property: Property::SpotInner,
+                    interpolation: inner_interp,
+                    times: inner_times.clone(),
+                    values: inner_vals,
+                }];
+                let lights = vec![Light {
+                    kind: LightKind::Spot {
+                        inner: first_value(inner_interp, &channels[0].values),
+                        outer: authored_outer,
+                    },
+                    color: Vec3::ZERO,
+                    intensity: 1.0,
+                    range: None,
+                }];
+                (channels, lights, smallest, true)
+            } else {
+                let mut inner_key_values = vec![rng.range(0.05, 0.9)];
+                for _ in 1..inner_keys {
+                    let next =
+                        (inner_key_values.last().unwrap() + rng.range(-0.4, 0.4)).clamp(0.01, 1.1);
+                    inner_key_values.push(next);
+                }
+                let inner_vals = track_values(&mut rng, inner_interp, &inner_key_values);
+                let inner_times64: Vec<f64> = inner_times.iter().map(|v| f64::from(*v)).collect();
+                let inner_vals64: Vec<f64> = inner_vals.iter().map(|v| f64::from(*v)).collect();
+                let mut outer_vals: Vec<f32> = Vec::new();
+                for outer_time in &outer_times {
+                    let time = f64::from(*outer_time);
+                    let base = eval(&inner_times64, &inner_vals64, inner_interp, time);
+                    let roll = rng.next();
+                    let gap = if roll < 0.3 {
+                        rng.range(0.0, 0.002)
+                    } else {
+                        rng.range(0.002, 0.5)
+                    };
+                    let outer_value = (base + f64::from(gap)).clamp(base.min(1.5), 1.5) as f32;
+                    match outer_interp {
+                        Interpolation::CubicSpline => {
+                            let slope =
+                                derivative(&inner_times64, &inner_vals64, inner_interp, time)
+                                    as f32;
+                            outer_vals.push(slope + rng.range(-0.3, 0.3));
+                            outer_vals.push(outer_value);
+                            outer_vals.push(slope + rng.range(-0.3, 0.3));
+                        }
+                        _ => outer_vals.push(outer_value),
+                    }
+                }
+                let outer_times64: Vec<f64> = outer_times.iter().map(|v| f64::from(*v)).collect();
+                let outer_vals64: Vec<f64> = outer_vals.iter().map(|v| f64::from(*v)).collect();
+                let end = inner_times64
+                    .last()
+                    .copied()
+                    .unwrap()
+                    .max(*outer_times64.last().unwrap());
+                let mut smallest = f64::MAX;
+                for step in 0..=800u32 {
+                    let time = end * step as f64 / 800.0;
+                    let gap = eval(&outer_times64, &outer_vals64, outer_interp, time)
+                        - eval(&inner_times64, &inner_vals64, inner_interp, time);
+                    if gap < smallest {
+                        smallest = gap;
+                    }
+                }
+                let channels = vec![
+                    Channel {
+                        target: ChannelTarget::Light(0),
+                        property: Property::SpotInner,
+                        interpolation: inner_interp,
+                        times: inner_times.clone(),
+                        values: inner_vals,
+                    },
+                    Channel {
+                        target: ChannelTarget::Light(0),
+                        property: Property::SpotOuter,
+                        interpolation: outer_interp,
+                        times: outer_times.clone(),
+                        values: outer_vals,
+                    },
+                ];
+                let lights = vec![Light {
+                    kind: LightKind::Spot {
+                        inner: first_value(inner_interp, &channels[0].values),
+                        outer: first_value(outer_interp, &channels[1].values),
+                    },
+                    color: Vec3::ZERO,
+                    intensity: 1.0,
+                    range: None,
+                }];
+                (channels, lights, smallest, true)
+            };
+            let _ = engine;
             if true_min < 0.0 {
                 skipped += 1;
                 continue;
             }
             kept += 1;
-            let channels = vec![
-                Channel {
-                    target: ChannelTarget::Light(0),
-                    property: Property::SpotInner,
-                    interpolation: inner_interp,
-                    times: inner_times,
-                    values: inner_vals,
-                },
-                Channel {
-                    target: ChannelTarget::Light(0),
-                    property: Property::SpotOuter,
-                    interpolation: outer_interp,
-                    times: outer_times,
-                    values: outer_vals,
-                },
-            ];
-            let inner_first = match inner_interp {
-                Interpolation::CubicSpline => channels[0].values[1],
-                _ => channels[0].values[0],
-            };
-            let outer_first = match outer_interp {
-                Interpolation::CubicSpline => channels[1].values[1],
-                _ => channels[1].values[0],
-            };
-            let lights = vec![Light {
-                kind: LightKind::Spot {
-                    inner: inner_first,
-                    outer: outer_first,
-                },
-                color: Vec3::ZERO,
-                intensity: 1.0,
-                range: None,
-            }];
+            if inner_constant {
+                kept_constant_inner += 1;
+            } else if outer_constant {
+                kept_constant_outer += 1;
+            } else {
+                combos[(seed % 3) as usize][((seed / 3) % 3) as usize] += 1;
+            }
             if validate_spot_pairs(&channels, &lights, "probe").is_err() {
                 false_rejects += 1;
             }
-            let inner = cone_track(Some(&channels[0]), Property::SpotInner, 0.0, 0).unwrap();
-            let outer = cone_track(Some(&channels[1]), Property::SpotOuter, 0.0, 0).unwrap();
-            let end32 = channels[0]
-                .times
-                .last()
-                .copied()
-                .unwrap()
-                .max(*channels[1].times.last().unwrap());
+            let inner_channel = channels
+                .iter()
+                .find(|channel| channel.property == Property::SpotInner);
+            let outer_channel = channels
+                .iter()
+                .find(|channel| channel.property == Property::SpotOuter);
+            let inner = cone_track(
+                inner_channel,
+                Property::SpotInner,
+                match lights[0].kind {
+                    LightKind::Spot { inner, .. } => inner,
+                    _ => unreachable!("a spot light"),
+                },
+                0,
+            )
+            .unwrap();
+            let outer = cone_track(
+                outer_channel,
+                Property::SpotOuter,
+                match lights[0].kind {
+                    LightKind::Spot { outer, .. } => outer,
+                    _ => unreachable!("a spot light"),
+                },
+                0,
+            )
+            .unwrap();
+            let end32 = channels
+                .iter()
+                .flat_map(|channel| channel.times.last().copied())
+                .fold(0.0f32, f32::max);
             let mut engine_min = f32::MAX;
             for step in 0..=800u32 {
                 let time = end32 * step as f32 / 800.0;
@@ -2458,12 +2577,21 @@ mod tests {
                 worst_shortfall = shortfall;
             }
         }
-        assert_eq!(kept + skipped, 900, "every pair is judged or filtered");
+        assert_eq!(kept + skipped, 1800, "every pair is judged or filtered");
         assert!(
-            kept >= 300,
+            kept >= 900,
             "the distribution samples {kept} legitimate pairs"
         );
         assert_eq!(false_rejects, 0, "no legitimate pair is rejected");
+        assert!(
+            kept_constant_inner >= 150 && kept_constant_outer >= 150,
+            "constant-side pairs {kept_constant_inner}/{kept_constant_outer} are sampled",
+        );
+        for row in combos.iter().take(2) {
+            for kept_combo in row {
+                assert!(*kept_combo >= 40, "mixed-type pairs {combos:?} are sampled");
+            }
+        }
         assert!(
             worst_engine_gap >= -0.000_002,
             "the engine gap never dips past {worst_engine_gap:e}",
