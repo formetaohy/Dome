@@ -369,7 +369,7 @@ fn depth(@builtin(global_invocation_id) global: vec3<u32>, @builtin(local_invoca
         if instance.blended == 0u {
             let bounds = instance.bounds;
             if framed(held, bounds) && !occluded(held, bounds.xyz, bounds.w) {
-                emit_clusters_lod(index, instance, held, false, true);
+                emit_clusters_lod(index, instance, held, false, false);
             }
         }
     }
