@@ -8,7 +8,7 @@ use dome_gpu::{
     Submission, Surface, Texture, TextureFormat, TextureUsages,
 };
 use dome_math::{Transform, Vec3};
-use dome_render::{Camera, Lines, Renderer, Target};
+use dome_render::{Camera, FrameStats, Lines, Renderer, Target};
 use dome_scene::{Changed, Scene};
 use dome_schema::{Registry, SceneSync};
 use dome_time::{Elapsed, Span, Step};
@@ -19,6 +19,52 @@ use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+fn stats_line(stats: &FrameStats, starved: u64, resident_mb: f64) -> String {
+    let mut line = format!(
+        "frame {} {}x{} gpu {:.2}ms batches {} starved {} | main {} | depth {} | shadow {} | capture {} | lights {} | oit {} dropped | capture overflow {} dropped | calibration cone {}/{:.5} refl {} grace {}/{} step {:.4}/{} lod {}/{}/{}/{} irr {} texels {} windows {} levels {} jobs assets {:.1}MB resident memory {}",
+        stats.frame,
+        stats.width,
+        stats.height,
+        stats.gpu_seconds() * 1e3,
+        stats.batches,
+        starved,
+        stats.main,
+        stats.depth,
+        stats.shadow,
+        stats.capture,
+        stats.lights,
+        stats.transparency,
+        stats.capture_overflow,
+        match stats.spot_cone_gap {
+            Some(gap) => format!("{gap:.4}"),
+            None => String::from("-"),
+        },
+        stats.spot_cone_tolerance,
+        match stats.reflection_gain {
+            Some(gain) => format!("{}g {gain:.4}", stats.reflection_generations),
+            None => format!("{}g -", stats.reflection_generations),
+        },
+        stats.cascade_grace,
+        stats.point_grace,
+        stats.ssao_step,
+        stats.temporal_samples,
+        stats.lod_counts[0],
+        stats.lod_counts[1],
+        stats.lod_counts[2],
+        stats.lod_counts[3],
+        stats.irradiance_texels,
+        stats.irradiance_windows,
+        stats.prefilter_levels,
+        stats.bake_jobs,
+        resident_mb,
+        stats.memory,
+    );
+    for pass in &stats.passes {
+        line.push_str(&format!(" {} {:.2}ms", pass.label, pass.seconds * 1e3));
+    }
+    line
+}
 
 #[derive(Clone)]
 pub struct SceneConfig {
@@ -1108,51 +1154,11 @@ impl App {
             .world
             .resource::<Audio>()
             .map_or(0, dome_audio::Audio::underruns);
-        let mut line = format!(
-            "frame {} {}x{} gpu {:.2}ms batches {} starved {} | main {} | depth {} | shadow {} | capture {} | lights {} | oit {} dropped | capture overflow {} dropped | calibration cone {}/{:.5} refl {} grace {}/{} step {:.4}/{} lod {}/{}/{}/{} irr {} texels {} windows {} levels {} jobs assets {:.1}MB resident memory {}",
-            stats.frame,
-            stats.width,
-            stats.height,
-            stats.gpu_seconds() * 1e3,
-            stats.batches,
-            starved,
-            stats.main,
-            stats.depth,
-            stats.shadow,
-            stats.capture,
-            stats.lights,
-            stats.transparency,
-            stats.capture_overflow,
-            match stats.spot_cone_gap {
-                Some(gap) => format!("{gap:.4}"),
-                None => String::from("-"),
-            },
-            stats.spot_cone_tolerance,
-            match stats.reflection_gain {
-                Some(gain) => format!("{}g {gain:.4}", stats.reflection_generations),
-                None => format!("{}g -", stats.reflection_generations),
-            },
-            stats.cascade_grace,
-            stats.point_grace,
-            stats.ssao_step,
-            stats.temporal_samples,
-            stats.lod_counts[0],
-            stats.lod_counts[1],
-            stats.lod_counts[2],
-            stats.lod_counts[3],
-            stats.irradiance_texels,
-            stats.irradiance_windows,
-            stats.prefilter_levels,
-            stats.bake_jobs,
-            self.live
-                .as_ref()
-                .map_or(0.0, |held| held.assets.residency().bytes as f64 / 1e6),
-            stats.memory,
-        );
-        for pass in &stats.passes {
-            line.push_str(&format!(" {} {:.2}ms", pass.label, pass.seconds * 1e3));
-        }
-        println!("{line}");
+        let resident_mb = self
+            .live
+            .as_ref()
+            .map_or(0.0, |held| held.assets.residency().bytes as f64 / 1e6);
+        println!("{}", stats_line(&stats, starved, resident_mb));
         true
     }
 
@@ -1570,6 +1576,43 @@ mod tests {
         .err()
         .expect("a missing journal is rejected");
         assert!(!error.is_empty());
+    }
+
+    #[test]
+    fn stats_line_keeps_one_bounded_calibration_segment() {
+        let stats = FrameStats {
+            frame: 1,
+            width: 640,
+            height: 360,
+            spot_cone_tolerance: dome_animation::SPOT_CONE_TOLERANCE,
+            reflection_generations: 2,
+            cascade_grace: 1,
+            point_grace: 1,
+            ssao_step: 0.077_254_25,
+            temporal_samples: 8,
+            lod_counts: [1, 0, 0, 0],
+            ..FrameStats::default()
+        };
+        let line = stats_line(&stats, 0, 0.0);
+        assert_eq!(line.matches("calibration").count(), 1);
+        assert!(line.len() <= 520, "stats line spans {} chars", line.len());
+        let order = [
+            "cone -/",
+            "refl 2g -",
+            "grace 1/1",
+            "step 0.0773/8",
+            "lod 1/0/0/0",
+            "irr 0 texels",
+            "assets 0.0MB resident",
+            "memory geometry",
+        ];
+        let mut at = 0;
+        for segment in order {
+            let found = line[at..]
+                .find(segment)
+                .unwrap_or_else(|| panic!("segment {segment} in order"));
+            at += found + segment.len();
+        }
     }
 
     #[test]
