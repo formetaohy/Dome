@@ -1104,6 +1104,11 @@ mod tests {
     #[test]
     fn effective_cone_blends_and_clamps() {
         assert_eq!(effective_cone(0.2, 0.5, None, None), (0.2, 0.5));
+        let (inner, outer) = effective_cone(0.2, 0.5, None, None);
+        assert!(
+            (outer - inner - 0.3).abs() < 1e-6,
+            "authored gap {inner} {outer}"
+        );
         assert_eq!(
             effective_cone(0.2, 0.5, Some((0.49, 1.0)), None),
             (0.49, 0.5)
