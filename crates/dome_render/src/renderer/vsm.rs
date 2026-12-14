@@ -1109,6 +1109,27 @@ mod tests {
     }
 
     #[test]
+    fn grace_display_rejects_one_frame_blips() {
+        let mut shown = Some(1.0f32);
+        for _ in 0..20 {
+            shown = Some(smooth_grace_display(shown, 1));
+        }
+        shown = Some(smooth_grace_display(shown, 4));
+        assert_eq!(shown.unwrap().round() as u32, 2);
+        for _ in 0..20 {
+            shown = Some(smooth_grace_display(shown, 1));
+            assert_eq!(shown.unwrap().round() as u32, 1);
+        }
+        let mut steps = 0u32;
+        while shown.unwrap().round() as u32 != 4 && steps < 30 {
+            shown = Some(smooth_grace_display(shown, 4));
+            steps += 1;
+        }
+        assert!(steps <= 12, "sustained step settles in {steps} frames");
+        assert_eq!(shown.unwrap().round() as u32, 4);
+    }
+
+    #[test]
     fn cascade_and_point_ranges_expire_independently() {
         let mut table = vec![(5 << 16) | 1, 0, (5 << 16) | 2, 0];
         let mut reverse = vec![0, 2, -1, -1];
