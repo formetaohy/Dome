@@ -669,6 +669,23 @@ struct Lights<'a> {
     casting: &'a mut Vec<(u32, PointLightRecord)>,
 }
 
+fn effective_cone(
+    authored_inner: f32,
+    authored_outer: f32,
+    inner_override: Option<(f32, f32)>,
+    outer_override: Option<(f32, f32)>,
+) -> (f32, f32) {
+    let outer = outer_override.map_or(authored_outer, |(value, weight)| {
+        (authored_outer + (value - authored_outer) * weight).max(0.0001)
+    });
+    let inner = inner_override
+        .map_or(authored_inner, |(value, weight)| {
+            authored_inner + (value - authored_inner) * weight
+        })
+        .min(outer);
+    (inner, outer)
+}
+
 fn fill_lights(
     world: &World,
     phase: f32,
@@ -800,17 +817,16 @@ fn fill_lights(
             let (right, up) = crate::light::spot_basis(forward);
             let (color, intensity, range) =
                 effective(entity, light.color, light.intensity, light.range);
-            let outer = spot_outers
-                .and_then(|column| column.get(entity))
-                .map_or(light.outer, |held| {
-                    (light.outer + (held.value - light.outer) * held.weight).max(0.0001)
-                });
-            let inner = spot_inners
-                .and_then(|column| column.get(entity))
-                .map_or(light.inner, |held| {
-                    light.inner + (held.value - light.inner) * held.weight
-                })
-                .min(outer);
+            let (inner, outer) = effective_cone(
+                light.inner,
+                light.outer,
+                spot_inners
+                    .and_then(|column| column.get(entity))
+                    .map(|held| (held.value, held.weight)),
+                spot_outers
+                    .and_then(|column| column.get(entity))
+                    .map(|held| (held.value, held.weight)),
+            );
             gathered.push((
                 entity,
                 PointLightRecord {
@@ -1035,6 +1051,29 @@ mod tests {
             },
         );
         assert!(cache.stale(&world, &[], Vec3::ZERO, 0.5));
+    }
+
+    #[test]
+    fn effective_cone_blends_and_clamps() {
+        assert_eq!(effective_cone(0.2, 0.5, None, None), (0.2, 0.5));
+        assert_eq!(
+            effective_cone(0.2, 0.5, Some((0.49, 1.0)), None),
+            (0.49, 0.5)
+        );
+        assert_eq!(effective_cone(0.2, 0.5, Some((0.8, 1.0)), None), (0.5, 0.5));
+        let (inner, outer) = effective_cone(0.2, 0.5, Some((0.49, 0.5)), None);
+        assert!(
+            (inner - 0.345).abs() < 1e-6 && outer == 0.5,
+            "{inner} {outer}"
+        );
+        assert_eq!(
+            effective_cone(0.45, 0.5, Some((0.49, 1.0)), Some((0.3, 0.5))),
+            (0.4, 0.4),
+        );
+        assert_eq!(
+            effective_cone(0.2, 0.5, None, Some((0.0, 1.0))),
+            (0.0001, 0.0001)
+        );
     }
 
     #[test]
