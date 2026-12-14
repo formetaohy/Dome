@@ -17,7 +17,7 @@ fn vertex(@builtin(vertex_index) vertex: u32) -> VertexOut {
     var y = 2.0;
     var z = 1.0;
     var alpha = 0.0;
-    if head.w > 0.0001 && tail.w > 0.0001 {
+    if head.w > WORLD_LENGTH_MIN && tail.w > WORLD_LENGTH_MIN {
         let head_x = head.x / head.w;
         let head_y = head.y / head.w;
         let tail_x = tail.x / tail.w;

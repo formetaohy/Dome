@@ -168,12 +168,12 @@ fn cone_visible(held: View, center: vec3<f32>, radius: f32, record: Batch, norma
     }
     let axis = normals * record.cone.xyz;
     let axis_length = length(axis);
-    if axis_length < 0.00000001 {
+    if axis_length < WORLD_LENGTH_MIN {
         return true;
     }
     let to_eye = held.eye.xyz - center;
     let distance = length(to_eye);
-    if distance < 0.00000001 {
+    if distance < WORLD_LENGTH_MIN {
         return true;
     }
     let facing = dot(axis / axis_length, to_eye / distance);
@@ -261,7 +261,7 @@ fn select_lod(index: u32, instance: Instance, held: View) -> u32 {
         return 0u;
     }
     let distance = length(held.eye.xyz - instance.bounds.xyz);
-    if distance < 0.0001 {
+    if distance < LOD_MIN_DISTANCE {
         return 0u;
     }
     let enter_pixels = select(LOD_ENTER_PIXELS, LOD_SKIN_ENTER_PIXELS, instance.joints > 0u);

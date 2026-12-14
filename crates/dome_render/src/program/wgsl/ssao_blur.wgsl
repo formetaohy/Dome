@@ -25,7 +25,7 @@ fn view_z(at: vec2<i32>) -> f32 {
         + frame.inverse2.w * clip.z + frame.inverse3.w * clip.w;
     let z = frame.inverse0.z * clip.x + frame.inverse1.z * clip.y
         + frame.inverse2.z * clip.z + frame.inverse3.z;
-    return z / max(w, 0.000001) - frame.eye.z;
+    return z / max(w, WORLD_LENGTH_MIN) - frame.eye.z;
 }
 
 struct VertexOut {

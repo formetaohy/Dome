@@ -587,7 +587,7 @@ fn page_depth(
     let phys_uv = (vec2<f32>(page_origin) + in_page * f32(PAGE_TEXELS) + vec2<f32>(0.5)) / f32(POOL_SIZE);
     let reach = max(distance - bias, near * 0.5);
     let m = fetch_moments(phys_uv, page_origin, page_coord, base, generation, pages_x);
-    let compressed = far / (far - near) - near * far / ((far - near) * max(reach, 0.000001));
+    let compressed = far / (far - near) - near * far / ((far - near) * max(reach, WORLD_LENGTH_MIN));
     let softened = chebyshev(m, compressed);
     let compared = textureSampleCompareLevel(shadows, shadower, phys_uv, compressed);
     return max(softened, compared);
@@ -675,7 +675,7 @@ fn point_visibility(
             horizontal = -dx;
         }
     }
-    let span = max(major, 0.000001);
+    let span = max(major, WORLD_LENGTH_MIN);
     let uv = vec2<f32>(0.5 + 0.5 * horizontal / span, 0.5 - 0.5 * sideways / span);
     let pages_x = u32(POINT_PAGES_X);
     let footprint = length(dpdx(fragment)) + length(dpdy(fragment));
@@ -684,7 +684,7 @@ fn point_visibility(
         footprint * 40.0,
     );
     let distance = sqrt(dx * dx + dy * dy + dz * dz);
-    let cosine = span / max(distance, 0.000001);
+    let cosine = span / max(distance, WORLD_LENGTH_MIN);
     return page_depth(
         uv,
         base + index * pages_x * pages_x,
@@ -743,8 +743,8 @@ fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance:
         + travel.previous1 * earlier_world.y
         + travel.previous2 * earlier_world.z
         + travel.previous3 * earlier_world.w;
-    let current_inverse = 1.0 / max(out.position.w, 0.0001);
-    let earlier_inverse = 1.0 / max(earlier_clip.w, 0.0001);
+    let current_inverse = 1.0 / max(out.position.w, WORLD_LENGTH_MIN);
+    let earlier_inverse = 1.0 / max(earlier_clip.w, WORLD_LENGTH_MIN);
     out.carried = vec4<f32>(
         out.position.x * current_inverse * 0.5 + 0.5,
         out.position.y * current_inverse * camera.vertical + 0.5,
@@ -855,13 +855,13 @@ fn point_term(
     );
     let distance2 = dot3(delta, delta);
     let distance = sqrt(distance2);
-    let direction = delta * (1.0 / max(distance, 0.0001));
+    let direction = delta * (1.0 / max(distance, WORLD_LENGTH_MIN));
     let n_dot_l = max(dot3(normal, direction), 0.0);
     let falloff = max(0.0, 1.0 - pow(distance / point.w, 4.0));
     if n_dot_l <= 0.0 || falloff <= 0.0 {
         return vec4<f32>(0.0);
     }
-    let attenuation = falloff * falloff / max(distance2, 0.0001);
+    let attenuation = falloff * falloff / max(distance2, WORLD_AREA_MIN);
     let slope = sqrt(max(0.0, 1.0 - n_dot_l * n_dot_l)) / max(n_dot_l, 0.2);
     var cone = 1.0;
     if spot.w >= 0.0 {

@@ -23,7 +23,7 @@ fn view_position(at: vec2<i32>) -> vec3<f32> {
     let clip = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth * 2.0 - 1.0, 1.0);
     let world = frame.inverse0 * clip.x + frame.inverse1 * clip.y
         + frame.inverse2 * clip.z + frame.inverse3 * clip.w;
-    return (world.xyz / max(world.w, 0.000001)) - frame.eye.xyz;
+    return (world.xyz / max(world.w, WORLD_LENGTH_MIN)) - frame.eye.xyz;
 }
 
 fn kernel_at(index: u32) -> vec3<f32> {
@@ -88,7 +88,7 @@ fn occlusion(@builtin(global_invocation_id) global: vec3<u32>) {
         let sample_pos = position + offset;
         let clip = frame.clip0 * sample_pos.x + frame.clip1 * sample_pos.y
             + frame.clip2 * sample_pos.z + frame.clip3;
-        if clip.w <= 0.000001 {
+        if clip.w <= WORLD_LENGTH_MIN {
             continue;
         }
         let inverse_w = 1.0 / clip.w;
@@ -111,8 +111,8 @@ fn occlusion(@builtin(global_invocation_id) global: vec3<u32>) {
             + frame.inverse2.w * sample_clip.z + frame.inverse3.w * sample_clip.w;
         let sample_z = (frame.inverse0.z * sample_clip.x + frame.inverse1.z * sample_clip.y
             + frame.inverse2.z * sample_clip.z + frame.inverse3.z)
-            / max(sample_w, 0.000001) - frame.eye.z;
-        let range_check = smoothstep(0.0, 1.0, radius / max(abs(sample_z - position.z), 0.000001));
+            / max(sample_w, WORLD_LENGTH_MIN) - frame.eye.z;
+        let range_check = smoothstep(0.0, 1.0, radius / max(abs(sample_z - position.z), WORLD_LENGTH_MIN));
         if sample_z >= sample_pos.z + 0.02 {
             occluded += range_check;
         }

@@ -81,7 +81,7 @@ fn reprojected(setup: Temporal, held: vec4<f32>, at: vec2<f32>) -> Reprojection 
         setup.previous3,
         world,
     );
-    let inverse = 1.0 / max(previous_clip.w, 0.0001);
+    let inverse = 1.0 / max(previous_clip.w, WORLD_LENGTH_MIN);
     return Reprojection(
         vec2<f32>(
             previous_clip.x * inverse * 0.5 + 0.5,
@@ -90,7 +90,7 @@ fn reprojected(setup: Temporal, held: vec4<f32>, at: vec2<f32>) -> Reprojection 
         (world.x - setup.previous_eye.x) * setup.previous_forward.x
             + (world.y - setup.previous_eye.y) * setup.previous_forward.y
             + (world.z - setup.previous_eye.z) * setup.previous_forward.z,
-        previous_clip.w > 0.0001,
+        previous_clip.w > WORLD_LENGTH_MIN,
     );
 }
 
