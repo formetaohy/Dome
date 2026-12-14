@@ -41,6 +41,7 @@ struct EmissiveStrength {
 struct Specular {
     specular_factor: Option<f32>,
     specular_color_factor: Option<[f32; 3]>,
+    specular_color_texture: Option<TextureInfo>,
     specular_texture: Option<TextureInfo>,
     dielectric_factor: Option<f32>,
 }
@@ -181,6 +182,7 @@ pub struct Material {
     pub dielectric: f32,
     pub specular: f32,
     pub specular_color: Vec3,
+    pub specular_color_texture: Option<TextureSlot>,
     pub specular_texture: Option<TextureSlot>,
     pub unlit: bool,
     pub clearcoat: f32,
@@ -213,7 +215,7 @@ pub struct Material {
 }
 
 impl Material {
-    pub fn slots(&self) -> [Option<TextureSlot>; 16] {
+    pub fn slots(&self) -> [Option<TextureSlot>; 17] {
         [
             self.base_color_texture,
             self.metallic_roughness_texture,
@@ -231,6 +233,7 @@ impl Material {
             self.thickness_texture,
             self.iridescence_texture,
             self.iridescence_thickness_texture,
+            self.specular_color_texture,
         ]
     }
 
@@ -345,6 +348,7 @@ pub(crate) fn build(
                 dielectric: held_ext.dielectric,
                 specular: held_ext.specular,
                 specular_color: held_ext.specular_color,
+                specular_color_texture: held_ext.specular_color_texture,
                 specular_texture: held_ext.specular_texture,
                 unlit: held_ext.unlit,
                 clearcoat: held_ext.clearcoat,
@@ -384,6 +388,7 @@ struct Resolved {
     dielectric: f32,
     specular: f32,
     specular_color: Vec3,
+    specular_color_texture: Option<TextureSlot>,
     unlit: bool,
     clearcoat: f32,
     clearcoat_roughness: f32,
@@ -422,6 +427,7 @@ impl Default for Resolved {
             dielectric: 0.04,
             specular: 1.0,
             specular_color: Vec3::ONE,
+            specular_color_texture: None,
             unlit: false,
             clearcoat: 0.0,
             clearcoat_roughness: 0.0,
@@ -518,6 +524,11 @@ fn extensions(
         held.dielectric = ratio * ratio * dielectric_factor;
         held.specular_texture = specular
             .specular_texture
+            .as_ref()
+            .map(|info| slot(info, textures, what))
+            .transpose()?;
+        held.specular_color_texture = specular
+            .specular_color_texture
             .as_ref()
             .map(|info| slot(info, textures, what))
             .transpose()?;

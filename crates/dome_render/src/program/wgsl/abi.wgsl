@@ -175,6 +175,7 @@ struct Material {
     iridescence_thickness_maximum: f32,
     dispersion: f32,
     specular_color: vec4<f32>,
+    specular_color_texture: MaterialTexture,
 };
 
 fn placed_uv(held: MaterialTexture, first: vec2<f32>, second: vec2<f32>) -> vec2<f32> {

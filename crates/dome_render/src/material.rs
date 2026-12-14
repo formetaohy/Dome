@@ -172,6 +172,7 @@ pub struct MaterialDesc {
     dielectric: f32,
     specular: f32,
     specular_color: Vec3,
+    specular_color_image: Option<MaterialImage>,
     specular_image: Option<MaterialImage>,
     unlit: bool,
     clearcoat: f32,
@@ -231,6 +232,7 @@ impl MaterialDesc {
             dielectric: 0.04,
             specular: 1.0,
             specular_color: Vec3::ONE,
+            specular_color_image: None,
             specular_image: None,
             unlit: false,
             clearcoat: 0.0,
@@ -414,6 +416,11 @@ impl MaterialDesc {
             "a material specular color {specular_color:?} lies outside the non-negative range",
         );
         self.specular_color = specular_color;
+        self
+    }
+
+    pub fn specular_color_image(mut self, image: MaterialImage) -> Self {
+        self.specular_color_image = Some(image);
         self
     }
 
@@ -710,6 +717,11 @@ impl Page {
             occlusion_texture: self.texture(desc.occlusion_image.as_ref(), white_linear, clamp),
             emissive_texture: self.texture(desc.emissive_image.as_ref(), white_srgb, clamp),
             specular_texture: self.texture(desc.specular_image.as_ref(), white_linear, clamp),
+            specular_color_texture: self.texture(
+                desc.specular_color_image.as_ref(),
+                white_srgb,
+                clamp,
+            ),
             clearcoat_texture: self.texture(desc.clearcoat_image.as_ref(), white_linear, clamp),
             clearcoat_roughness_texture: self.texture(
                 desc.clearcoat_roughness_image.as_ref(),
@@ -1314,6 +1326,12 @@ impl MaterialLibrary {
                 .as_ref()
                 .is_none_or(|image| image.texture.format() == TextureFormat::Rgba8UnormSrgb),
             "a material samples a sheen color image of another format",
+        );
+        assert!(
+            desc.specular_color_image
+                .as_ref()
+                .is_none_or(|image| image.texture.format() == TextureFormat::Rgba8UnormSrgb),
+            "a material samples a specular color image of another format",
         );
         for (image, name) in [
             (

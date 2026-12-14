@@ -819,6 +819,14 @@ impl Staging {
         if let Some(image) = self.material_texture(
             library,
             renderer,
+            asset.specular_color_image.as_ref(),
+            ColorSpace::Srgb,
+        )? {
+            desc = desc.specular_color_image(image);
+        }
+        if let Some(image) = self.material_texture(
+            library,
+            renderer,
             asset.clearcoat_image.as_ref(),
             ColorSpace::Linear,
         )? {

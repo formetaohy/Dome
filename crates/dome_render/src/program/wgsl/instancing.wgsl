@@ -1086,8 +1086,9 @@ fn shaded(input: FragmentIn, backed: bool) -> Shaded {
     let metallic = clamped(entry.metallic * properties.z, 0.0, 1.0);
     let roughness = clamped(entry.roughness * properties.y, 0.045, 1.0);
     let specular_tex = sampled_texture(entry.specular_texture, first, second);
+    let specular_color_tex = sampled_texture(entry.specular_color_texture, first, second);
     let dielectric = min(
-        vec3<f32>(entry.specular_color.xyz) * (entry.dielectric * specular_tex.y),
+        vec3<f32>(entry.specular_color.xyz) * specular_color_tex.xyz * (entry.dielectric * specular_tex.y),
         vec3<f32>(1.0),
     );
     let specular = entry.specular * specular_tex.z;

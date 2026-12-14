@@ -527,6 +527,7 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
         None => dome_math::Vec3::ONE,
     };
     let specular_image = material_texture(&mut fields, "specular", what)?;
+    let specular_color_image = material_texture(&mut fields, "specular_color", what)?;
     let clearcoat_image = material_texture(&mut fields, "clearcoat", what)?;
     let clearcoat_roughness_image = material_texture(&mut fields, "clearcoat_roughness", what)?;
     let clearcoat_normal_image = material_texture(&mut fields, "clearcoat_normal", what)?;
@@ -622,6 +623,7 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
             dielectric,
             specular,
             specular_color,
+            specular_color_image,
             specular_image,
             unlit,
             clearcoat,
@@ -879,13 +881,14 @@ mod tests {
 
     #[test]
     fn extended_material_fields_parse() {
-        let text = "id = \"m\"\nbase_color = [1, 1, 1]\nalpha = 1\nalpha_mode = \"opaque\"\nalpha_cutoff = 0.5\nmetallic = 0\nroughness = 0.5\nnormal_scale = 1\nocclusion_strength = 1\nemissive = [0, 0, 0]\nspecular = 0.5\nspecular_color = [1.2, 0.6, 0.3]\nspecular_image = \"img\"\nclearcoat = 0.8\nclearcoat_image = \"img\"\nclearcoat_normal_scale = 2\nsheen_color = [0.9, 0.8, 0.7]\nsheen_roughness = 0.4\nanisotropy = 0.6\nanisotropy_rotation = 1.5\nanisotropy_image = \"img\"\nior = 1.33\ntransmission = 0.9\ntransmission_image = \"img\"\nthickness = 0.25\nthickness_image = \"img\"\nattenuation_color = [0.2, 0.5, 0.8]\nattenuation_distance = 0.5\niridescence = 0.9\niridescence_image = \"img\"\niridescence_ior = 1.6\niridescence_thickness_minimum = 200\niridescence_thickness_maximum = 800\niridescence_thickness_image = \"img\"\ndispersion = 0.5\n";
+        let text = "id = \"m\"\nbase_color = [1, 1, 1]\nalpha = 1\nalpha_mode = \"opaque\"\nalpha_cutoff = 0.5\nmetallic = 0\nroughness = 0.5\nnormal_scale = 1\nocclusion_strength = 1\nemissive = [0, 0, 0]\nspecular = 0.5\nspecular_color = [1.2, 0.6, 0.3]\nspecular_color_image = \"img\"\nspecular_image = \"img\"\nclearcoat = 0.8\nclearcoat_image = \"img\"\nclearcoat_normal_scale = 2\nsheen_color = [0.9, 0.8, 0.7]\nsheen_roughness = 0.4\nanisotropy = 0.6\nanisotropy_rotation = 1.5\nanisotropy_image = \"img\"\nior = 1.33\ntransmission = 0.9\ntransmission_image = \"img\"\nthickness = 0.25\nthickness_image = \"img\"\nattenuation_color = [0.2, 0.5, 0.8]\nattenuation_distance = 0.5\niridescence = 0.9\niridescence_image = \"img\"\niridescence_ior = 1.6\niridescence_thickness_minimum = 200\niridescence_thickness_maximum = 800\niridescence_thickness_image = \"img\"\ndispersion = 0.5\n";
         let entry = material(Toml::parse(text, "the material").unwrap(), "the material").unwrap();
         let asset = &entry.asset;
         assert_eq!(asset.specular, 0.5);
         assert_eq!(asset.specular_color.x, 1.2);
         assert_eq!(asset.specular_color.y, 0.6);
         assert_eq!(asset.specular_color.z, 0.3);
+        assert!(asset.specular_color_image.is_some());
         assert!(asset.specular_image.is_some());
         assert_eq!(asset.clearcoat, 0.8);
         assert!(asset.clearcoat_image.is_some());

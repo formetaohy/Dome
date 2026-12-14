@@ -50,6 +50,7 @@ pub struct MaterialAsset {
     pub dielectric: f32,
     pub specular: f32,
     pub specular_color: Vec3,
+    pub specular_color_image: Option<MaterialTexture>,
     pub specular_image: Option<MaterialTexture>,
     pub unlit: bool,
     pub clearcoat: f32,
@@ -103,6 +104,7 @@ impl MaterialAsset {
             dielectric: 0.04,
             specular: 1.0,
             specular_color: Vec3::ONE,
+            specular_color_image: None,
             specular_image: None,
             unlit: false,
             clearcoat: 0.0,
@@ -142,7 +144,7 @@ impl MaterialAsset {
             .any(|held| held.image.as_str() == id)
     }
 
-    pub fn textures(&self) -> [&Option<MaterialTexture>; 16] {
+    pub fn textures(&self) -> [&Option<MaterialTexture>; 17] {
         [
             &self.base_color_image,
             &self.metallic_roughness_image,
@@ -160,6 +162,7 @@ impl MaterialAsset {
             &self.thickness_image,
             &self.iridescence_image,
             &self.iridescence_thickness_image,
+            &self.specular_color_image,
         ]
     }
 }

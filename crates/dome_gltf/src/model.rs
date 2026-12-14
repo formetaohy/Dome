@@ -1380,6 +1380,7 @@ mod tests {
                     "KHR_materials_specular": {
                         "specularFactor": 0.5,
                         "specularColorFactor": [1.2, 0.6, 0.3],
+                        "specularColorTexture": {"index": 0},
                         "dielectricFactor": 0.5,
                         "specularTexture": {"index": 0}
                     },
@@ -1429,6 +1430,7 @@ mod tests {
         assert_eq!(material.specular_color.x, 1.2);
         assert_eq!(material.specular_color.y, 0.6);
         assert_eq!(material.specular_color.z, 0.3);
+        assert!(material.specular_color_texture.is_some());
         assert!(material.specular_texture.is_some());
         assert_eq!(material.clearcoat, 0.8);
         assert_eq!(material.clearcoat_roughness, 0.3);
@@ -1460,7 +1462,7 @@ mod tests {
                 .iter()
                 .filter(|slot| slot.is_some())
                 .count(),
-            9
+            10
         );
     }
 
