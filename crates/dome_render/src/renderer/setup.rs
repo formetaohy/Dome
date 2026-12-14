@@ -228,7 +228,8 @@ impl Renderer {
         let transparency_statistics = cluster_statistics + 1;
         let capture_cluster_statistics = transparency_statistics + 1;
         let capture_overflow_statistics = capture_cluster_statistics + 1;
-        let statistics = Statistics::new(&device, capture_overflow_statistics + 1);
+        let lod_statistics = capture_overflow_statistics + 1;
+        let statistics = Statistics::new(&device, lod_statistics + 1);
         let sky_record = GpuBuffer::new(
             &device,
             "dome sky",
@@ -238,6 +239,7 @@ impl Renderer {
         let sky_shade = shading.sky(&sky);
         let cull = ComputePipeline::new(&device, program::culling());
         let depth_cull = ComputePipeline::new(&device, program::depth_culling());
+        let capture_cull = ComputePipeline::new(&device, program::capture_culling());
         let shadow_occluder = ComputePipeline::new(&device, program::shadow_occluding());
         let cluster_append = ComputePipeline::new(&device, program::cluster_appending());
         let post = Post::new(&device, format);
@@ -306,6 +308,7 @@ impl Renderer {
         Ok(Self {
             cull,
             depth_cull,
+            capture_cull,
             shadow_occluder,
             cluster_append,
             draw,
@@ -428,6 +431,7 @@ impl Renderer {
             capture_statistics,
             transparency_statistics,
             capture_overflow_statistics,
+            lod_statistics,
             frame: 0,
             reflection_generations: 2,
             reflection_relax_streak: 0,

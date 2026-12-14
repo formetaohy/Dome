@@ -12,6 +12,7 @@ const CULL_BINDINGS: &[BindingSpec] = &[
     BindingSpec::non_filtering_sampler(0, CULL_FILTER),
     BindingSpec::writable_storage(0, CULL_LOD),
     BindingSpec::storage(0, CULL_PALETTE),
+    BindingSpec::writable_storage(0, CULL_LOD_COUNTS),
 ];
 
 const CULL: ComputeShader = ComputeShader {
@@ -34,6 +35,14 @@ const DEPTH_CULL: ComputeShader = ComputeShader {
     label: "depth cull",
     source: shader!(cull),
     entry: "depth",
+    bindings: CULL_BINDINGS,
+    workgroup: WORKGROUP,
+};
+
+const CAPTURE_CULL: ComputeShader = ComputeShader {
+    label: "capture cull",
+    source: shader!(cull),
+    entry: "captured",
     bindings: CULL_BINDINGS,
     workgroup: WORKGROUP,
 };
@@ -138,6 +147,9 @@ pub(crate) fn culling() -> &'static ComputeShader {
 }
 pub(crate) fn depth_culling() -> &'static ComputeShader {
     &DEPTH_CULL
+}
+pub(crate) fn capture_culling() -> &'static ComputeShader {
+    &CAPTURE_CULL
 }
 pub(crate) fn shadow_occluding() -> &'static ComputeShader {
     &SHADOW_OCCLUDER

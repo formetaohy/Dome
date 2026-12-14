@@ -38,6 +38,7 @@ pub(super) struct Regions {
     pub(super) capture_cluster: u32,
     pub(super) transparency: u32,
     pub(super) capture_overflow: u32,
+    pub(super) lod: u32,
 }
 
 fn stats_of(
@@ -86,6 +87,7 @@ fn stats_of(
         irradiance_texels: queued.irradiance_texels,
         irradiance_windows: queued.irradiance_windows,
         prefilter_levels: queued.prefilter_levels,
+        lod_counts: counted[regions.lod as usize],
         bake_jobs: queued.bake_jobs,
         memory,
     }
@@ -175,6 +177,7 @@ impl Renderer {
                 capture_cluster: self.capture_cluster_statistics,
                 transparency: self.transparency_statistics,
                 capture_overflow: self.capture_overflow_statistics,
+                lod: self.lod_statistics,
             },
             self.memory,
         ))

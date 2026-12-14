@@ -149,6 +149,7 @@ pub struct FrameStats {
     pub irradiance_windows: u32,
     pub prefilter_levels: u32,
     pub bake_jobs: u32,
+    pub lod_counts: [u32; 4],
     pub memory: Memory,
 }
 

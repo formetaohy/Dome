@@ -148,7 +148,7 @@ impl Renderer {
                     argument_bytes,
                 );
                 let group = hzb.current_cull(
-                    &self.cull,
+                    &self.capture_cull,
                     &self.hzb_sampler,
                     instances,
                     self.captures.bases(),
@@ -161,10 +161,11 @@ impl Renderer {
                             .lod_state
                             .buffer()
                             .binding(0, u64::from(inputs.slots.max(1)) * 4),
+                        lod_counts: self.statistics.region(self.lod_statistics),
                         palette: self.palettes.binding(),
                     },
                 );
-                submission.dispatch(&self.cull, &group, [culled, 1, 1]);
+                submission.dispatch(&self.capture_cull, &group, [culled, 1, 1]);
             }
         }
         if inputs.instances > 0 && !inputs.points.is_empty() {
@@ -239,6 +240,7 @@ impl Renderer {
                             .statistics
                             .region(self.capture_statistics + crate::capture::SHADOW_VIEW),
                         lod: self.vsm.table_binding(),
+                        lod_counts: self.statistics.region(self.lod_statistics),
                         palette: self.palettes.binding(),
                     },
                 );

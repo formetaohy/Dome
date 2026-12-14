@@ -8,6 +8,7 @@
 @group(0) @binding(CULL_FILTER) var hzb_sampler: sampler;
 @group(0) @binding(CULL_LOD) var<storage, read_write> lod_state: array<atomic<u32>>;
 @group(0) @binding(CULL_PALETTE) var<storage, read> palette: array<Joint>;
+@group(0) @binding(CULL_LOD_COUNTS) var<storage, read_write> lod_counts: array<atomic<u32>>;
 
 fn inside(plane: vec4<f32>, sphere: vec4<f32>) -> bool {
     return plane.x * sphere.x + plane.y * sphere.y + plane.z * sphere.z + plane.w > -sphere.w;
@@ -256,7 +257,7 @@ fn level_pixels(level: u32, instance: Instance, held: View, distance: f32) -> f3
         / (2.0 * distance * held.tan_vertical);
 }
 
-fn select_lod(index: u32, instance: Instance, held: View) -> u32 {
+fn select_lod(index: u32, instance: Instance, held: View, update_state: bool) -> u32 {
     if held.tan_vertical <= 0.0 || held.view_height <= 0.0 {
         return 0u;
     }
@@ -283,7 +284,9 @@ fn select_lod(index: u32, instance: Instance, held: View) -> u32 {
     {
         next = current - 1u;
     }
-    atomicStore(&lod_state[index], next);
+    if (update_state) {
+        atomicStore(&lod_state[index], next);
+    }
     return next;
 }
 
@@ -323,8 +326,12 @@ fn emit_clusters_occluded(index: u32, instance: Instance, held: View) {
     emit_chain_occluded(index, instance, held, normal_matrix(instance));
 }
 
-fn emit_clusters_lod(index: u32, instance: Instance, held: View) {
-    var head = instance.lod_batches[select_lod(index, instance, held)];
+fn emit_clusters_lod(index: u32, instance: Instance, held: View, count_lod: bool, update_state: bool) {
+    let level = select_lod(index, instance, held, update_state);
+    if count_lod {
+        atomicAdd(&lod_counts[level], 1u);
+    }
+    var head = instance.lod_batches[level];
     let normals = normal_matrix(instance);
     var current = head;
     loop {
@@ -347,7 +354,7 @@ fn compute(@builtin(global_invocation_id) global: vec3<u32>, @builtin(local_invo
         let instance = instances[index];
         let bounds = instance.bounds;
         if framed(held, bounds) && !occluded(held, bounds.xyz, bounds.w) {
-            emit_clusters_lod(index, instance, held);
+            emit_clusters_lod(index, instance, held, true, true);
         }
     }
     flush(local.x);
@@ -362,8 +369,22 @@ fn depth(@builtin(global_invocation_id) global: vec3<u32>, @builtin(local_invoca
         if instance.blended == 0u {
             let bounds = instance.bounds;
             if framed(held, bounds) && !occluded(held, bounds.xyz, bounds.w) {
-                emit_clusters_lod(index, instance, held);
+                emit_clusters_lod(index, instance, held, false, true);
             }
+        }
+    }
+    flush(local.x);
+}
+
+@compute @workgroup_size(WORKGROUP)
+fn captured(@builtin(global_invocation_id) global: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
+    let index = global.x;
+    let held = view[0u];
+    if index < held.instances {
+        let instance = instances[index];
+        let bounds = instance.bounds;
+        if framed(held, bounds) && !occluded(held, bounds.xyz, bounds.w) {
+            emit_clusters_lod(index, instance, held, false, false);
         }
     }
     flush(local.x);
