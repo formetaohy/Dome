@@ -151,4 +151,25 @@ mod tests {
         assert!(check(60.0, minimum, 100.0, "the camera").is_ok());
         assert!(check(60.0, minimum * 0.5, 100.0, "the camera").is_err());
     }
+
+    #[test]
+    fn runtime_near_write_respects_the_floor() {
+        let mut camera = Camera::new(1.0, 0.1, 100.0);
+        assert!(
+            camera
+                .write("near", None, &Value::Number(0.000_005))
+                .is_err()
+        );
+        assert_eq!(camera.near, 0.1);
+        assert!(
+            camera
+                .write(
+                    "near",
+                    None,
+                    &Value::Number(dome_render::abi::MIN_NEAR_PLANE),
+                )
+                .is_ok()
+        );
+        assert_eq!(camera.near, dome_render::abi::MIN_NEAR_PLANE);
+    }
 }
