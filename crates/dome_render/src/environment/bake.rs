@@ -552,6 +552,23 @@ mod tests {
     }
 
     #[test]
+    fn texel_partial_sums_track_in_flight_jobs() {
+        let mut held = WindowTelemetry::default();
+        held.record_job();
+        held.record(262_144);
+        assert_eq!(held.texels, 262_144);
+        assert_eq!(held.windows, 1);
+        held.record(262_144);
+        assert_eq!(held.texels, 524_288);
+        assert_eq!(held.windows, 2);
+        assert_ne!(held.texels, 786_432);
+        held.record(786_432 - 524_288);
+        assert_eq!(held.texels, 786_432);
+        assert_eq!(held.windows, 3);
+        assert_eq!(held.jobs, 1);
+    }
+
+    #[test]
     fn level_budget_never_exceeds_the_level_count() {
         for texels in [0, 1, 65_536, 1_000_000, u64::MAX] {
             assert!(level_budget(texels) <= SPECULAR_LEVELS);
