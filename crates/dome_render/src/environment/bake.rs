@@ -505,6 +505,17 @@ mod tests {
         held.record_job();
         held.record_job();
         assert_eq!(held.jobs, 2);
+        let mut held = WindowTelemetry::default();
+        for job in 0..5u32 {
+            held.record_job();
+            assert_ne!(held.levels, held.jobs * SPECULAR_LEVELS);
+            let first = [SPECULAR_LEVELS, 4, 1, 2, SPECULAR_LEVELS][job as usize];
+            held.record_levels(first);
+            held.record_levels(SPECULAR_LEVELS - first);
+            assert_eq!(held.levels, held.jobs * SPECULAR_LEVELS);
+        }
+        assert_eq!(held.jobs, 5);
+        assert_eq!(held.levels, 5 * SPECULAR_LEVELS);
     }
 
     #[test]
