@@ -768,141 +768,29 @@ impl Staging {
             .dispersion(asset.dispersion)
             .emissive(asset.emissive)
             .emissive_strength(asset.emissive_strength);
-        if let Some(image) = self.material_texture(
-            library,
-            renderer,
-            asset.base_color_image.as_ref(),
-            ColorSpace::Srgb,
-        )? {
-            desc = desc.base_color_image(image);
-        }
-        if let Some(image) = self.material_texture(
-            library,
-            renderer,
-            asset.metallic_roughness_image.as_ref(),
-            ColorSpace::Linear,
-        )? {
-            desc = desc.metallic_roughness_image(image);
-        }
-        if let Some(image) = self.material_texture(
-            library,
-            renderer,
-            asset.normal_image.as_ref(),
-            ColorSpace::Linear,
-        )? {
-            desc = desc.normal_image(image);
-        }
-        if let Some(image) = self.material_texture(
-            library,
-            renderer,
-            asset.occlusion_image.as_ref(),
-            ColorSpace::Linear,
-        )? {
-            desc = desc.occlusion_image(image);
-        }
-        if let Some(image) = self.material_texture(
-            library,
-            renderer,
-            asset.emissive_image.as_ref(),
-            ColorSpace::Srgb,
-        )? {
-            desc = desc.emissive_image(image);
-        }
-        if let Some(image) = self.material_texture(
-            library,
-            renderer,
-            asset.specular_image.as_ref(),
-            ColorSpace::Linear,
-        )? {
-            desc = desc.specular_image(image);
-        }
-        if let Some(image) = self.material_texture(
-            library,
-            renderer,
-            asset.specular_color_image.as_ref(),
-            ColorSpace::Srgb,
-        )? {
-            desc = desc.specular_color_image(image);
-        }
-        if let Some(image) = self.material_texture(
-            library,
-            renderer,
-            asset.clearcoat_image.as_ref(),
-            ColorSpace::Linear,
-        )? {
-            desc = desc.clearcoat_image(image);
-        }
-        if let Some(image) = self.material_texture(
-            library,
-            renderer,
-            asset.clearcoat_roughness_image.as_ref(),
-            ColorSpace::Linear,
-        )? {
-            desc = desc.clearcoat_roughness_image(image);
-        }
-        if let Some(image) = self.material_texture(
-            library,
-            renderer,
-            asset.clearcoat_normal_image.as_ref(),
-            ColorSpace::Linear,
-        )? {
-            desc = desc.clearcoat_normal_image(image);
-        }
-        if let Some(image) = self.material_texture(
-            library,
-            renderer,
-            asset.sheen_color_image.as_ref(),
-            ColorSpace::Srgb,
-        )? {
-            desc = desc.sheen_color_image(image);
-        }
-        if let Some(image) = self.material_texture(
-            library,
-            renderer,
-            asset.sheen_roughness_image.as_ref(),
-            ColorSpace::Linear,
-        )? {
-            desc = desc.sheen_roughness_image(image);
-        }
-        if let Some(image) = self.material_texture(
-            library,
-            renderer,
-            asset.anisotropy_image.as_ref(),
-            ColorSpace::Linear,
-        )? {
-            desc = desc.anisotropy_image(image);
-        }
-        if let Some(image) = self.material_texture(
-            library,
-            renderer,
-            asset.transmission_image.as_ref(),
-            ColorSpace::Linear,
-        )? {
-            desc = desc.transmission_image(image);
-        }
-        if let Some(image) = self.material_texture(
-            library,
-            renderer,
-            asset.thickness_image.as_ref(),
-            ColorSpace::Linear,
-        )? {
-            desc = desc.thickness_image(image);
-        }
-        if let Some(image) = self.material_texture(
-            library,
-            renderer,
-            asset.iridescence_image.as_ref(),
-            ColorSpace::Linear,
-        )? {
-            desc = desc.iridescence_image(image);
-        }
-        if let Some(image) = self.material_texture(
-            library,
-            renderer,
-            asset.iridescence_thickness_image.as_ref(),
-            ColorSpace::Linear,
-        )? {
-            desc = desc.iridescence_thickness_image(image);
+        let modes = image_modes(entry);
+        for (at, (held, (_, color))) in asset.textures().into_iter().zip(modes).enumerate() {
+            if let Some(image) = self.material_texture(library, renderer, held.as_ref(), color)? {
+                desc = match at {
+                    0 => desc.base_color_image(image),
+                    1 => desc.metallic_roughness_image(image),
+                    2 => desc.normal_image(image),
+                    3 => desc.occlusion_image(image),
+                    4 => desc.emissive_image(image),
+                    5 => desc.specular_image(image),
+                    6 => desc.clearcoat_image(image),
+                    7 => desc.clearcoat_roughness_image(image),
+                    8 => desc.clearcoat_normal_image(image),
+                    9 => desc.sheen_color_image(image),
+                    10 => desc.sheen_roughness_image(image),
+                    11 => desc.anisotropy_image(image),
+                    12 => desc.transmission_image(image),
+                    13 => desc.thickness_image(image),
+                    14 => desc.iridescence_image(image),
+                    15 => desc.iridescence_thickness_image(image),
+                    _ => desc.specular_color_image(image),
+                };
+            }
         }
         Ok(desc)
     }

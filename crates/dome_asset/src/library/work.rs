@@ -758,5 +758,27 @@ mod tests {
             );
             assert_eq!(mode.0, Some(format!("slot{at}").as_str()), "slot {at}");
         }
+        let expected = [
+            ColorSpace::Srgb,
+            ColorSpace::Linear,
+            ColorSpace::Linear,
+            ColorSpace::Linear,
+            ColorSpace::Srgb,
+            ColorSpace::Linear,
+            ColorSpace::Linear,
+            ColorSpace::Linear,
+            ColorSpace::Linear,
+            ColorSpace::Srgb,
+            ColorSpace::Linear,
+            ColorSpace::Linear,
+            ColorSpace::Linear,
+            ColorSpace::Linear,
+            ColorSpace::Linear,
+            ColorSpace::Linear,
+            ColorSpace::Srgb,
+        ];
+        for (at, (mode, want)) in modes.iter().zip(expected).enumerate() {
+            assert_eq!(mode.1, want, "slot {at} colorspace");
+        }
     }
 }
