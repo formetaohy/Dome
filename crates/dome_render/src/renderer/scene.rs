@@ -1090,6 +1090,21 @@ mod tests {
             effective_cone(0.2, 0.5, None, Some((0.0, 1.0))),
             (0.0001, 0.0001)
         );
+        let (inner, outer) = effective_cone(0.2, 0.9, None, Some((0.21, 1.0)));
+        assert!(
+            inner == 0.2 && (outer - 0.21).abs() < 1e-6,
+            "{inner} {outer}"
+        );
+        let (inner, outer) = effective_cone(0.2, 0.9, None, Some((0.21, 0.5)));
+        assert!(
+            inner == 0.2 && (outer - 0.555).abs() < 1e-6,
+            "{inner} {outer}"
+        );
+        let (inner, outer) = effective_cone(0.49, 0.9, None, Some((0.21, 1.0)));
+        assert!(
+            (inner - outer).abs() < 1e-6 && (outer - 0.21).abs() < 1e-6,
+            "{inner} {outer}"
+        );
     }
 
     #[test]
