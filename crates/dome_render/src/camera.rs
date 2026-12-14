@@ -28,7 +28,7 @@ impl Camera {
 
     fn check(self) {
         assert!(
-            self.near > 0.0 && self.far > self.near && self.far.is_finite(),
+            self.near >= crate::abi::MIN_NEAR_PLANE && self.far > self.near && self.far.is_finite(),
             "a camera of near {} and far {} spans no depth",
             self.near,
             self.far,
@@ -75,5 +75,22 @@ impl Camera {
             projection.col(3),
         );
         View::of(projection * Mat4::look_at(eye, eye + forward, up))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn camera_at_minimum_near_is_accepted() {
+        let camera = Camera::new(1.0, crate::abi::MIN_NEAR_PLANE, 100.0);
+        assert_eq!(camera.near, crate::abi::MIN_NEAR_PLANE);
+    }
+
+    #[test]
+    #[should_panic(expected = "spans no depth")]
+    fn camera_below_minimum_near_is_rejected() {
+        let _ = Camera::new(1.0, crate::abi::MIN_NEAR_PLANE * 0.5, 100.0);
     }
 }
