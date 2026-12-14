@@ -20,6 +20,7 @@ pub(super) struct Scratch {
     pub(super) gathered_lights: Vec<(Entity, PointLightRecord)>,
     pub(super) light_entities: Vec<Entity>,
     pub(super) casting: Vec<(u32, PointLightRecord)>,
+    pub(super) spot_angles: Vec<(f32, f32)>,
     pub(super) dirty: Vec<u32>,
     pub(super) erased: Vec<Entity>,
     pub(super) joints: Vec<(Mat4, Mat4)>,

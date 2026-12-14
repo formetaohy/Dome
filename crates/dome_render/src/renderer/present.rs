@@ -20,14 +20,10 @@ pub(super) struct Queued {
     pub(super) bake_jobs: u32,
 }
 
-pub(super) fn spot_cone_gap(lights: &[PointLightRecord]) -> Option<f32> {
-    lights
+pub(super) fn spot_cone_gap(angles: &[(f32, f32)]) -> Option<f32> {
+    angles
         .iter()
-        .filter(|record| record.spot.w >= 0.0)
-        .map(|record| {
-            (record.spot.w.clamp(-1.0, 1.0).acos() - record.radiance.w.clamp(-1.0, 1.0).acos())
-                .max(0.0)
-        })
+        .map(|(inner, outer)| (outer - inner).max(0.0))
         .reduce(f32::min)
 }
 
@@ -240,48 +236,6 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::abi::{Fvec4, PointLightRecord};
-
-    fn record(inner: f32, outer: f32, spot: bool) -> PointLightRecord {
-        PointLightRecord {
-            position: Fvec4 {
-                x: 0.0,
-                y: 0.0,
-                z: 0.0,
-                w: 10.0,
-            },
-            radiance: Fvec4 {
-                x: 1.0,
-                y: 1.0,
-                z: 1.0,
-                w: inner.cos(),
-            },
-            shadow: Fvec4 {
-                x: 0.0,
-                y: 0.0,
-                z: 0.0,
-                w: 0.0,
-            },
-            spot: Fvec4 {
-                x: 0.0,
-                y: 0.0,
-                z: -1.0,
-                w: if spot { outer.cos() } else { -1.0 },
-            },
-            spot_right: Fvec4 {
-                x: 0.0,
-                y: 0.0,
-                z: 0.0,
-                w: 0.0,
-            },
-            spot_up: Fvec4 {
-                x: 0.0,
-                y: 0.0,
-                z: 0.0,
-                w: 0.0,
-            },
-        }
-    }
 
     #[test]
     fn cone_gap_telemetry_error_stays_calibrated() {
@@ -290,39 +244,32 @@ mod tests {
         ];
         let gaps = [0.0f64, 0.00001, 0.0001, 0.001, 0.01, 0.1, 0.5];
         for inner in inners {
-            let mut worst = 0.0f32;
+            let mut worst = 0.0f64;
             for gap in gaps {
                 let outer = inner + gap;
                 if outer > std::f64::consts::FRAC_PI_2 {
                     continue;
                 }
-                let ci = (inner as f32).cos();
-                let co = (outer as f32).cos();
-                let shown = (co.acos() - ci.acos()).max(0.0);
-                worst = worst.max((shown - gap as f32).abs());
+                let inner32 = inner as f32;
+                let outer32 = outer as f32;
+                let shown = spot_cone_gap(&[(inner32, outer32)]).unwrap();
+                let truth = f64::from(outer32) - f64::from(inner32);
+                worst = worst.max((f64::from(shown) - truth.max(0.0)).abs());
             }
-            let bound = if inner >= 0.1 {
-                0.000_001
-            } else if inner >= 0.01 {
-                0.000_005
-            } else {
-                0.000_2
-            };
             assert!(
-                worst < bound,
-                "inner {inner:e} telemetry error {worst:e} past {bound:e}",
+                worst < 0.000_001,
+                "inner {inner:e} telemetry error {worst:e} past 1e-6",
             );
         }
-        assert_eq!(spot_cone_gap(&[record(0.5, 0.4, true)]), Some(0.0));
+        assert_eq!(spot_cone_gap(&[(0.5, 0.4)]), Some(0.0));
     }
 
     #[test]
     fn spot_cone_gap_takes_the_minimum_over_spots() {
         assert_eq!(spot_cone_gap(&[]), None);
-        assert_eq!(spot_cone_gap(&[record(0.1, 0.9, false)]), None);
-        let gap = spot_cone_gap(&[record(0.1, 0.9, true), record(0.3, 0.8, true)]).expect("spots");
+        let gap = spot_cone_gap(&[(0.1, 0.9), (0.3, 0.8)]).expect("spots");
         assert!((gap - 0.5).abs() < 1e-6, "{gap}");
-        let single = spot_cone_gap(&[record(0.25, 0.75, true)]).expect("one spot");
+        let single = spot_cone_gap(&[(0.25, 0.75)]).expect("one spot");
         assert!((single - 0.5).abs() < 1e-6, "{single}");
     }
 }

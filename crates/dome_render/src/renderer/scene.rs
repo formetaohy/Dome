@@ -23,6 +23,7 @@ pub(super) struct Collection<'a> {
     pub(super) changed: &'a [(Entity, Option<(Vec3, f32)>)],
     pub(super) highlight: u32,
     pub(super) lights: &'a [PointLightRecord],
+    pub(super) spot_angles: &'a [(f32, f32)],
     pub(super) casting: &'a [(u32, PointLightRecord)],
     pub(super) uploads: Uploads<'a>,
 }
@@ -184,6 +185,7 @@ impl Renderer {
             gathered_lights,
             light_entities,
             casting,
+            spot_angles,
             dirty,
             erased,
             joints,
@@ -555,6 +557,7 @@ impl Renderer {
                     entities: light_entities,
                     records: lights,
                     casting,
+                    angles: spot_angles,
                 },
             );
             light_cache.store(
@@ -566,6 +569,7 @@ impl Renderer {
                     entities: light_entities,
                     lights,
                     casting,
+                    angles: spot_angles,
                 },
             );
         } else {
@@ -573,6 +577,8 @@ impl Renderer {
             lights.extend_from_slice(&light_cache.lights);
             casting.clear();
             casting.extend_from_slice(&light_cache.casting);
+            spot_angles.clear();
+            spot_angles.extend_from_slice(&light_cache.angles);
         }
         Collection {
             entities,
@@ -590,6 +596,7 @@ impl Renderer {
                 .unwrap_or(NO_HIGHLIGHT),
             lights,
             casting,
+            spot_angles,
             uploads: Uploads { records, runs },
         }
     }
@@ -601,11 +608,13 @@ struct Stored<'a> {
     entities: &'a [Entity],
     lights: &'a [PointLightRecord],
     casting: &'a [(u32, PointLightRecord)],
+    angles: &'a [(f32, f32)],
 }
 
 #[derive(Default)]
 pub(super) struct LightCache {
     lights: Vec<PointLightRecord>,
+    angles: Vec<(f32, f32)>,
     casting: Vec<(u32, PointLightRecord)>,
     entities: std::collections::HashSet<Entity>,
     point_generation: u64,
@@ -645,6 +654,8 @@ impl LightCache {
         self.lights.extend_from_slice(held.lights);
         self.casting.clear();
         self.casting.extend_from_slice(held.casting);
+        self.angles.clear();
+        self.angles.extend_from_slice(held.angles);
         self.entities.clear();
         self.entities.extend(held.entities.iter().copied());
         self.point_generation = world.generation::<PointLight>();
@@ -667,6 +678,7 @@ struct Lights<'a> {
     entities: &'a mut Vec<Entity>,
     records: &'a mut Vec<PointLightRecord>,
     casting: &'a mut Vec<(u32, PointLightRecord)>,
+    angles: &'a mut Vec<(f32, f32)>,
 }
 
 fn effective_cone(
@@ -698,8 +710,10 @@ fn fill_lights(
         entities,
         records: lights,
         casting,
+        angles,
     } = out;
     gathered.clear();
+    angles.clear();
     let mut moving = false;
     let (transforms, previous_transforms, light_column, hidden) = world.columns::<(
         WorldTransform,
@@ -827,6 +841,7 @@ fn fill_lights(
                     .and_then(|column| column.get(entity))
                     .map(|held| (held.value, held.weight)),
             );
+            angles.push((inner, outer));
             gathered.push((
                 entity,
                 PointLightRecord {
@@ -962,6 +977,7 @@ mod tests {
                 entities: &[entity],
                 lights: &[],
                 casting: &[],
+                angles: &[],
             },
         );
         cache
