@@ -1086,6 +1086,26 @@ mod tests {
             smooth_grace_display(Some(1.0), 4),
             1.0 + 3.0 * GRACE_DISPLAY_SMOOTHING,
         );
+        for start in [0.0f32, 1.0, 4.0, 7.0] {
+            for target in 0..=8u32 {
+                let mut shown = Some(start);
+                let mut rounded_previous = start.round() as u32;
+                for _ in 0..60 {
+                    shown = Some(smooth_grace_display(shown, target));
+                    let rounded = shown.unwrap().round() as u32;
+                    if target >= start as u32 {
+                        assert!(rounded >= rounded_previous, "no undershoot at {target}");
+                    } else {
+                        assert!(rounded <= rounded_previous, "no overshoot at {target}");
+                    }
+                    rounded_previous = rounded;
+                }
+                assert_eq!(
+                    rounded_previous, target,
+                    "steady state from {start} settles on {target}",
+                );
+            }
+        }
     }
 
     #[test]
