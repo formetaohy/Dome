@@ -23,7 +23,7 @@ use scene::Collection;
 use scratch::Scratch;
 use vsm::{
     BLUR_BOUND_STRIDE, BlurBounds, POINT_SHADOW_NONE, ProbePrepare, ShadowPrepare, VirtualShadows,
-    point_base, point_generation, probe_base, probe_generation,
+    point_base, point_generation, probe_base, probe_generation, smooth_grace_display,
 };
 
 use crate::abi::Fvec4;
@@ -259,6 +259,8 @@ pub struct Renderer {
     reflection_generations: u32,
     reflection_relax_streak: u32,
     reflection_gain_display: Option<f32>,
+    cascade_grace_display: Option<f32>,
+    point_grace_display: Option<f32>,
     reflection_gain: Readback,
     reflection_pixels: u32,
     memory: Memory,
@@ -439,6 +441,12 @@ impl Renderer {
             self.run(kind, &mut submission, &mut frame, timings);
         }
         let (cascade_grace, point_grace) = self.vsm.grace_ranges();
+        self.cascade_grace_display = Some(smooth_grace_display(
+            self.cascade_grace_display,
+            cascade_grace,
+        ));
+        self.point_grace_display =
+            Some(smooth_grace_display(self.point_grace_display, point_grace));
         let telemetry = self.baker.telemetry();
         let queued = Queued {
             frame: drawn,
@@ -453,8 +461,8 @@ impl Renderer {
             spot_cone_tolerance: dome_animation::SPOT_CONE_TOLERANCE,
             reflection_generations: self.reflection_generations,
             reflection_gain: self.reflection_gain_display,
-            cascade_grace,
-            point_grace,
+            cascade_grace: self.cascade_grace_display.unwrap().round() as u32,
+            point_grace: self.point_grace_display.unwrap().round() as u32,
             ssao_step: crate::abi::SSAO_ROTATION_STEP,
             temporal_samples: crate::temporality::SAMPLE_COUNT,
             irradiance_texels: telemetry.texels,

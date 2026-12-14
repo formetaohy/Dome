@@ -432,6 +432,8 @@ impl Renderer {
             reflection_generations: 2,
             reflection_relax_streak: 0,
             reflection_gain_display: None,
+            cascade_grace_display: None,
+            point_grace_display: None,
             reflection_gain: Readback::new(&reflection_device, "dome reflection gain readback", 4),
             reflection_pixels: 0,
             memory: Memory::default(),

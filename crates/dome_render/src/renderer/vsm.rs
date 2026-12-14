@@ -1,8 +1,8 @@
 use super::*;
 use crate::abi::{
-    CAPTURE_SLOTS, PAGE_TEXELS, POINT_PAGE_BASE, POINT_PAGES_X, POINT_SHADOW_CASTERS,
-    POINT_SHADOW_FACES, POINT_SHADOW_SIDE, POINT_SLOT_PAGES, POOL_SIZE, PROBE_PAGES_X,
-    PointLightRecord,
+    CAPTURE_SLOTS, GRACE_DISPLAY_SMOOTHING, PAGE_TEXELS, POINT_PAGE_BASE, POINT_PAGES_X,
+    POINT_SHADOW_CASTERS, POINT_SHADOW_FACES, POINT_SHADOW_SIDE, POINT_SLOT_PAGES, POOL_SIZE,
+    PROBE_PAGES_X, PointLightRecord,
 };
 use crate::frame::record_of_view;
 use crate::instances::Instances;
@@ -640,6 +640,13 @@ impl VirtualShadows {
     }
 }
 
+pub(super) fn smooth_grace_display(previous: Option<f32>, value: u32) -> f32 {
+    match previous {
+        None => value as f32,
+        Some(previous) => previous + (value as f32 - previous) * GRACE_DISPLAY_SMOOTHING,
+    }
+}
+
 fn grace_max(base: u8, jitter: &[u8]) -> u32 {
     let bonus = jitter
         .iter()
@@ -1055,6 +1062,30 @@ mod tests {
         assert_eq!(grace_max(1, &[0, 2, 1]), 3);
         assert_eq!(grace_max(4, &[9, 200]), 4 + u32::from(MAX_GRACE_BONUS));
         assert_eq!(grace_max(0, &[1]), 1);
+    }
+
+    #[test]
+    fn grace_display_smooths_toward_each_reading() {
+        assert_eq!(smooth_grace_display(None, 4), 4.0);
+        let mut shown = Some(1.0f32);
+        let mut previous = 1.0f32;
+        for _ in 0..50 {
+            shown = Some(smooth_grace_display(shown, 4));
+            let value = shown.unwrap();
+            assert!(
+                value > previous && value <= 4.0,
+                "monotone approach {value}"
+            );
+            previous = value;
+        }
+        assert!(
+            (previous - 4.0).abs() < 0.001,
+            "converges to the reading: {previous}"
+        );
+        assert_eq!(
+            smooth_grace_display(Some(1.0), 4),
+            1.0 + 3.0 * GRACE_DISPLAY_SMOOTHING,
+        );
     }
 
     #[test]
