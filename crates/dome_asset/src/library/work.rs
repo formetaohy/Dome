@@ -720,3 +720,43 @@ impl Worker {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dome_scene::{ImageId, MaterialAsset, MaterialTexture};
+
+    #[test]
+    fn image_modes_align_with_asset_textures() {
+        let mut asset = MaterialAsset::grey();
+        let slot = |at: usize| Some(MaterialTexture::new(ImageId::new(format!("slot{at}"))));
+        asset.base_color_image = slot(0);
+        asset.metallic_roughness_image = slot(1);
+        asset.normal_image = slot(2);
+        asset.occlusion_image = slot(3);
+        asset.emissive_image = slot(4);
+        asset.specular_image = slot(5);
+        asset.clearcoat_image = slot(6);
+        asset.clearcoat_roughness_image = slot(7);
+        asset.clearcoat_normal_image = slot(8);
+        asset.sheen_color_image = slot(9);
+        asset.sheen_roughness_image = slot(10);
+        asset.anisotropy_image = slot(11);
+        asset.transmission_image = slot(12);
+        asset.thickness_image = slot(13);
+        asset.iridescence_image = slot(14);
+        asset.iridescence_thickness_image = slot(15);
+        asset.specular_color_image = slot(16);
+        let entry = MaterialEntry::new("m", asset);
+        let modes = image_modes(&entry);
+        assert_eq!(modes.len(), entry.asset.textures().len());
+        for (at, (mode, texture)) in modes.iter().zip(entry.asset.textures()).enumerate() {
+            assert_eq!(
+                mode.0,
+                texture.as_ref().map(|held| held.image.as_str()),
+                "slot {at}",
+            );
+            assert_eq!(mode.0, Some(format!("slot{at}").as_str()), "slot {at}");
+        }
+    }
+}
