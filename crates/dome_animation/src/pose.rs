@@ -76,6 +76,9 @@ pub(crate) struct Pose {
     sheen_colors: Vec<(Entity, (Vec3, f32))>,
     cleared_sheen_colors: Vec<Entity>,
     held_sheen_colors: Vec<Entity>,
+    specular_colors: Vec<(Entity, (Vec3, f32))>,
+    cleared_specular_colors: Vec<Entity>,
+    held_specular_colors: Vec<Entity>,
     sheen_roughnesses: Vec<(Entity, (f32, f32))>,
     cleared_sheen_roughnesses: Vec<Entity>,
     held_sheen_roughnesses: Vec<Entity>,
@@ -130,6 +133,7 @@ struct Entry {
     attenuation_distance: Blend<f32>,
     thickness: Blend<f32>,
     sheen_color: Blend<Vec3>,
+    specular_color: Blend<Vec3>,
     sheen_roughness: Blend<f32>,
     clearcoat: Blend<f32>,
     clearcoat_roughness: Blend<f32>,
@@ -256,6 +260,7 @@ impl Entry {
             attenuation_distance: Blend::new(),
             thickness: Blend::new(),
             sheen_color: Blend::new(),
+            specular_color: Blend::new(),
             sheen_roughness: Blend::new(),
             clearcoat: Blend::new(),
             clearcoat_roughness: Blend::new(),
@@ -336,6 +341,9 @@ impl Pose {
             sheen_colors: Vec::new(),
             cleared_sheen_colors: Vec::new(),
             held_sheen_colors: Vec::new(),
+            specular_colors: Vec::new(),
+            cleared_specular_colors: Vec::new(),
+            held_specular_colors: Vec::new(),
             sheen_roughnesses: Vec::new(),
             cleared_sheen_roughnesses: Vec::new(),
             held_sheen_roughnesses: Vec::new(),
@@ -544,6 +552,14 @@ impl Pose {
         &self.cleared_sheen_colors
     }
 
+    pub(crate) fn posed_specular_colors(&self) -> &[(Entity, (Vec3, f32))] {
+        &self.specular_colors
+    }
+
+    pub(crate) fn cleared_specular_colors(&self) -> &[Entity] {
+        &self.cleared_specular_colors
+    }
+
     pub(crate) fn posed_sheen_roughnesses(&self) -> &[(Entity, (f32, f32))] {
         &self.sheen_roughnesses
     }
@@ -684,6 +700,7 @@ impl Pose {
             entry.attenuation_distance = Blend::new();
             entry.thickness = Blend::new();
             entry.sheen_color = Blend::new();
+            entry.specular_color = Blend::new();
             entry.sheen_roughness = Blend::new();
             entry.clearcoat = Blend::new();
             entry.clearcoat_roughness = Blend::new();
@@ -717,6 +734,7 @@ impl Pose {
                         Property::Emissive => entry.emissive.add(vector, weight),
                         Property::Color => entry.color.add(vector, weight),
                         Property::SheenColor => entry.sheen_color.add(vector, weight),
+                        Property::SpecularColor => entry.specular_color.add(vector, weight),
                         Property::AttenuationColor => entry.attenuation_color.add(vector, weight),
                         Property::Rotation
                         | Property::Weights
@@ -861,6 +879,8 @@ impl Pose {
         self.cleared_thicknesses.clear();
         self.sheen_colors.clear();
         self.cleared_sheen_colors.clear();
+        self.specular_colors.clear();
+        self.cleared_specular_colors.clear();
         self.sheen_roughnesses.clear();
         self.cleared_sheen_roughnesses.clear();
         self.clearcoats.clear();
@@ -953,6 +973,9 @@ impl Pose {
             }
             if let Some(value) = entry.sheen_color.weighted() {
                 self.sheen_colors.push((entry.entity, value));
+            }
+            if let Some(value) = entry.specular_color.weighted() {
+                self.specular_colors.push((entry.entity, value));
             }
             if let Some(value) = entry.sheen_roughness.weighted() {
                 self.sheen_roughnesses.push((entry.entity, value));
@@ -1074,6 +1097,11 @@ impl Pose {
             &mut self.held_sheen_colors,
             &self.sheen_colors,
             &mut self.cleared_sheen_colors,
+        );
+        settle(
+            &mut self.held_specular_colors,
+            &self.specular_colors,
+            &mut self.cleared_specular_colors,
         );
         settle(
             &mut self.held_sheen_roughnesses,

@@ -129,7 +129,7 @@ fn pbr(
     base: vec4<f32>,
     metallic: f32,
     roughness: f32,
-    dielectric: f32,
+    dielectric: vec3<f32>,
     specular_scale: f32,
     clearcoat: f32,
     clearcoat_roughness: f32,
@@ -153,9 +153,9 @@ fn pbr(
         1.0,
     );
     let f0 = vec4<f32>(
-        dielectric + (base.x - dielectric) * metallic,
-        dielectric + (base.y - dielectric) * metallic,
-        dielectric + (base.z - dielectric) * metallic,
+        dielectric.x + (base.x - dielectric.x) * metallic,
+        dielectric.y + (base.y - dielectric.y) * metallic,
+        dielectric.z + (base.z - dielectric.z) * metallic,
         1.0,
     );
     let half = normalized(vec4<f32>(
@@ -794,7 +794,7 @@ fn point_term(
     base: vec4<f32>,
     metallic: f32,
     roughness: f32,
-    dielectric: f32,
+    dielectric: vec3<f32>,
     specular: f32,
     clearcoat: f32,
     clearcoat_roughness: f32,
@@ -1086,7 +1086,10 @@ fn shaded(input: FragmentIn, backed: bool) -> Shaded {
     let metallic = clamped(entry.metallic * properties.z, 0.0, 1.0);
     let roughness = clamped(entry.roughness * properties.y, 0.045, 1.0);
     let specular_tex = sampled_texture(entry.specular_texture, first, second);
-    let dielectric = entry.dielectric * specular_tex.y;
+    let dielectric = min(
+        vec3<f32>(entry.specular_color.xyz) * (entry.dielectric * specular_tex.y),
+        vec3<f32>(1.0),
+    );
     let specular = entry.specular * specular_tex.z;
     let clearcoat_tex = sampled_texture(entry.clearcoat_texture, first, second);
     let clearcoat = entry.clearcoat * clearcoat_tex.x;
@@ -1256,9 +1259,9 @@ fn shaded(input: FragmentIn, backed: bool) -> Shaded {
         1.0,
     );
     let f0 = vec4<f32>(
-        dielectric + (base.x - dielectric) * metallic,
-        dielectric + (base.y - dielectric) * metallic,
-        dielectric + (base.z - dielectric) * metallic,
+        dielectric.x + (base.x - dielectric.x) * metallic,
+        dielectric.y + (base.y - dielectric.y) * metallic,
+        dielectric.z + (base.z - dielectric.z) * metallic,
         1.0,
     );
     var env_f0 = f0;

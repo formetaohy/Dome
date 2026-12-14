@@ -5,8 +5,8 @@ use dome_ecs::{
     EmissiveStrengthOverride, Entity, IntensityOverride, IorOverride, IridescenceIorOverride,
     IridescenceOverride, IridescenceThicknessMaximumOverride, IridescenceThicknessMinimumOverride,
     LocalTransform, MetallicOverride, MorphWeights, RangeOverride, RoughnessOverride,
-    SheenColorOverride, SheenRoughnessOverride, SpecularOverride, SpotInnerOverride,
-    SpotOuterOverride, ThicknessOverride, TransmissionOverride, World,
+    SheenColorOverride, SheenRoughnessOverride, SpecularColorOverride, SpecularOverride,
+    SpotInnerOverride, SpotOuterOverride, ThicknessOverride, TransmissionOverride, World,
 };
 use dome_math::{Transform, Vec3, Vec4};
 
@@ -63,6 +63,8 @@ pub fn apply(world: &mut World, machine: &mut AnimationMachine) {
     let cleared_thicknesses: Vec<Entity> = machine.cleared_thicknesses().to_vec();
     let sheen_colors: Vec<(Entity, (Vec3, f32))> = machine.posed_sheen_colors().to_vec();
     let cleared_sheen_colors: Vec<Entity> = machine.cleared_sheen_colors().to_vec();
+    let specular_colors: Vec<(Entity, (Vec3, f32))> = machine.posed_specular_colors().to_vec();
+    let cleared_specular_colors: Vec<Entity> = machine.cleared_specular_colors().to_vec();
     let sheen_roughnesses: Vec<(Entity, (f32, f32))> = machine.posed_sheen_roughnesses().to_vec();
     let cleared_sheen_roughnesses: Vec<Entity> = machine.cleared_sheen_roughnesses().to_vec();
     let clearcoats: Vec<(Entity, (f32, f32))> = machine.posed_clearcoats().to_vec();
@@ -201,6 +203,15 @@ pub fn apply(world: &mut World, machine: &mut AnimationMachine) {
     }
     for target in cleared_sheen_colors {
         world.remove::<SheenColorOverride>(target);
+    }
+    for (target, (value, weight)) in specular_colors {
+        let held = SpecularColorOverride { value, weight };
+        if world.get::<SpecularColorOverride>(target) != Some(&held) {
+            world.insert(target, held);
+        }
+    }
+    for target in cleared_specular_colors {
+        world.remove::<SpecularColorOverride>(target);
     }
     for (target, (value, weight)) in sheen_roughnesses {
         let held = SheenRoughnessOverride { value, weight };

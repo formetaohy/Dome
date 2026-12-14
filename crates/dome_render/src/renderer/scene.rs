@@ -45,6 +45,7 @@ impl Renderer {
             let roughnesses = world.column::<RoughnessOverride>();
             let dispersions = world.column::<DispersionOverride>();
             let sheen_colors = world.column::<SheenColorOverride>();
+            let specular_colors = world.column::<SpecularColorOverride>();
             let sheen_roughnesses = world.column::<SheenRoughnessOverride>();
             let clearcoats = world.column::<ClearcoatOverride>();
             let clearcoat_roughnesses = world.column::<ClearcoatRoughnessOverride>();
@@ -89,6 +90,10 @@ impl Renderer {
                     .and_then(|column| column.get(entity))
                     .map(|held| (held.value, held.weight));
                 self.set_sheen_color_override(binding.0, sheen_color);
+                let specular_color = specular_colors
+                    .and_then(|column| column.get(entity))
+                    .map(|held| (held.value, held.weight));
+                self.set_specular_color_override(binding.0, specular_color);
                 let sheen_roughness = sheen_roughnesses
                     .and_then(|column| column.get(entity))
                     .map(|held| (held.value, held.weight));

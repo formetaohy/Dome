@@ -25,8 +25,8 @@ pub use overrides::{
     EmissiveStrengthOverride, IntensityOverride, IorOverride, IridescenceIorOverride,
     IridescenceOverride, IridescenceThicknessMaximumOverride, IridescenceThicknessMinimumOverride,
     MetallicOverride, RangeOverride, RoughnessOverride, SheenColorOverride, SheenRoughnessOverride,
-    SpecularOverride, SpotInnerOverride, SpotOuterOverride, ThicknessOverride,
-    TransmissionOverride,
+    SpecularColorOverride, SpecularOverride, SpotInnerOverride, SpotOuterOverride,
+    ThicknessOverride, TransmissionOverride,
 };
 pub use resource::Resource;
 pub use schedule::Schedule;

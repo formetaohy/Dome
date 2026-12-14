@@ -469,6 +469,18 @@ fn material_rule(scene: &Scene, material: &MaterialEntry, what: &str) -> Result<
             material.asset.anisotropy,
         ));
     }
+    if !(material.asset.specular_color.x >= 0.0
+        && material.asset.specular_color.y >= 0.0
+        && material.asset.specular_color.z >= 0.0
+        && material.asset.specular_color.x.is_finite()
+        && material.asset.specular_color.y.is_finite()
+        && material.asset.specular_color.z.is_finite())
+    {
+        return Err(format!(
+            "{what} holds the material {} of specular color {:?}",
+            material.id, material.asset.specular_color,
+        ));
+    }
     if !material.asset.clearcoat_normal_scale.is_finite() {
         return Err(format!(
             "{what} holds the material {} of clearcoat normal scale {}",

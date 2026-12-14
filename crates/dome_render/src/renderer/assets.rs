@@ -412,6 +412,16 @@ impl Renderer {
         }
     }
 
+    pub(crate) fn set_specular_color_override(
+        &mut self,
+        material: Material,
+        value: Option<(dome_math::Vec3, f32)>,
+    ) {
+        if self.materials.set_specular_color_override(material, value) {
+            self.pick_frame = None;
+        }
+    }
+
     pub(crate) fn set_base_color_override(
         &mut self,
         material: Material,

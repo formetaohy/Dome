@@ -31,6 +31,7 @@ pub enum Property {
     AttenuationColor,
     AttenuationDistance,
     Thickness,
+    SpecularColor,
 }
 
 pub const SPOT_CONE_TOLERANCE: f32 = 0.00001;
@@ -44,7 +45,8 @@ impl Property {
             | Self::Emissive
             | Self::Color
             | Self::SheenColor
-            | Self::AttenuationColor => 3,
+            | Self::AttenuationColor
+            | Self::SpecularColor => 3,
             Self::Intensity
             | Self::EmissiveStrength
             | Self::Metallic
@@ -99,6 +101,7 @@ impl Property {
             Self::AttenuationColor => "attenuationColor",
             Self::AttenuationDistance => "attenuationDistance",
             Self::Thickness => "thicknessFactor",
+            Self::SpecularColor => "specularColorFactor",
         }
     }
 }
@@ -262,6 +265,7 @@ impl Track {
                 | Property::SpotOuter
                 | Property::Dispersion
                 | Property::SheenColor
+                | Property::SpecularColor
                 | Property::SheenRoughness
                 | Property::Clearcoat
                 | Property::ClearcoatRoughness

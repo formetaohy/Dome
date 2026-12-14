@@ -40,6 +40,7 @@ struct EmissiveStrength {
 #[serde(rename_all = "camelCase")]
 struct Specular {
     specular_factor: Option<f32>,
+    specular_color_factor: Option<[f32; 3]>,
     specular_texture: Option<TextureInfo>,
     dielectric_factor: Option<f32>,
 }
@@ -179,6 +180,7 @@ pub struct Material {
     pub emissive_strength: f32,
     pub dielectric: f32,
     pub specular: f32,
+    pub specular_color: Vec3,
     pub specular_texture: Option<TextureSlot>,
     pub unlit: bool,
     pub clearcoat: f32,
@@ -342,6 +344,7 @@ pub(crate) fn build(
                 emissive_strength: held_ext.strength,
                 dielectric: held_ext.dielectric,
                 specular: held_ext.specular,
+                specular_color: held_ext.specular_color,
                 specular_texture: held_ext.specular_texture,
                 unlit: held_ext.unlit,
                 clearcoat: held_ext.clearcoat,
@@ -380,6 +383,7 @@ struct Resolved {
     strength: f32,
     dielectric: f32,
     specular: f32,
+    specular_color: Vec3,
     unlit: bool,
     clearcoat: f32,
     clearcoat_roughness: f32,
@@ -417,6 +421,7 @@ impl Default for Resolved {
             strength: 1.0,
             dielectric: 0.04,
             specular: 1.0,
+            specular_color: Vec3::ONE,
             unlit: false,
             clearcoat: 0.0,
             clearcoat_roughness: 0.0,
@@ -499,6 +504,12 @@ fn extensions(
         .map_err(|error| format!("{what} holds the specular extension {error}"))?
     {
         held.specular = unit(specular.specular_factor.unwrap_or(1.0), what, "specular")?;
+        if let Some(color) = specular.specular_color_factor {
+            if !color.iter().all(|value| value.is_finite() && *value >= 0.0) {
+                return Err(format!("{what} holds the specular color {color:?}"));
+            }
+            held.specular_color = Vec3::new(color[0], color[1], color[2]);
+        }
         let dielectric_factor = unit(
             specular.dielectric_factor.unwrap_or(1.0),
             what,

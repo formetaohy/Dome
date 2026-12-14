@@ -531,7 +531,8 @@ fn pointer_target(
                                 | "iridescenceThicknessMaximum"
                         ))
                     || (parts[4] == "KHR_materials_ior" && parts[5] == "ior")
-                    || (parts[4] == "KHR_materials_specular" && parts[5] == "specularFactor")
+                    || (parts[4] == "KHR_materials_specular"
+                        && matches!(parts[5], "specularFactor" | "specularColorFactor"))
                     || (parts[4] == "KHR_materials_transmission"
                         && parts[5] == "transmissionFactor")
                     || (parts[4] == "KHR_materials_volume"
@@ -601,6 +602,7 @@ fn animations(
                     "iridescenceThicknessMaximum" => Property::IridescenceThicknessMaximum,
                     "transmissionFactor" => Property::Transmission,
                     "specularFactor" => Property::Specular,
+                    "specularColorFactor" => Property::SpecularColor,
                     "attenuationColor" => Property::AttenuationColor,
                     "attenuationDistance" => Property::AttenuationDistance,
                     "thicknessFactor" => Property::Thickness,
@@ -660,6 +662,7 @@ fn animations(
                                 | Property::IridescenceThicknessMaximum
                                 | Property::Transmission
                                 | Property::Specular
+                                | Property::SpecularColor
                                 | Property::AttenuationColor
                                 | Property::AttenuationDistance
                                 | Property::Thickness
@@ -786,7 +789,8 @@ fn animations(
                     Property::Emissive
                     | Property::Intensity
                     | Property::EmissiveStrength
-                    | Property::Dispersion => value >= 0.0,
+                    | Property::Dispersion
+                    | Property::SpecularColor => value >= 0.0,
                     Property::Color
                     | Property::BaseColor
                     | Property::Metallic
@@ -1375,6 +1379,7 @@ mod tests {
                 "extensions": {
                     "KHR_materials_specular": {
                         "specularFactor": 0.5,
+                        "specularColorFactor": [1.2, 0.6, 0.3],
                         "dielectricFactor": 0.5,
                         "specularTexture": {"index": 0}
                     },
@@ -1421,6 +1426,9 @@ mod tests {
         let material = &model.materials[0];
         assert!((material.dielectric - 0.01).abs() < 0.001);
         assert_eq!(material.specular, 0.5);
+        assert_eq!(material.specular_color.x, 1.2);
+        assert_eq!(material.specular_color.y, 0.6);
+        assert_eq!(material.specular_color.z, 0.3);
         assert!(material.specular_texture.is_some());
         assert_eq!(material.clearcoat, 0.8);
         assert_eq!(material.clearcoat_roughness, 0.3);
@@ -1716,6 +1724,7 @@ mod tests {
             push(&[0.1, 0.2, 0.3, 0.9, 0.8, 0.7], "VEC3");
             push(&[0.5, 2.5], "SCALAR");
             push(&[0.0, 1.5], "SCALAR");
+            push(&[1.0, 1.0, 1.0, 2.0, 0.2, 0.2], "VEC3");
             let pointers = [
                 "/materials/0/extensions/KHR_materials_ior/ior",
                 "/materials/0/extensions/KHR_materials_iridescence/iridescenceIor",
@@ -1726,6 +1735,7 @@ mod tests {
                 "/materials/0/extensions/KHR_materials_volume/attenuationColor",
                 "/materials/0/extensions/KHR_materials_volume/attenuationDistance",
                 "/materials/0/extensions/KHR_materials_volume/thicknessFactor",
+                "/materials/0/extensions/KHR_materials_specular/specularColorFactor",
             ];
             let channels: Vec<_> = pointers
                 .iter()
@@ -1738,7 +1748,7 @@ mod tests {
                     })
                 })
                 .collect();
-            let samplers: Vec<_> = (0..9)
+            let samplers: Vec<_> = (0..10)
                 .map(|at| serde_json::json!({"input": 0, "output": at + 1}))
                 .collect();
             let document = serde_json::json!({
@@ -1768,6 +1778,7 @@ mod tests {
             dome_animation::Property::AttenuationColor,
             dome_animation::Property::AttenuationDistance,
             dome_animation::Property::Thickness,
+            dome_animation::Property::SpecularColor,
         ];
         for (channel, property) in channels.iter().zip(expected) {
             assert_eq!(channel.target, ChannelTarget::Material(0));
@@ -1775,6 +1786,7 @@ mod tests {
         }
         assert_eq!(channels[0].values, vec![1.2, 1.8]);
         assert_eq!(channels[6].values, vec![0.1, 0.2, 0.3, 0.9, 0.8, 0.7]);
+        assert_eq!(channels[9].values, vec![1.0, 1.0, 1.0, 2.0, 0.2, 0.2]);
         let below = document(&[0.5, 1.8]);
         let error = Model::open(&below, Path::new("animated.glb"), &crate::blobs::Files)
             .err()

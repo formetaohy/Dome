@@ -171,6 +171,7 @@ pub struct MaterialDesc {
     emissive_image: Option<MaterialImage>,
     dielectric: f32,
     specular: f32,
+    specular_color: Vec3,
     specular_image: Option<MaterialImage>,
     unlit: bool,
     clearcoat: f32,
@@ -229,6 +230,7 @@ impl MaterialDesc {
             emissive_image: None,
             dielectric: 0.04,
             specular: 1.0,
+            specular_color: Vec3::ONE,
             specular_image: None,
             unlit: false,
             clearcoat: 0.0,
@@ -398,6 +400,20 @@ impl MaterialDesc {
             "a material specular factor {specular} lies outside the unit range",
         );
         self.specular = specular;
+        self
+    }
+
+    pub fn specular_color(mut self, specular_color: Vec3) -> Self {
+        assert!(
+            specular_color.x >= 0.0
+                && specular_color.y >= 0.0
+                && specular_color.z >= 0.0
+                && specular_color.x.is_finite()
+                && specular_color.y.is_finite()
+                && specular_color.z.is_finite(),
+            "a material specular color {specular_color:?} lies outside the non-negative range",
+        );
+        self.specular_color = specular_color;
         self
     }
 
@@ -756,6 +772,7 @@ impl Page {
             iridescence_thickness_minimum: desc.iridescence_thickness_minimum,
             iridescence_thickness_maximum: desc.iridescence_thickness_maximum,
             dispersion: desc.dispersion,
+            specular_color: vector(desc.specular_color),
             pad0: 0,
             pad1: 0,
             pad2: 0,
@@ -967,6 +984,7 @@ struct Held {
     ior: f32,
     transmission: f32,
     specular: f32,
+    specular_color: Vec3,
     attenuation_color: Vec3,
     attenuation_distance: f32,
     thickness: f32,
@@ -1767,6 +1785,35 @@ impl MaterialLibrary {
         }
     }
 
+    pub(crate) fn set_specular_color_override(
+        &mut self,
+        material: Material,
+        value: Option<(Vec3, f32)>,
+    ) -> bool {
+        let authored = self.held(material).specular_color;
+        let factor = value.map_or(authored, |(held, weight)| {
+            authored + (held - authored) * weight
+        });
+        assert!(
+            factor.x >= 0.0
+                && factor.y >= 0.0
+                && factor.z >= 0.0
+                && factor.x.is_finite()
+                && factor.y.is_finite()
+                && factor.z.is_finite(),
+            "a material specular color {factor:?} lies outside the non-negative range",
+        );
+        let record = &mut self.records[material.index as usize];
+        let patched = vector(factor);
+        if record.specular_color != patched {
+            record.specular_color = patched;
+            self.touch(material.index);
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) fn set_attenuation_color_override(
         &mut self,
         material: Material,
@@ -1950,6 +1997,7 @@ fn held_of(page: u32, desc: &MaterialDesc) -> Held {
         ior: desc.ior,
         transmission: desc.transmission,
         specular: desc.specular,
+        specular_color: desc.specular_color,
         attenuation_color: desc.attenuation_color,
         attenuation_distance: desc.attenuation_distance,
         thickness: desc.thickness,

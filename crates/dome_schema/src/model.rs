@@ -140,6 +140,7 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
                     emissive_strength: material.emissive_strength,
                     dielectric: material.dielectric,
                     specular: material.specular,
+                    specular_color: material.specular_color,
                     specular_image: material.specular_texture.map(&texture),
                     unlit: material.unlit,
                     clearcoat: material.clearcoat,

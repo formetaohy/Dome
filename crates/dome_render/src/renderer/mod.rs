@@ -74,9 +74,9 @@ use dome_ecs::{
     EmissiveOverride, EmissiveStrengthOverride, Entity, IntensityOverride, IorOverride,
     IridescenceIorOverride, IridescenceOverride, IridescenceThicknessMaximumOverride,
     IridescenceThicknessMinimumOverride, MetallicOverride, MorphWeights, PreviousTransform,
-    RangeOverride, RoughnessOverride, SheenColorOverride, SheenRoughnessOverride, SpecularOverride,
-    SpotInnerOverride, SpotOuterOverride, ThicknessOverride, TransmissionOverride, World,
-    WorldTransform,
+    RangeOverride, RoughnessOverride, SheenColorOverride, SheenRoughnessOverride,
+    SpecularColorOverride, SpecularOverride, SpotInnerOverride, SpotOuterOverride,
+    ThicknessOverride, TransmissionOverride, World, WorldTransform,
 };
 use dome_gpu::{
     AddressMode, BindGroup, BufferUsages, ColorTarget, CompareFunction, ComputePipeline, Culling,

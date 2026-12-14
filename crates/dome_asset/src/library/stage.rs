@@ -746,6 +746,7 @@ impl Staging {
             .occlusion_strength(asset.occlusion_strength)
             .dielectric(asset.dielectric)
             .specular(asset.specular)
+            .specular_color(asset.specular_color)
             .unlit(asset.unlit)
             .clearcoat(asset.clearcoat, asset.clearcoat_roughness)
             .clearcoat_normal_scale(asset.clearcoat_normal_scale)

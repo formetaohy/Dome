@@ -354,6 +354,14 @@ impl AnimationMachine {
         self.player.cleared_sheen_colors()
     }
 
+    pub fn posed_specular_colors(&self) -> &[(Entity, (dome_math::Vec3, f32))] {
+        self.player.posed_specular_colors()
+    }
+
+    pub fn cleared_specular_colors(&self) -> &[Entity] {
+        self.player.cleared_specular_colors()
+    }
+
     pub fn posed_sheen_roughnesses(&self) -> &[(Entity, (f32, f32))] {
         self.player.posed_sheen_roughnesses()
     }

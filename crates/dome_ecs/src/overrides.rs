@@ -149,3 +149,9 @@ pub struct ThicknessOverride {
     pub value: f32,
     pub weight: f32,
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpecularColorOverride {
+    pub value: Vec3,
+    pub weight: f32,
+}
