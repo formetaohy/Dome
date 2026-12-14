@@ -866,6 +866,29 @@ mod tests {
             smooth_gain_display(Some(0.0), 1.0),
             crate::abi::REFLECTION_GAIN_DISPLAY_SMOOTHING,
         );
+        for start in [0.0f32, 0.0043, 0.025] {
+            for target in [0.0f32, 0.0022, 0.025, 0.04] {
+                let mut shown = Some(start);
+                for _ in 0..80 {
+                    shown = Some(smooth_gain_display(shown, target));
+                    let value = shown.unwrap();
+                    let (lo, hi) = if start <= target {
+                        (start, target)
+                    } else {
+                        (target, start)
+                    };
+                    assert!(
+                        (lo..=hi).contains(&value),
+                        "approach from {start} to {target} overshoots at {value}",
+                    );
+                }
+                assert!(
+                    (shown.unwrap() - target).abs() < 0.000_001,
+                    "steady state from {start} settles on {target}: {}",
+                    shown.unwrap(),
+                );
+            }
+        }
     }
 
     #[test]
