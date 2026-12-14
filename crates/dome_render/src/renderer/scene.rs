@@ -573,12 +573,7 @@ impl Renderer {
                 },
             );
         } else {
-            lights.clear();
-            lights.extend_from_slice(&light_cache.lights);
-            casting.clear();
-            casting.extend_from_slice(&light_cache.casting);
-            spot_angles.clear();
-            spot_angles.extend_from_slice(&light_cache.angles);
+            light_cache.restore(lights, casting, spot_angles);
         }
         Collection {
             entities,
@@ -670,6 +665,20 @@ impl LightCache {
         self.phase = phase;
         self.moving = moving;
         self.ready = true;
+    }
+
+    fn restore(
+        &self,
+        lights: &mut Vec<PointLightRecord>,
+        casting: &mut Vec<(u32, PointLightRecord)>,
+        angles: &mut Vec<(f32, f32)>,
+    ) {
+        lights.clear();
+        lights.extend_from_slice(&self.lights);
+        casting.clear();
+        casting.extend_from_slice(&self.casting);
+        angles.clear();
+        angles.extend_from_slice(&self.angles);
     }
 }
 
@@ -1013,6 +1022,71 @@ mod tests {
             },
         );
         assert!(cache.angles.is_empty());
+    }
+
+    #[test]
+    fn cache_restore_roundtrips_records_and_angles() {
+        let (world, entity) = world_with_light();
+        let record = |w: f32| PointLightRecord {
+            position: Fvec4 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w,
+            },
+            radiance: Fvec4 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w,
+            },
+            shadow: Fvec4 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 0.0,
+            },
+            spot: Fvec4 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w,
+            },
+            spot_right: Fvec4 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 0.0,
+            },
+            spot_up: Fvec4 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 0.0,
+            },
+        };
+        let first = record(1.0);
+        let second = record(2.0);
+        let mut cache = LightCache::default();
+        cache.store(
+            &world,
+            0.5,
+            Vec3::ZERO,
+            false,
+            Stored {
+                entities: &[entity],
+                lights: &[first, second],
+                casting: &[(3, first)],
+                angles: &[(0.1, 0.5), (0.3, 0.8)],
+            },
+        );
+        let mut lights = vec![second];
+        let mut casting = vec![(9, second)];
+        let mut angles = vec![(9.0, 9.0)];
+        cache.restore(&mut lights, &mut casting, &mut angles);
+        assert_eq!(lights, [first, second]);
+        assert_eq!(casting, [(3, first)]);
+        assert_eq!(angles, [(0.1, 0.5), (0.3, 0.8)]);
     }
 
     #[test]
