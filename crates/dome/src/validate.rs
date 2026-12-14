@@ -462,8 +462,18 @@ mesh = {{ mesh = \"cube\", material = \"big_mat\", tint = [1.0, 1.0, 1.0] }}
         assert_eq!(headline(&summary), headline(&by_kind));
         assert!(headline(&by_kind).contains(&format!("documents 1 files {doc} bytes")));
         assert!(headline(&by_kind).contains(&format!("images 2 files {} bytes", big + small)));
-        assert!(by_kind.contains(&format!("documents total: {doc} bytes")));
-        assert!(by_kind.contains(&format!("images total: {} bytes", big + small)));
+        let subtotals: Vec<String> = by_kind
+            .lines()
+            .filter(|line| line.contains(" total: "))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(
+            subtotals,
+            [
+                format!("documents total: {doc} bytes"),
+                format!("images total: {} bytes", big + small),
+            ]
+        );
         assert_eq!(doc + (big + small), big + doc + small);
         fs::remove_dir_all(&root).unwrap();
     }
