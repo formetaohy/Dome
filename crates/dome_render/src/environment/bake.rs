@@ -519,6 +519,39 @@ mod tests {
     }
 
     #[test]
+    fn texel_identity_holds_per_completed_job() {
+        let mut held = WindowTelemetry::default();
+        let mut expected = 0u64;
+        for texels in [786_432u64, 32_768, 786_432, 16_384] {
+            held.record_job();
+            let window = u64::from(irradiance_window(texels));
+            let mut begin = 0u64;
+            while begin < texels {
+                let end = (begin + window).min(texels);
+                held.record((end - begin) as u32);
+                begin = end;
+            }
+            expected += texels;
+            assert_eq!(held.texels, expected, "sync job of {texels} texels");
+        }
+        for texels in [786_432u64, 524_288] {
+            held.record_job();
+            let window = u64::from(irradiance_window(texels));
+            let cap = 100_000u64;
+            let mut begin = 0u64;
+            while begin < texels {
+                let step = window.min(cap.max(u64::from(IRRADIANCE_MIN_WINDOW)));
+                let end = (begin + step).min(texels);
+                held.record((end - begin) as u32);
+                begin = end;
+            }
+            expected += texels;
+            assert_eq!(held.texels, expected, "capped job of {texels} texels");
+        }
+        assert_eq!(held.jobs, 6);
+    }
+
+    #[test]
     fn level_budget_never_exceeds_the_level_count() {
         for texels in [0, 1, 65_536, 1_000_000, u64::MAX] {
             assert!(level_budget(texels) <= SPECULAR_LEVELS);
