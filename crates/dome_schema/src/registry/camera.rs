@@ -14,7 +14,7 @@ fn check(fov: f32, near: f32, far: f32, what: &str) -> Result<(), String> {
     if !(1.0..=179.0).contains(&fov) {
         return Err(format!("{what} holds the fov {fov}"));
     }
-    if !(near.is_finite() && near > 0.0) {
+    if !(near.is_finite() && near >= dome_render::abi::MIN_NEAR_PLANE) {
         return Err(format!("{what} holds the near {near}"));
     }
     if !(far.is_finite() && far > near) {
@@ -138,5 +138,17 @@ impl SceneComponent for Camera {
         camera.write(field, axis, value)?;
         world.insert(entity, camera);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn near_plane_floor_is_enforced() {
+        let minimum = dome_render::abi::MIN_NEAR_PLANE;
+        assert!(check(60.0, minimum, 100.0, "the camera").is_ok());
+        assert!(check(60.0, minimum * 0.5, 100.0, "the camera").is_err());
     }
 }
