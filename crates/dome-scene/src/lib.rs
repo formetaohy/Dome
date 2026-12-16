@@ -49,14 +49,16 @@ pub use graph::{
     GraphAsset, GraphCondition, GraphEntry, GraphParameter, GraphState, GraphTransition,
 };
 pub use image::{ImageEntry, ImageSource};
-pub use material::{MaterialAsset, MaterialEntry, MaterialTexture, TEXTURE_SLOTS};
+pub use material::{
+    MaterialAsset, MaterialEntry, MaterialTexture, TEXTURE_SLOT_NAMES, TEXTURE_SLOTS,
+};
 pub use mesh::{Geometry, MeshAsset, MeshEntry, MeshSkin};
 pub use model::{ModelEntry, ModelExpansion};
 pub use node::{InstanceOverride, Node};
 pub use nodes::Nodes;
 pub use object::{
     check_domain_value, check_object_fields, check_reference_id, enum_values, parse_enum_field,
-    parse_reference_field,
+    parse_optional_enum_field, parse_reference_field,
 };
 pub use reference::{
     AnimationId, AudioBusId, EnvironmentId, GraphId, ImageId, MaterialId, MeshId, ModelId, NodeId,

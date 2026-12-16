@@ -120,14 +120,6 @@ mod tests {
             Ok(Effect::Value)
         }
 
-        fn authored(&self) -> Toml {
-            Toml::object([("target", Toml::string(self.0.as_str()))])
-        }
-
-        fn observed(&self) -> Toml {
-            self.authored()
-        }
-
         fn install(
             &self,
             _scene: &Scene,

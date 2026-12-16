@@ -137,6 +137,10 @@ pub(crate) fn check_field(
             no_axis(axis, what)?;
             kind.check_value(&toml_of(value), range, what)?;
         }
+        FieldType::Union(_) => {
+            no_axis(axis, what)?;
+            kind.check_value(&toml_of(value), range, what)?;
+        }
         FieldType::Value => {
             no_axis(axis, what)?;
             kind.check_value(&toml_of(value), range, what)?;

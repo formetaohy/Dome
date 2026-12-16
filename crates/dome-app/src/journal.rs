@@ -364,17 +364,14 @@ fn step_of(value: Toml, what: &str) -> Result<JournalStep, String> {
     let text = fields.need("text")?.string_value(what)?;
     let cursor_delta = floats(fields.need("cursor_delta")?, what)?;
     let scroll = floats(fields.need("scroll")?, what)?;
-    let scroll_phase = match fields.need("scroll_phase")?.string_value(what)?.as_str() {
-        "" => None,
-        name => Some(dome_scene::parse_enum_field(
-            &STEP_META,
-            JOURNAL_ENUMS,
-            "scroll_phase",
-            Toml::string(name),
-            what,
-            touch_phase_of,
-        )?),
-    };
+    let scroll_phase = dome_scene::parse_optional_enum_field(
+        &STEP_META,
+        JOURNAL_ENUMS,
+        "scroll_phase",
+        fields.need("scroll_phase")?,
+        what,
+        touch_phase_of,
+    )?;
     let gestures = read_gestures(fields.need("gestures")?, what)?;
     let digest = u64::from_str_radix(fields.need("digest")?.string_value(what)?.as_str(), 16)
         .map_err(|_| format!("{what} holds no hexadecimal digest"))?;
@@ -678,6 +675,41 @@ mod tests {
             .expect("the written step satisfies its metadata");
         let parsed = step_of(written, "the step").expect("the step parses");
         assert_eq!(parsed, step);
+        assert_eq!(
+            dome_scene::parse_optional_enum_field(
+                &STEP_META,
+                JOURNAL_ENUMS,
+                "scroll_phase",
+                Toml::string(""),
+                "the step",
+                touch_phase_of,
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            dome_scene::parse_optional_enum_field(
+                &STEP_META,
+                JOURNAL_ENUMS,
+                "scroll_phase",
+                Toml::string("Moved"),
+                "the step",
+                touch_phase_of,
+            )
+            .unwrap(),
+            Some(TouchPhase::Moved)
+        );
+        assert!(
+            dome_scene::parse_optional_enum_field(
+                &STEP_META,
+                JOURNAL_ENUMS,
+                "scroll_phase",
+                Toml::string("Unknown"),
+                "the step",
+                touch_phase_of,
+            )
+            .is_err()
+        );
         let bad = Toml::object([("keys", Toml::array(vec![Toml::string("NotAKey")]))]);
         let error = dome_scene::check_object_fields(&STEP_META, &bad, JOURNAL_ENUMS, "the step")
             .expect_err("the key domain rejects an unknown key");
@@ -1014,6 +1046,23 @@ mod tests {
                 .string_value("phase")
                 .unwrap(),
             "touch_phase"
+        );
+        let allow_empty = field(&step, "allow_empty")
+            .object_fields("step allow empty")
+            .unwrap();
+        assert_eq!(
+            allow_empty
+                .iter()
+                .map(|(key, _)| key.as_str())
+                .collect::<Vec<_>>(),
+            ["scroll_phase"]
+        );
+        assert!(
+            allow_empty[0]
+                .1
+                .clone()
+                .boolean_value("allow empty")
+                .unwrap()
         );
     }
 }

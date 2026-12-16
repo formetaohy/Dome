@@ -418,125 +418,15 @@ const _: () = assert!(
 pub(super) fn image_modes(
     entry: &MaterialEntry,
 ) -> [(Option<&str>, ColorSpace); dome_scene::TEXTURE_SLOTS] {
-    let asset = &entry.asset;
-    [
-        (
-            asset
-                .base_color_image
-                .as_ref()
-                .map(|held| held.image.as_str()),
-            ColorSpace::Srgb,
-        ),
-        (
-            asset
-                .metallic_roughness_image
-                .as_ref()
-                .map(|held| held.image.as_str()),
-            ColorSpace::Linear,
-        ),
-        (
-            asset.normal_image.as_ref().map(|held| held.image.as_str()),
-            ColorSpace::Linear,
-        ),
-        (
-            asset
-                .occlusion_image
-                .as_ref()
-                .map(|held| held.image.as_str()),
-            ColorSpace::Linear,
-        ),
-        (
-            asset
-                .emissive_image
-                .as_ref()
-                .map(|held| held.image.as_str()),
-            ColorSpace::Srgb,
-        ),
-        (
-            asset
-                .specular_image
-                .as_ref()
-                .map(|held| held.image.as_str()),
-            ColorSpace::Linear,
-        ),
-        (
-            asset
-                .clearcoat_image
-                .as_ref()
-                .map(|held| held.image.as_str()),
-            ColorSpace::Linear,
-        ),
-        (
-            asset
-                .clearcoat_roughness_image
-                .as_ref()
-                .map(|held| held.image.as_str()),
-            ColorSpace::Linear,
-        ),
-        (
-            asset
-                .clearcoat_normal_image
-                .as_ref()
-                .map(|held| held.image.as_str()),
-            ColorSpace::Linear,
-        ),
-        (
-            asset
-                .sheen_color_image
-                .as_ref()
-                .map(|held| held.image.as_str()),
-            ColorSpace::Srgb,
-        ),
-        (
-            asset
-                .sheen_roughness_image
-                .as_ref()
-                .map(|held| held.image.as_str()),
-            ColorSpace::Linear,
-        ),
-        (
-            asset
-                .anisotropy_image
-                .as_ref()
-                .map(|held| held.image.as_str()),
-            ColorSpace::Linear,
-        ),
-        (
-            asset
-                .transmission_image
-                .as_ref()
-                .map(|held| held.image.as_str()),
-            ColorSpace::Linear,
-        ),
-        (
-            asset
-                .thickness_image
-                .as_ref()
-                .map(|held| held.image.as_str()),
-            ColorSpace::Linear,
-        ),
-        (
-            asset
-                .iridescence_image
-                .as_ref()
-                .map(|held| held.image.as_str()),
-            ColorSpace::Linear,
-        ),
-        (
-            asset
-                .iridescence_thickness_image
-                .as_ref()
-                .map(|held| held.image.as_str()),
-            ColorSpace::Linear,
-        ),
-        (
-            asset
-                .specular_color_image
-                .as_ref()
-                .map(|held| held.image.as_str()),
-            ColorSpace::Srgb,
-        ),
-    ]
+    let textures = entry.asset.textures();
+    std::array::from_fn(|at| {
+        let slot = dome_scene::TEXTURE_SLOT_NAMES[at];
+        let color = match slot {
+            "base_color" | "emissive" | "sheen_color" | "specular_color" => ColorSpace::Srgb,
+            _ => ColorSpace::Linear,
+        };
+        (textures[at].as_ref().map(|held| held.image.as_str()), color)
+    })
 }
 
 struct Gate {
@@ -764,6 +654,29 @@ mod tests {
                 "slot {at}",
             );
             assert_eq!(mode.0, Some(format!("slot{at}").as_str()), "slot {at}");
+        }
+        let slot_names = entry
+            .asset
+            .textures()
+            .into_iter()
+            .zip(dome_scene::TEXTURE_SLOT_NAMES)
+            .map(|(texture, name)| {
+                (
+                    name,
+                    texture
+                        .as_ref()
+                        .expect("every slot holds its texture")
+                        .image
+                        .as_str(),
+                )
+            })
+            .collect::<Vec<_>>();
+        for (at, (name, image)) in slot_names.into_iter().enumerate() {
+            assert_eq!(
+                image,
+                format!("slot{at}"),
+                "the {name} slot keeps its order"
+            );
         }
         let expected = [
             ColorSpace::Srgb,

@@ -38,14 +38,6 @@ impl SceneComponent for AudioListenerRef {
         Err(format!("the audio listener holds no property {field}",))
     }
 
-    fn authored(&self) -> Toml {
-        Toml::object(std::iter::empty::<(String, Toml)>())
-    }
-
-    fn observed(&self) -> Toml {
-        self.authored()
-    }
-
     fn install(
         &self,
         _scene: &Scene,

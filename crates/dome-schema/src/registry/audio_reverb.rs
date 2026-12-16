@@ -95,23 +95,6 @@ impl SceneComponent for AudioReverbRef {
         Ok(Effect::Value)
     }
 
-    fn authored(&self) -> Toml {
-        Toml::object([
-            ("enabled", Toml::boolean(self.enabled)),
-            ("room", Toml::from(self.room)),
-            ("damping", Toml::from(self.damping)),
-            ("mix", Toml::from(self.mix)),
-        ])
-    }
-
-    fn observed(&self) -> Toml {
-        self.authored()
-    }
-
-    fn runtime(&self) -> Toml {
-        self.authored()
-    }
-
     fn install(
         &self,
         _scene: &Scene,

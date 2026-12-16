@@ -127,6 +127,7 @@ pub enum FieldType {
     Object,
     Objects(LengthRange),
     Map(&'static [FieldType]),
+    Union(&'static [FieldType]),
     Value,
 }
 
@@ -143,6 +144,7 @@ impl FieldType {
             Self::Object => "object",
             Self::Objects(_) => "objects",
             Self::Map(_) => "map",
+            Self::Union(_) => "union",
             Self::Value => "value",
         }
     }
@@ -164,6 +166,13 @@ impl FieldType {
     pub const fn values(self) -> Option<&'static [FieldType]> {
         match self {
             Self::Map(values) => Some(values),
+            _ => None,
+        }
+    }
+
+    pub const fn union_values(self) -> Option<&'static [FieldType]> {
+        match self {
+            Self::Union(values) => Some(values),
             _ => None,
         }
     }
@@ -256,6 +265,21 @@ impl FieldType {
                 }
                 Ok(())
             }
+            Self::Union(values) => {
+                if values
+                    .iter()
+                    .any(|kind| kind.check_value(value, range, what).is_ok())
+                {
+                    Ok(())
+                } else {
+                    let kinds = values
+                        .iter()
+                        .map(|kind| kind.name())
+                        .collect::<Vec<_>>()
+                        .join(" or ");
+                    Err(format!("{what} holds no value of {kinds}"))
+                }
+            }
             Self::Value => {
                 crate::value::Value::parse(value.clone(), what)?;
                 Ok(())
@@ -312,11 +336,6 @@ pub fn field_maps<'a>(
             .length()
             .map(|length| (field.name, length.toml()))
     });
-    let enums = fields.iter().filter_map(|field| {
-        field
-            .domain
-            .map(|domain| (field.name, Toml::string(domain)))
-    });
     let maps = fields.iter().filter_map(|field| {
         field.kind.values().map(|values| {
             let kinds = values
@@ -326,6 +345,24 @@ pub fn field_maps<'a>(
             (field.name, Toml::array(kinds))
         })
     });
+    let unions = fields.iter().filter_map(|field| {
+        field.kind.union_values().map(|values| {
+            let kinds = values
+                .iter()
+                .map(|kind| Toml::string(kind.name()))
+                .collect();
+            (field.name, Toml::array(kinds))
+        })
+    });
+    let enums = fields.iter().filter_map(|field| {
+        field
+            .domain
+            .map(|domain| (field.name, Toml::string(domain)))
+    });
+    let allow_empty = fields
+        .iter()
+        .filter(|field| field.allow_empty)
+        .map(|field| (field.name, Toml::boolean(true)));
     let references = fields
         .iter()
         .filter(|field| !field.references.is_empty())
@@ -343,7 +380,9 @@ pub fn field_maps<'a>(
         ("dimensions", Toml::object(dimensions)),
         ("lengths", Toml::object(lengths)),
         ("maps", Toml::object(maps)),
+        ("unions", Toml::object(unions)),
         ("enums", Toml::object(enums)),
+        ("allow_empty", Toml::object(allow_empty)),
         ("references", Toml::object(references)),
     ]
 }
@@ -624,6 +663,48 @@ mod tests {
             FieldType::Objects(LengthRange::at_most(1))
                 .check_value(&objects, None, "x")
                 .is_err()
+        );
+        let kinds: &'static [FieldType] = &[FieldType::Number, FieldType::Bool];
+        let union = FieldType::Union(kinds);
+        assert_eq!(union.name(), "union");
+        assert_eq!(union.union_values(), Some(kinds));
+        assert!(union.check_value(&Toml::from(1.0), None, "x").is_ok());
+        assert!(union.check_value(&Toml::boolean(true), None, "x").is_ok());
+        assert!(union.check_value(&Toml::string("text"), None, "x").is_err());
+        let metadata = FieldMetadata {
+            name: "choice",
+            kind: union,
+            range: None,
+            domain: None,
+            references: &[],
+            allow_empty: true,
+        };
+        let maps = field_maps([metadata]);
+        let find = |key: &str| {
+            maps.iter()
+                .find(|(name, _)| *name == key)
+                .unwrap_or_else(|| panic!("the field maps hold {key}"))
+                .1
+                .clone()
+        };
+        let unions = find("unions").object_fields("unions").unwrap();
+        assert_eq!(unions.len(), 1);
+        let allowed = unions[0]
+            .1
+            .clone()
+            .array_items("union kinds")
+            .unwrap()
+            .into_iter()
+            .map(|kind| kind.string_value("kind").unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(allowed, ["number", "boolean"]);
+        let allow_empty = find("allow_empty").object_fields("allow empty").unwrap();
+        assert!(
+            allow_empty[0]
+                .1
+                .clone()
+                .boolean_value("allow empty")
+                .unwrap()
         );
     }
 }

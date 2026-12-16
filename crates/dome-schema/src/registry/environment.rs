@@ -6,7 +6,7 @@ use dome_render::Environment;
 use dome_scene::EnvironmentId;
 use dome_scene::Scene;
 use dome_scene::SceneValue;
-use dome_scene::field::{Axis, no_axis, number, vector_toml, with_axis};
+use dome_scene::field::{Axis, no_axis, number, with_axis};
 use dome_scene::{
     ComponentField, ComponentFields, ComponentSpec, FieldDefault, FieldRange, Reach, ReferenceKind,
     RuntimeField, VectorSize,
@@ -140,25 +140,6 @@ impl SceneComponent for EnvironmentRef {
             }
             _ => Err(format!("the environment holds no property {field}")),
         }
-    }
-
-    fn authored(&self) -> Toml {
-        Toml::object([
-            ("environment", Toml::string(self.environment.as_str())),
-            ("intensity", Toml::from(self.intensity)),
-            ("sky", Toml::boolean(self.sky)),
-            ("local", Toml::boolean(self.local)),
-            ("blend", Toml::from(self.blend)),
-            ("fog_density", Toml::from(self.fog_density)),
-            ("fog_height", Toml::from(self.fog_height)),
-            ("fog_scale", Toml::from(self.fog_scale)),
-            ("fog_color", vector_toml(self.fog_color.to_array())),
-            ("fog_volume", Toml::from(self.fog_volume)),
-        ])
-    }
-
-    fn observed(&self) -> Toml {
-        self.authored()
     }
 
     fn install(

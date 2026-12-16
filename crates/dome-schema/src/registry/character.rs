@@ -5,7 +5,7 @@ use dome_ecs::{Entity, World};
 use dome_math::Vec3;
 use dome_physics::{Character, Collider};
 use dome_scene::Scene;
-use dome_scene::field::{Axis, no_axis, number, vector_toml, with_axis};
+use dome_scene::field::{Axis, no_axis, number, with_axis};
 use dome_scene::{
     ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField, VectorSize,
 };
@@ -78,28 +78,6 @@ impl SceneComponent for CharacterRef {
             _ => return Err(format!("the character holds no property {field}")),
         }
         Ok(Effect::Value)
-    }
-
-    fn authored(&self) -> Toml {
-        Toml::object([
-            ("radius", Toml::from(self.radius)),
-            ("half_height", Toml::from(self.half_height)),
-            ("step_height", Toml::from(self.step_height)),
-            ("max_slope", Toml::from(self.max_slope)),
-            ("snap_distance", Toml::from(self.snap_distance)),
-        ])
-    }
-
-    fn observed(&self) -> Toml {
-        self.authored()
-    }
-
-    fn runtime(&self) -> Toml {
-        Toml::object([
-            ("velocity", vector_toml(self.velocity.to_array())),
-            ("grounded", Toml::boolean(self.grounded)),
-            ("ground_normal", vector_toml(self.ground_normal.to_array())),
-        ])
     }
 
     fn install(

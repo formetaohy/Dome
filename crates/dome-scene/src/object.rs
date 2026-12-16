@@ -115,6 +115,32 @@ pub fn parse_enum_field<T>(
         .ok_or_else(|| panic!("the schema domain {domain} lists {name} which its parser rejects"))
 }
 
+pub fn parse_optional_enum_field<T>(
+    fields: &[FieldMetadata<'static>],
+    domains: &[EnumDomain],
+    field_name: &str,
+    value: Toml,
+    what: &str,
+    convert: impl Fn(&str) -> Option<T>,
+) -> Result<Option<T>, String> {
+    let field = fields
+        .iter()
+        .find(|field| field.name == field_name)
+        .unwrap_or_else(|| panic!("the object schema holds no field {field_name}"));
+    let domain = field
+        .domain
+        .unwrap_or_else(|| panic!("the schema field {field_name} declares no enum domain"));
+    let values = enum_values(domains, domain);
+    let name = value.string_value(what)?;
+    if field.allow_empty && name.is_empty() {
+        return Ok(None);
+    }
+    check_domain_value(values, domain, &name, what)?;
+    convert(&name)
+        .map(Some)
+        .ok_or_else(|| panic!("the schema domain {domain} lists {name} which its parser rejects"))
+}
+
 pub fn parse_reference_field(
     fields: &[FieldMetadata<'static>],
     field_name: &str,

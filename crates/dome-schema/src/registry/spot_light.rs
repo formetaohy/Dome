@@ -4,7 +4,7 @@ use dome_ecs::{Entity, World};
 use dome_math::Vec3;
 use dome_render::{SpotLight, effective_radiance, effective_range, effective_spot_cone};
 use dome_scene::Scene;
-use dome_scene::field::{Axis, no_axis, number, vector_toml, with_axis};
+use dome_scene::field::{Axis, no_axis, number, with_axis};
 use dome_scene::{
     ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField, VectorSize,
 };
@@ -90,20 +90,6 @@ impl SceneComponent for SpotLight {
         check(inner, outer, "the spot light")?;
         *self = Self::new(color, intensity, range, inner, outer);
         Ok(Effect::Value)
-    }
-
-    fn authored(&self) -> Toml {
-        Toml::object([
-            ("color", vector_toml(self.color.to_array())),
-            ("intensity", Toml::from(self.intensity)),
-            ("range", Toml::from(self.range)),
-            ("inner", Toml::from(self.inner)),
-            ("outer", Toml::from(self.outer)),
-        ])
-    }
-
-    fn observed(&self) -> Toml {
-        self.authored()
     }
 
     fn install(

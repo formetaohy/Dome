@@ -1,6 +1,9 @@
 use crate::assets::Assets;
 use dome_ecs::{Entity, World};
-use dome_scene::{Axis, Changed, Component, ComponentSpec, Effect, Scene, Value};
+use dome_scene::{
+    Axis, Changed, Component, ComponentSpec, Effect, FieldMetadata, FieldType, Scene, Value,
+    VectorSize,
+};
 use dome_toml::Toml;
 use std::any::Any;
 
@@ -11,12 +14,80 @@ pub trait SceneComponent: Any + Clone + PartialEq + Send + Sync {
 
     fn write(&mut self, field: &str, axis: Option<Axis>, value: &Value) -> Result<Effect, String>;
 
-    fn authored(&self) -> Toml;
+    fn derived(&self, _field: &str) -> Option<Toml> {
+        None
+    }
 
-    fn observed(&self) -> Toml;
+    fn field_value(&self, field: &FieldMetadata<'static>) -> Option<Toml> {
+        self.read(field.name)
+            .map(|value| value_toml(field, &value))
+            .or_else(|| self.derived(field.name))
+    }
+
+    fn observed(&self) -> Toml {
+        let mut fields = Vec::new();
+        for field in Self::SPEC.fields {
+            let metadata = Self::SPEC.field_metadata(field);
+            if let Some(value) = self.field_value(&metadata) {
+                fields.push((metadata.name, value));
+            } else if field.default.is_none() {
+                panic!(
+                    "the {} component observes no {}",
+                    Self::SPEC.name,
+                    field.name,
+                );
+            }
+        }
+        Toml::object(fields)
+    }
 
     fn runtime(&self) -> Toml {
-        self.observed()
+        let mut fields = Vec::new();
+        for name in Self::SPEC.observed_fields {
+            let metadata = Self::SPEC.observed_field(name).unwrap_or_else(|| {
+                panic!(
+                    "the {} component describes no observed field {name}",
+                    Self::SPEC.name
+                )
+            });
+            let value = self
+                .field_value(&metadata)
+                .unwrap_or_else(|| panic!("the {} component observes no {name}", Self::SPEC.name));
+            fields.push((metadata.name, value));
+        }
+        for condition in Self::SPEC.observed_conditions {
+            let selected = match self.read(condition.field) {
+                Some(Value::Text(name)) => name,
+                _ => panic!(
+                    "the {} component branches on no text field {}",
+                    Self::SPEC.name,
+                    condition.field,
+                ),
+            };
+            let branch = condition
+                .branches
+                .iter()
+                .find(|branch| branch.value == selected)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "the {} component declares no observed branch {selected}",
+                        Self::SPEC.name,
+                    )
+                });
+            for name in branch.fields {
+                let metadata = Self::SPEC.observed_field(name).unwrap_or_else(|| {
+                    panic!(
+                        "the {} component describes no observed field {name}",
+                        Self::SPEC.name
+                    )
+                });
+                let value = self.field_value(&metadata).unwrap_or_else(|| {
+                    panic!("the {} component observes no {name}", Self::SPEC.name)
+                });
+                fields.push((metadata.name, value));
+            }
+        }
+        Toml::object(fields)
     }
 
     fn install(
@@ -81,6 +152,79 @@ pub trait SceneComponent: Any + Clone + PartialEq + Send + Sync {
 }
 
 pub struct Erased<T>(pub T);
+
+fn value_toml(field: &FieldMetadata<'static>, value: &Value) -> Toml {
+    match (field.kind, value) {
+        (FieldType::Number, Value::Number(held)) => Toml::from(*held),
+        (FieldType::Whole, Value::Number(held)) if *held >= 0.0 && held.fract() == 0.0 => {
+            Toml::whole(*held as u64)
+        }
+        (FieldType::Bool, Value::Bool(held)) => Toml::boolean(*held),
+        (FieldType::Text, Value::Text(held)) => Toml::string(held.as_str()),
+        (FieldType::Vector(size), Value::Vector(held)) => {
+            assert_eq!(
+                size,
+                VectorSize::Three,
+                "the {} field {} observes a three dimensional vector",
+                field.name,
+                field.name,
+            );
+            Toml::array(
+                held.to_array()
+                    .into_iter()
+                    .map(|value| Toml::from(dome_scene::field::zero(value)))
+                    .collect(),
+            )
+        }
+        (FieldType::Vector(size), Value::Color(held)) => {
+            assert_eq!(
+                size,
+                VectorSize::Four,
+                "the {} field observes a four dimensional vector",
+                field.name,
+            );
+            Toml::array(
+                held.to_array()
+                    .into_iter()
+                    .map(|value| Toml::from(dome_scene::field::zero(value)))
+                    .collect(),
+            )
+        }
+        (FieldType::Union(kinds), value) => kinds
+            .iter()
+            .find_map(|kind| {
+                let held = FieldMetadata {
+                    kind: *kind,
+                    ..*field
+                };
+                value_toml_checked(&held, value)
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "the {} field {} observes no union value",
+                    field.name, field.name,
+                )
+            }),
+        (kind, value) => panic!(
+            "the {} field observes a {} from a {}",
+            field.name,
+            kind.name(),
+            value.kind(),
+        ),
+    }
+}
+
+fn value_toml_checked(field: &FieldMetadata<'static>, value: &Value) -> Option<Toml> {
+    match (field.kind, value) {
+        (FieldType::Number, Value::Number(held)) => Some(Toml::from(*held)),
+        (FieldType::Whole, Value::Number(held)) if *held >= 0.0 && held.fract() == 0.0 => {
+            Some(Toml::whole(*held as u64))
+        }
+        (FieldType::Bool, Value::Bool(held)) => Some(Toml::boolean(*held)),
+        (FieldType::Text, Value::Text(held)) => Some(Toml::string(held.as_str())),
+        _ => None,
+    }
+}
 
 impl<T: SceneComponent> Component for Erased<T> {
     fn name(&self) -> &'static str {

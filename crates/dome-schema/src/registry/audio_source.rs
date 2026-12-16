@@ -179,40 +179,6 @@ impl SceneComponent for AudioSourceRef {
         }
     }
 
-    fn authored(&self) -> Toml {
-        Toml::object([
-            ("sound", Toml::string(self.sound.as_str())),
-            (
-                "bus",
-                Toml::string(self.bus.as_ref().map_or("", |bus| bus.as_str())),
-            ),
-            ("gain", Toml::from(self.gain)),
-            ("looping", Toml::boolean(self.looping)),
-            ("spatial", Toml::boolean(self.spatial)),
-            ("min_distance", Toml::from(self.min_distance)),
-            ("max_distance", Toml::from(self.max_distance)),
-            ("pitch", Toml::from(self.pitch)),
-            ("priority", Toml::from(u32::from(self.priority))),
-            ("autoplay", Toml::boolean(self.autoplay)),
-        ])
-    }
-
-    fn observed(&self) -> Toml {
-        self.authored()
-    }
-
-    fn runtime(&self) -> Toml {
-        Toml::object([
-            ("sound", Toml::string(self.sound.as_str())),
-            (
-                "bus",
-                Toml::string(self.bus.as_ref().map_or("", |bus| bus.as_str())),
-            ),
-            ("playing", Toml::boolean(self.playing)),
-            ("gain", Toml::from(self.gain)),
-        ])
-    }
-
     fn install(
         &self,
         _scene: &Scene,

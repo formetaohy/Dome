@@ -114,24 +114,6 @@ impl SceneComponent for AudioFilterRef {
         Ok(Effect::Value)
     }
 
-    fn authored(&self) -> Toml {
-        Toml::object([
-            ("enabled", Toml::boolean(self.enabled)),
-            ("kind", Toml::string(self.kind.name())),
-            ("frequency", Toml::from(self.frequency)),
-            ("q", Toml::from(self.q)),
-            ("gain_db", Toml::from(self.gain_db)),
-        ])
-    }
-
-    fn observed(&self) -> Toml {
-        self.authored()
-    }
-
-    fn runtime(&self) -> Toml {
-        self.authored()
-    }
-
     fn install(
         &self,
         _scene: &Scene,

@@ -9,8 +9,6 @@ use dome_scene::{
 use dome_toml::Toml;
 use std::collections::BTreeMap;
 
-const NODE_REFERENCE: &[ReferenceKind] = &[ReferenceKind::Node];
-
 fn strings(values: &[&str]) -> Toml {
     Toml::array(values.iter().map(|value| Toml::string(*value)).collect())
 }
@@ -76,10 +74,24 @@ pub(crate) fn domain_values(domain: &str) -> &'static [&'static str] {
 
 fn observed_conditions(spec: &dome_scene::ComponentSpec) -> Toml {
     Toml::object(spec.observed_conditions.iter().map(|condition| {
-        let branches = condition
-            .branches
-            .iter()
-            .map(|branch| (branch.value, strings(branch.fields)));
+        let branches = condition.branches.iter().map(|branch| {
+            let fields = branch
+                .fields
+                .iter()
+                .map(|name| {
+                    spec.observed_field(name).unwrap_or_else(|| {
+                        panic!(
+                            "the {} component observes no branch field {name}",
+                            spec.name,
+                        )
+                    })
+                })
+                .collect::<Vec<_>>();
+            let names = fields.iter().map(|field| field.name).collect::<Vec<_>>();
+            let mut entries = vec![("fields", strings(&names))];
+            entries.extend(field_maps(fields));
+            (branch.value, Toml::object(entries))
+        });
         (condition.field, Toml::object(branches))
     }))
 }
@@ -142,12 +154,6 @@ fn runtime_objects(registry: &Registry) -> Vec<Toml> {
         .map(|spec| spec.name)
         .collect::<Vec<_>>();
     components.sort();
-    let write_fields = [
-        whole_field("frame", FieldRange::non_negative()),
-        field("node", FieldType::Text, None, None, NODE_REFERENCE),
-        text_field("path"),
-        field("value", FieldType::Value, None, None, &[]),
-    ];
     let node_fields = [
         text_field("id"),
         whole_field("entity", FieldRange::non_negative()),
@@ -205,7 +211,12 @@ fn runtime_objects(registry: &Registry) -> Vec<Toml> {
         material_fields.push(*held);
     }
     vec![
-        object_entry("write", &write_fields, writes::WRITE_FIELDS, Vec::new()),
+        object_entry(
+            "write",
+            &writes::WRITE_META,
+            writes::WRITE_FIELDS,
+            Vec::new(),
+        ),
         node,
         object_entry(
             "observe.transform",
@@ -245,10 +256,6 @@ fn writes_schema(registry: &Registry) -> Toml {
             .map(|field| format!("transform.{field}")),
     );
     paths.sort();
-    let fields = [
-        text_field("format"),
-        array_field("writes", FieldType::Objects),
-    ];
     let mut entries = vec![
         ("format", Toml::string(writes::FORMAT)),
         ("fields", strings(writes::ROOT_FIELDS)),
@@ -256,7 +263,7 @@ fn writes_schema(registry: &Registry) -> Toml {
         ("defaults", empty_object()),
         ("objects", strings(&["write"])),
     ];
-    entries.extend(field_maps(fields));
+    entries.extend(field_maps(writes::ROOT_META));
     entries.push((
         "paths",
         Toml::array(paths.into_iter().map(Toml::string).collect()),
@@ -330,14 +337,9 @@ impl Registry {
                         ("required_fields", strings(&required_fields)),
                         ("defaults", defaults),
                     ];
-                    fields.extend(field_maps(spec.fields.iter().map(|field| FieldMetadata {
-                        name: field.name,
-                        kind: field.kind,
-                        range: field.range,
-                        domain: field.domain,
-                        references: field.references,
-                        allow_empty: false,
-                    })));
+                    fields.extend(field_maps(
+                        spec.fields.iter().map(|field| spec.field_metadata(field)),
+                    ));
                     fields.extend([
                         ("runtime_fields", strings(&runtime)),
                         ("runtime_writable_fields", strings(&writable)),
@@ -359,7 +361,9 @@ impl Registry {
                             "dimensions" => "runtime_dimensions",
                             "lengths" => "runtime_lengths",
                             "maps" => "runtime_maps",
+                            "unions" => "runtime_unions",
                             "enums" => "runtime_enums",
+                            "allow_empty" => "runtime_allow_empty",
                             "references" => "runtime_references",
                             other => unreachable!("the field schema holds the map {other}"),
                         };
@@ -385,7 +389,9 @@ impl Registry {
                             "dimensions" => "observed_dimensions",
                             "lengths" => "observed_lengths",
                             "maps" => "observed_maps",
+                            "unions" => "observed_unions",
                             "enums" => "observed_enums",
+                            "allow_empty" => "observed_allow_empty",
                             "references" => "observed_references",
                             other => unreachable!("the field schema holds the map {other}"),
                         };
@@ -865,11 +871,55 @@ mod tests {
         let shape = field(&conditions, "shape")
             .object_fields("the shape branch table")
             .unwrap();
-        let branch = |name: &str| list(field(&shape, name));
-        assert_eq!(branch("sphere"), ["radius"]);
-        assert_eq!(branch("cuboid"), ["half_extents"]);
-        assert_eq!(branch("capsule"), ["radius", "half_height"]);
-        assert!(branch("mesh").is_empty());
+        let branch = |name: &str| field(&shape, name).object_fields("a shape branch").unwrap();
+        assert_eq!(list(field(&branch("sphere"), "fields")), ["radius"]);
+        assert_eq!(list(field(&branch("cuboid"), "fields")), ["half_extents"]);
+        assert_eq!(
+            list(field(&branch("capsule"), "fields")),
+            ["radius", "half_height"]
+        );
+        assert!(list(field(&branch("mesh"), "fields")).is_empty());
+        let sphere = branch("sphere");
+        let types = metadata_map(&sphere, "types");
+        assert_eq!(
+            field(&types, "radius").string_value("type").unwrap(),
+            "number"
+        );
+        let ranges = metadata_map(&sphere, "ranges");
+        let radius = field(&ranges, "radius").object_fields("range").unwrap();
+        assert_eq!(field(&radius, "min").f32_value("min").unwrap(), 0.0);
+        assert!(
+            field(&radius, "min_exclusive")
+                .boolean_value("min exclusive")
+                .unwrap()
+        );
+        let cuboid = branch("cuboid");
+        let dimensions = metadata_map(&cuboid, "dimensions");
+        assert_eq!(
+            field(&dimensions, "half_extents")
+                .u64_value("dimension")
+                .unwrap(),
+            3
+        );
+        let mesh = branch("mesh");
+        assert!(metadata_map(&mesh, "types").is_empty());
+        for (name, branch) in [
+            ("sphere", sphere),
+            ("cuboid", cuboid),
+            ("capsule", branch("capsule")),
+            ("mesh", mesh),
+        ] {
+            let fields = list(field(&branch, "fields"));
+            let types = metadata_map(&branch, "types");
+            assert_eq!(
+                types
+                    .iter()
+                    .map(|(key, _)| key.as_str())
+                    .collect::<Vec<_>>(),
+                fields.iter().map(String::as_str).collect::<Vec<_>>(),
+                "the {name} branch types its fields",
+            );
+        }
         for component in &components {
             let name = field(component, "name").string_value("name").unwrap();
             if name != "collider" {
@@ -1856,8 +1906,10 @@ mod tests {
         let types = metadata_map(&animation, "runtime_types");
         assert_eq!(
             field(&types, "parameter.*").string_value("type").unwrap(),
-            "value"
+            "union"
         );
+        let unions = metadata_map(&animation, "runtime_unions");
+        assert_eq!(list(field(&unions, "parameter.*")), ["number", "boolean"]);
         let filter = find("audio_filter");
         let enums = metadata_map(&filter, "runtime_enums");
         assert_eq!(

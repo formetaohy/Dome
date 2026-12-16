@@ -205,26 +205,6 @@ fn transform() -> Toml {
     ])
 }
 
-const TEXTURE_SLOTS: [&str; 17] = [
-    "base_color",
-    "metallic_roughness",
-    "normal",
-    "occlusion",
-    "emissive",
-    "specular",
-    "specular_color",
-    "clearcoat",
-    "clearcoat_roughness",
-    "clearcoat_normal",
-    "sheen_color",
-    "sheen_roughness",
-    "anisotropy",
-    "transmission",
-    "thickness",
-    "iridescence",
-    "iridescence_thickness",
-];
-
 fn material_entry() -> Entry {
     let mut entry = Entry::asset("materials", true)
         .text("id")
@@ -303,7 +283,7 @@ fn material_entry() -> Entry {
         .default("iridescence_thickness_maximum", Toml::from(400.0))
         .default("dispersion", Toml::from(0.0))
         .nested_objects(&["material.texture_transform"]);
-    for slot in TEXTURE_SLOTS {
+    for slot in crate::TEXTURE_SLOT_NAMES {
         let image = format!("{slot}_image");
         let coordinate = format!("{slot}_coordinate");
         let held = format!("{slot}_transform");
@@ -539,6 +519,93 @@ fn check_field_domain(field: &AssetField, value: &Toml, what: &str) -> Result<()
             field.name
         ),
     }
+}
+
+pub(crate) fn default_value(entry: &str, field: &str) -> Option<Toml> {
+    entry_of(entry)
+        .defaults
+        .iter()
+        .find(|(name, _)| name == field)
+        .map(|(_, value)| value.clone())
+}
+
+pub(crate) fn take_or_default(
+    fields: &mut dome_toml::Fields,
+    entry: &str,
+    field: &str,
+) -> Option<Toml> {
+    fields.take(field).or_else(|| default_value(entry, field))
+}
+
+pub(crate) fn check_required(entry: &str, value: &Toml, what: &str) -> Result<(), String> {
+    let held = entry_of(entry);
+    let present = value.clone().object_fields(what)?;
+    for field in &held.required_fields {
+        if !present.iter().any(|(name, _)| name == field) {
+            return Err(format!("{what} holds no {field}"));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_entry_complete(entry: &str, value: &Toml, what: &str) -> Result<(), String> {
+    check_entry(entry, value, what)?;
+    check_required(entry, value, what)
+}
+
+fn same_value(first: &Toml, second: &Toml) -> bool {
+    if first.is_number() && second.is_number() {
+        first.clone().f32_value("a value").ok() == second.clone().f32_value("a value").ok()
+    } else {
+        first == second
+    }
+}
+
+pub(crate) fn choose_one_of(entry_name: &str, value: &Toml, what: &str) -> Result<usize, String> {
+    let entry = entry_of(entry_name);
+    assert!(
+        !entry.one_of.is_empty(),
+        "the schema entry {entry_name} declares no one_of",
+    );
+    let fields = value.clone().object_fields(what)?;
+    let active = |name: &str| -> bool {
+        let Some((_, held)) = fields.iter().find(|(key, _)| key == name) else {
+            return false;
+        };
+        match entry.defaults.iter().find(|(key, _)| key == name) {
+            Some((_, default)) => !same_value(held, default),
+            None => true,
+        }
+    };
+    let mut selected = None;
+    for (at, group) in entry.one_of.iter().enumerate() {
+        if group.iter().all(|name| active(name)) {
+            if selected.is_some() {
+                return Err(format!("{what} holds more than one of its alternatives"));
+            }
+            selected = Some(at);
+        }
+    }
+    let Some(selected) = selected else {
+        let alternatives = entry
+            .one_of
+            .iter()
+            .map(|group| group.join("+"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!("{what} holds no single one of {alternatives}"));
+    };
+    for (at, group) in entry.one_of.iter().enumerate() {
+        if at == selected {
+            continue;
+        }
+        if let Some(stray) = group.iter().find(|name| active(name)) {
+            return Err(format!(
+                "{what} holds {stray} beside its selected alternative"
+            ));
+        }
+    }
+    Ok(selected)
 }
 
 pub(crate) fn check_entry(name: &str, value: &Toml, what: &str) -> Result<(), String> {
@@ -826,12 +893,12 @@ mod tests {
             .into_iter()
             .map(|item| item.string_value("field").unwrap())
             .collect::<Vec<_>>();
-        for slot in TEXTURE_SLOTS {
+        for slot in crate::TEXTURE_SLOT_NAMES {
             for suffix in ["_image", "_coordinate", "_transform"] {
                 assert!(fields.contains(&format!("{slot}{suffix}")));
             }
         }
-        assert_eq!(TEXTURE_SLOTS.len(), crate::TEXTURE_SLOTS);
+        assert_eq!(crate::TEXTURE_SLOT_NAMES.len(), crate::TEXTURE_SLOTS);
     }
 
     #[test]
@@ -899,7 +966,7 @@ mod tests {
             .object_fields("material enums")
             .unwrap();
         assert_eq!(domain(&enums, "alpha_mode"), "alpha_mode");
-        for slot in TEXTURE_SLOTS {
+        for slot in crate::TEXTURE_SLOT_NAMES {
             assert_eq!(
                 domain(&enums, &format!("{slot}_coordinate")),
                 "texture_coordinate"
@@ -1130,7 +1197,7 @@ mod tests {
                 .unwrap()
         );
         let references = field("references").object_fields("references").unwrap();
-        for slot in TEXTURE_SLOTS {
+        for slot in crate::TEXTURE_SLOT_NAMES {
             let held = references
                 .iter()
                 .find(|(name, _)| name == &format!("{slot}_image"))
@@ -1431,6 +1498,98 @@ mod tests {
             )
             .is_err()
         );
-        assert_eq!(reference_fields("materials").len(), TEXTURE_SLOTS.len());
+        assert_eq!(
+            reference_fields("materials").len(),
+            crate::TEXTURE_SLOT_NAMES.len()
+        );
+    }
+
+    #[test]
+    fn material_schema_lists_texture_slots_in_backend_order() {
+        let entries = by_name(asset_schema());
+        let material = entries
+            .iter()
+            .find(|(name, _)| name == "materials")
+            .expect("materials")
+            .1
+            .clone();
+        let fields = material
+            .iter()
+            .find(|(name, _)| name == "fields")
+            .unwrap()
+            .1
+            .clone()
+            .array_items("fields")
+            .unwrap()
+            .into_iter()
+            .map(|item| item.string_value("field").unwrap())
+            .collect::<Vec<_>>();
+        let images = fields
+            .iter()
+            .filter_map(|field| field.strip_suffix("_image"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            images,
+            crate::TEXTURE_SLOT_NAMES.to_vec(),
+            "the schema lists the material textures in backend slot order",
+        );
+    }
+
+    #[test]
+    fn required_fields_and_one_of_drive_asset_parsing() {
+        let missing = Toml::object([
+            ("id", Toml::string("m")),
+            ("base_color", numbers(&[1.0, 1.0, 1.0])),
+        ]);
+        let error = check_entry_complete("materials", &missing, "m").unwrap_err();
+        assert!(error.contains("alpha"), "{error}");
+        let sound = Toml::object([("id", Toml::string("s"))]);
+        let error = check_entry_complete("sounds", &sound, "s").unwrap_err();
+        assert!(error.contains("path"), "{error}");
+        let sound = Toml::object([("id", Toml::string("s")), ("path", Toml::string("a.wav"))]);
+        check_entry_complete("sounds", &sound, "s").expect("a sound holds its required fields");
+        let image = |fields: Vec<(&str, Toml)>| Toml::object(fields);
+        let valid_path = image(vec![("path", Toml::string("a.png"))]);
+        assert_eq!(choose_one_of("images", &valid_path, "i").unwrap(), 0);
+        let embedded = image(vec![
+            ("model", Toml::string("m")),
+            ("image", Toml::whole(0)),
+        ]);
+        assert_eq!(choose_one_of("images", &embedded, "i").unwrap(), 1);
+        let stray = image(vec![
+            ("path", Toml::string("a.png")),
+            ("model", Toml::string("m")),
+        ]);
+        assert!(choose_one_of("images", &stray, "i").is_err());
+        let both = image(vec![
+            ("path", Toml::string("a.png")),
+            ("model", Toml::string("m")),
+            ("image", Toml::whole(0)),
+        ]);
+        assert!(choose_one_of("images", &both, "i").is_err());
+        let empty = image(vec![]);
+        assert!(choose_one_of("images", &empty, "i").is_err());
+        let panorama = image(vec![
+            ("path", Toml::string("sky.png")),
+            ("capture", Toml::boolean(false)),
+        ]);
+        assert_eq!(choose_one_of("environments", &panorama, "e").unwrap(), 0);
+        let capture = image(vec![("capture", Toml::boolean(true))]);
+        assert_eq!(choose_one_of("environments", &capture, "e").unwrap(), 2);
+        let neither = image(vec![("capture", Toml::boolean(false))]);
+        assert!(choose_one_of("environments", &neither, "e").is_err());
+        let number = image(vec![
+            ("name", Toml::string("speed")),
+            ("number", Toml::from(1.0)),
+        ]);
+        assert_eq!(choose_one_of("graph.parameter", &number, "p").unwrap(), 0);
+        let ambiguous = image(vec![
+            ("name", Toml::string("speed")),
+            ("number", Toml::from(1.0)),
+            ("boolean", Toml::boolean(true)),
+        ]);
+        assert!(choose_one_of("graph.parameter", &ambiguous, "p").is_err());
+        let missing = image(vec![("name", Toml::string("speed"))]);
+        assert!(choose_one_of("graph.parameter", &missing, "p").is_err());
     }
 }

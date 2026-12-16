@@ -4,8 +4,13 @@ use crate::reference::valid_id;
 use dome_animation::{Comparison, Parameter};
 use dome_toml::{Fields, Toml};
 
+fn defaulted(fields: &mut Fields, entry: &str, name: &str) -> Toml {
+    crate::asset_schema::take_or_default(fields, entry, name)
+        .unwrap_or_else(|| panic!("the schema entry {entry} defaults no {name}"))
+}
+
 pub(crate) fn parse(value: Toml, what: &str) -> Result<GraphEntry, String> {
-    crate::asset_schema::check_entry("graphs", &value, what)?;
+    crate::asset_schema::check_entry_complete("graphs", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let id = fields
         .need("id")?
@@ -13,15 +18,12 @@ pub(crate) fn parse(value: Toml, what: &str) -> Result<GraphEntry, String> {
     let entry = fields
         .need("entry")?
         .string_value(&format!("the entry of {what}"))?;
-    let parameters = match fields.take("parameters") {
-        Some(value) => value
-            .array_items(&format!("the parameters of {what}"))?
-            .into_iter()
-            .enumerate()
-            .map(|(index, value)| parameter_of(value, &format!("parameter {index} of {what}")))
-            .collect::<Result<Vec<_>, String>>()?,
-        None => Vec::new(),
-    };
+    let parameters = defaulted(&mut fields, "graphs", "parameters")
+        .array_items(&format!("the parameters of {what}"))?
+        .into_iter()
+        .enumerate()
+        .map(|(index, value)| parameter_of(value, &format!("parameter {index} of {what}")))
+        .collect::<Result<Vec<_>, String>>()?;
     let states = fields
         .need("states")?
         .array_items(&format!("the states of {what}"))?
@@ -29,15 +31,12 @@ pub(crate) fn parse(value: Toml, what: &str) -> Result<GraphEntry, String> {
         .enumerate()
         .map(|(index, value)| state_of(value, &format!("state {index} of {what}")))
         .collect::<Result<Vec<_>, String>>()?;
-    let transitions = match fields.take("transitions") {
-        Some(value) => value
-            .array_items(&format!("the transitions of {what}"))?
-            .into_iter()
-            .enumerate()
-            .map(|(index, value)| transition_of(value, &format!("transition {index} of {what}")))
-            .collect::<Result<Vec<_>, String>>()?,
-        None => Vec::new(),
-    };
+    let transitions = defaulted(&mut fields, "graphs", "transitions")
+        .array_items(&format!("the transitions of {what}"))?
+        .into_iter()
+        .enumerate()
+        .map(|(index, value)| transition_of(value, &format!("transition {index} of {what}")))
+        .collect::<Result<Vec<_>, String>>()?;
     fields.done()?;
     if !valid_id(&id) {
         return Err(format!("the graph id {id} holds no letter, digit, _ or -"));
@@ -49,26 +48,29 @@ pub(crate) fn parse(value: Toml, what: &str) -> Result<GraphEntry, String> {
 }
 
 fn parameter_of(value: Toml, what: &str) -> Result<GraphParameter, String> {
-    crate::asset_schema::check_entry("graph.parameter", &value, what)?;
+    crate::asset_schema::check_entry_complete("graph.parameter", &value, what)?;
+    let variant = crate::asset_schema::choose_one_of("graph.parameter", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let name = fields
         .need("name")?
         .string_value(&format!("the name of {what}"))?;
-    let default = parameter_value(&mut fields, what)?;
+    let default = parameter_value(&mut fields, variant, what)?;
     fields.done()?;
     Ok(GraphParameter { name, default })
 }
 
-fn parameter_value(fields: &mut Fields, what: &str) -> Result<Parameter, String> {
-    match (fields.take("number"), fields.take("boolean")) {
-        (Some(value), None) => Ok(Parameter::Number(value.f32_value(what)?)),
-        (None, Some(value)) => Ok(Parameter::Boolean(value.boolean_value(what)?)),
-        _ => Err(format!("{what} holds no one number or boolean")),
+fn parameter_value(fields: &mut Fields, variant: usize, what: &str) -> Result<Parameter, String> {
+    match variant {
+        0 => Ok(Parameter::Number(fields.need("number")?.f32_value(what)?)),
+        1 => Ok(Parameter::Boolean(
+            fields.need("boolean")?.boolean_value(what)?,
+        )),
+        _ => unreachable!("the graph schema holds its parameter alternatives"),
     }
 }
 
 fn state_of(value: Toml, what: &str) -> Result<GraphState, String> {
-    crate::asset_schema::check_entry("graph.state", &value, what)?;
+    crate::asset_schema::check_entry_complete("graph.state", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let id = fields
         .need("id")?
@@ -90,7 +92,7 @@ fn state_of(value: Toml, what: &str) -> Result<GraphState, String> {
 }
 
 fn transition_of(value: Toml, what: &str) -> Result<GraphTransition, String> {
-    crate::asset_schema::check_entry("graph.transition", &value, what)?;
+    crate::asset_schema::check_entry_complete("graph.transition", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let from = fields
         .need("from")?
@@ -104,21 +106,19 @@ fn transition_of(value: Toml, what: &str) -> Result<GraphTransition, String> {
     let exit = fields
         .need("exit")?
         .f32_value(&format!("the exit of {what}"))?;
-    let conditions = match fields.take("conditions") {
-        Some(value) => value
-            .array_items(&format!("the conditions of {what}"))?
-            .into_iter()
-            .enumerate()
-            .map(|(index, value)| condition_of(value, &format!("condition {index} of {what}")))
-            .collect::<Result<Vec<_>, String>>()?,
-        None => Vec::new(),
-    };
+    let conditions = defaulted(&mut fields, "graph.transition", "conditions")
+        .array_items(&format!("the conditions of {what}"))?
+        .into_iter()
+        .enumerate()
+        .map(|(index, value)| condition_of(value, &format!("condition {index} of {what}")))
+        .collect::<Result<Vec<_>, String>>()?;
     fields.done()?;
     GraphTransition::new(&from, &to, fade, exit, conditions)
 }
 
 fn condition_of(value: Toml, what: &str) -> Result<GraphCondition, String> {
-    crate::asset_schema::check_entry("graph.condition", &value, what)?;
+    crate::asset_schema::check_entry_complete("graph.condition", &value, what)?;
+    let variant = crate::asset_schema::choose_one_of("graph.condition", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let parameter = fields
         .need("parameter")?
@@ -130,7 +130,7 @@ fn condition_of(value: Toml, what: &str) -> Result<GraphCondition, String> {
         &format!("the comparison of {what}"),
         Comparison::of,
     )?;
-    let value = parameter_value(&mut fields, what)?;
+    let value = parameter_value(&mut fields, variant, what)?;
     fields.done()?;
     Ok(GraphCondition::new(&parameter, comparison, value))
 }

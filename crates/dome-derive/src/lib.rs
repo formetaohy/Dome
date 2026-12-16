@@ -59,7 +59,6 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let mut field_names = Vec::new();
     let mut reads = Vec::new();
     let mut writes = Vec::new();
-    let mut authored = Vec::new();
     let mut runtime_values = Vec::new();
     let mut parses = Vec::new();
     let mut validates = Vec::new();
@@ -80,9 +79,6 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             field_names.push(quote! { #field_name });
             reads.push(quote! {
                 #field_name => Some(<#ty as ::dome_scene::SceneValue>::read(&self.#ident)),
-            });
-            authored.push(quote! {
-                (#field_name, <#ty as ::dome_scene::SceneValue>::authored(&self.#ident)),
             });
             observed.push(quote! {
                 (#field_name, <#ty as ::dome_scene::SceneValue>::authored(&self.#ident)),
@@ -151,17 +147,6 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     }
     let ident = &input.ident;
     let required = options.required;
-    let authored_object = if authored.is_empty() {
-        quote! {
-            ::dome_scene::__private::Toml::object(
-                ::core::iter::empty::<(&str, ::dome_scene::__private::Toml)>(),
-            )
-        }
-    } else {
-        quote! {
-            ::dome_scene::__private::Toml::object([#(#authored)*])
-        }
-    };
     let observed_object = if observed.is_empty() {
         quote! {
             ::dome_scene::__private::Toml::object(
@@ -270,10 +255,6 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             #read
 
             #write
-
-            fn authored(&self) -> ::dome_scene::__private::Toml {
-                #authored_object
-            }
 
             fn observed(&self) -> ::dome_scene::__private::Toml {
                 #observed_object

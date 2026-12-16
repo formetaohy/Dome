@@ -3,6 +3,25 @@ use dome_math::Vec3;
 use dome_render::{AlphaMode, TextureCoordinate, TextureTransform};
 
 pub const TEXTURE_SLOTS: usize = 17;
+pub const TEXTURE_SLOT_NAMES: [&str; TEXTURE_SLOTS] = [
+    "base_color",
+    "metallic_roughness",
+    "normal",
+    "occlusion",
+    "emissive",
+    "specular",
+    "clearcoat",
+    "clearcoat_roughness",
+    "clearcoat_normal",
+    "sheen_color",
+    "sheen_roughness",
+    "anisotropy",
+    "transmission",
+    "thickness",
+    "iridescence",
+    "iridescence_thickness",
+    "specular_color",
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterialTexture {
@@ -210,5 +229,46 @@ impl MaterialEntry {
 impl crate::table::Identified for MaterialEntry {
     fn id(&self) -> &str {
         &self.id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn texture_slots_follow_the_declared_names() {
+        let slot = |at: usize| Some(MaterialTexture::new(ImageId::new(format!("slot{at}"))));
+        let asset = MaterialAsset {
+            base_color_image: slot(0),
+            metallic_roughness_image: slot(1),
+            normal_image: slot(2),
+            occlusion_image: slot(3),
+            emissive_image: slot(4),
+            specular_image: slot(5),
+            clearcoat_image: slot(6),
+            clearcoat_roughness_image: slot(7),
+            clearcoat_normal_image: slot(8),
+            sheen_color_image: slot(9),
+            sheen_roughness_image: slot(10),
+            anisotropy_image: slot(11),
+            transmission_image: slot(12),
+            thickness_image: slot(13),
+            iridescence_image: slot(14),
+            iridescence_thickness_image: slot(15),
+            specular_color_image: slot(16),
+            ..MaterialAsset::grey()
+        };
+        for (at, name) in TEXTURE_SLOT_NAMES.iter().enumerate() {
+            let expected = format!("slot{at}");
+            let listed = asset.textures()[at]
+                .as_ref()
+                .expect("every slot holds its texture");
+            assert_eq!(listed.image.as_str(), expected, "slot {at} {name}");
+            let named = asset
+                .texture_of(name)
+                .unwrap_or_else(|| panic!("the material holds no {name} texture"));
+            assert_eq!(named.image.as_str(), expected, "named slot {name}");
+        }
     }
 }

@@ -16,16 +16,17 @@ use dome_scene::{
 use dome_scene::{Effect, Value};
 use dome_toml::Toml;
 
+static PARAMETER_KINDS: &[FieldType] = &[FieldType::Number, FieldType::Bool];
 static RUNTIME_FIELDS: &[RuntimeField] = &[
     RuntimeField::writable_text("state"),
     RuntimeField::writable_number("time", FieldRange::non_negative()),
     RuntimeField::writable_boolean("playing"),
-    RuntimeField::writable_value("parameter.*"),
+    RuntimeField::writable_union("parameter.*", PARAMETER_KINDS),
 ];
 static OBSERVED_FIELDS: &[&str] = &["state", "time", "playing", "parameters"];
 static OBSERVED_DERIVED: &[FieldMetadata<'static>] = &[FieldMetadata {
     name: "parameters",
-    kind: FieldType::Map(&[FieldType::Number, FieldType::Bool]),
+    kind: FieldType::Map(PARAMETER_KINDS),
     range: None,
     domain: None,
     references: &[],
@@ -87,32 +88,14 @@ impl SceneComponent for AnimationRef {
         }
     }
 
-    fn authored(&self) -> Toml {
-        Toml::object([
-            ("graph", Toml::string(self.graph.as_str())),
-            ("playing", Toml::boolean(self.playing)),
-            ("fade", Toml::from(self.fade)),
-        ])
-    }
-
-    fn observed(&self) -> Toml {
-        self.authored()
-    }
-
-    fn runtime(&self) -> Toml {
-        Toml::object([
-            ("state", Toml::string(self.state())),
-            ("time", Toml::from(self.time())),
-            ("playing", Toml::boolean(self.playing)),
-            (
-                "parameters",
-                Toml::object(
-                    self.parameters()
-                        .iter()
-                        .map(|(name, value)| (name.as_str(), toml(*value))),
-                ),
-            ),
-        ])
+    fn derived(&self, field: &str) -> Option<Toml> {
+        (field == "parameters").then(|| {
+            Toml::object(
+                self.parameters()
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), toml(*value))),
+            )
+        })
     }
 
     fn install(

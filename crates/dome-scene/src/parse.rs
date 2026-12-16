@@ -35,6 +35,24 @@ fn checked(id: String, kind: ReferenceKind) -> Result<String, String> {
     }
 }
 
+fn defaulted(fields: &mut Fields, entry: &str, name: &str) -> Toml {
+    crate::asset_schema::take_or_default(fields, entry, name)
+        .unwrap_or_else(|| panic!("the schema entry {entry} defaults no {name}"))
+}
+
+fn defaulted_bool(
+    fields: &mut Fields,
+    entry: &str,
+    name: &str,
+    what: &str,
+) -> Result<bool, String> {
+    defaulted(fields, entry, name).boolean_value(what)
+}
+
+fn defaulted_f32(fields: &mut Fields, entry: &str, name: &str, what: &str) -> Result<f32, String> {
+    defaulted(fields, entry, name).f32_unbounded(what)
+}
+
 pub(crate) fn document(
     text: &str,
     root: PathBuf,
@@ -109,7 +127,7 @@ fn read_models(value: Toml, what: &str) -> Result<Vec<ModelEntry>, String> {
 }
 
 fn model(value: Toml, what: &str) -> Result<ModelEntry, String> {
-    crate::asset_schema::check_entry("models", &value, what)?;
+    crate::asset_schema::check_entry_complete("models", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let id = fields
         .need("id")?
@@ -138,7 +156,7 @@ fn sounds(value: Toml, what: &str) -> Result<Vec<SoundEntry>, String> {
 }
 
 fn sound(value: Toml, what: &str) -> Result<SoundEntry, String> {
-    crate::asset_schema::check_entry("sounds", &value, what)?;
+    crate::asset_schema::check_entry_complete("sounds", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let id = fields
         .need("id")?
@@ -146,10 +164,12 @@ fn sound(value: Toml, what: &str) -> Result<SoundEntry, String> {
     let path = fields
         .need("path")?
         .string_value(&format!("the path of {what}"))?;
-    let stream = match fields.take("stream") {
-        Some(stream) => stream.boolean_value(&format!("the stream of {what}"))?,
-        None => false,
-    };
+    let stream = defaulted_bool(
+        &mut fields,
+        "sounds",
+        "stream",
+        &format!("the stream of {what}"),
+    )?;
     fields.done()?;
     let mut entry = SoundEntry::new(id, crate::folder::relative_path(&path));
     entry.stream = stream;
@@ -166,43 +186,42 @@ fn environments(value: Toml, what: &str) -> Result<Vec<EnvironmentEntry>, String
 }
 
 fn environment(value: Toml, what: &str) -> Result<EnvironmentEntry, String> {
-    crate::asset_schema::check_entry("environments", &value, what)?;
+    crate::asset_schema::check_entry_complete("environments", &value, what)?;
+    let source = crate::asset_schema::choose_one_of("environments", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let id = fields
         .need("id")?
         .string_value(&format!("the id of {what}"))?;
-    let path = fields.take("path");
-    let atmosphere = fields.take("atmosphere");
-    let capture = match fields.take("capture") {
-        Some(value) => value.boolean_value(&format!("the capture of {what}"))?,
-        None => false,
+    let capture = defaulted_bool(
+        &mut fields,
+        "environments",
+        "capture",
+        &format!("the capture of {what}"),
+    )?;
+    let entry = match source {
+        0 => {
+            let path = fields
+                .need("path")?
+                .string_value(&format!("the path of {what}"))?;
+            EnvironmentEntry::new(id, crate::folder::relative_path(&path))
+        }
+        1 => {
+            let value = fields.need("atmosphere")?;
+            let what = format!("the atmosphere of {what}");
+            EnvironmentEntry::with_atmosphere(id, atmosphere_asset(value, &what)?)
+        }
+        2 => {
+            assert!(capture, "the capture of {what} is true");
+            EnvironmentEntry::captured(id)
+        }
+        _ => unreachable!("the environments schema holds its alternatives"),
     };
     fields.done()?;
-    match (path, atmosphere, capture) {
-        (Some(path), None, false) => {
-            let path = path.string_value(&format!("the path of {what}"))?;
-            Ok(EnvironmentEntry::new(
-                id,
-                crate::folder::relative_path(&path),
-            ))
-        }
-        (None, Some(value), false) => {
-            let what = format!("the atmosphere of {what}");
-            Ok(EnvironmentEntry::with_atmosphere(
-                id,
-                atmosphere_asset(value, &what)?,
-            ))
-        }
-        (None, None, true) => Ok(EnvironmentEntry::captured(id)),
-        (Some(_), Some(_), _) => Err(format!("{what} holds a panorama and an atmosphere")),
-        (Some(_), None, true) => Err(format!("{what} holds a panorama and a capture")),
-        (None, Some(_), true) => Err(format!("{what} holds an atmosphere and a capture")),
-        (None, None, false) => Err(format!("{what} holds no panorama, atmosphere or capture")),
-    }
+    Ok(entry)
 }
 
 fn atmosphere_asset(value: Toml, what: &str) -> Result<Atmosphere, String> {
-    crate::asset_schema::check_entry("environment.atmosphere", &value, what)?;
+    crate::asset_schema::check_entry_complete("environment.atmosphere", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let sun_elevation = fields
         .need("sun_elevation")?
@@ -258,14 +277,12 @@ fn images(value: Toml, what: &str) -> Result<Vec<ImageEntry>, String> {
 }
 
 fn image(value: Toml, what: &str) -> Result<ImageEntry, String> {
-    crate::asset_schema::check_entry("images", &value, what)?;
+    crate::asset_schema::check_entry_complete("images", &value, what)?;
+    let source = crate::asset_schema::choose_one_of("images", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let id = fields
         .need("id")?
         .string_value(&format!("the id of {what}"))?;
-    let path = fields.take("path");
-    let model = fields.take("model");
-    let index = fields.take("image");
     let min_filter = filter(
         fields.need("min_filter")?,
         "min_filter",
@@ -291,7 +308,6 @@ fn image(value: Toml, what: &str) -> Result<ImageEntry, String> {
         "wrap_v",
         &format!("the wrap v of {what}"),
     )?;
-    fields.done()?;
     let sampler = SamplerDesc {
         min_filter,
         mag_filter,
@@ -300,23 +316,26 @@ fn image(value: Toml, what: &str) -> Result<ImageEntry, String> {
         address_mode_v: wrap_v,
         compare: None,
     };
-    let entry = match (path, model, index) {
-        (Some(path), None, None) => ImageEntry::new(
-            id,
-            crate::folder::relative_path(&path.string_value(&format!("the path of {what}"))?),
-        ),
-        (None, Some(model), Some(index)) => ImageEntry::embedded(
-            id,
-            ModelId::new(crate::asset_schema::parse_reference(
+    let entry = match source {
+        0 => {
+            let path = fields
+                .need("path")?
+                .string_value(&format!("the path of {what}"))?;
+            ImageEntry::new(id, crate::folder::relative_path(&path))
+        }
+        1 => {
+            let model = ModelId::new(crate::asset_schema::parse_reference(
                 "images",
                 "model",
-                model,
+                fields.need("model")?,
                 &format!("the model of {what}"),
-            )?),
-            index_count(index, &format!("the image of {what}"))?,
-        ),
-        _ => return Err(format!("{what} holds no single source")),
+            )?);
+            let index = index_count(fields.need("image")?, &format!("the image of {what}"))?;
+            ImageEntry::embedded(id, model, index)
+        }
+        _ => unreachable!("the images schema holds its alternatives"),
     };
+    fields.done()?;
     Ok(entry.with_sampler(sampler))
 }
 
@@ -330,29 +349,25 @@ fn meshes(value: Toml, what: &str) -> Result<Vec<MeshEntry>, String> {
 }
 
 fn mesh(value: Toml, what: &str) -> Result<MeshEntry, String> {
-    crate::asset_schema::check_entry("meshes", &value, what)?;
+    crate::asset_schema::check_entry_complete("meshes", &value, what)?;
+    let source = crate::asset_schema::choose_one_of("meshes", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let id = fields
         .need("id")?
         .string_value(&format!("the id of {what}"))?;
-    let shape = fields.take("shape");
-    let vertices = fields.take("vertices");
-    let model = fields.take("model");
-    let mesh = fields.take("mesh");
-    let primitive = fields.take("primitive");
-    fields.done()?;
-    let asset = match (shape, vertices, model, mesh, primitive) {
-        (Some(shape), None, None, None, None) => {
+    let asset = match source {
+        0 => {
             let shape = crate::asset_schema::parse_enum(
                 "meshes",
                 "shape",
-                shape,
+                fields.need("shape")?,
                 &format!("the shape of {what}"),
                 Shape::from_name,
             )?;
             MeshAsset::shape(shape)
         }
-        (None, Some(vertices), None, None, None) => {
+        1 => {
+            let vertices = fields.need("vertices")?;
             let items = vertices.array_items(&format!("the vertices of {what}"))?;
             MeshAsset::vertices(
                 items
@@ -362,18 +377,22 @@ fn mesh(value: Toml, what: &str) -> Result<MeshEntry, String> {
                     .collect::<Result<Vec<Vertex>, String>>()?,
             )
         }
-        (None, None, Some(model), Some(mesh), Some(primitive)) => MeshAsset::model(
+        2 => MeshAsset::model(
             ModelId::new(crate::asset_schema::parse_reference(
                 "meshes",
                 "model",
-                model,
+                fields.need("model")?,
                 &format!("the model of {what}"),
             )?),
-            index_count(mesh, &format!("the mesh of {what}"))?,
-            index_count(primitive, &format!("the primitive of {what}"))?,
+            index_count(fields.need("mesh")?, &format!("the mesh of {what}"))?,
+            index_count(
+                fields.need("primitive")?,
+                &format!("the primitive of {what}"),
+            )?,
         ),
-        _ => return Err(format!("{what} holds no single geometry")),
+        _ => unreachable!("the meshes schema holds its alternatives"),
     };
+    fields.done()?;
     Ok(MeshEntry::new(id, asset))
 }
 
@@ -383,23 +402,23 @@ fn index_count(value: Toml, what: &str) -> Result<u32, String> {
 }
 
 fn vertex(value: Toml, what: &str) -> Result<Vertex, String> {
-    crate::asset_schema::check_entry("mesh.vertex", &value, what)?;
+    crate::asset_schema::check_entry_complete("mesh.vertex", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let position = floats(fields.need("position")?, &format!("the position of {what}"))?;
     let normal = floats(fields.need("normal")?, &format!("the normal of {what}"))?;
     let uv = floats(fields.need("uv")?, &format!("the uv of {what}"))?;
-    let uv1 = match fields.take("uv1") {
-        Some(value) => floats(value, &format!("the second uv of {what}"))?,
-        None => [0.0; 2],
-    };
-    let color = match fields.take("color") {
-        Some(value) => floats(value, &format!("the color of {what}"))?,
-        None => [1.0, 1.0, 1.0, 1.0],
-    };
-    let tangent = match fields.take("tangent") {
-        Some(value) => floats(value, &format!("the tangent of {what}"))?,
-        None => [0.0; 4],
-    };
+    let uv1 = floats(
+        defaulted(&mut fields, "mesh.vertex", "uv1"),
+        &format!("the second uv of {what}"),
+    )?;
+    let color = floats(
+        defaulted(&mut fields, "mesh.vertex", "color"),
+        &format!("the color of {what}"),
+    )?;
+    let tangent = floats(
+        defaulted(&mut fields, "mesh.vertex", "tangent"),
+        &format!("the tangent of {what}"),
+    )?;
     fields.done()?;
     Ok(Vertex {
         position,
@@ -421,7 +440,7 @@ fn animations(value: Toml, what: &str) -> Result<Vec<AnimationEntry>, String> {
 }
 
 fn animation(value: Toml, what: &str) -> Result<AnimationEntry, String> {
-    crate::asset_schema::check_entry("animations", &value, what)?;
+    crate::asset_schema::check_entry_complete("animations", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let id = fields
         .need("id")?
@@ -467,7 +486,7 @@ fn materials(value: Toml, what: &str) -> Result<Vec<MaterialEntry>, String> {
 }
 
 fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
-    crate::asset_schema::check_entry("materials", &value, what)?;
+    crate::asset_schema::check_entry_complete("materials", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let id = fields
         .need("id")?
@@ -486,10 +505,12 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
     let alpha_cutoff = fields
         .need("alpha_cutoff")?
         .f32_value(&format!("the alpha cutoff of {what}"))?;
-    let double_sided = match fields.take("double_sided") {
-        Some(value) => value.boolean_value(&format!("the double sided flag of {what}"))?,
-        None => false,
-    };
+    let double_sided = defaulted_bool(
+        &mut fields,
+        "materials",
+        "double_sided",
+        &format!("the double sided flag of {what}"),
+    )?;
     let base_color_image = material_texture(&mut fields, "base_color", what)?;
     let metallic = fields
         .need("metallic")?
@@ -508,108 +529,144 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
         .f32_value(&format!("the occlusion strength of {what}"))?;
     let emissive = vec3(fields.need("emissive")?, &format!("the emissive of {what}"))?;
     let emissive_image = material_texture(&mut fields, "emissive", what)?;
-    let emissive_strength = match fields.take("emissive_strength") {
-        Some(value) => value.f32_value(&format!("the emissive strength of {what}"))?,
-        None => 1.0,
-    };
-    let dielectric = match fields.take("dielectric") {
-        Some(value) => value.f32_value(&format!("the dielectric reflectance of {what}"))?,
-        None => 0.04,
-    };
-    let unlit = match fields.take("unlit") {
-        Some(value) => value.boolean_value(&format!("the unlit flag of {what}"))?,
-        None => false,
-    };
-    let clearcoat = match fields.take("clearcoat") {
-        Some(value) => value.f32_value(&format!("the clearcoat factor of {what}"))?,
-        None => 0.0,
-    };
-    let clearcoat_roughness = match fields.take("clearcoat_roughness") {
-        Some(value) => value.f32_value(&format!("the clearcoat roughness factor of {what}"))?,
-        None => 0.0,
-    };
-    let specular = match fields.take("specular") {
-        Some(value) => value.f32_value(&format!("the specular factor of {what}"))?,
-        None => 1.0,
-    };
-    let specular_color = match fields.take("specular_color") {
-        Some(value) => vec3(value, &format!("the specular color of {what}"))?,
-        None => dome_math::Vec3::ONE,
-    };
+    let emissive_strength = defaulted_f32(
+        &mut fields,
+        "materials",
+        "emissive_strength",
+        &format!("the emissive strength of {what}"),
+    )?;
+    let dielectric = defaulted_f32(
+        &mut fields,
+        "materials",
+        "dielectric",
+        &format!("the dielectric reflectance of {what}"),
+    )?;
+    let unlit = defaulted_bool(
+        &mut fields,
+        "materials",
+        "unlit",
+        &format!("the unlit flag of {what}"),
+    )?;
+    let clearcoat = defaulted_f32(
+        &mut fields,
+        "materials",
+        "clearcoat",
+        &format!("the clearcoat factor of {what}"),
+    )?;
+    let clearcoat_roughness = defaulted_f32(
+        &mut fields,
+        "materials",
+        "clearcoat_roughness",
+        &format!("the clearcoat roughness factor of {what}"),
+    )?;
+    let specular = defaulted_f32(
+        &mut fields,
+        "materials",
+        "specular",
+        &format!("the specular factor of {what}"),
+    )?;
+    let specular_color = vec3(
+        defaulted(&mut fields, "materials", "specular_color"),
+        &format!("the specular color of {what}"),
+    )?;
     let specular_image = material_texture(&mut fields, "specular", what)?;
     let specular_color_image = material_texture(&mut fields, "specular_color", what)?;
     let clearcoat_image = material_texture(&mut fields, "clearcoat", what)?;
     let clearcoat_roughness_image = material_texture(&mut fields, "clearcoat_roughness", what)?;
     let clearcoat_normal_image = material_texture(&mut fields, "clearcoat_normal", what)?;
-    let clearcoat_normal_scale = match fields.take("clearcoat_normal_scale") {
-        Some(value) => value.f32_value(&format!("the clearcoat normal scale of {what}"))?,
-        None => 1.0,
-    };
-    let sheen_color = match fields.take("sheen_color") {
-        Some(value) => vec3(value, &format!("the sheen color of {what}"))?,
-        None => dome_math::Vec3::ZERO,
-    };
-    let sheen_roughness = match fields.take("sheen_roughness") {
-        Some(value) => value.f32_value(&format!("the sheen roughness factor of {what}"))?,
-        None => 0.0,
-    };
+    let clearcoat_normal_scale = defaulted_f32(
+        &mut fields,
+        "materials",
+        "clearcoat_normal_scale",
+        &format!("the clearcoat normal scale of {what}"),
+    )?;
+    let sheen_color = vec3(
+        defaulted(&mut fields, "materials", "sheen_color"),
+        &format!("the sheen color of {what}"),
+    )?;
+    let sheen_roughness = defaulted_f32(
+        &mut fields,
+        "materials",
+        "sheen_roughness",
+        &format!("the sheen roughness factor of {what}"),
+    )?;
     let sheen_color_image = material_texture(&mut fields, "sheen_color", what)?;
     let sheen_roughness_image = material_texture(&mut fields, "sheen_roughness", what)?;
-    let anisotropy = match fields.take("anisotropy") {
-        Some(value) => value.f32_value(&format!("the anisotropy strength of {what}"))?,
-        None => 0.0,
-    };
-    let anisotropy_rotation = match fields.take("anisotropy_rotation") {
-        Some(value) => value.f32_value(&format!("the anisotropy rotation of {what}"))?,
-        None => 0.0,
-    };
+    let anisotropy = defaulted_f32(
+        &mut fields,
+        "materials",
+        "anisotropy",
+        &format!("the anisotropy strength of {what}"),
+    )?;
+    let anisotropy_rotation = defaulted_f32(
+        &mut fields,
+        "materials",
+        "anisotropy_rotation",
+        &format!("the anisotropy rotation of {what}"),
+    )?;
     let anisotropy_image = material_texture(&mut fields, "anisotropy", what)?;
-    let ior = match fields.take("ior") {
-        Some(value) => value.f32_value(&format!("the index of refraction of {what}"))?,
-        None => 1.5,
-    };
-    let transmission = match fields.take("transmission") {
-        Some(value) => value.f32_value(&format!("the transmission factor of {what}"))?,
-        None => 0.0,
-    };
+    let ior = defaulted_f32(
+        &mut fields,
+        "materials",
+        "ior",
+        &format!("the index of refraction of {what}"),
+    )?;
+    let transmission = defaulted_f32(
+        &mut fields,
+        "materials",
+        "transmission",
+        &format!("the transmission factor of {what}"),
+    )?;
     let transmission_image = material_texture(&mut fields, "transmission", what)?;
-    let thickness = match fields.take("thickness") {
-        Some(value) => value.f32_value(&format!("the thickness factor of {what}"))?,
-        None => 0.0,
-    };
+    let thickness = defaulted_f32(
+        &mut fields,
+        "materials",
+        "thickness",
+        &format!("the thickness factor of {what}"),
+    )?;
     let thickness_image = material_texture(&mut fields, "thickness", what)?;
-    let attenuation_color = match fields.take("attenuation_color") {
-        Some(value) => vec3(value, &format!("the attenuation color of {what}"))?,
-        None => dome_math::Vec3::ONE,
-    };
-    let attenuation_distance = match fields.take("attenuation_distance") {
-        Some(value) => value.f32_value(&format!("the attenuation distance of {what}"))?,
-        None => f32::INFINITY,
-    };
-    let iridescence = match fields.take("iridescence") {
-        Some(value) => value.f32_value(&format!("the iridescence factor of {what}"))?,
-        None => 0.0,
-    };
+    let attenuation_color = vec3(
+        defaulted(&mut fields, "materials", "attenuation_color"),
+        &format!("the attenuation color of {what}"),
+    )?;
+    let attenuation_distance = defaulted_f32(
+        &mut fields,
+        "materials",
+        "attenuation_distance",
+        &format!("the attenuation distance of {what}"),
+    )?;
+    let iridescence = defaulted_f32(
+        &mut fields,
+        "materials",
+        "iridescence",
+        &format!("the iridescence factor of {what}"),
+    )?;
     let iridescence_image = material_texture(&mut fields, "iridescence", what)?;
-    let iridescence_ior = match fields.take("iridescence_ior") {
-        Some(value) => {
-            value.f32_value(&format!("the iridescence index of refraction of {what}"))?
-        }
-        None => 1.3,
-    };
-    let iridescence_thickness_minimum = match fields.take("iridescence_thickness_minimum") {
-        Some(value) => value.f32_value(&format!("the iridescence thickness minimum of {what}"))?,
-        None => 100.0,
-    };
-    let iridescence_thickness_maximum = match fields.take("iridescence_thickness_maximum") {
-        Some(value) => value.f32_value(&format!("the iridescence thickness maximum of {what}"))?,
-        None => 400.0,
-    };
+    let iridescence_ior = defaulted_f32(
+        &mut fields,
+        "materials",
+        "iridescence_ior",
+        &format!("the iridescence index of refraction of {what}"),
+    )?;
+    let iridescence_thickness_minimum = defaulted_f32(
+        &mut fields,
+        "materials",
+        "iridescence_thickness_minimum",
+        &format!("the iridescence thickness minimum of {what}"),
+    )?;
+    let iridescence_thickness_maximum = defaulted_f32(
+        &mut fields,
+        "materials",
+        "iridescence_thickness_maximum",
+        &format!("the iridescence thickness maximum of {what}"),
+    )?;
     let iridescence_thickness_image = material_texture(&mut fields, "iridescence_thickness", what)?;
-    let dispersion = match fields.take("dispersion") {
-        Some(value) => value.f32_value(&format!("the dispersion of {what}"))?,
-        None => 0.0,
-    };
+    let dispersion = defaulted_f32(
+        &mut fields,
+        "materials",
+        "dispersion",
+        &format!("the dispersion of {what}"),
+    )?;
     fields.done()?;
     Ok(MaterialEntry::new(
         id,
@@ -687,18 +744,15 @@ fn material_texture(
         }
         return Ok(None);
     };
-    let coordinate = match coordinate {
-        Some(value) => texture_coordinate(
-            value,
-            &format!("{slot}_coordinate"),
-            &format!("the {slot} coordinate of {what}"),
-        )?,
-        None => TextureCoordinate::First,
-    };
-    let transform = match transform {
-        Some(value) => texture_transform(value, &format!("the {slot} transform of {what}"))?,
-        None => TextureTransform::IDENTITY,
-    };
+    let coordinate = texture_coordinate(
+        coordinate.unwrap_or_else(|| defaulted(fields, "materials", &format!("{slot}_coordinate"))),
+        &format!("{slot}_coordinate"),
+        &format!("the {slot} coordinate of {what}"),
+    )?;
+    let transform = texture_transform(
+        transform.unwrap_or_else(|| defaulted(fields, "materials", &format!("{slot}_transform"))),
+        &format!("the {slot} transform of {what}"),
+    )?;
     Ok(Some(
         MaterialTexture::new(image)
             .coordinate(coordinate)
@@ -711,20 +765,22 @@ fn texture_coordinate(value: Toml, field: &str, what: &str) -> Result<TextureCoo
 }
 
 fn texture_transform(value: Toml, what: &str) -> Result<TextureTransform, String> {
-    crate::asset_schema::check_entry("material.texture_transform", &value, what)?;
+    crate::asset_schema::check_entry_complete("material.texture_transform", &value, what)?;
     let mut fields = Fields::of(value, what)?;
-    let offset = match fields.take("offset") {
-        Some(value) => Vec2::from_array(floats(value, &format!("the offset of {what}"))?),
-        None => Vec2::ZERO,
-    };
-    let rotation = match fields.take("rotation") {
-        Some(value) => value.f32_value(&format!("the rotation of {what}"))?,
-        None => 0.0,
-    };
-    let scale = match fields.take("scale") {
-        Some(value) => Vec2::from_array(floats(value, &format!("the scale of {what}"))?),
-        None => Vec2::ONE,
-    };
+    let offset = Vec2::from_array(floats(
+        defaulted(&mut fields, "material.texture_transform", "offset"),
+        &format!("the offset of {what}"),
+    )?);
+    let rotation = defaulted_f32(
+        &mut fields,
+        "material.texture_transform",
+        "rotation",
+        &format!("the rotation of {what}"),
+    )?;
+    let scale = Vec2::from_array(floats(
+        defaulted(&mut fields, "material.texture_transform", "scale"),
+        &format!("the scale of {what}"),
+    )?);
     fields.done()?;
     Ok(TextureTransform {
         offset,
@@ -926,5 +982,56 @@ mod tests {
         assert_eq!(asset.iridescence_thickness_maximum, 800.0);
         assert!(asset.iridescence_thickness_image.is_some());
         assert_eq!(asset.dispersion, 0.5);
+    }
+
+    #[test]
+    fn asset_parsing_reads_required_and_one_of_metadata() {
+        let missing = Toml::object([("id", Toml::string("s"))]);
+        let error = sound(missing, "the sound").unwrap_err();
+        assert!(error.contains("path"), "{error}");
+        let panorama = Toml::object([
+            ("id", Toml::string("sky")),
+            ("path", Toml::string("assets/sky.hdr")),
+            ("capture", Toml::boolean(false)),
+        ]);
+        let entry = environment(panorama, "the environment").unwrap();
+        assert!(!entry.capture());
+        let both = Toml::object([
+            ("id", Toml::string("sky")),
+            ("path", Toml::string("assets/sky.hdr")),
+            ("capture", Toml::boolean(true)),
+        ]);
+        let error = environment(both, "the environment").unwrap_err();
+        assert!(error.contains("alternative"), "{error}");
+        let malformed = Toml::object([
+            (
+                "position",
+                Toml::array(vec![Toml::from(0.0), Toml::from(1.0)]),
+            ),
+            (
+                "normal",
+                Toml::array(vec![Toml::from(0.0), Toml::from(0.0), Toml::from(1.0)]),
+            ),
+            ("uv", Toml::array(vec![Toml::from(0.0), Toml::from(0.0)])),
+        ]);
+        assert!(vertex(malformed, "the vertex").is_err());
+        let vertex = vertex(
+            Toml::object([
+                (
+                    "position",
+                    Toml::array(vec![Toml::from(0.0), Toml::from(1.0), Toml::from(2.0)]),
+                ),
+                (
+                    "normal",
+                    Toml::array(vec![Toml::from(0.0), Toml::from(0.0), Toml::from(1.0)]),
+                ),
+                ("uv", Toml::array(vec![Toml::from(0.0), Toml::from(0.0)])),
+            ]),
+            "the vertex",
+        )
+        .unwrap();
+        assert_eq!(vertex.uv1, [0.0, 0.0]);
+        assert_eq!(vertex.color, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(vertex.tangent, [0.0, 0.0, 0.0, 0.0]);
     }
 }

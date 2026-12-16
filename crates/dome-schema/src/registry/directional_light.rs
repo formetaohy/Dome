@@ -4,7 +4,7 @@ use dome_ecs::{Entity, World};
 use dome_math::Vec3;
 use dome_render::{DirectionalLight, effective_radiance};
 use dome_scene::Scene;
-use dome_scene::field::{Axis, no_axis, number, vector_toml, with_axis};
+use dome_scene::field::{Axis, no_axis, number, with_axis};
 use dome_scene::{
     ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField, VectorSize,
 };
@@ -65,18 +65,6 @@ impl SceneComponent for DirectionalLight {
         }
         *self = Self::new(color, intensity, shadow_distance);
         Ok(Effect::Value)
-    }
-
-    fn authored(&self) -> Toml {
-        Toml::object([
-            ("color", vector_toml(self.color.to_array())),
-            ("intensity", Toml::from(self.intensity)),
-            ("shadow_distance", Toml::from(self.shadow_distance)),
-        ])
-    }
-
-    fn observed(&self) -> Toml {
-        self.authored()
     }
 
     fn install(

@@ -8,7 +8,7 @@ use dome_math::Vec3;
 use dome_physics::{ALL_LAYERS, BodyKind, Collider, DEFAULT_ROLLING_FRICTION, LAYER_COUNT};
 use dome_scene::MeshId;
 use dome_scene::Scene;
-use dome_scene::field::{Axis, no_axis, number, vector_toml, with_axis};
+use dome_scene::field::{Axis, no_axis, number, with_axis};
 use dome_scene::valid_id;
 use dome_scene::{
     ComponentField, ComponentFields, ComponentSpec, FieldDefault, FieldRange, ObservedBranch,
@@ -179,55 +179,6 @@ impl SceneComponent for ColliderRef {
             _ => return Err(format!("the collider holds no property {field}")),
         }
         Ok(Effect::Value)
-    }
-
-    fn authored(&self) -> Toml {
-        Toml::object([
-            ("shape", Toml::string(self.shape.name())),
-            (
-                "mesh",
-                Toml::string(self.mesh.as_ref().map_or("", |mesh| mesh.as_str())),
-            ),
-            ("radius", Toml::from(self.radius)),
-            ("half_extents", vector_toml(self.half_extents.to_array())),
-            ("half_height", Toml::from(self.half_height)),
-            ("center", vector_toml(self.center.to_array())),
-            ("friction", Toml::from(self.friction)),
-            ("rolling_friction", Toml::from(self.rolling_friction)),
-            ("restitution", Toml::from(self.restitution)),
-            ("sensor", Toml::boolean(self.sensor)),
-            ("layer", Toml::whole(u64::from(self.layer))),
-            ("mask", Toml::whole(u64::from(self.mask))),
-        ])
-    }
-
-    fn observed(&self) -> Toml {
-        self.authored()
-    }
-
-    fn runtime(&self) -> Toml {
-        let mut fields = vec![
-            ("shape", Toml::string(self.shape.name())),
-            ("center", vector_toml(self.center.to_array())),
-            ("friction", Toml::from(self.friction)),
-            ("rolling_friction", Toml::from(self.rolling_friction)),
-            ("restitution", Toml::from(self.restitution)),
-            ("sensor", Toml::boolean(self.sensor)),
-            ("layer", Toml::whole(u64::from(self.layer))),
-            ("mask", Toml::whole(u64::from(self.mask))),
-        ];
-        match self.shape {
-            ShapeKind::Sphere => fields.push(("radius", Toml::from(self.radius))),
-            ShapeKind::Cuboid => {
-                fields.push(("half_extents", vector_toml(self.half_extents.to_array())))
-            }
-            ShapeKind::Capsule => {
-                fields.push(("radius", Toml::from(self.radius)));
-                fields.push(("half_height", Toml::from(self.half_height)));
-            }
-            ShapeKind::Mesh => {}
-        }
-        Toml::object(fields)
     }
 
     fn install(

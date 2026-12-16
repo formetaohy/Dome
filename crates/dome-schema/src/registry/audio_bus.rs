@@ -117,30 +117,6 @@ impl SceneComponent for AudioBusRef {
         }
     }
 
-    fn authored(&self) -> Toml {
-        Toml::object([
-            (
-                "parent",
-                Toml::string(self.parent.as_ref().map_or("", |parent| parent.as_str())),
-            ),
-            (
-                "send",
-                Toml::string(self.send.as_ref().map_or("", |send| send.as_str())),
-            ),
-            ("gain_db", Toml::from(self.gain_db)),
-            ("mute", Toml::boolean(self.mute)),
-            ("send_db", Toml::from(self.send_db)),
-        ])
-    }
-
-    fn observed(&self) -> Toml {
-        self.authored()
-    }
-
-    fn runtime(&self) -> Toml {
-        self.authored()
-    }
-
     fn install(
         &self,
         _scene: &Scene,

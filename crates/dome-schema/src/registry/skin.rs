@@ -45,14 +45,6 @@ impl SceneComponent for SkinRef {
         Ok(Effect::Structure)
     }
 
-    fn authored(&self) -> Toml {
-        Toml::object([("skin", Toml::string(self.skin.as_str()))])
-    }
-
-    fn observed(&self) -> Toml {
-        self.authored()
-    }
-
     fn install(
         &self,
         _scene: &dome_scene::Scene,

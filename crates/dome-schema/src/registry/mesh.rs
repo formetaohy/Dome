@@ -82,21 +82,12 @@ impl SceneComponent for MeshRef {
         }
     }
 
-    fn authored(&self) -> Toml {
-        let mut fields = vec![
-            ("mesh", Toml::string(self.mesh.as_str())),
-            ("material", Toml::string(self.material.as_str())),
-            ("tint", vector_toml(self.tint.to_array())),
-        ];
-        if let Some(weights) = &self.morph_weights {
-            fields.push((
-                "morph_weights",
-                Toml::array(weights.iter().map(|value| Toml::from(*value)).collect()),
-            ));
-        }
-        if !self.instances.is_empty() {
-            fields.push((
-                "instances",
+    fn derived(&self, field: &str) -> Option<Toml> {
+        match field {
+            "morph_weights" => self.morph_weights.map(|weights| {
+                Toml::array(weights.iter().map(|value| Toml::from(*value)).collect())
+            }),
+            "instances" => (!self.instances.is_empty()).then(|| {
                 Toml::array(
                     self.instances
                         .iter()
@@ -125,18 +116,10 @@ impl SceneComponent for MeshRef {
                             ])
                         })
                         .collect(),
-                ),
-            ));
+                )
+            }),
+            _ => None,
         }
-        Toml::object(fields)
-    }
-
-    fn observed(&self) -> Toml {
-        self.authored()
-    }
-
-    fn runtime(&self) -> Toml {
-        Toml::object([("tint", vector_toml(self.tint.to_array()))])
     }
 
     fn install(

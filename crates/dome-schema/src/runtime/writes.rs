@@ -1,13 +1,71 @@
 use crate::registry::Registry;
 use crate::runtime::edit::set_runtime_property;
 use dome_ecs::World;
-use dome_scene::Value;
+use dome_scene::{FieldMetadata, FieldRange, FieldType, LengthRange, ReferenceKind, Value};
 use dome_toml::{Fields, Toml};
 use std::path::Path;
 
 pub(crate) const FORMAT: &str = "dome_writes";
-pub(crate) const ROOT_FIELDS: &[&str] = &["format", "writes"];
-pub(crate) const WRITE_FIELDS: &[&str] = &["frame", "node", "path", "value"];
+const NODE_REFERENCE: &[ReferenceKind] = &[ReferenceKind::Node];
+pub(crate) static ROOT_META: [FieldMetadata<'static>; 2] = [
+    FieldMetadata {
+        name: "format",
+        kind: FieldType::Text,
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+    FieldMetadata {
+        name: "writes",
+        kind: FieldType::Objects(LengthRange::any()),
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+];
+pub(crate) static WRITE_META: [FieldMetadata<'static>; 4] = [
+    FieldMetadata {
+        name: "frame",
+        kind: FieldType::Whole,
+        range: Some(FieldRange::non_negative()),
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+    FieldMetadata {
+        name: "node",
+        kind: FieldType::Text,
+        range: None,
+        domain: None,
+        references: NODE_REFERENCE,
+        allow_empty: false,
+    },
+    FieldMetadata {
+        name: "path",
+        kind: FieldType::Text,
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+    FieldMetadata {
+        name: "value",
+        kind: FieldType::Value,
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+];
+pub(crate) const ROOT_FIELDS: &[&str] = &[ROOT_META[0].name, ROOT_META[1].name];
+pub(crate) const WRITE_FIELDS: &[&str] = &[
+    WRITE_META[0].name,
+    WRITE_META[1].name,
+    WRITE_META[2].name,
+    WRITE_META[3].name,
+];
 
 struct Write {
     frame: u64,
@@ -25,7 +83,9 @@ pub struct WriteScript {
 impl WriteScript {
     pub fn parse(text: &str, what: impl Into<String>) -> Result<Self, String> {
         let what = what.into();
-        let mut document = Fields::of(Toml::parse(text, &what)?, &what)?;
+        let document = Toml::parse(text, &what)?;
+        dome_scene::check_object_fields(&ROOT_META, &document, &[], &what)?;
+        let mut document = Fields::of(document, what.as_str())?;
         let format = document
             .need("format")?
             .string_value(&format!("the format of {what}"))?;
@@ -38,16 +98,17 @@ impl WriteScript {
         let mut writes: Vec<Write> = Vec::with_capacity(items.len());
         for (index, item) in items.into_iter().enumerate() {
             let held = format!("write {index} of {what}");
-            let mut fields = Fields::of(item, &held)?;
+            dome_scene::check_object_fields(&WRITE_META, &item, &[], &held)?;
+            let mut fields = Fields::of(item, held.as_str())?;
             let frame = fields
                 .need("frame")?
                 .u64_value(&format!("the frame of {held}"))?;
-            let node = fields
-                .need("node")?
-                .string_value(&format!("the node of {held}"))?;
-            if node.is_empty() {
-                return Err(format!("{held} names no node"));
-            }
+            let node = dome_scene::parse_reference_field(
+                &WRITE_META,
+                "node",
+                fields.need("node")?,
+                &format!("the node of {held}"),
+            )?;
             let path = fields
                 .need("path")?
                 .string_value(&format!("the path of {held}"))?;
@@ -158,10 +219,16 @@ mod tests {
         ));
         Arc::new(AnimationGraph::new(
             "graph",
-            vec![ParameterDesc {
-                name: String::from("speed"),
-                default: dome_animation::Parameter::Number(0.0),
-            }],
+            vec![
+                ParameterDesc {
+                    name: String::from("speed"),
+                    default: dome_animation::Parameter::Number(0.0),
+                },
+                ParameterDesc {
+                    name: String::from("enabled"),
+                    default: dome_animation::Parameter::Boolean(false),
+                },
+            ],
             vec![StateDesc {
                 id: String::from("idle"),
                 source,
@@ -516,5 +583,76 @@ value = 0.000005
         assert!(WriteScript::parse(extra, "the script").is_err());
         let missing = "format = \"dome_writes\"\n";
         assert!(WriteScript::parse(missing, "the script").is_err());
+    }
+
+    #[test]
+    fn a_write_manifest_reads_the_write_schema_metadata() {
+        let script = |item: &str| format!("format = \"dome_writes\"\n[[writes]]\n{item}\n");
+        for (item, expected) in [
+            (
+                "frame = -1\nnode = \"cube\"\npath = \"camera.near\"\nvalue = 0.2\n",
+                "frame",
+            ),
+            (
+                "frame = 0.5\nnode = \"cube\"\npath = \"camera.near\"\nvalue = 0.2\n",
+                "frame",
+            ),
+            (
+                "frame = 0\nnode = \"bad id\"\npath = \"camera.near\"\nvalue = 0.2\n",
+                "node",
+            ),
+            (
+                "frame = 0\nnode = \"\"\npath = \"camera.near\"\nvalue = 0.2\n",
+                "node",
+            ),
+            (
+                "frame = 0\nnode = \"cube\"\npath = 1\nvalue = 0.2\n",
+                "path",
+            ),
+            (
+                "frame = 0\nnode = \"cube\"\npath = \"camera.near\"\nvalue = [1.0, 2.0]\n",
+                "value",
+            ),
+        ] {
+            let error = match WriteScript::parse(&script(item), "the script") {
+                Ok(_) => panic!("the write schema rejects the field {expected}"),
+                Err(error) => error,
+            };
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn runtime_writes_validate_union_parameter_values() {
+        let registry = Registry::default();
+        let mut world = fixture();
+        for value in [Value::Text(String::from("fast")), Value::Vector(Vec3::ONE)] {
+            let error = crate::set_runtime_property(
+                &mut world,
+                &registry,
+                "actor",
+                "animation.parameter.speed",
+                &value,
+            )
+            .expect_err("an animation parameter reads a number or a boolean");
+            assert!(error.contains("number or boolean"), "{error}");
+            assert!(error.contains("parameter.speed"), "{error}");
+        }
+        crate::set_runtime_property(
+            &mut world,
+            &registry,
+            "actor",
+            "animation.parameter.speed",
+            &Value::Number(2.0),
+        )
+        .expect("a number animation parameter writes");
+        crate::set_runtime_property(
+            &mut world,
+            &registry,
+            "actor",
+            "animation.parameter.enabled",
+            &Value::Bool(true),
+        )
+        .expect("a boolean animation parameter writes");
     }
 }

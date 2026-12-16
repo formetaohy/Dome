@@ -189,6 +189,21 @@ impl RuntimeField {
         }
     }
 
+    const fn union(
+        pattern: &'static str,
+        access: RuntimeAccess,
+        kinds: &'static [FieldType],
+    ) -> Self {
+        Self {
+            pattern,
+            access,
+            kind: FieldType::Union(kinds),
+            range: None,
+            domain: None,
+            references: &[],
+        }
+    }
+
     pub const fn writable_number(pattern: &'static str, range: FieldRange) -> Self {
         Self::number(pattern, RuntimeAccess::Writable, range)
     }
@@ -239,6 +254,10 @@ impl RuntimeField {
 
     pub const fn writable_value(pattern: &'static str) -> Self {
         Self::value(pattern, RuntimeAccess::Writable)
+    }
+
+    pub const fn writable_union(pattern: &'static str, kinds: &'static [FieldType]) -> Self {
+        Self::union(pattern, RuntimeAccess::Writable, kinds)
     }
 
     pub const fn read_only_value(pattern: &'static str) -> Self {
@@ -497,6 +516,17 @@ pub struct ComponentSpec {
 impl ComponentSpec {
     pub fn field(&self, field: &str) -> Option<&'static ComponentField> {
         self.fields.iter().find(|held| held.name == field)
+    }
+
+    pub fn field_metadata(&self, field: &ComponentField) -> FieldMetadata<'static> {
+        FieldMetadata {
+            name: field.name,
+            kind: field.kind,
+            range: field.range,
+            domain: field.domain,
+            references: field.references,
+            allow_empty: false,
+        }
     }
 
     fn held(&self, field: &str, kind: FieldType) -> &'static ComponentField {

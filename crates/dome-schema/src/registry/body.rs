@@ -5,7 +5,7 @@ use dome_ecs::{Entity, World};
 use dome_math::Vec3;
 use dome_physics::{BodyKind, RigidBody};
 use dome_scene::Scene;
-use dome_scene::field::{Axis, no_axis, number, vector_toml, with_axis};
+use dome_scene::field::{Axis, no_axis, number, with_axis};
 use dome_scene::{
     ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField, VectorSize,
 };
@@ -106,43 +106,6 @@ impl SceneComponent for BodyRef {
             _ => return Err(format!("the body holds no property {field}")),
         }
         Ok(Effect::Value)
-    }
-
-    fn authored(&self) -> Toml {
-        Toml::object([
-            ("kind", Toml::string(self.kind.name())),
-            ("mass", Toml::from(self.mass)),
-            ("gravity_scale", Toml::from(self.gravity_scale)),
-            ("linear_damping", Toml::from(self.linear_damping)),
-            ("angular_damping", Toml::from(self.angular_damping)),
-            (
-                "linear_velocity",
-                vector_toml(self.linear_velocity.to_array()),
-            ),
-            (
-                "angular_velocity",
-                vector_toml(self.angular_velocity.to_array()),
-            ),
-            ("can_sleep", Toml::boolean(self.can_sleep)),
-        ])
-    }
-
-    fn observed(&self) -> Toml {
-        self.authored()
-    }
-
-    fn runtime(&self) -> Toml {
-        Toml::object([
-            (
-                "linear_velocity",
-                vector_toml(self.linear_velocity.to_array()),
-            ),
-            (
-                "angular_velocity",
-                vector_toml(self.angular_velocity.to_array()),
-            ),
-            ("sleeping", Toml::boolean(self.sleeping)),
-        ])
     }
 
     fn install(

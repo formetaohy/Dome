@@ -11,7 +11,7 @@ use dome_physics::{BodyKind, Coordinate, Joint, JointKind};
 use dome_scene::NodeId;
 use dome_scene::Scene;
 use dome_scene::SceneValue;
-use dome_scene::field::{Axis, no_axis, number, vector_toml, with_axis};
+use dome_scene::field::{Axis, no_axis, number, with_axis};
 use dome_scene::valid_id;
 use dome_scene::{
     ComponentField, ComponentFields, ComponentSpec, FieldDefault, FieldMetadata, FieldRange,
@@ -189,61 +189,6 @@ impl SceneComponent for JointRef {
             _ => return Err(format!("the joint holds no property {field}")),
         }
         Ok(Effect::Value)
-    }
-
-    fn authored(&self) -> Toml {
-        Toml::object([
-            (
-                "other",
-                Toml::string(self.other.as_ref().map_or("", |other| other.as_str())),
-            ),
-            ("kind", Toml::string(self.kind.name())),
-            ("anchor", vector_toml(self.anchor.to_array())),
-            ("other_anchor", vector_toml(self.other_anchor.to_array())),
-            ("axis", vector_toml(self.axis.to_array())),
-            ("rest_length", Toml::from(self.rest_length)),
-            ("collide", Toml::boolean(self.collide)),
-            ("limit", Toml::boolean(self.limit)),
-            ("lower", Toml::from(angle_of(self.primary(), self.lower))),
-            ("upper", Toml::from(angle_of(self.primary(), self.upper))),
-            ("cone", Toml::from(degrees(self.cone))),
-            ("motor", Toml::boolean(self.motor)),
-            (
-                "motor_speed",
-                Toml::from(angle_of(self.primary(), self.motor_speed)),
-            ),
-            ("motor_force", Toml::from(self.motor_force)),
-        ])
-    }
-
-    fn observed(&self) -> Toml {
-        Toml::object([
-            (
-                "other",
-                Toml::string(self.other.as_ref().map_or("", |other| other.as_str())),
-            ),
-            ("kind", Toml::string(self.kind.name())),
-            ("anchor", vector_toml(self.anchor.to_array())),
-            ("other_anchor", vector_toml(self.other_anchor.to_array())),
-            ("axis", vector_toml(self.axis.to_array())),
-            ("rest_length", Toml::from(self.rest_length)),
-            ("collide", Toml::boolean(self.collide)),
-            ("limit", Toml::boolean(self.limit)),
-            ("lower", Toml::from(angle_of(self.primary(), self.lower))),
-            ("upper", Toml::from(angle_of(self.primary(), self.upper))),
-            ("cone", Toml::from(degrees(self.cone))),
-            ("motor", Toml::boolean(self.motor)),
-            (
-                "motor_speed",
-                Toml::from(angle_of(self.primary(), self.motor_speed)),
-            ),
-            ("motor_force", Toml::from(self.motor_force)),
-            (
-                "position",
-                Toml::from(angle_of(self.primary(), self.position)),
-            ),
-            ("swing", Toml::from(degrees(self.swing))),
-        ])
     }
 
     fn install(

@@ -76,22 +76,6 @@ impl SceneComponent for Camera {
         Ok(Effect::Value)
     }
 
-    fn authored(&self) -> Toml {
-        Toml::object([
-            ("vertical_fov", Toml::from(self.vertical_fov.to_degrees())),
-            ("near", Toml::from(self.near)),
-            ("far", Toml::from(self.far)),
-        ])
-    }
-
-    fn observed(&self) -> Toml {
-        Toml::object([
-            ("vertical_fov", Toml::from(self.vertical_fov.to_degrees())),
-            ("near", Toml::from(self.near)),
-            ("far", Toml::from(self.far)),
-        ])
-    }
-
     fn install(
         &self,
         _scene: &dome_scene::Scene,
