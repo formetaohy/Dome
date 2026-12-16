@@ -406,93 +406,102 @@ dependencies = [
 ]
 
 [[package]]
-name = "dome"
+name = "dome-animation"
 version = "0.1.1"
 dependencies = [
- "dome_app",
- "dome_asset",
- "dome_project",
- "dome_scene",
- "dome_schema",
- "dome_window",
+ "dome-ecs",
+ "dome-math",
+ "dome-time",
 ]
 
 [[package]]
-name = "dome_animation"
+name = "dome-app"
 version = "0.1.1"
 dependencies = [
- "dome_ecs",
- "dome_math",
- "dome_time",
+ "dome-animation",
+ "dome-asset",
+ "dome-audio",
+ "dome-ecs",
+ "dome-gpu",
+ "dome-image",
+ "dome-math",
+ "dome-physics",
+ "dome-render",
+ "dome-scene",
+ "dome-schema",
+ "dome-time",
+ "dome-toml",
+ "dome-window",
 ]
 
 [[package]]
-name = "dome_app"
+name = "dome-asset"
 version = "0.1.1"
 dependencies = [
- "dome_animation",
- "dome_asset",
- "dome_audio",
- "dome_ecs",
- "dome_gpu",
- "dome_image",
- "dome_math",
- "dome_physics",
- "dome_render",
- "dome_scene",
- "dome_schema",
- "dome_time",
- "dome_toml",
- "dome_window",
-]
-
-[[package]]
-name = "dome_asset"
-version = "0.1.1"
-dependencies = [
- "dome_animation",
- "dome_audio",
- "dome_gltf",
- "dome_image",
- "dome_math",
- "dome_physics",
- "dome_render",
- "dome_scene",
- "dome_schema",
+ "dome-animation",
+ "dome-audio",
+ "dome-gltf",
+ "dome-image",
+ "dome-math",
+ "dome-physics",
+ "dome-render",
+ "dome-scene",
+ "dome-schema",
  "notify",
 ]
 
 [[package]]
-name = "dome_audio"
+name = "dome-audio"
 version = "0.1.1"
 dependencies = [
- "dome_ecs",
- "dome_math",
+ "dome-ecs",
+ "dome-math",
  "lewton",
  "libloading",
  "windows",
 ]
 
 [[package]]
-name = "dome_ecs"
+name = "dome-cli"
 version = "0.1.1"
 dependencies = [
- "dome_math",
+ "dome-app",
+ "dome-asset",
+ "dome-scene",
+ "dome-schema",
+ "dome-toml",
+ "dome-window",
 ]
 
 [[package]]
-name = "dome_gltf"
+name = "dome-derive"
 version = "0.1.1"
 dependencies = [
- "dome_animation",
- "dome_image",
- "dome_math",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "dome-ecs"
+version = "0.1.1"
+dependencies = [
+ "dome-math",
+]
+
+[[package]]
+name = "dome-gltf"
+version = "0.1.1"
+dependencies = [
+ "dome-animation",
+ "dome-image",
+ "dome-math",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "dome_gpu"
+name = "dome-gpu"
 version = "0.1.1"
 dependencies = [
  "arrayvec",
@@ -502,7 +511,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "dome_image"
+name = "dome-image"
 version = "0.1.1"
 dependencies = [
  "flate2",
@@ -511,94 +520,77 @@ dependencies = [
 ]
 
 [[package]]
-name = "dome_math"
+name = "dome-math"
 version = "0.1.1"
 
 [[package]]
-name = "dome_physics"
+name = "dome-physics"
 version = "0.1.1"
 dependencies = [
  "arrayvec",
- "dome_ecs",
- "dome_math",
- "dome_time",
+ "dome-ecs",
+ "dome-math",
+ "dome-time",
 ]
 
 [[package]]
-name = "dome_project"
-version = "0.1.1"
-dependencies = [
- "dome_scene",
- "dome_toml",
-]
-
-[[package]]
-name = "dome_render"
+name = "dome-render"
 version = "0.1.1"
 dependencies = [
  "arrayvec",
  "bytemuck",
- "dome_animation",
- "dome_ecs",
- "dome_gpu",
- "dome_math",
+ "dome-animation",
+ "dome-ecs",
+ "dome-gpu",
+ "dome-math",
  "half",
  "naga",
  "toml",
 ]
 
 [[package]]
-name = "dome_scene"
+name = "dome-scene"
 version = "0.1.1"
 dependencies = [
- "dome_animation",
- "dome_gltf",
- "dome_math",
- "dome_render",
- "dome_toml",
+ "dome-animation",
+ "dome-gltf",
+ "dome-math",
+ "dome-render",
+ "dome-toml",
 ]
 
 [[package]]
-name = "dome_schema"
+name = "dome-schema"
 version = "0.1.1"
 dependencies = [
- "dome_animation",
- "dome_audio",
- "dome_ecs",
- "dome_gltf",
- "dome_math",
- "dome_physics",
- "dome_render",
- "dome_scene",
- "dome_schema_macro",
- "dome_toml",
+ "dome-animation",
+ "dome-audio",
+ "dome-derive",
+ "dome-ecs",
+ "dome-gltf",
+ "dome-math",
+ "dome-physics",
+ "dome-render",
+ "dome-scene",
+ "dome-toml",
 ]
 
 [[package]]
-name = "dome_schema_macro"
-version = "0.1.1"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "dome_time"
+name = "dome-time"
 version = "0.1.1"
 
 [[package]]
-name = "dome_toml"
+name = "dome-toml"
 version = "0.1.1"
 dependencies = [
  "toml",
 ]
 
 [[package]]
-name = "dome_window"
+name = "dome-window"
 version = "0.1.1"
 dependencies = [
- "dome_time",
+ "dome-time",
  "winit",
 ]
 

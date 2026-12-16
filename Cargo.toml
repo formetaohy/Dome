@@ -35,24 +35,23 @@ unicode-segmentation = "1"
 wgpu = "30"
 windows = "0.62"
 winit = { version = "0.30.13", default-features = false }
-dome_animation = { version = "0.1.1", path = "crates/dome_animation" }
-dome_app = { version = "0.1.1", path = "crates/dome_app" }
-dome_asset = { version = "0.1.1", path = "crates/dome_asset" }
-dome_audio = { version = "0.1.1", path = "crates/dome_audio" }
-dome_ecs = { version = "0.1.1", path = "crates/dome_ecs" }
-dome_gltf = { version = "0.1.1", path = "crates/dome_gltf" }
-dome_gpu = { version = "0.1.1", path = "crates/dome_gpu" }
-dome_image = { version = "0.1.1", path = "crates/dome_image" }
-dome_math = { version = "0.1.1", path = "crates/dome_math" }
-dome_physics = { version = "0.1.1", path = "crates/dome_physics" }
-dome_project = { version = "0.1.1", path = "crates/dome_project" }
-dome_render = { version = "0.1.1", path = "crates/dome_render" }
-dome_scene = { version = "0.1.1", path = "crates/dome_scene" }
-dome_schema = { version = "0.1.1", path = "crates/dome_schema" }
-dome_schema_macro = { version = "0.1.1", path = "crates/dome_schema_macro" }
-dome_time = { version = "0.1.1", path = "crates/dome_time" }
-dome_toml = { version = "0.1.1", path = "crates/dome_toml" }
-dome_window = { version = "0.1.1", path = "crates/dome_window" }
+dome-animation = { version = "0.1.1", path = "crates/dome-animation" }
+dome-app = { version = "0.1.1", path = "crates/dome-app" }
+dome-asset = { version = "0.1.1", path = "crates/dome-asset" }
+dome-audio = { version = "0.1.1", path = "crates/dome-audio" }
+dome-derive = { version = "0.1.1", path = "crates/dome-derive" }
+dome-ecs = { version = "0.1.1", path = "crates/dome-ecs" }
+dome-gltf = { version = "0.1.1", path = "crates/dome-gltf" }
+dome-gpu = { version = "0.1.1", path = "crates/dome-gpu" }
+dome-image = { version = "0.1.1", path = "crates/dome-image" }
+dome-math = { version = "0.1.1", path = "crates/dome-math" }
+dome-physics = { version = "0.1.1", path = "crates/dome-physics" }
+dome-render = { version = "0.1.1", path = "crates/dome-render" }
+dome-scene = { version = "0.1.1", path = "crates/dome-scene" }
+dome-schema = { version = "0.1.1", path = "crates/dome-schema" }
+dome-time = { version = "0.1.1", path = "crates/dome-time" }
+dome-toml = { version = "0.1.1", path = "crates/dome-toml" }
+dome-window = { version = "0.1.1", path = "crates/dome-window" }
 
 
 [workspace.lints.rust]

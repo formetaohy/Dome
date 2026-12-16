@@ -1,0 +1,25 @@
+[package]
+name = "dome-cli"
+version.workspace = true
+edition.workspace = true
+description = "The Dome engine command line: its commands, flags, project layout and command reports"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+
+[[bin]]
+name = "dome"
+path = "src/main.rs"
+
+[dependencies]
+dome-app = { workspace = true }
+dome-asset = { workspace = true }
+dome-scene = { workspace = true }
+dome-schema = { workspace = true }
+dome-toml = { workspace = true }
+dome-window = { workspace = true }
