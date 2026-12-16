@@ -2,8 +2,9 @@ use crate::document::{
     Document, Extensions, NormalTextureInfo, TextureInfo, TextureTransform as Spec,
 };
 use crate::texture::Texture;
-use dome_material::TextureSlot as Slot;
+pub use dome_material::AlphaMode;
 use dome_material::default as shared;
+use dome_material::{MaterialFactors, TextureSlot as Slot};
 use dome_math::{Vec2, Vec3};
 
 const TEXTURE_TRANSFORM: &str = "KHR_texture_transform";
@@ -113,13 +114,6 @@ struct Anisotropy {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AlphaMode {
-    Opaque,
-    Mask,
-    Blend,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextureCoordinate {
     First,
     Second,
@@ -165,41 +159,23 @@ pub struct TextureSlot {
 }
 
 pub struct Material {
-    pub base_color: Vec3,
-    pub alpha: f32,
-    pub alpha_mode: AlphaMode,
-    pub alpha_cutoff: f32,
-    pub double_sided: bool,
+    pub factors: MaterialFactors,
     pub textures: [Option<TextureSlot>; Slot::COUNT],
-    pub metallic: f32,
-    pub roughness: f32,
-    pub normal_scale: f32,
-    pub occlusion_strength: f32,
-    pub emissive: Vec3,
-    pub emissive_strength: f32,
-    pub dielectric: f32,
-    pub specular: f32,
-    pub specular_color: Vec3,
-    pub unlit: bool,
-    pub clearcoat: f32,
-    pub clearcoat_roughness: f32,
-    pub clearcoat_normal_scale: f32,
-    pub sheen_color: Vec3,
-    pub sheen_roughness: f32,
-    pub anisotropy: f32,
-    pub anisotropy_rotation: f32,
-    pub ior: f32,
-    pub transmission: f32,
-    pub thickness: f32,
-    pub attenuation_color: Vec3,
-    pub attenuation_distance: f32,
-    pub iridescence: f32,
-    pub iridescence_ior: f32,
-    pub iridescence_thickness_minimum: f32,
-    pub iridescence_thickness_maximum: f32,
-    pub dispersion: f32,
 }
 
+impl std::ops::Deref for Material {
+    type Target = MaterialFactors;
+
+    fn deref(&self) -> &MaterialFactors {
+        &self.factors
+    }
+}
+
+impl std::ops::DerefMut for Material {
+    fn deref_mut(&mut self) -> &mut MaterialFactors {
+        &mut self.factors
+    }
+}
 impl Material {
     pub fn texture(&self, slot: Slot) -> Option<TextureSlot> {
         self.textures[slot.index()]
@@ -235,19 +211,18 @@ pub(crate) fn build(
                 Some("BLEND") => AlphaMode::Blend,
                 Some(mode) => return Err(format!("{held} holds the alpha mode {mode}")),
             };
+            let mut factors = MaterialFactors {
+                alpha_mode,
+                ..MaterialFactors::default()
+            };
             let pbr = material.pbr_metallic_roughness.as_ref();
-            let base_color = pbr.and_then(|pbr| pbr.base_color_factor).unwrap_or([
-                shared::BASE_COLOR.x,
-                shared::BASE_COLOR.y,
-                shared::BASE_COLOR.z,
-                shared::ALPHA,
-            ]);
-            if !base_color.iter().all(|value| (0.0..=1.0).contains(value)) {
-                return Err(format!("{held} holds the base color {base_color:?}"));
+            if let Some(base_color) = pbr.and_then(|pbr| pbr.base_color_factor) {
+                factors.base_color =
+                    Vec3::from_array([base_color[0], base_color[1], base_color[2]]);
+                factors.alpha = base_color[3];
             }
-            let alpha_cutoff = material.alpha_cutoff.unwrap_or(shared::ALPHA_CUTOFF);
-            if !alpha_cutoff.is_finite() || alpha_cutoff < 0.0 {
-                return Err(format!("{held} holds the alpha cutoff {alpha_cutoff}"));
+            if let Some(alpha_cutoff) = material.alpha_cutoff {
+                factors.alpha_cutoff = alpha_cutoff;
             }
             let mut slots = [None; Slot::COUNT];
             slots[Slot::BaseColor.index()] = pbr
@@ -258,156 +233,51 @@ pub(crate) fn build(
                 .and_then(|pbr| pbr.metallic_roughness_texture.as_ref())
                 .map(|info| slot(info, sources, &held))
                 .transpose()?;
-            let metallic = pbr
-                .and_then(|pbr| pbr.metallic_factor)
-                .unwrap_or(shared::METALLIC);
-            let roughness = pbr
-                .and_then(|pbr| pbr.roughness_factor)
-                .unwrap_or(shared::ROUGHNESS);
-            if !(0.0..=1.0).contains(&metallic) {
-                return Err(format!("{held} holds metallic {metallic}"));
+            if let Some(metallic) = pbr.and_then(|pbr| pbr.metallic_factor) {
+                factors.metallic = metallic;
             }
-            if !(0.0..=1.0).contains(&roughness) {
-                return Err(format!("{held} holds roughness {roughness}"));
+            if let Some(roughness) = pbr.and_then(|pbr| pbr.roughness_factor) {
+                factors.roughness = roughness;
             }
             slots[Slot::Normal.index()] = material
                 .normal_texture
                 .as_ref()
                 .map(|info| slot(&info.info, sources, &held))
                 .transpose()?;
-            let normal_scale = material
-                .normal_texture
-                .as_ref()
-                .and_then(|info| info.scale)
-                .unwrap_or(shared::NORMAL_SCALE);
-            if !normal_scale.is_finite() {
-                return Err(format!("{held} holds normal scale {normal_scale}"));
+            if let Some(scale) = material.normal_texture.as_ref().and_then(|info| info.scale) {
+                factors.normal_scale = scale;
             }
             slots[Slot::Occlusion.index()] = material
                 .occlusion_texture
                 .as_ref()
                 .map(|info| slot(&info.info, sources, &held))
                 .transpose()?;
-            let occlusion_strength = material
+            if let Some(strength) = material
                 .occlusion_texture
                 .as_ref()
                 .and_then(|info| info.strength)
-                .unwrap_or(shared::OCCLUSION_STRENGTH);
-            if !(0.0..=1.0).contains(&occlusion_strength) {
-                return Err(format!(
-                    "{held} holds occlusion strength {occlusion_strength}"
-                ));
+            {
+                factors.occlusion_strength = strength;
             }
-            let emissive = material
-                .emissive_factor
-                .unwrap_or(shared::EMISSIVE.to_array());
-            if !emissive.iter().all(|value| (0.0..=1.0).contains(value)) {
-                return Err(format!("{held} emits the light {emissive:?}"));
+            if let Some(emissive) = material.emissive_factor {
+                factors.emissive = Vec3::from_array(emissive);
             }
             slots[Slot::Emissive.index()] = material
                 .emissive_texture
                 .as_ref()
                 .map(|info| slot(info, sources, &held))
                 .transpose()?;
-            let held_ext = extensions(material, &mut slots, sources, &held)?;
+            if let Some(double_sided) = material.double_sided {
+                factors.double_sided = double_sided;
+            }
+            extensions(material, &mut slots, sources, &held, &mut factors)?;
+            factors.validate(&held)?;
             Ok(Material {
-                base_color: Vec3::new(base_color[0], base_color[1], base_color[2]),
-                alpha: base_color[3],
-                alpha_mode,
-                alpha_cutoff,
-                double_sided: material.double_sided.unwrap_or(shared::DOUBLE_SIDED),
+                factors,
                 textures: slots,
-                metallic,
-                roughness,
-                normal_scale,
-                occlusion_strength,
-                emissive: Vec3::new(emissive[0], emissive[1], emissive[2]),
-                emissive_strength: held_ext.strength,
-                dielectric: held_ext.dielectric,
-                specular: held_ext.specular,
-                specular_color: held_ext.specular_color,
-                unlit: held_ext.unlit,
-                clearcoat: held_ext.clearcoat,
-                clearcoat_roughness: held_ext.clearcoat_roughness,
-                clearcoat_normal_scale: held_ext.clearcoat_normal_scale,
-                sheen_color: held_ext.sheen_color,
-                sheen_roughness: held_ext.sheen_roughness,
-                anisotropy: held_ext.anisotropy,
-                anisotropy_rotation: held_ext.anisotropy_rotation,
-                ior: held_ext.ior,
-                transmission: held_ext.transmission,
-                thickness: held_ext.thickness,
-                attenuation_color: held_ext.attenuation_color,
-                attenuation_distance: held_ext.attenuation_distance,
-                iridescence: held_ext.iridescence,
-                iridescence_ior: held_ext.iridescence_ior,
-                iridescence_thickness_minimum: held_ext.iridescence_thickness_minimum,
-                iridescence_thickness_maximum: held_ext.iridescence_thickness_maximum,
-                dispersion: held_ext.dispersion,
             })
         })
         .collect()
-}
-
-struct Resolved {
-    strength: f32,
-    dielectric: f32,
-    specular: f32,
-    specular_color: Vec3,
-    unlit: bool,
-    clearcoat: f32,
-    clearcoat_roughness: f32,
-    clearcoat_normal_scale: f32,
-    sheen_color: Vec3,
-    sheen_roughness: f32,
-    anisotropy: f32,
-    anisotropy_rotation: f32,
-    ior: f32,
-    transmission: f32,
-    thickness: f32,
-    attenuation_color: Vec3,
-    attenuation_distance: f32,
-    iridescence: f32,
-    iridescence_ior: f32,
-    iridescence_thickness_minimum: f32,
-    iridescence_thickness_maximum: f32,
-    dispersion: f32,
-}
-
-impl Default for Resolved {
-    fn default() -> Self {
-        Self {
-            strength: shared::EMISSIVE_STRENGTH,
-            dielectric: shared::DIELECTRIC,
-            specular: shared::SPECULAR,
-            specular_color: shared::SPECULAR_COLOR,
-            unlit: shared::UNLIT,
-            clearcoat: shared::CLEARCOAT,
-            clearcoat_roughness: shared::CLEARCOAT_ROUGHNESS,
-            clearcoat_normal_scale: shared::CLEARCOAT_NORMAL_SCALE,
-            sheen_color: shared::SHEEN_COLOR,
-            sheen_roughness: shared::SHEEN_ROUGHNESS,
-            anisotropy: shared::ANISOTROPY,
-            anisotropy_rotation: shared::ANISOTROPY_ROTATION,
-            ior: shared::IOR,
-            transmission: shared::TRANSMISSION,
-            thickness: shared::THICKNESS,
-            attenuation_color: shared::ATTENUATION_COLOR,
-            attenuation_distance: shared::ATTENUATION_DISTANCE,
-            iridescence: shared::IRIDESCENCE,
-            iridescence_ior: shared::IRIDESCENCE_IOR,
-            iridescence_thickness_minimum: shared::IRIDESCENCE_THICKNESS_MINIMUM,
-            iridescence_thickness_maximum: shared::IRIDESCENCE_THICKNESS_MAXIMUM,
-            dispersion: shared::DISPERSION,
-        }
-    }
-}
-
-fn unit(value: f32, what: &str, name: &str) -> Result<f32, String> {
-    if !value.is_finite() || !(0.0..=1.0).contains(&value) {
-        return Err(format!("{what} holds the {name} factor {value}"));
-    }
-    Ok(value)
 }
 
 fn extensions(
@@ -415,10 +285,10 @@ fn extensions(
     slots: &mut [Option<TextureSlot>; Slot::COUNT],
     sources: &[Texture],
     what: &str,
-) -> Result<Resolved, String> {
-    let mut held = Resolved::default();
+    factors: &mut MaterialFactors,
+) -> Result<(), String> {
     let Some(extensions) = &material.extensions else {
-        return Ok(held);
+        return Ok(());
     };
     if let Some(name) = extensions
         .names()
@@ -426,49 +296,37 @@ fn extensions(
     {
         return Err(format!("{what} uses the extension {name}"));
     }
-    held.strength = extensions
+    if let Some(strength) = extensions
         .parse::<EmissiveStrength>(EMISSIVE_STRENGTH)
         .map_err(|error| format!("{what} holds the emissive strength {error}"))?
         .and_then(|item| item.emissive_strength)
-        .unwrap_or(shared::EMISSIVE_STRENGTH);
-    if !held.strength.is_finite() || held.strength < 0.0 {
-        return Err(format!(
-            "{what} holds the emissive strength {}",
-            held.strength
-        ));
+    {
+        factors.emissive_strength = strength;
     }
     let ior = extensions
         .parse::<Ior>(IOR)
         .map_err(|error| format!("{what} holds the index of refraction {error}"))?
         .and_then(|item| item.ior)
-        .unwrap_or(shared::IOR);
+        .unwrap_or(factors.ior);
     if !ior.is_finite() || ior < 1.0 {
         return Err(format!("{what} holds the index of refraction {ior}"));
     }
     let ratio = (ior - 1.0) / (ior + 1.0);
-    held.dielectric = ratio * ratio;
-    held.ior = ior;
+    factors.dielectric = ratio * ratio;
+    factors.ior = ior;
     if let Some(specular) = extensions
         .parse::<Specular>(SPECULAR)
         .map_err(|error| format!("{what} holds the specular extension {error}"))?
     {
-        held.specular = unit(
-            specular.specular_factor.unwrap_or(shared::SPECULAR),
-            what,
-            "specular",
-        )?;
-        if let Some(color) = specular.specular_color_factor {
-            if !color.iter().all(|value| value.is_finite() && *value >= 0.0) {
-                return Err(format!("{what} holds the specular color {color:?}"));
-            }
-            held.specular_color = Vec3::new(color[0], color[1], color[2]);
+        if let Some(factor) = specular.specular_factor {
+            factors.specular = factor;
         }
-        let dielectric_factor = unit(
-            specular.dielectric_factor.unwrap_or(1.0),
-            what,
-            "dielectric",
-        )?;
-        held.dielectric = ratio * ratio * dielectric_factor;
+        if let Some(color) = specular.specular_color_factor {
+            factors.specular_color = Vec3::from_array(color);
+        }
+        if let Some(dielectric_factor) = specular.dielectric_factor {
+            factors.dielectric = ratio * ratio * dielectric_factor;
+        }
         slots[Slot::Specular.index()] = specular
             .specular_texture
             .as_ref()
@@ -484,28 +342,18 @@ fn extensions(
         .parse::<Clearcoat>(CLEARCOAT)
         .map_err(|error| format!("{what} holds the clearcoat extension {error}"))?
     {
-        held.clearcoat = unit(
-            clearcoat.clearcoat_factor.unwrap_or(shared::CLEARCOAT),
-            what,
-            "clearcoat",
-        )?;
-        held.clearcoat_roughness = unit(
-            clearcoat
-                .clearcoat_roughness_factor
-                .unwrap_or(shared::CLEARCOAT_ROUGHNESS),
-            what,
-            "clearcoat roughness",
-        )?;
-        held.clearcoat_normal_scale = clearcoat
+        if let Some(factor) = clearcoat.clearcoat_factor {
+            factors.clearcoat = factor;
+        }
+        if let Some(roughness) = clearcoat.clearcoat_roughness_factor {
+            factors.clearcoat_roughness = roughness;
+        }
+        if let Some(scale) = clearcoat
             .clearcoat_normal_texture
             .as_ref()
             .and_then(|info| info.scale)
-            .unwrap_or(shared::CLEARCOAT_NORMAL_SCALE);
-        if !held.clearcoat_normal_scale.is_finite() {
-            return Err(format!(
-                "{what} holds the clearcoat normal scale {}",
-                held.clearcoat_normal_scale
-            ));
+        {
+            factors.clearcoat_normal_scale = scale;
         }
         slots[Slot::Clearcoat.index()] = clearcoat
             .clearcoat_texture
@@ -527,20 +375,12 @@ fn extensions(
         .parse::<Sheen>(SHEEN)
         .map_err(|error| format!("{what} holds the sheen extension {error}"))?
     {
-        let color = sheen
-            .sheen_color_factor
-            .unwrap_or(shared::SHEEN_COLOR.to_array());
-        if !color.iter().all(|value| (0.0..=1.0).contains(value)) {
-            return Err(format!("{what} holds the sheen color {color:?}"));
+        if let Some(color) = sheen.sheen_color_factor {
+            factors.sheen_color = Vec3::from_array(color);
         }
-        held.sheen_color = Vec3::new(color[0], color[1], color[2]);
-        held.sheen_roughness = unit(
-            sheen
-                .sheen_roughness_factor
-                .unwrap_or(shared::SHEEN_ROUGHNESS),
-            what,
-            "sheen roughness",
-        )?;
+        if let Some(roughness) = sheen.sheen_roughness_factor {
+            factors.sheen_roughness = roughness;
+        }
         slots[Slot::SheenColor.index()] = sheen
             .sheen_color_texture
             .as_ref()
@@ -556,19 +396,11 @@ fn extensions(
         .parse::<Anisotropy>(ANISOTROPY)
         .map_err(|error| format!("{what} holds the anisotropy extension {error}"))?
     {
-        held.anisotropy = unit(
-            anisotropy.anisotropy_strength.unwrap_or(shared::ANISOTROPY),
-            what,
-            "anisotropy strength",
-        )?;
-        held.anisotropy_rotation = anisotropy
-            .anisotropy_rotation
-            .unwrap_or(shared::ANISOTROPY_ROTATION);
-        if !held.anisotropy_rotation.is_finite() {
-            return Err(format!(
-                "{what} holds the anisotropy rotation {}",
-                held.anisotropy_rotation
-            ));
+        if let Some(strength) = anisotropy.anisotropy_strength {
+            factors.anisotropy = strength;
+        }
+        if let Some(rotation) = anisotropy.anisotropy_rotation {
+            factors.anisotropy_rotation = rotation;
         }
         slots[Slot::Anisotropy.index()] = anisotropy
             .anisotropy_texture
@@ -580,13 +412,9 @@ fn extensions(
         .parse::<Transmission>(TRANSMISSION)
         .map_err(|error| format!("{what} holds the transmission extension {error}"))?
     {
-        held.transmission = unit(
-            transmission
-                .transmission_factor
-                .unwrap_or(shared::TRANSMISSION),
-            what,
-            "transmission",
-        )?;
+        if let Some(factor) = transmission.transmission_factor {
+            factors.transmission = factor;
+        }
         slots[Slot::Transmission.index()] = transmission
             .transmission_texture
             .as_ref()
@@ -597,29 +425,15 @@ fn extensions(
         .parse::<Volume>(VOLUME)
         .map_err(|error| format!("{what} holds the volume extension {error}"))?
     {
-        held.thickness = volume.thickness_factor.unwrap_or(shared::THICKNESS);
-        if !held.thickness.is_finite() || held.thickness < 0.0 {
-            return Err(format!(
-                "{what} holds the thickness factor {}",
-                held.thickness
-            ));
+        if let Some(thickness) = volume.thickness_factor {
+            factors.thickness = thickness;
         }
-        held.attenuation_distance = volume
-            .attenuation_distance
-            .unwrap_or(shared::ATTENUATION_DISTANCE);
-        if held.attenuation_distance.is_nan() || held.attenuation_distance <= 0.0 {
-            return Err(format!(
-                "{what} holds the attenuation distance {}",
-                held.attenuation_distance
-            ));
+        if let Some(distance) = volume.attenuation_distance {
+            factors.attenuation_distance = distance;
         }
-        let color = volume
-            .attenuation_color
-            .unwrap_or(shared::ATTENUATION_COLOR.to_array());
-        if !color.iter().all(|value| (0.0..=1.0).contains(value)) {
-            return Err(format!("{what} holds the attenuation color {color:?}"));
+        if let Some(color) = volume.attenuation_color {
+            factors.attenuation_color = Vec3::from_array(color);
         }
-        held.attenuation_color = Vec3::new(color[0], color[1], color[2]);
         slots[Slot::Thickness.index()] = volume
             .thickness_texture
             .as_ref()
@@ -630,41 +444,17 @@ fn extensions(
         .parse::<Iridescence>(IRIDESCENCE)
         .map_err(|error| format!("{what} holds the iridescence extension {error}"))?
     {
-        held.iridescence = unit(
-            iridescence
-                .iridescence_factor
-                .unwrap_or(shared::IRIDESCENCE),
-            what,
-            "iridescence",
-        )?;
-        held.iridescence_ior = iridescence
-            .iridescence_ior
-            .unwrap_or(shared::IRIDESCENCE_IOR);
-        if !held.iridescence_ior.is_finite() || held.iridescence_ior < 1.0 {
-            return Err(format!(
-                "{what} holds the iridescence index of refraction {}",
-                held.iridescence_ior
-            ));
+        if let Some(factor) = iridescence.iridescence_factor {
+            factors.iridescence = factor;
         }
-        held.iridescence_thickness_minimum = iridescence
-            .iridescence_thickness_minimum
-            .unwrap_or(shared::IRIDESCENCE_THICKNESS_MINIMUM);
-        held.iridescence_thickness_maximum = iridescence
-            .iridescence_thickness_maximum
-            .unwrap_or(shared::IRIDESCENCE_THICKNESS_MAXIMUM);
-        for (value, name) in [
-            (
-                held.iridescence_thickness_minimum,
-                "iridescence thickness minimum",
-            ),
-            (
-                held.iridescence_thickness_maximum,
-                "iridescence thickness maximum",
-            ),
-        ] {
-            if !value.is_finite() || value < 0.0 {
-                return Err(format!("{what} holds the {name} {value}"));
-            }
+        if let Some(ior) = iridescence.iridescence_ior {
+            factors.iridescence_ior = ior;
+        }
+        if let Some(minimum) = iridescence.iridescence_thickness_minimum {
+            factors.iridescence_thickness_minimum = minimum;
+        }
+        if let Some(maximum) = iridescence.iridescence_thickness_maximum {
+            factors.iridescence_thickness_maximum = maximum;
         }
         slots[Slot::Iridescence.index()] = iridescence
             .iridescence_texture
@@ -680,16 +470,13 @@ fn extensions(
     if let Some(dispersion) = extensions
         .parse::<Dispersion>(DISPERSION)
         .map_err(|error| format!("{what} holds the dispersion extension {error}"))?
+        && let Some(value) = dispersion.dispersion
     {
-        held.dispersion = dispersion.dispersion.unwrap_or(shared::DISPERSION);
-        if !held.dispersion.is_finite() || held.dispersion < 0.0 {
-            return Err(format!("{what} holds the dispersion {}", held.dispersion));
-        }
+        factors.dispersion = value;
     }
-    held.unlit = extensions.contains(UNLIT);
-    Ok(held)
+    factors.unlit = extensions.contains(UNLIT);
+    Ok(())
 }
-
 fn slot(info: &TextureInfo, textures: &[Texture], what: &str) -> Result<TextureSlot, String> {
     let (transform, coordinate) = placement(info.extensions.as_ref(), info.tex_coord, what)?;
     if info.index >= textures.len() {
@@ -760,8 +547,8 @@ mod tests {
 
     #[test]
     fn resolved_defaults_follow_the_shared_table() {
-        let held = Resolved::default();
-        assert_eq!(held.strength, shared::EMISSIVE_STRENGTH);
+        let held = MaterialFactors::default();
+        assert_eq!(held.emissive_strength, shared::EMISSIVE_STRENGTH);
         assert_eq!(held.dielectric, shared::DIELECTRIC);
         assert_eq!(held.specular, shared::SPECULAR);
         assert_eq!(held.specular_color, shared::SPECULAR_COLOR);

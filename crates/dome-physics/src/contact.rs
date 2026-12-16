@@ -6,6 +6,7 @@ use crate::segment::{closest_point_segment, closest_segment_segment};
 use crate::shape::capsule_segment;
 use crate::solid::Solid;
 use arrayvec::ArrayVec;
+use dome_ecs::{State, StateHasher};
 use dome_math::{Vec2, Vec3};
 
 pub(crate) const CONTACT_GAP: f32 = 0.01;
@@ -675,4 +676,23 @@ fn perpendicular(direction: Vec3) -> Vec3 {
         Vec3::Z
     };
     axis.cross(reference).normalize()
+}
+
+impl State for Manifold {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_vec3(self.normal);
+        state.feed_u32(self.part);
+        state.feed_u64(self.points.len() as u64);
+        for point in &self.points {
+            point.feed_state(state);
+        }
+    }
+}
+
+impl State for ManifoldPoint {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_vec3(self.position);
+        state.feed_f32(self.separation);
+        state.feed_u64(self.feature);
+    }
 }

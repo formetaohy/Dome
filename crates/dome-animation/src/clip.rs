@@ -1,110 +1,120 @@
+use dome_material::MaterialProperty;
+use dome_material::material_animated_properties;
 use dome_math::{Quat, Vec3};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Property {
-    Translation,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SampleShape {
+    Scalar,
+    Vector,
+    Vector4,
     Rotation,
-    Scale,
     Weights,
-    Emissive,
-    Intensity,
-    Color,
-    EmissiveStrength,
-    BaseColor,
-    Metallic,
-    Roughness,
-    Range,
-    SpotInner,
-    SpotOuter,
-    Dispersion,
-    SheenColor,
-    SheenRoughness,
-    Clearcoat,
-    ClearcoatRoughness,
-    Iridescence,
-    Ior,
-    IridescenceIor,
-    IridescenceThicknessMinimum,
-    IridescenceThicknessMaximum,
-    Transmission,
-    Specular,
-    AttenuationColor,
-    AttenuationDistance,
-    Thickness,
-    SpecularColor,
 }
+
+macro_rules! property_components {
+    (scalar) => {
+        1
+    };
+    (vector3) => {
+        3
+    };
+    (vector4) => {
+        4
+    };
+}
+
+macro_rules! property_shape {
+    (scalar) => {
+        SampleShape::Scalar
+    };
+    (vector3) => {
+        SampleShape::Vector
+    };
+    (vector4) => {
+        SampleShape::Vector4
+    };
+}
+
+macro_rules! define_property {
+    ($(($variant:ident, $gltf:literal, $kind:ident)),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum Property {
+            Translation,
+            Rotation,
+            Scale,
+            Weights,
+            Intensity,
+            Color,
+            Range,
+            SpotInner,
+            SpotOuter,
+            $($variant),*
+        }
+
+        impl Property {
+            pub fn components(self) -> usize {
+                match self {
+                    Self::Rotation | Self::Weights => 4,
+                    Self::Translation | Self::Scale | Self::Color => 3,
+                    Self::Intensity | Self::Range | Self::SpotInner | Self::SpotOuter => 1,
+                    $(Self::$variant => property_components!($kind)),*
+                }
+            }
+
+            pub fn name(self) -> &'static str {
+                match self {
+                    Self::Translation => "translation",
+                    Self::Rotation => "rotation",
+                    Self::Scale => "scale",
+                    Self::Weights => "weights",
+                    Self::Intensity => "intensity",
+                    Self::Color => "color",
+                    Self::Range => "range",
+                    Self::SpotInner => "innerConeAngle",
+                    Self::SpotOuter => "outerConeAngle",
+                    $(Self::$variant => $gltf),*
+                }
+            }
+
+            pub fn material(self) -> Option<MaterialProperty> {
+                match self {
+                    Self::Translation
+                    | Self::Rotation
+                    | Self::Scale
+                    | Self::Weights
+                    | Self::Intensity
+                    | Self::Color
+                    | Self::Range
+                    | Self::SpotInner
+                    | Self::SpotOuter => None,
+                    $(Self::$variant => Some(MaterialProperty::$variant)),*
+                }
+            }
+
+            pub fn from_material(property: MaterialProperty) -> Self {
+                match property {
+                    $(MaterialProperty::$variant => Self::$variant),*
+                }
+            }
+
+            fn shape(self) -> SampleShape {
+                match self {
+                    Self::Rotation => SampleShape::Rotation,
+                    Self::Weights => SampleShape::Weights,
+                    Self::Translation | Self::Scale | Self::Color => SampleShape::Vector,
+                    Self::Intensity | Self::Range | Self::SpotInner | Self::SpotOuter => {
+                        SampleShape::Scalar
+                    }
+                    $(Self::$variant => property_shape!($kind)),*
+                }
+            }
+        }
+    };
+}
+
+material_animated_properties!(define_property);
 
 pub const SPOT_CONE_TOLERANCE: f32 = 0.00001;
-
-impl Property {
-    pub fn components(self) -> usize {
-        match self {
-            Self::Rotation | Self::Weights | Self::BaseColor => 4,
-            Self::Translation
-            | Self::Scale
-            | Self::Emissive
-            | Self::Color
-            | Self::SheenColor
-            | Self::AttenuationColor
-            | Self::SpecularColor => 3,
-            Self::Intensity
-            | Self::EmissiveStrength
-            | Self::Metallic
-            | Self::Roughness
-            | Self::Range
-            | Self::SpotInner
-            | Self::SpotOuter
-            | Self::Dispersion
-            | Self::SheenRoughness
-            | Self::Clearcoat
-            | Self::ClearcoatRoughness
-            | Self::Iridescence
-            | Self::Ior
-            | Self::IridescenceIor
-            | Self::IridescenceThicknessMinimum
-            | Self::IridescenceThicknessMaximum
-            | Self::Transmission
-            | Self::Specular
-            | Self::AttenuationDistance
-            | Self::Thickness => 1,
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Translation => "translation",
-            Self::Rotation => "rotation",
-            Self::Scale => "scale",
-            Self::Weights => "weights",
-            Self::Emissive => "emissiveFactor",
-            Self::Intensity => "intensity",
-            Self::Color => "color",
-            Self::EmissiveStrength => "emissiveStrength",
-            Self::BaseColor => "baseColorFactor",
-            Self::Metallic => "metallicFactor",
-            Self::Roughness => "roughnessFactor",
-            Self::Range => "range",
-            Self::SpotInner => "innerConeAngle",
-            Self::SpotOuter => "outerConeAngle",
-            Self::Dispersion => "dispersion",
-            Self::SheenColor => "sheenColorFactor",
-            Self::SheenRoughness => "sheenRoughnessFactor",
-            Self::Clearcoat => "clearcoatFactor",
-            Self::ClearcoatRoughness => "clearcoatRoughnessFactor",
-            Self::Iridescence => "iridescenceFactor",
-            Self::Ior => "ior",
-            Self::IridescenceIor => "iridescenceIor",
-            Self::IridescenceThicknessMinimum => "iridescenceThicknessMinimum",
-            Self::IridescenceThicknessMaximum => "iridescenceThicknessMaximum",
-            Self::Transmission => "transmissionFactor",
-            Self::Specular => "specularFactor",
-            Self::AttenuationColor => "attenuationColor",
-            Self::AttenuationDistance => "attenuationDistance",
-            Self::Thickness => "thicknessFactor",
-            Self::SpecularColor => "specularColorFactor",
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Interpolation {
@@ -219,8 +229,8 @@ impl Track {
         let components = self.property.components();
         for key in 0..self.times.len() {
             let at = self.interpolation.value_slot(key) * components;
-            match self.property {
-                Property::Rotation => {
+            match self.property.shape() {
+                SampleShape::Rotation => {
                     let values = self.values[at..at + 4].iter().map(|value| value * value);
                     if values.sum::<f32>() <= 0.0 {
                         return Err(format!(
@@ -229,7 +239,7 @@ impl Track {
                         ));
                     }
                 }
-                Property::Scale => {
+                SampleShape::Vector if self.property == Property::Scale => {
                     for axis in 0..components {
                         if self.values[at + axis] == 0.0 {
                             return Err(format!(
@@ -251,34 +261,7 @@ impl Track {
                         }
                     }
                 }
-                Property::Translation
-                | Property::Weights
-                | Property::Emissive
-                | Property::Intensity
-                | Property::Color
-                | Property::EmissiveStrength
-                | Property::BaseColor
-                | Property::Metallic
-                | Property::Roughness
-                | Property::Range
-                | Property::SpotInner
-                | Property::SpotOuter
-                | Property::Dispersion
-                | Property::SheenColor
-                | Property::SpecularColor
-                | Property::SheenRoughness
-                | Property::Clearcoat
-                | Property::ClearcoatRoughness
-                | Property::Ior
-                | Property::IridescenceIor
-                | Property::IridescenceThicknessMinimum
-                | Property::IridescenceThicknessMaximum
-                | Property::Transmission
-                | Property::Specular
-                | Property::AttenuationColor
-                | Property::AttenuationDistance
-                | Property::Thickness
-                | Property::Iridescence => {}
+                _ => {}
             }
         }
         Ok(())
@@ -352,53 +335,33 @@ impl Track {
     }
 
     fn linear(&self, a: usize, b: usize, phase: f32) -> Sample {
-        if self.property == Property::Rotation {
-            let first = self.quaternion(a);
-            let second = self.quaternion(b);
-            return Sample::Rotation(first.slerp(second, phase));
+        let mix = |width: usize| -> [f32; 4] {
+            let mut values = [0.0; 4];
+            for (index, value) in values.iter_mut().enumerate().take(width) {
+                *value = self.values[a + index] * (1.0 - phase) + self.values[b + index] * phase;
+            }
+            values
+        };
+        match self.property.shape() {
+            SampleShape::Rotation => {
+                let first = self.quaternion(a);
+                let second = self.quaternion(b);
+                Sample::Rotation(first.slerp(second, phase))
+            }
+            SampleShape::Weights | SampleShape::Vector4 => {
+                let values = mix(4);
+                if self.property == Property::Weights {
+                    Sample::Weights(values)
+                } else {
+                    Sample::Vector4(values)
+                }
+            }
+            SampleShape::Scalar => Sample::Scalar(mix(1)[0]),
+            SampleShape::Vector => {
+                let values = mix(3);
+                Sample::Vector(Vec3::new(values[0], values[1], values[2]))
+            }
         }
-        if self.property == Property::Weights {
-            let first = self.weights4(a);
-            let second = self.weights4(b);
-            return Sample::Weights(std::array::from_fn(|index| {
-                first[index] * (1.0 - phase) + second[index] * phase
-            }));
-        }
-        if matches!(
-            self.property,
-            Property::Intensity
-                | Property::EmissiveStrength
-                | Property::Metallic
-                | Property::Roughness
-                | Property::Range
-                | Property::SpotInner
-                | Property::SpotOuter
-                | Property::Dispersion
-                | Property::SheenRoughness
-                | Property::Clearcoat
-                | Property::ClearcoatRoughness
-                | Property::Iridescence
-                | Property::Ior
-                | Property::IridescenceIor
-                | Property::IridescenceThicknessMinimum
-                | Property::IridescenceThicknessMaximum
-                | Property::Transmission
-                | Property::Specular
-                | Property::AttenuationDistance
-                | Property::Thickness
-        ) {
-            return Sample::Scalar(self.values[a] * (1.0 - phase) + self.values[b] * phase);
-        }
-        if self.property == Property::BaseColor {
-            let first = self.weights4(a);
-            let second = self.weights4(b);
-            return Sample::Vector4(std::array::from_fn(|index| {
-                first[index] * (1.0 - phase) + second[index] * phase
-            }));
-        }
-        let first = self.vector(a);
-        let second = self.vector(b);
-        Sample::Vector(first * (1.0 - phase) + second * phase)
     }
 
     fn cubic(
@@ -416,85 +379,39 @@ impl Track {
         let h10 = phase3 - 2.0 * phase2 + phase;
         let h01 = -2.0 * phase3 + 3.0 * phase2;
         let h11 = phase3 - phase2;
-        let mix = |index: usize| {
-            h00 * self.values[a + index]
-                + h10 * span * self.values[out + index]
-                + h01 * self.values[b + index]
-                + h11 * span * self.values[incoming + index]
+        let mix = |width: usize| -> [f32; 4] {
+            let mut values = [0.0; 4];
+            for (index, value) in values.iter_mut().enumerate().take(width) {
+                *value = h00 * self.values[a + index]
+                    + h10 * span * self.values[out + index]
+                    + h01 * self.values[b + index]
+                    + h11 * span * self.values[incoming + index];
+            }
+            values
         };
-        if self.property == Property::Rotation {
-            let values = [mix(0), mix(1), mix(2), mix(3)];
-            let rotation = Quat::new(values[0], values[1], values[2], values[3]);
-            return Sample::Rotation(rotation.normalize());
+        match self.property.shape() {
+            SampleShape::Rotation => {
+                let values = mix(4);
+                let rotation = Quat::new(values[0], values[1], values[2], values[3]);
+                Sample::Rotation(rotation.normalize())
+            }
+            SampleShape::Weights => Sample::Weights(mix(4)),
+            SampleShape::Scalar => Sample::Scalar(mix(1)[0]),
+            SampleShape::Vector4 => Sample::Vector4(mix(4)),
+            SampleShape::Vector => {
+                let values = mix(3);
+                Sample::Vector(Vec3::new(values[0], values[1], values[2]))
+            }
         }
-        if self.property == Property::Weights {
-            return Sample::Weights([mix(0), mix(1), mix(2), mix(3)]);
-        }
-        if matches!(
-            self.property,
-            Property::Intensity
-                | Property::EmissiveStrength
-                | Property::Metallic
-                | Property::Roughness
-                | Property::Range
-                | Property::SpotInner
-                | Property::SpotOuter
-                | Property::Dispersion
-                | Property::SheenRoughness
-                | Property::Clearcoat
-                | Property::ClearcoatRoughness
-                | Property::Iridescence
-                | Property::Ior
-                | Property::IridescenceIor
-                | Property::IridescenceThicknessMinimum
-                | Property::IridescenceThicknessMaximum
-                | Property::Transmission
-                | Property::Specular
-                | Property::AttenuationDistance
-                | Property::Thickness
-        ) {
-            return Sample::Scalar(mix(0));
-        }
-        if self.property == Property::BaseColor {
-            return Sample::Vector4([mix(0), mix(1), mix(2), mix(3)]);
-        }
-        let values = [mix(0), mix(1), mix(2)];
-        Sample::Vector(Vec3::new(values[0], values[1], values[2]))
     }
 
     fn decode(&self, at: usize) -> Sample {
-        if self.property == Property::Rotation {
-            Sample::Rotation(self.quaternion(at))
-        } else if self.property == Property::Weights {
-            Sample::Weights(self.weights4(at))
-        } else if matches!(
-            self.property,
-            Property::Intensity
-                | Property::EmissiveStrength
-                | Property::Metallic
-                | Property::Roughness
-                | Property::Range
-                | Property::SpotInner
-                | Property::SpotOuter
-                | Property::Dispersion
-                | Property::SheenRoughness
-                | Property::Clearcoat
-                | Property::ClearcoatRoughness
-                | Property::Iridescence
-                | Property::Ior
-                | Property::IridescenceIor
-                | Property::IridescenceThicknessMinimum
-                | Property::IridescenceThicknessMaximum
-                | Property::Transmission
-                | Property::Specular
-                | Property::AttenuationDistance
-                | Property::Thickness
-        ) {
-            Sample::Scalar(self.values[at])
-        } else if self.property == Property::BaseColor {
-            Sample::Vector4(self.weights4(at))
-        } else {
-            Sample::Vector(self.vector(at))
+        match self.property.shape() {
+            SampleShape::Rotation => Sample::Rotation(self.quaternion(at)),
+            SampleShape::Weights => Sample::Weights(self.weights4(at)),
+            SampleShape::Scalar => Sample::Scalar(self.values[at]),
+            SampleShape::Vector4 => Sample::Vector4(self.weights4(at)),
+            SampleShape::Vector => Sample::Vector(self.vector(at)),
         }
     }
 
@@ -604,5 +521,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(color.sample(0.5), Sample::Vector(Vec3::new(1.0, 0.0, 0.0)));
+    }
+
+    #[test]
+    fn every_material_property_keeps_its_gltf_channel_name() {
+        for property in MaterialProperty::ALL {
+            let listed = Property::from_material(*property);
+            assert_eq!(listed.name(), property.gltf_name());
+            assert_eq!(listed.material(), Some(*property));
+            assert_eq!(listed.components(), property.components());
+        }
     }
 }

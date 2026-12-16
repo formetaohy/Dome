@@ -1588,6 +1588,18 @@ impl Default for App {
     }
 }
 
+impl dome_ecs::State for ClearColor {
+    fn feed_state(&self, state: &mut dome_ecs::StateHasher) {
+        for value in self.0 {
+            state.feed_f32(value);
+        }
+    }
+}
+
+impl dome_ecs::State for Exit {
+    fn feed_state(&self, _state: &mut dome_ecs::StateHasher) {}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

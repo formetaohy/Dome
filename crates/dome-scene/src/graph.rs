@@ -150,13 +150,11 @@ impl GraphAsset {
                 ));
             }
             states.push(state.id.as_str());
-            let fields =
-                dome_toml::Toml::object([("clip", dome_toml::Toml::string(state.clip.as_str()))]);
-            crate::asset_schema::check_references(
+            crate::asset_schema::access("graph.state").check_scene(
                 scene,
-                "graph.state",
-                &fields,
-                &format!("the animation state {}", state.id),
+                "clip",
+                &crate::FieldValue::Text(String::from(state.clip.as_str())),
+                &format!("the clip of the animation state {}", state.id),
             )?;
         }
         for transition in &self.transitions {

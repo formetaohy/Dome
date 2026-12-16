@@ -4,6 +4,7 @@ use crate::contacts::Contacts;
 use crate::detection::{Detected, Pair, Poses};
 use crate::tangent::{self, Tangent};
 use arrayvec::ArrayVec;
+use dome_ecs::{State, StateHasher};
 use dome_math::{Mat3, Vec2, Vec3};
 
 pub(crate) const SUBSTEPS: usize = 8;
@@ -564,5 +565,44 @@ pub(crate) fn pair_mut<T>(items: &mut [T], first: usize, second: usize) -> (&mut
     } else {
         let (low, high) = items.split_at_mut(first);
         (&mut high[0], &mut low[second])
+    }
+}
+
+impl State for Contact {
+    fn feed_state(&self, state: &mut StateHasher) {
+        self.pair.feed_state(state);
+        state.feed_u32(self.part);
+        state.feed_vec3(self.normal);
+        state.feed_f32(self.friction);
+        state.feed_f32(self.rolling);
+        state.feed_f32(self.roll_radius);
+        state.feed_f32(self.restitution);
+        state.feed_u64(self.points.len() as u64);
+        for point in &self.points {
+            point.feed_state(state);
+        }
+        self.poses.feed_state(state);
+        state.feed_vec3(self.roll_impulse);
+        self.bounce.feed_state(state);
+    }
+}
+
+impl State for Bounce {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_vec3(self.local_first);
+        state.feed_vec3(self.local_second);
+        state.feed_f32(self.target);
+    }
+}
+
+impl State for ContactPoint {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u64(self.feature);
+        state.feed_vec3(self.local_first);
+        state.feed_vec3(self.local_second);
+        state.feed_f32(self.separation);
+        self.tangent.feed_state(state);
+        state.feed_f32(self.normal_mass);
+        state.feed_f32(self.normal_impulse);
     }
 }

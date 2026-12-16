@@ -1,4 +1,5 @@
 use crate::sparse::Sparse;
+use dome_ecs::{State, StateHasher};
 
 #[derive(Default)]
 pub(crate) struct Adjacency {
@@ -123,5 +124,17 @@ impl Iterator for Pairs<'_> {
             self.second = 0;
         }
         None
+    }
+}
+
+impl State for Adjacency {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u64(self.links.len() as u64);
+        for held in &self.links {
+            state.feed_u64(held.len() as u64);
+            for value in held.iter() {
+                state.feed_u32(value);
+            }
+        }
     }
 }

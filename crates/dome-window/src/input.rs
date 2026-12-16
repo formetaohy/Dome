@@ -356,3 +356,102 @@ pub fn button_code(name: &str) -> Option<MouseButton> {
     let code = name.strip_prefix("Other(")?.strip_suffix(')')?;
     Some(MouseButton::Other(code.parse().ok()?))
 }
+
+impl dome_ecs::State for PointerSource {
+    fn feed_state(&self, state: &mut dome_ecs::StateHasher) {
+        match self {
+            Self::Mouse => {
+                state.feed_u32(0);
+            }
+            Self::Touch(id) => {
+                state.feed_u32(1);
+                state.feed_u64(*id);
+            }
+        }
+    }
+}
+
+impl dome_ecs::State for Pointer {
+    fn feed_state(&self, state: &mut dome_ecs::StateHasher) {
+        self.source.feed_state(state);
+        state.feed_bool(self.pressed);
+    }
+}
+
+impl dome_ecs::State for Preedit {
+    fn feed_state(&self, state: &mut dome_ecs::StateHasher) {
+        state.feed_text(&self.text);
+        self.cursor.feed_state(state);
+    }
+}
+
+impl dome_ecs::State for FrameEdges {
+    fn feed_state(&self, state: &mut dome_ecs::StateHasher) {
+        state.feed_u64(self.keys_pressed.len() as u64);
+        for key in &self.keys_pressed {
+            state.feed_text(crate::key::key_name(*key));
+        }
+        state.feed_u64(self.keys_released.len() as u64);
+        for key in &self.keys_released {
+            state.feed_text(crate::key::key_name(*key));
+        }
+        state.feed_u64(self.buttons_pressed.len() as u64);
+        for button in &self.buttons_pressed {
+            state.feed_text(button_name(*button).as_str());
+        }
+        state.feed_u64(self.buttons_released.len() as u64);
+        for button in &self.buttons_released {
+            state.feed_text(button_name(*button).as_str());
+        }
+        state.feed_text(&self.text);
+        state.feed_f32(self.cursor_delta[0]);
+        state.feed_f32(self.cursor_delta[1]);
+        state.feed_f32(self.scroll[0]);
+        state.feed_f32(self.scroll[1]);
+        match self.scroll_phase {
+            Some(phase) => {
+                state.feed_bool(true);
+                state.feed_text(crate::event::touch_phase_name(phase));
+            }
+            None => state.feed_bool(false),
+        }
+        state.feed_u64(self.gestures.len() as u64);
+        for gesture in &self.gestures {
+            state.feed_text(gesture.kind.name());
+            state.feed_f32(gesture.delta[0]);
+            state.feed_f32(gesture.delta[1]);
+            state.feed_text(crate::event::touch_phase_name(gesture.phase));
+        }
+    }
+}
+
+impl dome_ecs::State for InputState {
+    fn feed_state(&self, state: &mut dome_ecs::StateHasher) {
+        state.feed_u64(self.keys.len() as u64);
+        for key in &self.keys {
+            state.feed_text(crate::key::key_name(*key));
+        }
+        state.feed_u64(self.buttons.len() as u64);
+        for button in &self.buttons {
+            state.feed_text(button_name(*button).as_str());
+        }
+        self.cursor.feed_state(state);
+        self.pointer.feed_state(state);
+        state.feed_u64(self.touches.len() as u64);
+        for (id, position) in &self.touches {
+            state.feed_u64(*id);
+            state.feed_f32(position[0]);
+            state.feed_f32(position[1]);
+        }
+        state.feed_u32(self.modifiers);
+        state.feed_bool(self.focused);
+        self.preedit.feed_state(state);
+    }
+}
+
+impl dome_ecs::State for Input {
+    fn feed_state(&self, state: &mut dome_ecs::StateHasher) {
+        self.state().feed_state(state);
+        self.edges.feed_state(state);
+    }
+}

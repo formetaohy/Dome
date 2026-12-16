@@ -668,8 +668,6 @@ fn pointer_of(name: &str, what: &str) -> Result<PointerSource, String> {
 pub fn state_digest(world: &World) -> u64 {
     let mut state = StateHasher::new();
     world.feed_state(&mut state);
-    dome_physics::feed_state(world, &mut state);
-    dome_animation::feed_state(world, &mut state);
     state.finish()
 }
 
@@ -1173,5 +1171,109 @@ mod tests {
                 .expect_err("an out-of-range or split preedit cursor fails");
             assert!(error.contains("preedit"), "{error}");
         }
+    }
+}
+
+#[cfg(test)]
+mod digest_tests {
+    use super::state_digest;
+    use dome_ecs::{Component, World};
+    use dome_math::Vec3;
+
+    fn with<T: Component>(value: T) -> u64 {
+        let mut world = World::new();
+        let entity = world.spawn();
+        world.insert(entity, value);
+        state_digest(&world)
+    }
+
+    fn changes<T: Component>(before: T, after: T, label: &str) {
+        assert_ne!(with(before), with(after), "{label}");
+    }
+
+    #[test]
+    fn every_scene_component_kind_reaches_the_state_digest() {
+        changes(
+            dome_render::Camera::new(1.0, 0.1, 100.0),
+            dome_render::Camera::new(0.8, 0.1, 100.0),
+            "camera",
+        );
+        changes(
+            dome_render::PointLight::new(Vec3::ONE, 1.0, 10.0),
+            dome_render::PointLight::new(Vec3::ONE, 2.0, 10.0),
+            "point light",
+        );
+        changes(
+            dome_render::DirectionalLight::new(Vec3::ONE, 1.0, 10.0),
+            dome_render::DirectionalLight::new(Vec3::ONE, 2.0, 10.0),
+            "directional light",
+        );
+        changes(
+            dome_render::SpotLight::new(Vec3::ONE, 1.0, 10.0, 0.2, 0.5),
+            dome_render::SpotLight::new(Vec3::ONE, 1.0, 12.0, 0.2, 0.5),
+            "spot light",
+        );
+        let filter =
+            dome_audio::AudioFilter::new(true, dome_audio::FilterKind::LowPass, 1000.0, 0.7, 0.0);
+        changes(
+            filter,
+            dome_audio::AudioFilter::new(true, dome_audio::FilterKind::HighPass, 1000.0, 0.7, 0.0),
+            "audio filter",
+        );
+        let compressor = dome_audio::AudioCompressor::new(true, -12.0, 4.0, 10.0, 100.0, 0.0);
+        changes(
+            compressor,
+            dome_audio::AudioCompressor::new(true, -18.0, 4.0, 10.0, 100.0, 0.0),
+            "audio compressor",
+        );
+        let reverb = dome_audio::AudioReverb::new(true, 0.8, 0.3, 0.3);
+        changes(
+            reverb,
+            dome_audio::AudioReverb::new(true, 0.5, 0.3, 0.3),
+            "audio reverb",
+        );
+        let sound = std::sync::Arc::new(dome_audio::Sound::new(
+            48_000,
+            dome_audio::Channels::Mono,
+            vec![0.0; 8],
+        ));
+        let source = dome_audio::AudioSource::new("beep", dome_audio::Source::decoded(sound));
+        let mut louder = source.clone();
+        louder.set_gain(0.5);
+        changes(source, louder, "audio source");
+        changes(
+            dome_material::MaterialOverride::new().with_scalar(
+                dome_material::MaterialProperty::Metallic,
+                1.0,
+                1.0,
+            ),
+            dome_material::MaterialOverride::new().with_scalar(
+                dome_material::MaterialProperty::Metallic,
+                0.0,
+                1.0,
+            ),
+            "material override",
+        );
+    }
+
+    #[test]
+    fn audio_listener_presence_reaches_the_state_digest_and_resources_do_too() {
+        let mut empty = World::new();
+        let listener = dome_audio::AudioListener;
+        let mut world = World::new();
+        let entity = world.spawn();
+        world.insert(entity, listener);
+        assert_ne!(state_digest(&empty), state_digest(&world));
+        let mut coloured = World::new();
+        coloured.insert_resource(crate::ClearColor([1.0, 0.0, 0.0, 1.0]));
+        assert_ne!(state_digest(&empty), state_digest(&coloured));
+        let mut time = World::new();
+        time.insert_resource(crate::Time::new(
+            dome_time::Step::from_hz(60.0),
+            std::num::NonZeroU32::new(4).unwrap(),
+        ));
+        assert_ne!(state_digest(&empty), state_digest(&time));
+        empty.insert_resource(dome_window::FrameEdges::default());
+        assert_ne!(state_digest(&world), state_digest(&empty));
     }
 }

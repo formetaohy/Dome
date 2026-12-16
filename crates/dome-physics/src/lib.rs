@@ -56,5 +56,4 @@ pub use mesh::TriangleMesh;
 pub use query::{RayHit, raycast};
 pub use scratch::Scratch;
 pub use shape::Shape;
-pub use state::feed_state;
 pub use step::step;

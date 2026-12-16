@@ -7,6 +7,7 @@ use crate::hierarchy::{
     WorldTransform,
 };
 use crate::resource::Resource;
+use crate::state::StateHasher;
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 
@@ -16,6 +17,9 @@ trait ErasedColumn: Send + Sync {
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
     fn into_any(self: Box<Self>) -> Box<dyn Any>;
+    fn len(&self) -> usize;
+    fn name(&self) -> &'static str;
+    fn feed_state(&self, state: &mut StateHasher);
 }
 
 impl<T: Component> ErasedColumn for Column<T> {
@@ -38,6 +42,37 @@ impl<T: Component> ErasedColumn for Column<T> {
     fn into_any(self: Box<Self>) -> Box<dyn Any> {
         self
     }
+
+    fn len(&self) -> usize {
+        Column::len(self)
+    }
+
+    fn name(&self) -> &'static str {
+        std::any::type_name::<T>()
+    }
+
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u64(self.len() as u64);
+        let mut entries = self.iter().collect::<Vec<_>>();
+        entries.sort_unstable_by_key(|(entity, _)| *entity);
+        for (entity, value) in entries {
+            state.feed_entity(entity);
+            value.feed_state(state);
+        }
+    }
+}
+
+struct Resident {
+    name: &'static str,
+    value: Box<dyn Any + Send + Sync>,
+    feed: fn(&dyn Any, &mut StateHasher),
+}
+
+fn feed_resource<T: Resource>(value: &dyn Any, state: &mut StateHasher) {
+    value
+        .downcast_ref::<T>()
+        .expect("a resource keeps the type it was inserted with")
+        .feed_state(state);
 }
 
 #[derive(Default)]
@@ -46,7 +81,7 @@ pub struct World {
     columns: Vec<Box<dyn ErasedColumn>>,
     types: Vec<TypeId>,
     index: HashMap<TypeId, usize>,
-    resources: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
+    resources: HashMap<TypeId, Resident>,
     dead: Vec<Entity>,
     despawn_generation: u64,
     pub(crate) propagation: Propagation,
@@ -532,9 +567,17 @@ impl World {
 
     pub fn insert_resource<T: Resource>(&mut self, resource: T) -> Option<T> {
         self.resources
-            .insert(TypeId::of::<T>(), Box::new(resource))
+            .insert(
+                TypeId::of::<T>(),
+                Resident {
+                    name: std::any::type_name::<T>(),
+                    value: Box::new(resource),
+                    feed: feed_resource::<T>,
+                },
+            )
             .map(|held| {
                 *held
+                    .value
                     .downcast::<T>()
                     .expect("a resource keeps the type it was inserted with")
             })
@@ -543,6 +586,7 @@ impl World {
     pub fn remove_resource<T: Resource>(&mut self) -> Option<T> {
         self.resources.remove(&TypeId::of::<T>()).map(|held| {
             *held
+                .value
                 .downcast::<T>()
                 .expect("a resource keeps the type it was inserted with")
         })
@@ -550,16 +594,49 @@ impl World {
 
     pub fn resource<T: Resource>(&self) -> Option<&T> {
         self.resources.get(&TypeId::of::<T>()).map(|held| {
-            held.downcast_ref::<T>()
+            held.value
+                .downcast_ref::<T>()
                 .expect("a resource keeps the type it was inserted with")
         })
     }
 
     pub fn resource_mut<T: Resource>(&mut self) -> Option<&mut T> {
         self.resources.get_mut(&TypeId::of::<T>()).map(|held| {
-            held.downcast_mut::<T>()
+            held.value
+                .downcast_mut::<T>()
                 .expect("a resource keeps the type it was inserted with")
         })
+    }
+
+    pub fn feed_state(&self, state: &mut StateHasher) {
+        let entities = self.entities().collect::<Vec<_>>();
+        state.feed_u64(entities.len() as u64);
+        for entity in entities {
+            state.feed_entity(entity);
+        }
+        state.feed_u64(self.despawn_generation());
+        let mut columns = self
+            .columns
+            .iter()
+            .enumerate()
+            .filter(|(_, column)| column.len() > 0)
+            .map(|(at, column)| (column.name(), at))
+            .collect::<Vec<_>>();
+        columns.sort_by_key(|(name, _)| *name);
+        for (name, at) in columns {
+            state.feed_text(name);
+            self.columns[at].feed_state(state);
+        }
+        let mut resources = self
+            .resources
+            .values()
+            .map(|held| (held.name, held))
+            .collect::<Vec<_>>();
+        resources.sort_by_key(|(name, _)| *name);
+        for (name, held) in resources {
+            state.feed_text(name);
+            (held.feed)(held.value.as_ref(), state);
+        }
     }
 
     pub fn contains_resource<T: Resource>(&self) -> bool {

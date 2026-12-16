@@ -1,8 +1,10 @@
 use crate::island::{SLEEP_ANGULAR, SLEEP_LINEAR};
 use crate::node::{NONE, Node};
 use crate::part::{Part, Reach};
+use crate::state::{feed_aabb, feed_mat3};
 use crate::{Collider, Joint};
 use dome_ecs::{EffectiveHidden, Entity, LocalTransform, Parent, World, WorldTransform, children};
+use dome_ecs::{State, StateHasher};
 use dome_math::{Aabb, Mat3, Mat4, Quat, Transform, Vec3};
 
 const DEFAULT_MASS: f32 = 1.0;
@@ -1033,5 +1035,55 @@ fn still(rigid: &mut RigidBody) {
     if rigid.kind == BodyKind::Static {
         rigid.linear_velocity = Vec3::ZERO;
         rigid.angular_velocity = Vec3::ZERO;
+    }
+}
+
+impl State for Travel {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_vec3(self.linear);
+        state.feed_f32(self.angular);
+    }
+}
+
+impl State for Velocity {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_vec3(self.linear);
+        state.feed_vec3(self.angular);
+    }
+}
+
+impl State for Body {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_entity(self.entity);
+        self.rigid.feed_state(state);
+        self.published.feed_state(state);
+        state.feed_bool(self.has_body);
+        self.nodes.feed_state(state);
+        self.parts.feed_state(state);
+        self.reaches.feed_state(state);
+        self.reach_pose.feed_state(state);
+        state.feed_vec3(self.position);
+        state.feed_quat(self.rotation);
+        state.feed_vec3(self.center_offset);
+        self.transform.feed_state(state);
+        self.local.feed_state(state);
+        self.parent.feed_state(state);
+        self.frame.feed_state(state);
+        self.carried.feed_state(state);
+        self.travel.feed_state(state);
+        match self.swept {
+            Some(swept) => {
+                state.feed_bool(true);
+                feed_aabb(swept, state);
+            }
+            None => state.feed_bool(false),
+        }
+        state.feed_vec3(self.origin);
+        state.feed_quat(self.origin_rotation);
+        state.feed_f32(self.displacement);
+        state.feed_f32(self.turned);
+        state.feed_f32(self.inverse_mass);
+        feed_mat3(self.inverse_inertia, state);
+        feed_mat3(self.local_inverse_inertia, state);
     }
 }

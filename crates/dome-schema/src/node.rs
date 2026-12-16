@@ -108,3 +108,9 @@ impl AnimationRef {
 pub struct SceneNode {
     pub id: String,
 }
+
+impl dome_ecs::State for SceneNode {
+    fn feed_state(&self, state: &mut dome_ecs::StateHasher) {
+        state.feed_text(self.id.as_str());
+    }
+}

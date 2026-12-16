@@ -1,6 +1,7 @@
 use crate::capture::CaptureProbe;
 use crate::environment::Environment;
 use dome_ecs::{EffectiveHidden, Entity, World, WorldTransform};
+use dome_ecs::{State, StateHasher};
 use dome_math::{Quat, Vec3};
 use std::collections::{HashMap, HashSet};
 
@@ -218,4 +219,12 @@ fn reaches(site: &ProbeSite, delta: Vec3, radius: f32) -> bool {
     let local = site.inverse.rotate_vec3(delta).abs();
     let outside = (local - site.extent).max(Vec3::ZERO);
     outside.x.max(outside.y).max(outside.z) <= radius + site.blend
+}
+
+impl State for SceneDamage {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u64(self.stamp);
+        self.nodes.feed_state(state);
+        state.feed_bool(self.sky);
+    }
 }

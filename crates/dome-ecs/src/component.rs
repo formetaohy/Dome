@@ -1,3 +1,5 @@
-pub trait Component: Send + Sync + 'static {}
+use crate::state::State;
 
-impl<T: Send + Sync + 'static> Component for T {}
+pub trait Component: State + Send + Sync + 'static {}
+
+impl<T: State + Send + Sync + 'static> Component for T {}

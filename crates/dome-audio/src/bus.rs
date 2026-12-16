@@ -1,3 +1,4 @@
+use dome_ecs::{State, StateHasher};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilterKind {
     LowPass,
@@ -482,4 +483,58 @@ pub struct BusState<'a> {
     pub gain_db: f32,
     pub mute: bool,
     pub send_db: f32,
+}
+
+impl State for FilterKind {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u32(match self {
+            Self::LowPass => 0,
+            Self::HighPass => 1,
+            Self::BandPass => 2,
+            Self::Peaking => 3,
+            Self::LowShelf => 4,
+            Self::HighShelf => 5,
+        });
+    }
+}
+
+impl State for AudioBus {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_text(&self.id);
+        self.parent.feed_state(state);
+        self.send.feed_state(state);
+        state.feed_f32(self.gain_db);
+        state.feed_bool(self.mute);
+        state.feed_f32(self.send_db);
+    }
+}
+
+impl State for AudioFilter {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_bool(self.enabled);
+        self.kind.feed_state(state);
+        state.feed_f32(self.frequency);
+        state.feed_f32(self.q);
+        state.feed_f32(self.gain_db);
+    }
+}
+
+impl State for AudioCompressor {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_bool(self.enabled);
+        state.feed_f32(self.threshold_db);
+        state.feed_f32(self.ratio);
+        state.feed_f32(self.attack_ms);
+        state.feed_f32(self.release_ms);
+        state.feed_f32(self.makeup_db);
+    }
+}
+
+impl State for AudioReverb {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_bool(self.enabled);
+        state.feed_f32(self.room);
+        state.feed_f32(self.damping);
+        state.feed_f32(self.mix);
+    }
 }

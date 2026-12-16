@@ -1,4 +1,5 @@
 use dome_ecs::Entity;
+use dome_ecs::{State, StateHasher};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Stamp {
@@ -38,5 +39,16 @@ impl Marks {
                         epoch: self.epoch,
                     }
             })
+    }
+}
+
+impl State for Marks {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u64(self.epoch);
+        state.feed_u64(self.stamps.len() as u64);
+        for stamp in &self.stamps {
+            state.feed_u64(stamp.generation);
+            state.feed_u64(stamp.epoch);
+        }
     }
 }

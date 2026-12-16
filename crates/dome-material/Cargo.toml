@@ -10,5 +10,6 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+dome-ecs = { workspace = true }
 dome-image = { workspace = true }
 dome-math = { workspace = true }

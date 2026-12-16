@@ -73,3 +73,26 @@ impl AnimationLibrary {
         self.sources.get(id).cloned()
     }
 }
+
+impl dome_ecs::State for AnimationLibrary {
+    fn feed_state(&self, state: &mut dome_ecs::StateHasher) {
+        let mut entries = self.sources.iter().collect::<Vec<_>>();
+        entries.sort_by_key(|(id, _)| id.as_str());
+        state.feed_u64(entries.len() as u64);
+        for (id, source) in entries {
+            state.feed_text(id.as_str());
+            state.feed_text(source.name());
+            state.feed_u64(source.targets().len() as u64);
+            for target in source.targets() {
+                state.feed_entity(*target);
+            }
+            state.feed_f32(source.clip().duration());
+            state.feed_u64(source.clip().tracks().len() as u64);
+            for track in source.clip().tracks() {
+                state.feed_text(track.target());
+                state.feed_text(track.property().name());
+                state.feed_u64(track.bytes());
+            }
+        }
+    }
+}

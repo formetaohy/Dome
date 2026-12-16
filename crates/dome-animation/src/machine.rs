@@ -207,14 +207,6 @@ impl AnimationMachine {
         self.player.cleared_weights()
     }
 
-    pub fn posed_emissives(&self) -> &[(Entity, (dome_math::Vec3, f32))] {
-        self.player.posed_emissives()
-    }
-
-    pub fn cleared_emissives(&self) -> &[Entity] {
-        self.player.cleared_emissives()
-    }
-
     pub fn posed_intensities(&self) -> &[(Entity, (f32, f32))] {
         self.player.posed_intensities()
     }
@@ -229,38 +221,6 @@ impl AnimationMachine {
 
     pub fn cleared_colors(&self) -> &[Entity] {
         self.player.cleared_colors()
-    }
-
-    pub fn posed_strengths(&self) -> &[(Entity, (f32, f32))] {
-        self.player.posed_strengths()
-    }
-
-    pub fn cleared_strengths(&self) -> &[Entity] {
-        self.player.cleared_strengths()
-    }
-
-    pub fn posed_base_colors(&self) -> &[(Entity, ([f32; 4], f32))] {
-        self.player.posed_base_colors()
-    }
-
-    pub fn cleared_base_colors(&self) -> &[Entity] {
-        self.player.cleared_base_colors()
-    }
-
-    pub fn posed_metallics(&self) -> &[(Entity, (f32, f32))] {
-        self.player.posed_metallics()
-    }
-
-    pub fn cleared_metallics(&self) -> &[Entity] {
-        self.player.cleared_metallics()
-    }
-
-    pub fn posed_roughnesses(&self) -> &[(Entity, (f32, f32))] {
-        self.player.posed_roughnesses()
-    }
-
-    pub fn cleared_roughnesses(&self) -> &[Entity] {
-        self.player.cleared_roughnesses()
     }
 
     pub fn posed_ranges(&self) -> &[(Entity, (f32, f32))] {
@@ -287,134 +247,13 @@ impl AnimationMachine {
         self.player.cleared_spot_outers()
     }
 
-    pub fn posed_dispersions(&self) -> &[(Entity, (f32, f32))] {
-        self.player.posed_dispersions()
+    pub fn posed_material(&self) -> &[(Entity, dome_material::MaterialOverride)] {
+        self.player.posed_material()
     }
 
-    pub fn cleared_dispersions(&self) -> &[Entity] {
-        self.player.cleared_dispersions()
+    pub fn cleared_material(&self) -> &[Entity] {
+        self.player.cleared_material()
     }
-
-    pub fn posed_iors(&self) -> &[(Entity, (f32, f32))] {
-        self.player.posed_iors()
-    }
-
-    pub fn cleared_iors(&self) -> &[Entity] {
-        self.player.cleared_iors()
-    }
-
-    pub fn posed_iridescence_iors(&self) -> &[(Entity, (f32, f32))] {
-        self.player.posed_iridescence_iors()
-    }
-
-    pub fn cleared_iridescence_iors(&self) -> &[Entity] {
-        self.player.cleared_iridescence_iors()
-    }
-
-    pub fn posed_iridescence_thickness_minimums(&self) -> &[(Entity, (f32, f32))] {
-        self.player.posed_iridescence_thickness_minimums()
-    }
-
-    pub fn cleared_iridescence_thickness_minimums(&self) -> &[Entity] {
-        self.player.cleared_iridescence_thickness_minimums()
-    }
-
-    pub fn posed_iridescence_thickness_maximums(&self) -> &[(Entity, (f32, f32))] {
-        self.player.posed_iridescence_thickness_maximums()
-    }
-
-    pub fn cleared_iridescence_thickness_maximums(&self) -> &[Entity] {
-        self.player.cleared_iridescence_thickness_maximums()
-    }
-
-    pub fn posed_transmissions(&self) -> &[(Entity, (f32, f32))] {
-        self.player.posed_transmissions()
-    }
-
-    pub fn cleared_transmissions(&self) -> &[Entity] {
-        self.player.cleared_transmissions()
-    }
-
-    pub fn posed_speculars(&self) -> &[(Entity, (f32, f32))] {
-        self.player.posed_speculars()
-    }
-
-    pub fn cleared_speculars(&self) -> &[Entity] {
-        self.player.cleared_speculars()
-    }
-
-    pub fn posed_attenuation_colors(&self) -> &[(Entity, (dome_math::Vec3, f32))] {
-        self.player.posed_attenuation_colors()
-    }
-
-    pub fn cleared_attenuation_colors(&self) -> &[Entity] {
-        self.player.cleared_attenuation_colors()
-    }
-
-    pub fn posed_attenuation_distances(&self) -> &[(Entity, (f32, f32))] {
-        self.player.posed_attenuation_distances()
-    }
-
-    pub fn cleared_attenuation_distances(&self) -> &[Entity] {
-        self.player.cleared_attenuation_distances()
-    }
-
-    pub fn posed_thicknesses(&self) -> &[(Entity, (f32, f32))] {
-        self.player.posed_thicknesses()
-    }
-
-    pub fn cleared_thicknesses(&self) -> &[Entity] {
-        self.player.cleared_thicknesses()
-    }
-
-    pub fn posed_sheen_colors(&self) -> &[(Entity, (dome_math::Vec3, f32))] {
-        self.player.posed_sheen_colors()
-    }
-
-    pub fn cleared_sheen_colors(&self) -> &[Entity] {
-        self.player.cleared_sheen_colors()
-    }
-
-    pub fn posed_specular_colors(&self) -> &[(Entity, (dome_math::Vec3, f32))] {
-        self.player.posed_specular_colors()
-    }
-
-    pub fn cleared_specular_colors(&self) -> &[Entity] {
-        self.player.cleared_specular_colors()
-    }
-
-    pub fn posed_sheen_roughnesses(&self) -> &[(Entity, (f32, f32))] {
-        self.player.posed_sheen_roughnesses()
-    }
-
-    pub fn cleared_sheen_roughnesses(&self) -> &[Entity] {
-        self.player.cleared_sheen_roughnesses()
-    }
-
-    pub fn posed_clearcoats(&self) -> &[(Entity, (f32, f32))] {
-        self.player.posed_clearcoats()
-    }
-
-    pub fn cleared_clearcoats(&self) -> &[Entity] {
-        self.player.cleared_clearcoats()
-    }
-
-    pub fn posed_clearcoat_roughnesses(&self) -> &[(Entity, (f32, f32))] {
-        self.player.posed_clearcoat_roughnesses()
-    }
-
-    pub fn cleared_clearcoat_roughnesses(&self) -> &[Entity] {
-        self.player.cleared_clearcoat_roughnesses()
-    }
-
-    pub fn posed_iridescences(&self) -> &[(Entity, (f32, f32))] {
-        self.player.posed_iridescences()
-    }
-
-    pub fn cleared_iridescences(&self) -> &[Entity] {
-        self.player.cleared_iridescences()
-    }
-
     pub fn stale(&self) -> bool {
         self.player.stale()
     }

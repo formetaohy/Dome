@@ -735,39 +735,7 @@ impl Staging {
         entry: &MaterialEntry,
     ) -> Result<MaterialDesc, String> {
         let asset = &entry.asset;
-        let mut desc = MaterialDesc::new(asset.base_color)
-            .alpha(asset.alpha)
-            .alpha_mode(asset.alpha_mode)
-            .alpha_cutoff(asset.alpha_cutoff)
-            .double_sided(asset.double_sided)
-            .metallic(asset.metallic)
-            .roughness(asset.roughness)
-            .normal_scale(asset.normal_scale)
-            .occlusion_strength(asset.occlusion_strength)
-            .dielectric(asset.dielectric)
-            .specular(asset.specular)
-            .specular_color(asset.specular_color)
-            .unlit(asset.unlit)
-            .clearcoat(asset.clearcoat, asset.clearcoat_roughness)
-            .clearcoat_normal_scale(asset.clearcoat_normal_scale)
-            .sheen(asset.sheen_color, asset.sheen_roughness)
-            .anisotropy(asset.anisotropy, asset.anisotropy_rotation)
-            .transmission(
-                asset.transmission,
-                asset.ior,
-                asset.thickness,
-                asset.attenuation_color,
-                asset.attenuation_distance,
-            )
-            .iridescence(
-                asset.iridescence,
-                asset.iridescence_ior,
-                asset.iridescence_thickness_minimum,
-                asset.iridescence_thickness_maximum,
-            )
-            .dispersion(asset.dispersion)
-            .emissive(asset.emissive)
-            .emissive_strength(asset.emissive_strength);
+        let mut desc = MaterialDesc::from_factors(asset.factors);
         let modes = image_modes(entry);
         for (slot, (held, (_, color))) in dome_material::TextureSlot::ALL
             .into_iter()

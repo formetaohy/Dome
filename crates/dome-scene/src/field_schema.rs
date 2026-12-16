@@ -93,7 +93,7 @@ impl LengthRange {
         true
     }
 
-    fn check(self, length: usize, what: &str) -> Result<(), String> {
+    pub fn check(self, length: usize, what: &str) -> Result<(), String> {
         if !self.contains(length) {
             return Err(format!("{what} holds {length} items outside its bounds"));
         }

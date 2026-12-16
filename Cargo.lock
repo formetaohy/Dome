@@ -410,6 +410,7 @@ name = "dome-animation"
 version = "0.1.1"
 dependencies = [
  "dome-ecs",
+ "dome-material",
  "dome-math",
  "dome-time",
 ]
@@ -424,6 +425,7 @@ dependencies = [
  "dome-ecs",
  "dome-gpu",
  "dome-image",
+ "dome-material",
  "dome-math",
  "dome-physics",
  "dome-render",
@@ -516,6 +518,7 @@ dependencies = [
 name = "dome-material"
 version = "0.1.1"
 dependencies = [
+ "dome-ecs",
  "dome-image",
  "dome-math",
 ]
@@ -570,6 +573,7 @@ dependencies = [
  "dome-audio",
  "dome-ecs",
  "dome-gltf",
+ "dome-material",
  "dome-math",
  "dome-physics",
  "dome-render",
@@ -592,6 +596,7 @@ dependencies = [
 name = "dome-window"
 version = "0.1.1"
 dependencies = [
+ "dome-ecs",
  "dome-time",
  "winit",
 ]

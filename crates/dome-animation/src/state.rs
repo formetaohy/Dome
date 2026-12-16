@@ -1,31 +1,24 @@
 use crate::AnimationMachine;
-use dome_ecs::{StateHasher, World};
+use dome_ecs::{State, StateHasher};
 
-pub fn feed_state(world: &World, state: &mut StateHasher) {
-    let Some(column) = world.column::<AnimationMachine>() else {
-        return;
-    };
-    let mut entries = column.iter().collect::<Vec<_>>();
-    entries.sort_unstable_by_key(|(entity, _)| *entity);
-    for (entity, machine) in entries {
-        state.feed_entity(entity);
-        machine.feed(state);
+impl State for AnimationMachine {
+    fn feed_state(&self, state: &mut StateHasher) {
+        self.feed(state);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::{
-        AnimationGraph, Clip, ClipSource, Interpolation, Parameter, ParameterDesc, Property,
-        StateDesc, Track,
+        AnimationGraph, AnimationMachine, Clip, ClipSource, Interpolation, Parameter,
+        ParameterDesc, Property, StateDesc, Track,
     };
-    use dome_ecs::World;
+    use dome_ecs::{StateHasher, World};
     use std::sync::Arc;
 
     fn digest(world: &World) -> u64 {
         let mut state = StateHasher::new();
-        feed_state(world, &mut state);
+        world.feed_state(&mut state);
         state.finish()
     }
 

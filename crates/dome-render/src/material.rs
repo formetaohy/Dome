@@ -1,15 +1,16 @@
 use crate::abi::Fvec4;
 use crate::abi::{ALPHA_BLEND, ALPHA_MASK, ALPHA_OPAQUE, MaterialRecord, MaterialTextureRecord};
-use crate::effect::{blend_distance, blend_f32, blend_vec3, blend_vec4};
 use crate::stats::Footprint;
 use crate::watermark::Watermark;
+use dome_ecs::{State, StateHasher};
 use dome_gpu::{
     AddressMode, Device, FilterMode, MipFilter, Queue, Sampler, SamplerDesc, SamplerTable,
     TableCapacity, Texture, TextureFormat, TextureRange, TextureTable, TextureUsages,
 };
-use dome_material::TextureSlot;
-use dome_material::default as shared;
-use dome_math::{Vec2, Vec3, Vec4};
+pub use dome_material::AlphaMode;
+use dome_material::{MaterialFactors, MaterialOverride, TextureSlot};
+
+use dome_math::{Vec2, Vec3};
 
 const UNWATCHED: u32 = u32::MAX;
 const WHITE: [u8; 4] = [255, 255, 255, 255];
@@ -20,46 +21,11 @@ pub(crate) const DEFAULT_TEXTURES: u32 = 4;
 pub(crate) const DEFAULT_SAMPLERS: u32 = 1;
 pub(crate) const IMAGE_SLOTS: u32 = TextureSlot::COUNT as u32;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum AlphaMode {
-    Opaque,
-    Mask,
-    Blend,
-}
-
-impl AlphaMode {
-    pub const ALL: [Self; 3] = [Self::Opaque, Self::Mask, Self::Blend];
-    pub const NAMES: &'static [&'static str] = &Self::names();
-
-    const fn names() -> [&'static str; 3] {
-        let all = Self::ALL;
-        let mut names = [""; 3];
-        let mut index = 0;
-        while index < 3 {
-            names[index] = all[index].name();
-            index += 1;
-        }
-        names
-    }
-
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Opaque => "opaque",
-            Self::Mask => "mask",
-            Self::Blend => "blend",
-        }
-    }
-
-    pub fn of(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|held| held.name() == name)
-    }
-
-    pub(crate) const fn code(self) -> u32 {
-        match self {
-            Self::Opaque => ALPHA_OPAQUE,
-            Self::Mask => ALPHA_MASK,
-            Self::Blend => ALPHA_BLEND,
-        }
+fn alpha_code(mode: AlphaMode) -> u32 {
+    match mode {
+        AlphaMode::Opaque => ALPHA_OPAQUE,
+        AlphaMode::Mask => ALPHA_MASK,
+        AlphaMode::Blend => ALPHA_BLEND,
     }
 }
 
@@ -190,39 +156,22 @@ impl MaterialImage {
 }
 
 pub struct MaterialDesc {
-    base_color: Vec3,
-    alpha: f32,
-    alpha_mode: AlphaMode,
-    alpha_cutoff: f32,
-    double_sided: bool,
+    factors: MaterialFactors,
     images: [Option<MaterialImage>; TextureSlot::COUNT],
-    metallic: f32,
-    roughness: f32,
-    normal_scale: f32,
-    occlusion_strength: f32,
-    emissive: Vec3,
-    emissive_strength: f32,
-    dielectric: f32,
-    specular: f32,
-    specular_color: Vec3,
-    unlit: bool,
-    clearcoat: f32,
-    clearcoat_roughness: f32,
-    clearcoat_normal_scale: f32,
-    sheen_color: Vec3,
-    sheen_roughness: f32,
-    anisotropy: f32,
-    anisotropy_rotation: f32,
-    ior: f32,
-    transmission: f32,
-    thickness: f32,
-    attenuation_color: Vec3,
-    attenuation_distance: f32,
-    iridescence: f32,
-    iridescence_ior: f32,
-    iridescence_thickness_minimum: f32,
-    iridescence_thickness_maximum: f32,
-    dispersion: f32,
+}
+
+impl std::ops::Deref for MaterialDesc {
+    type Target = MaterialFactors;
+
+    fn deref(&self) -> &MaterialFactors {
+        &self.factors
+    }
+}
+
+impl std::ops::DerefMut for MaterialDesc {
+    fn deref_mut(&mut self) -> &mut MaterialFactors {
+        &mut self.factors
+    }
 }
 
 impl MaterialDesc {
@@ -234,39 +183,21 @@ impl MaterialDesc {
             "a material of base color {base_color:?} lies outside the unit cube",
         );
         Self {
-            base_color,
-            alpha: shared::ALPHA,
-            alpha_mode: AlphaMode::Opaque,
-            alpha_cutoff: shared::ALPHA_CUTOFF,
-            double_sided: shared::DOUBLE_SIDED,
+            factors: MaterialFactors {
+                base_color,
+                ..MaterialFactors::default()
+            },
             images: std::array::from_fn(|_| None),
-            metallic: shared::METALLIC,
-            roughness: shared::ROUGHNESS,
-            normal_scale: shared::NORMAL_SCALE,
-            occlusion_strength: shared::OCCLUSION_STRENGTH,
-            emissive: shared::EMISSIVE,
-            emissive_strength: shared::EMISSIVE_STRENGTH,
-            dielectric: shared::DIELECTRIC,
-            specular: shared::SPECULAR,
-            specular_color: shared::SPECULAR_COLOR,
-            unlit: shared::UNLIT,
-            clearcoat: shared::CLEARCOAT,
-            clearcoat_roughness: shared::CLEARCOAT_ROUGHNESS,
-            clearcoat_normal_scale: shared::CLEARCOAT_NORMAL_SCALE,
-            sheen_color: shared::SHEEN_COLOR,
-            sheen_roughness: shared::SHEEN_ROUGHNESS,
-            anisotropy: shared::ANISOTROPY,
-            anisotropy_rotation: shared::ANISOTROPY_ROTATION,
-            ior: shared::IOR,
-            transmission: shared::TRANSMISSION,
-            thickness: shared::THICKNESS,
-            attenuation_color: shared::ATTENUATION_COLOR,
-            attenuation_distance: shared::ATTENUATION_DISTANCE,
-            iridescence: shared::IRIDESCENCE,
-            iridescence_ior: shared::IRIDESCENCE_IOR,
-            iridescence_thickness_minimum: shared::IRIDESCENCE_THICKNESS_MINIMUM,
-            iridescence_thickness_maximum: shared::IRIDESCENCE_THICKNESS_MAXIMUM,
-            dispersion: shared::DISPERSION,
+        }
+    }
+
+    pub fn from_factors(factors: MaterialFactors) -> Self {
+        if let Err(error) = factors.validate("the material") {
+            panic!("{error}");
+        }
+        Self {
+            factors,
+            images: std::array::from_fn(|_| None),
         }
     }
 
@@ -617,13 +548,6 @@ impl Page {
 
     fn record(&mut self, desc: &MaterialDesc) -> MaterialRecord {
         let mut held: MaterialRecord = bytemuck::Zeroable::zeroed();
-        held.base_color = Fvec4 {
-            x: desc.base_color.x,
-            y: desc.base_color.y,
-            z: desc.base_color.z,
-            w: desc.alpha,
-        };
-        held.emissive = vector(desc.emissive);
         held.base_color_texture = self.slot_texture(desc, TextureSlot::BaseColor);
         held.metallic_roughness_texture = self.slot_texture(desc, TextureSlot::MetallicRoughness);
         held.normal_texture = self.slot_texture(desc, TextureSlot::Normal);
@@ -642,38 +566,9 @@ impl Page {
         held.iridescence_texture = self.slot_texture(desc, TextureSlot::Iridescence);
         held.iridescence_thickness_texture =
             self.slot_texture(desc, TextureSlot::IridescenceThickness);
-        held.metallic = desc.metallic;
-        held.roughness = desc.roughness;
-        held.normal_scale = desc.normal_scale;
-        held.occlusion_strength = desc.occlusion_strength;
-        held.alpha_mode = desc.alpha_mode.code();
-        held.alpha_cutoff = desc.alpha_cutoff;
-        held.double_sided = u32::from(desc.double_sided);
-        held.dielectric = desc.dielectric;
-        held.unlit = u32::from(desc.unlit);
-        held.clearcoat = desc.clearcoat;
-        held.clearcoat_roughness = desc.clearcoat_roughness;
-        held.specular = desc.specular;
-        held.clearcoat_normal_scale = desc.clearcoat_normal_scale;
-        held.sheen_color = vector(desc.sheen_color);
-        held.sheen_roughness = desc.sheen_roughness;
-        held.anisotropy = desc.anisotropy;
-        held.anisotropy_rotation = desc.anisotropy_rotation;
-        held.attenuation_color = vector(desc.attenuation_color);
-        held.emissive_strength = desc.emissive_strength;
-        held.transmission = desc.transmission;
-        held.ior = desc.ior;
-        held.thickness = desc.thickness;
-        held.attenuation_distance = desc.attenuation_distance;
-        held.iridescence = desc.iridescence;
-        held.iridescence_ior = desc.iridescence_ior;
-        held.iridescence_thickness_minimum = desc.iridescence_thickness_minimum;
-        held.iridescence_thickness_maximum = desc.iridescence_thickness_maximum;
-        held.dispersion = desc.dispersion;
-        held.specular_color = vector(desc.specular_color);
+        write_factors(&mut held, &desc.factors);
         held
     }
-
     fn texture(
         &mut self,
         image: Option<&MaterialImage>,
@@ -864,37 +759,11 @@ fn shadow_texture_of(desc: &MaterialDesc) -> Option<(Texture, u64)> {
 #[derive(Clone)]
 struct Held {
     page: u32,
-    mode: AlphaMode,
-    sided: bool,
-    transmission_effective: f32,
-    unlit: bool,
-    metallic_authored: f32,
-    roughness_authored: f32,
-    roughness_effective: f32,
-    emissive: Vec3,
-    emissive_strength: f32,
-    dispersion: f32,
-    sheen_color: Vec3,
-    sheen_roughness: f32,
-    clearcoat: f32,
-    clearcoat_roughness: f32,
-    iridescence: f32,
-    ior: f32,
-    transmission: f32,
-    specular: f32,
-    specular_color: Vec3,
-    attenuation_color: Vec3,
-    attenuation_distance: f32,
-    thickness: f32,
-    iridescence_ior: f32,
-    iridescence_thickness_minimum: f32,
-    iridescence_thickness_maximum: f32,
-    base_color: Vec3,
-    alpha: f32,
+    authored: MaterialFactors,
+    effective: MaterialFactors,
     shadow: ShadowMaterial,
     shadow_texture: Option<(Texture, u64)>,
 }
-
 struct Slot {
     generation: u64,
     held: Option<Held>,
@@ -1191,527 +1060,61 @@ impl MaterialLibrary {
                 slot.name(),
             );
         }
-        assert!(
-            desc.alpha.is_finite() && (0.0..=1.0).contains(&desc.alpha),
-            "a material of alpha {} lies outside the unit range",
-            desc.alpha,
-        );
-        assert!(
-            desc.alpha_cutoff.is_finite() && desc.alpha_cutoff >= 0.0,
-            "a material of alpha cutoff {} lies below zero",
-            desc.alpha_cutoff,
-        );
+        if let Err(error) = desc.factors.validate("the material") {
+            panic!("{error}");
+        }
     }
 
     pub(crate) fn mode(&self, material: Material) -> AlphaMode {
-        self.held(material).mode
+        self.held(material).effective.alpha_mode
     }
 
     pub(crate) fn double_sided(&self, material: Material) -> bool {
-        self.held(material).sided
+        self.held(material).effective.double_sided
     }
 
     pub(crate) fn transmissive(&self, material: Material) -> bool {
         let held = self.held(material);
-        held.transmission_effective > 0.0 && held.mode != AlphaMode::Blend
+        held.effective.transmission > 0.0 && held.effective.alpha_mode != AlphaMode::Blend
     }
 
     pub(crate) fn reflective(&self, material: Material) -> bool {
         let held = self.held(material);
-        held.roughness_effective < crate::abi::SSR_ROUGHNESS_MAX
-            && !held.unlit
-            && held.mode != AlphaMode::Blend
+        held.effective.roughness < crate::abi::SSR_ROUGHNESS_MAX
+            && !held.effective.unlit
+            && held.effective.alpha_mode != AlphaMode::Blend
     }
 
-    pub(crate) fn set_metallic_override(
+    pub(crate) fn apply_override(
         &mut self,
         material: Material,
-        value: Option<(f32, f32)>,
-    ) -> bool {
-        let authored = self.held(material).metallic_authored;
-        let metallic = blend_f32(authored, value);
-        assert!(
-            (0.0..=1.0).contains(&metallic),
-            "a material metallic factor {metallic} lies outside the unit range",
-        );
-        let record = &mut self.records[material.index as usize];
-        if record.metallic != metallic {
-            record.metallic = metallic;
-            self.touch(material.index);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn set_roughness_override(
-        &mut self,
-        material: Material,
-        value: Option<(f32, f32)>,
-    ) -> bool {
-        let authored = self.held(material).roughness_authored;
-        let roughness = blend_f32(authored, value);
-        assert!(
-            (0.0..=1.0).contains(&roughness),
-            "a material roughness factor {roughness} lies outside the unit range",
-        );
-        let held = self
-            .slots
-            .get_mut(material.index as usize)
-            .and_then(|slot| slot.held.as_mut())
-            .expect("a held material slot holds its state");
-        held.roughness_effective = roughness;
-        let record = &mut self.records[material.index as usize];
-        if record.roughness != roughness {
-            record.roughness = roughness;
-            self.touch(material.index);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn set_emissive_override(
-        &mut self,
-        material: Material,
-        value: Option<(Vec3, f32)>,
-    ) -> bool {
-        let authored = self.held(material).emissive;
-        let factor = blend_vec3(authored, value);
-        assert!(
-            factor.x.is_finite()
-                && factor.y.is_finite()
-                && factor.z.is_finite()
-                && factor.x >= 0.0
-                && factor.y >= 0.0
-                && factor.z >= 0.0,
-            "a material emissive of {factor:?} lies outside the non-negative range",
-        );
-        let record = &mut self.records[material.index as usize];
-        let patched = vector(factor);
-        if record.emissive != patched {
-            record.emissive = patched;
-            self.touch(material.index);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn set_emissive_strength_override(
-        &mut self,
-        material: Material,
-        value: Option<(f32, f32)>,
-    ) -> bool {
-        let authored = self.held(material).emissive_strength;
-        let strength = blend_f32(authored, value);
-        assert!(
-            strength.is_finite() && strength >= 0.0,
-            "a material emissive strength {strength} lies outside the non-negative range",
-        );
-        let record = &mut self.records[material.index as usize];
-        if record.emissive_strength != strength {
-            record.emissive_strength = strength;
-            self.touch(material.index);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn set_dispersion_override(
-        &mut self,
-        material: Material,
-        value: Option<(f32, f32)>,
-    ) -> bool {
-        let authored = self.held(material).dispersion;
-        let dispersion = blend_f32(authored, value);
-        assert!(
-            dispersion.is_finite() && dispersion >= 0.0,
-            "a material dispersion {dispersion} is no finite non-negative number",
-        );
-        let record = &mut self.records[material.index as usize];
-        if record.dispersion != dispersion {
-            record.dispersion = dispersion;
-            self.touch(material.index);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn set_sheen_color_override(
-        &mut self,
-        material: Material,
-        value: Option<(Vec3, f32)>,
-    ) -> bool {
-        let authored = self.held(material).sheen_color;
-        let factor = blend_vec3(authored, value);
-        assert!(
-            (0.0..=1.0).contains(&factor.x)
-                && (0.0..=1.0).contains(&factor.y)
-                && (0.0..=1.0).contains(&factor.z),
-            "a material sheen color {factor:?} lies outside the unit cube",
-        );
-        let record = &mut self.records[material.index as usize];
-        let patched = vector(factor);
-        if record.sheen_color != patched {
-            record.sheen_color = patched;
-            self.touch(material.index);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn set_sheen_roughness_override(
-        &mut self,
-        material: Material,
-        value: Option<(f32, f32)>,
-    ) -> bool {
-        let authored = self.held(material).sheen_roughness;
-        let roughness = blend_f32(authored, value);
-        assert!(
-            (0.0..=1.0).contains(&roughness),
-            "a material sheen roughness {roughness} lies outside the unit range",
-        );
-        let record = &mut self.records[material.index as usize];
-        if record.sheen_roughness != roughness {
-            record.sheen_roughness = roughness;
-            self.touch(material.index);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn set_clearcoat_override(
-        &mut self,
-        material: Material,
-        value: Option<(f32, f32)>,
-    ) -> bool {
-        let authored = self.held(material).clearcoat;
-        let clearcoat = blend_f32(authored, value);
-        assert!(
-            (0.0..=1.0).contains(&clearcoat),
-            "a material clearcoat {clearcoat} lies outside the unit range",
-        );
-        let record = &mut self.records[material.index as usize];
-        if record.clearcoat != clearcoat {
-            record.clearcoat = clearcoat;
-            self.touch(material.index);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn set_clearcoat_roughness_override(
-        &mut self,
-        material: Material,
-        value: Option<(f32, f32)>,
-    ) -> bool {
-        let authored = self.held(material).clearcoat_roughness;
-        let roughness = blend_f32(authored, value);
-        assert!(
-            (0.0..=1.0).contains(&roughness),
-            "a material clearcoat roughness {roughness} lies outside the unit range",
-        );
-        let record = &mut self.records[material.index as usize];
-        if record.clearcoat_roughness != roughness {
-            record.clearcoat_roughness = roughness;
-            self.touch(material.index);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn set_iridescence_override(
-        &mut self,
-        material: Material,
-        value: Option<(f32, f32)>,
-    ) -> bool {
-        let authored = self.held(material).iridescence;
-        let iridescence = blend_f32(authored, value);
-        assert!(
-            (0.0..=1.0).contains(&iridescence),
-            "a material iridescence {iridescence} lies outside the unit range",
-        );
-        let record = &mut self.records[material.index as usize];
-        if record.iridescence != iridescence {
-            record.iridescence = iridescence;
-            self.touch(material.index);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn set_ior_override(
-        &mut self,
-        material: Material,
-        value: Option<(f32, f32)>,
-    ) -> bool {
-        let authored = self.held(material).ior;
-        let ior = blend_f32(authored, value);
-        assert!(
-            ior >= 1.0 && ior.is_finite(),
-            "a material index of refraction {ior} lies outside the range from 1.0",
-        );
-        let record = &mut self.records[material.index as usize];
-        if record.ior != ior {
-            record.ior = ior;
-            self.touch(material.index);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn set_iridescence_ior_override(
-        &mut self,
-        material: Material,
-        value: Option<(f32, f32)>,
-    ) -> bool {
-        let authored = self.held(material).iridescence_ior;
-        let iridescence_ior = blend_f32(authored, value);
-        assert!(
-            iridescence_ior >= 1.0 && iridescence_ior.is_finite(),
-            "a material iridescence index of refraction {iridescence_ior} lies outside the range from 1.0",
-        );
-        let record = &mut self.records[material.index as usize];
-        if record.iridescence_ior != iridescence_ior {
-            record.iridescence_ior = iridescence_ior;
-            self.touch(material.index);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn set_iridescence_thickness_minimum_override(
-        &mut self,
-        material: Material,
-        value: Option<(f32, f32)>,
-    ) -> bool {
-        let authored = self.held(material).iridescence_thickness_minimum;
-        let iridescence_thickness_minimum = blend_f32(authored, value);
-        assert!(
-            iridescence_thickness_minimum >= 0.0 && iridescence_thickness_minimum.is_finite(),
-            "a material iridescence thickness minimum {iridescence_thickness_minimum} lies outside the non-negative range",
-        );
-        let record = &mut self.records[material.index as usize];
-        if record.iridescence_thickness_minimum != iridescence_thickness_minimum {
-            record.iridescence_thickness_minimum = iridescence_thickness_minimum;
-            self.touch(material.index);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn set_iridescence_thickness_maximum_override(
-        &mut self,
-        material: Material,
-        value: Option<(f32, f32)>,
-    ) -> bool {
-        let authored = self.held(material).iridescence_thickness_maximum;
-        let iridescence_thickness_maximum = blend_f32(authored, value);
-        assert!(
-            iridescence_thickness_maximum >= 0.0 && iridescence_thickness_maximum.is_finite(),
-            "a material iridescence thickness maximum {iridescence_thickness_maximum} lies outside the non-negative range",
-        );
-        let record = &mut self.records[material.index as usize];
-        if record.iridescence_thickness_maximum != iridescence_thickness_maximum {
-            record.iridescence_thickness_maximum = iridescence_thickness_maximum;
-            self.touch(material.index);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn set_transmission_override(
-        &mut self,
-        material: Material,
-        value: Option<(f32, f32)>,
-    ) -> bool {
-        let authored = self.held(material).transmission;
-        let transmission = blend_f32(authored, value);
-        assert!(
-            (0.0..=1.0).contains(&transmission),
-            "a material transmission factor {transmission} lies outside the unit range",
-        );
-        let held = self
-            .slots
-            .get_mut(material.index as usize)
-            .and_then(|slot| slot.held.as_mut())
-            .expect("a held material slot holds its state");
-        held.transmission_effective = transmission;
-        let record = &mut self.records[material.index as usize];
-        if record.transmission != transmission {
-            record.transmission = transmission;
-            self.touch(material.index);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn set_specular_override(
-        &mut self,
-        material: Material,
-        value: Option<(f32, f32)>,
-    ) -> bool {
-        let authored = self.held(material).specular;
-        let specular = blend_f32(authored, value);
-        assert!(
-            (0.0..=1.0).contains(&specular),
-            "a material specular factor {specular} lies outside the unit range",
-        );
-        let record = &mut self.records[material.index as usize];
-        if record.specular != specular {
-            record.specular = specular;
-            self.touch(material.index);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn set_specular_color_override(
-        &mut self,
-        material: Material,
-        value: Option<(Vec3, f32)>,
-    ) -> bool {
-        let authored = self.held(material).specular_color;
-        let factor = blend_vec3(authored, value);
-        assert!(
-            factor.x >= 0.0
-                && factor.y >= 0.0
-                && factor.z >= 0.0
-                && factor.x.is_finite()
-                && factor.y.is_finite()
-                && factor.z.is_finite(),
-            "a material specular color {factor:?} lies outside the non-negative range",
-        );
-        let record = &mut self.records[material.index as usize];
-        let patched = vector(factor);
-        if record.specular_color != patched {
-            record.specular_color = patched;
-            self.touch(material.index);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn set_attenuation_color_override(
-        &mut self,
-        material: Material,
-        value: Option<(Vec3, f32)>,
-    ) -> bool {
-        let authored = self.held(material).attenuation_color;
-        let factor = blend_vec3(authored, value);
-        assert!(
-            (0.0..=1.0).contains(&factor.x)
-                && (0.0..=1.0).contains(&factor.y)
-                && (0.0..=1.0).contains(&factor.z),
-            "a material attenuation color {factor:?} lies outside the unit cube",
-        );
-        let record = &mut self.records[material.index as usize];
-        let patched = vector(factor);
-        if record.attenuation_color != patched {
-            record.attenuation_color = patched;
-            self.touch(material.index);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn set_attenuation_distance_override(
-        &mut self,
-        material: Material,
-        value: Option<(f32, f32)>,
-    ) -> bool {
-        let authored = self.held(material).attenuation_distance;
-        let distance = blend_distance(authored, value);
-        assert!(
-            distance > 0.0,
-            "a material attenuation distance {distance} lies outside the positive range",
-        );
-        let record = &mut self.records[material.index as usize];
-        if record.attenuation_distance != distance {
-            record.attenuation_distance = distance;
-            self.touch(material.index);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn set_thickness_override(
-        &mut self,
-        material: Material,
-        value: Option<(f32, f32)>,
-    ) -> bool {
-        let authored = self.held(material).thickness;
-        let thickness = blend_f32(authored, value);
-        assert!(
-            thickness >= 0.0 && thickness.is_finite(),
-            "a material thickness {thickness} lies outside the non-negative range",
-        );
-        let record = &mut self.records[material.index as usize];
-        if record.thickness != thickness {
-            record.thickness = thickness;
-            self.touch(material.index);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn set_base_color_override(
-        &mut self,
-        material: Material,
-        value: Option<(Vec4, f32)>,
+        overrides: Option<&MaterialOverride>,
     ) -> bool {
         let held = self.held(material);
-        let authored = Vec4::new(
-            held.base_color.x,
-            held.base_color.y,
-            held.base_color.z,
-            held.alpha,
-        );
-        let blended = blend_vec4(
-            authored,
-            value.map(|(next, weight)| (Vec4::new(next.x, next.y, next.z, next.w), weight)),
-        );
-        let factor = Fvec4 {
-            x: blended.x,
-            y: blended.y,
-            z: blended.z,
-            w: blended.w,
-        };
-        assert!(
-            (0.0..=1.0).contains(&factor.x)
-                && (0.0..=1.0).contains(&factor.y)
-                && (0.0..=1.0).contains(&factor.z)
-                && (0.0..=1.0).contains(&factor.w),
-            "a material base color {factor:?} lies outside the unit cube",
-        );
-        let record = &mut self.records[material.index as usize];
-        if record.base_color != factor {
-            record.base_color = factor;
-            self.touch(material.index);
-            true
-        } else {
-            false
+        let authored = held.authored;
+        let current = held.effective;
+        let mut effective = authored;
+        if let Some(overrides) = overrides {
+            for (property, slot) in overrides.active() {
+                effective.blend(property, slot.value, slot.weight);
+            }
         }
+        if effective == current {
+            return false;
+        }
+        if let Err(error) = effective.validate("the material") {
+            panic!("{error}");
+        }
+        write_factors(&mut self.records[material.index as usize], &effective);
+        let held = self
+            .slots
+            .get_mut(material.index as usize)
+            .and_then(|slot| slot.held.as_mut())
+            .expect("a held material slot holds its state");
+        held.effective = effective;
+        self.touch(material.index);
+        true
     }
-
     pub(crate) fn page(&self, material: Material) -> u32 {
         self.held(material).page
     }
@@ -1765,38 +1168,73 @@ impl MaterialLibrary {
 fn held_of(page: u32, desc: &MaterialDesc) -> Held {
     Held {
         page,
-        mode: desc.alpha_mode,
-        sided: desc.double_sided,
-        transmission_effective: desc.transmission,
-        unlit: desc.unlit,
-        metallic_authored: desc.metallic,
-        roughness_authored: desc.roughness,
-        roughness_effective: desc.roughness,
-        emissive: desc.emissive,
-        emissive_strength: desc.emissive_strength,
-        dispersion: desc.dispersion,
-        sheen_color: desc.sheen_color,
-        sheen_roughness: desc.sheen_roughness,
-        clearcoat: desc.clearcoat,
-        clearcoat_roughness: desc.clearcoat_roughness,
-        iridescence: desc.iridescence,
-        ior: desc.ior,
-        transmission: desc.transmission,
-        specular: desc.specular,
-        specular_color: desc.specular_color,
-        attenuation_color: desc.attenuation_color,
-        attenuation_distance: desc.attenuation_distance,
-        thickness: desc.thickness,
-        iridescence_ior: desc.iridescence_ior,
-        iridescence_thickness_minimum: desc.iridescence_thickness_minimum,
-        iridescence_thickness_maximum: desc.iridescence_thickness_maximum,
-        base_color: desc.base_color,
-        alpha: desc.alpha,
+        authored: desc.factors,
+        effective: desc.factors,
         shadow: ShadowMaterial::of(desc),
         shadow_texture: shadow_texture_of(desc),
     }
 }
 
+fn write_factors(record: &mut MaterialRecord, factors: &MaterialFactors) {
+    for spec in dome_material::FACTORS {
+        write_factor(record, factors, spec.field);
+    }
+}
+
+fn write_factor(
+    record: &mut MaterialRecord,
+    factors: &MaterialFactors,
+    field: dome_material::FactorField,
+) {
+    use dome_material::FactorField as Field;
+    match field {
+        Field::BaseColor => {
+            record.base_color = Fvec4 {
+                x: factors.base_color.x,
+                y: factors.base_color.y,
+                z: factors.base_color.z,
+                w: factors.alpha,
+            };
+        }
+        Field::Alpha => record.base_color.w = factors.alpha,
+        Field::AlphaMode => record.alpha_mode = alpha_code(factors.alpha_mode),
+        Field::AlphaCutoff => record.alpha_cutoff = factors.alpha_cutoff,
+        Field::DoubleSided => record.double_sided = u32::from(factors.double_sided),
+        Field::Metallic => record.metallic = factors.metallic,
+        Field::Roughness => record.roughness = factors.roughness,
+        Field::NormalScale => record.normal_scale = factors.normal_scale,
+        Field::OcclusionStrength => record.occlusion_strength = factors.occlusion_strength,
+        Field::Emissive => record.emissive = vector(factors.emissive),
+        Field::EmissiveStrength => record.emissive_strength = factors.emissive_strength,
+        Field::Dielectric => record.dielectric = factors.dielectric,
+        Field::Specular => record.specular = factors.specular,
+        Field::SpecularColor => record.specular_color = vector(factors.specular_color),
+        Field::Unlit => record.unlit = u32::from(factors.unlit),
+        Field::Clearcoat => record.clearcoat = factors.clearcoat,
+        Field::ClearcoatRoughness => record.clearcoat_roughness = factors.clearcoat_roughness,
+        Field::ClearcoatNormalScale => {
+            record.clearcoat_normal_scale = factors.clearcoat_normal_scale
+        }
+        Field::SheenColor => record.sheen_color = vector(factors.sheen_color),
+        Field::SheenRoughness => record.sheen_roughness = factors.sheen_roughness,
+        Field::Anisotropy => record.anisotropy = factors.anisotropy,
+        Field::AnisotropyRotation => record.anisotropy_rotation = factors.anisotropy_rotation,
+        Field::Ior => record.ior = factors.ior,
+        Field::Transmission => record.transmission = factors.transmission,
+        Field::Thickness => record.thickness = factors.thickness,
+        Field::AttenuationColor => record.attenuation_color = vector(factors.attenuation_color),
+        Field::AttenuationDistance => record.attenuation_distance = factors.attenuation_distance,
+        Field::Iridescence => record.iridescence = factors.iridescence,
+        Field::IridescenceIor => record.iridescence_ior = factors.iridescence_ior,
+        Field::IridescenceThicknessMinimum => {
+            record.iridescence_thickness_minimum = factors.iridescence_thickness_minimum
+        }
+        Field::IridescenceThicknessMaximum => {
+            record.iridescence_thickness_maximum = factors.iridescence_thickness_maximum
+        }
+        Field::Dispersion => record.dispersion = factors.dispersion,
+    }
+}
 fn vector(value: Vec3) -> Fvec4 {
     Fvec4 {
         x: value.x,
@@ -1806,9 +1244,17 @@ fn vector(value: Vec3) -> Fvec4 {
     }
 }
 
+impl State for Material {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u32(self.index);
+        state.feed_u64(self.generation);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dome_material::default as shared;
 
     #[test]
     fn material_image_table_covers_every_texture_slot() {
@@ -1862,5 +1308,48 @@ mod tests {
             shared::TRANSFORM_ROTATION
         );
         assert_eq!(TextureTransform::IDENTITY.scale, shared::TRANSFORM_SCALE);
+    }
+    #[test]
+    fn every_material_factor_reaches_the_material_record() {
+        use dome_material::{FACTORS, FactorDefault, FactorField, FactorValue};
+        for spec in FACTORS {
+            let mut factors = MaterialFactors::default();
+            let replacement = match spec.default {
+                FactorDefault::Number(value) => {
+                    let value = if value == f32::INFINITY {
+                        2.0
+                    } else {
+                        value + 0.125
+                    };
+                    FactorValue::number(value)
+                }
+                FactorDefault::Vector3(value) => {
+                    let mut value = value;
+                    value.x += 0.125;
+                    FactorValue::vector3(value)
+                }
+                FactorDefault::Bool(value) => FactorValue::Bool(!value),
+                FactorDefault::Mode(mode) => FactorValue::Mode(match mode {
+                    AlphaMode::Opaque => AlphaMode::Blend,
+                    AlphaMode::Mask => AlphaMode::Opaque,
+                    AlphaMode::Blend => AlphaMode::Mask,
+                }),
+            };
+            factors.set_factor(spec.field, replacement);
+            let mut record: MaterialRecord = bytemuck::Zeroable::zeroed();
+            write_factors(&mut record, &factors);
+            let zero: MaterialRecord = bytemuck::Zeroable::zeroed();
+            assert_ne!(
+                bytemuck::bytes_of(&record),
+                bytemuck::bytes_of(&zero),
+                "{} does not reach the record",
+                spec.field.name(),
+            );
+            let mut changed = false;
+            for byte in bytemuck::bytes_of(&record) {
+                changed |= *byte != 0;
+            }
+            assert!(changed, "{}", FactorField::name(spec.field));
+        }
     }
 }

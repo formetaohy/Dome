@@ -3,6 +3,7 @@ use crate::joint::{
     AXES, Axes, COORDINATES, Coordinate, Joint, JointCache, JointKind, Limit, Motor, axes,
 };
 use crate::solver::{MAX_CORRECTION, effective_mass, pair_mut};
+use dome_ecs::{State, StateHasher};
 use dome_math::{Mat3, Quat, Vec3};
 use std::f32::consts::{PI, TAU};
 
@@ -662,4 +663,42 @@ fn perpendicular_basis(axis: Vec3) -> [Vec3; 2] {
     };
     let first = axis.cross(reference).normalize();
     [first, axis.cross(first)]
+}
+
+impl State for JointConstraint {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u64(self.first as u64);
+        state.feed_u64(self.second as u64);
+        self.kind.feed_state(state);
+        state.feed_vec3(self.anchor);
+        state.feed_vec3(self.other_anchor);
+        state.feed_vec3(self.axis);
+        state.feed_vec3(self.other_axis);
+        state.feed_quat(self.reference);
+        self.linear.feed_state(state);
+        self.angular.feed_state(state);
+        self.drives.feed_state(state);
+        self.cache.feed_state(state);
+    }
+}
+
+impl State for Drive {
+    fn feed_state(&self, state: &mut StateHasher) {
+        self.coordinate.feed_state(state);
+        self.limit.feed_state(state);
+        self.motor.feed_state(state);
+    }
+}
+
+impl State for Block {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u64(self.axes.len() as u64);
+        for axis in &self.axes {
+            state.feed_vec3(*axis);
+        }
+        state.feed_bool(self.angular);
+        state.feed_vec3(self.offset_first);
+        state.feed_vec3(self.offset_second);
+        self.mass.feed_state(state);
+    }
 }

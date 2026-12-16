@@ -1,7 +1,7 @@
 use crate::reference::ImageId;
-use dome_material::TextureSlot;
-use dome_math::Vec3;
-use dome_render::{AlphaMode, TextureCoordinate, TextureTransform};
+use dome_material::{MaterialFactors, TextureSlot};
+
+use dome_render::{TextureCoordinate, TextureTransform};
 
 pub const TEXTURE_SLOTS: usize = TextureSlot::COUNT;
 pub const TEXTURE_SLOT_NAMES: [&str; TEXTURE_SLOTS] = TextureSlot::NAMES;
@@ -35,79 +35,30 @@ impl MaterialTexture {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterialAsset {
-    pub base_color: Vec3,
-    pub alpha: f32,
-    pub alpha_mode: AlphaMode,
-    pub alpha_cutoff: f32,
-    pub double_sided: bool,
+    pub factors: MaterialFactors,
     pub textures: [Option<MaterialTexture>; TextureSlot::COUNT],
-    pub metallic: f32,
-    pub roughness: f32,
-    pub normal_scale: f32,
-    pub occlusion_strength: f32,
-    pub emissive: Vec3,
-    pub emissive_strength: f32,
-    pub dielectric: f32,
-    pub specular: f32,
-    pub specular_color: Vec3,
-    pub unlit: bool,
-    pub clearcoat: f32,
-    pub clearcoat_roughness: f32,
-    pub clearcoat_normal_scale: f32,
-    pub sheen_color: Vec3,
-    pub sheen_roughness: f32,
-    pub anisotropy: f32,
-    pub anisotropy_rotation: f32,
-    pub ior: f32,
-    pub transmission: f32,
-    pub thickness: f32,
-    pub attenuation_color: Vec3,
-    pub attenuation_distance: f32,
-    pub iridescence: f32,
-    pub iridescence_ior: f32,
-    pub iridescence_thickness_minimum: f32,
-    pub iridescence_thickness_maximum: f32,
-    pub dispersion: f32,
 }
 
 impl Default for MaterialAsset {
     fn default() -> Self {
-        use dome_material::default as shared;
         Self {
-            base_color: shared::BASE_COLOR,
-            alpha: shared::ALPHA,
-            alpha_mode: AlphaMode::Opaque,
-            alpha_cutoff: shared::ALPHA_CUTOFF,
-            double_sided: shared::DOUBLE_SIDED,
+            factors: MaterialFactors::default(),
             textures: std::array::from_fn(|_| None),
-            metallic: shared::METALLIC,
-            roughness: shared::ROUGHNESS,
-            normal_scale: shared::NORMAL_SCALE,
-            occlusion_strength: shared::OCCLUSION_STRENGTH,
-            emissive: shared::EMISSIVE,
-            emissive_strength: shared::EMISSIVE_STRENGTH,
-            dielectric: shared::DIELECTRIC,
-            specular: shared::SPECULAR,
-            specular_color: shared::SPECULAR_COLOR,
-            unlit: shared::UNLIT,
-            clearcoat: shared::CLEARCOAT,
-            clearcoat_roughness: shared::CLEARCOAT_ROUGHNESS,
-            clearcoat_normal_scale: shared::CLEARCOAT_NORMAL_SCALE,
-            sheen_color: shared::SHEEN_COLOR,
-            sheen_roughness: shared::SHEEN_ROUGHNESS,
-            anisotropy: shared::ANISOTROPY,
-            anisotropy_rotation: shared::ANISOTROPY_ROTATION,
-            ior: shared::IOR,
-            transmission: shared::TRANSMISSION,
-            thickness: shared::THICKNESS,
-            attenuation_color: shared::ATTENUATION_COLOR,
-            attenuation_distance: shared::ATTENUATION_DISTANCE,
-            iridescence: shared::IRIDESCENCE,
-            iridescence_ior: shared::IRIDESCENCE_IOR,
-            iridescence_thickness_minimum: shared::IRIDESCENCE_THICKNESS_MINIMUM,
-            iridescence_thickness_maximum: shared::IRIDESCENCE_THICKNESS_MAXIMUM,
-            dispersion: shared::DISPERSION,
         }
+    }
+}
+
+impl std::ops::Deref for MaterialAsset {
+    type Target = MaterialFactors;
+
+    fn deref(&self) -> &MaterialFactors {
+        &self.factors
+    }
+}
+
+impl std::ops::DerefMut for MaterialAsset {
+    fn deref_mut(&mut self) -> &mut MaterialFactors {
+        &mut self.factors
     }
 }
 
@@ -156,6 +107,8 @@ impl crate::table::Identified for MaterialEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dome_material::default as shared;
+    use dome_render::AlphaMode;
 
     #[test]
     fn texture_slots_follow_the_declared_names() {
@@ -190,7 +143,6 @@ mod tests {
 
     #[test]
     fn default_material_follows_the_shared_table() {
-        use dome_material::default as shared;
         let asset = MaterialAsset::default();
         assert_eq!(asset.base_color, shared::BASE_COLOR);
         assert_eq!(asset.alpha, shared::ALPHA);

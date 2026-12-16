@@ -1,3 +1,4 @@
+use dome_ecs::{State, StateHasher};
 pub const LAYER_COUNT: u16 = 16;
 pub const ALL_LAYERS: u16 = u16::MAX;
 
@@ -53,5 +54,12 @@ impl CollisionFilter {
 impl Default for CollisionFilter {
     fn default() -> Self {
         Self::DEFAULT
+    }
+}
+
+impl State for CollisionFilter {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u32(u32::from(self.layer));
+        state.feed_u32(u32::from(self.mask));
     }
 }

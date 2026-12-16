@@ -16,6 +16,7 @@ dome-audio = { workspace = true }
 dome-ecs = { workspace = true }
 dome-gpu = { workspace = true }
 dome-image = { workspace = true }
+dome-material = { workspace = true }
 dome-math = { workspace = true }
 dome-physics = { workspace = true }
 dome-render = { workspace = true }

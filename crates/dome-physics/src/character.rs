@@ -6,6 +6,7 @@ use crate::broad::Broad;
 use crate::cast::{Probe, SKIN};
 use crate::scratch::Scratch;
 use dome_ecs::{EffectiveHidden, Entity, LocalTransform, Parent, World, children, propagate_from};
+use dome_ecs::{State, StateHasher};
 use dome_math::{Quat, Transform, Vec3};
 
 const SLIDES: usize = 4;
@@ -368,5 +369,20 @@ fn subtree(world: &World, entity: Entity, buffers: &mut Walk) {
             buffers.skip.push(at);
         }
         buffers.stack.extend(children(world, at).iter().copied());
+    }
+}
+
+impl State for Walk {
+    fn feed_state(&self, state: &mut StateHasher) {
+        self.character.feed_state(state);
+        self.skip.feed_state(state);
+        self.stack.feed_state(state);
+    }
+}
+
+#[cfg(test)]
+impl Walk {
+    pub(crate) fn perturb(&mut self, entity: Entity) {
+        self.skip.push(entity);
     }
 }

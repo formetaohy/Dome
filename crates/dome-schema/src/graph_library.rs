@@ -113,3 +113,26 @@ fn graph(entry: &GraphEntry, animations: &AnimationLibrary) -> AnimationGraph {
         .expect("a validated graph enters a state it holds");
     AnimationGraph::new(entry.id.as_str(), parameters, states, transitions, position)
 }
+
+impl dome_ecs::State for GraphLibrary {
+    fn feed_state(&self, state: &mut dome_ecs::StateHasher) {
+        let mut entries = self.graphs.iter().collect::<Vec<_>>();
+        entries.sort_by_key(|(id, _)| id.as_str());
+        state.feed_u64(entries.len() as u64);
+        for (id, graph) in entries {
+            state.feed_text(id.as_str());
+            state.feed_text(graph.name());
+            state.feed_u64(graph.states().len() as u64);
+            for graph_state in graph.states() {
+                state.feed_text(graph_state.id());
+                state.feed_f32(graph_state.speed());
+                state.feed_bool(graph_state.looped());
+                state.feed_text(graph_state.source().name());
+            }
+            state.feed_u64(graph.parameters().count() as u64);
+            for (name, _) in graph.parameters() {
+                state.feed_text(name);
+            }
+        }
+    }
+}

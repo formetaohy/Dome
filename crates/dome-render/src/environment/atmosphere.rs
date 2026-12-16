@@ -2,6 +2,7 @@ use crate::abi::Fvec4;
 use crate::abi::{ATMOSPHERE_RECORDS, ATMOSPHERE_THICKNESS, AtmosphereRecord};
 use crate::frame::vertical;
 use crate::program;
+use dome_ecs::{State, StateHasher};
 use dome_gpu::{
     AddressMode, BindGroup, Binding, BufferUsages, ColorTarget, Device, Draw, FilterMode, Gpu,
     GpuBuffer, GraphicsPipeline, MipFilter, Pass, PipelineState, Queue, Sampler, SamplerDesc,
@@ -397,5 +398,19 @@ fn vector(value: Vec3) -> Fvec4 {
         y: value.y,
         z: value.z,
         w: 0.0,
+    }
+}
+
+impl State for Atmosphere {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_f32(self.sun_elevation);
+        state.feed_f32(self.sun_azimuth);
+        state.feed_f32(self.sun_intensity);
+        state.feed_f32(self.rayleigh);
+        state.feed_f32(self.mie);
+        state.feed_f32(self.mie_anisotropy);
+        state.feed_f32(self.ozone);
+        state.feed_vec3(self.ground_albedo);
+        state.feed_f32(self.altitude);
     }
 }

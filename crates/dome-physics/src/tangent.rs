@@ -1,4 +1,5 @@
 use crate::body::Body;
+use dome_ecs::{State, StateHasher};
 use dome_math::{Vec2, Vec3};
 
 pub(crate) struct Tangent {
@@ -103,5 +104,13 @@ fn held_within(vector: Vec2, limit: f32) -> Vec2 {
         vector * (limit / length)
     } else {
         vector
+    }
+}
+
+impl State for Tangent {
+    fn feed_state(&self, state: &mut StateHasher) {
+        self.axes.feed_state(state);
+        self.response.feed_state(state);
+        self.impulse.feed_state(state);
     }
 }

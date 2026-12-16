@@ -113,6 +113,29 @@ pub fn address_of(name: &str) -> Option<AddressMode> {
     lookup(&ADDRESSES, name)
 }
 
+fn name_of<const N: usize, T: Copy + PartialEq>(
+    table: &[(&'static str, T); N],
+    value: T,
+) -> &'static str {
+    table
+        .iter()
+        .find(|(_, held)| *held == value)
+        .map(|(name, _)| *name)
+        .unwrap_or_else(|| panic!("a sampler value names no table entry"))
+}
+
+pub fn filter_name(value: FilterMode) -> &'static str {
+    name_of(&FILTERS, value)
+}
+
+pub fn mip_name(value: MipFilter) -> &'static str {
+    name_of(&MIP_FILTERS, value)
+}
+
+pub fn address_name(value: AddressMode) -> &'static str {
+    name_of(&ADDRESSES, value)
+}
+
 impl crate::table::Identified for ImageEntry {
     fn id(&self) -> &str {
         &self.id

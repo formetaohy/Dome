@@ -1,6 +1,6 @@
 use crate::NodeComponents;
 use crate::node::{MeshRef, SkinRef};
-use dome_gltf::{AlphaMode, Filter, LightKind, Model, Sampler, TextureSlot, Wrap};
+use dome_gltf::{Filter, LightKind, Model, Sampler, TextureSlot, Wrap};
 use dome_math::{Quat, Transform, Vec3};
 use dome_render::{
     AddressMode, DirectionalLight, FilterMode, MipFilter, PointLight, SamplerDesc,
@@ -426,39 +426,8 @@ fn material_asset(
 ) -> MaterialAsset {
     let slots = material.slots();
     MaterialAsset {
-        base_color: material.base_color,
-        alpha: material.alpha,
-        alpha_mode: alpha_mode(material.alpha_mode),
-        alpha_cutoff: material.alpha_cutoff,
-        double_sided: material.double_sided,
+        factors: material.factors,
         textures: std::array::from_fn(|at| slots[at].map(texture)),
-        metallic: material.metallic,
-        roughness: material.roughness,
-        normal_scale: material.normal_scale,
-        occlusion_strength: material.occlusion_strength,
-        emissive: material.emissive,
-        emissive_strength: material.emissive_strength,
-        dielectric: material.dielectric,
-        specular: material.specular,
-        specular_color: material.specular_color,
-        unlit: material.unlit,
-        clearcoat: material.clearcoat,
-        clearcoat_roughness: material.clearcoat_roughness,
-        clearcoat_normal_scale: material.clearcoat_normal_scale,
-        sheen_color: material.sheen_color,
-        sheen_roughness: material.sheen_roughness,
-        anisotropy: material.anisotropy,
-        anisotropy_rotation: material.anisotropy_rotation,
-        ior: material.ior,
-        transmission: material.transmission,
-        thickness: material.thickness,
-        attenuation_color: material.attenuation_color,
-        attenuation_distance: material.attenuation_distance,
-        iridescence: material.iridescence,
-        iridescence_ior: material.iridescence_ior,
-        iridescence_thickness_minimum: material.iridescence_thickness_minimum,
-        iridescence_thickness_maximum: material.iridescence_thickness_maximum,
-        dispersion: material.dispersion,
     }
 }
 
@@ -599,14 +568,6 @@ fn coordinate(held: dome_gltf::TextureCoordinate) -> TextureCoordinate {
     match held {
         dome_gltf::TextureCoordinate::First => TextureCoordinate::First,
         dome_gltf::TextureCoordinate::Second => TextureCoordinate::Second,
-    }
-}
-
-fn alpha_mode(mode: AlphaMode) -> dome_render::AlphaMode {
-    match mode {
-        AlphaMode::Opaque => dome_render::AlphaMode::Opaque,
-        AlphaMode::Mask => dome_render::AlphaMode::Mask,
-        AlphaMode::Blend => dome_render::AlphaMode::Blend,
     }
 }
 
@@ -876,39 +837,8 @@ mod tests {
             })
         });
         let material = dome_gltf::Material {
-            base_color: Vec3::ONE,
-            alpha: 1.0,
-            alpha_mode: dome_gltf::AlphaMode::Opaque,
-            alpha_cutoff: 0.5,
-            double_sided: false,
+            factors: dome_material::MaterialFactors::default(),
             textures: slots,
-            metallic: 0.0,
-            roughness: 0.5,
-            normal_scale: 1.0,
-            occlusion_strength: 1.0,
-            emissive: Vec3::ZERO,
-            emissive_strength: 1.0,
-            dielectric: 0.04,
-            specular: 1.0,
-            specular_color: Vec3::ONE,
-            unlit: false,
-            clearcoat: 0.0,
-            clearcoat_roughness: 0.0,
-            clearcoat_normal_scale: 1.0,
-            sheen_color: Vec3::ZERO,
-            sheen_roughness: 0.0,
-            anisotropy: 0.0,
-            anisotropy_rotation: 0.0,
-            ior: 1.5,
-            transmission: 0.0,
-            thickness: 0.0,
-            attenuation_color: Vec3::ONE,
-            attenuation_distance: f32::INFINITY,
-            iridescence: 0.0,
-            iridescence_ior: 1.3,
-            iridescence_thickness_minimum: 100.0,
-            iridescence_thickness_maximum: 400.0,
-            dispersion: 0.0,
         };
         for (at, held) in material.slots().iter().enumerate() {
             assert_eq!(

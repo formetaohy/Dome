@@ -1,4 +1,5 @@
 use crate::body::{Body, BodyKind};
+use dome_ecs::{State, StateHasher};
 
 pub(crate) const SLEEP_LINEAR: f32 = 0.03;
 pub(crate) const SLEEP_ANGULAR: f32 = 0.03;
@@ -168,5 +169,27 @@ impl Islands {
 
     fn owns(&mut self, at: usize) -> bool {
         self.root(at) == at
+    }
+}
+
+impl State for Islands {
+    fn feed_state(&self, state: &mut StateHasher) {
+        self.parents.as_slice().feed_state(state);
+        state.feed_u64(self.levels.len() as u64);
+        for level in &self.levels {
+            state.feed_u32(*level);
+        }
+        self.frontier.as_slice().feed_state(state);
+        self.slow.feed_state(state);
+        self.moving.feed_state(state);
+        self.clock.feed_state(state);
+        self.next.feed_state(state);
+    }
+}
+
+#[cfg(test)]
+impl Islands {
+    pub(crate) fn perturb(&mut self) {
+        self.levels.push(u32::MAX);
     }
 }

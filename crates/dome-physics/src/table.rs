@@ -4,6 +4,7 @@ use crate::broad::Broad;
 use crate::marks::Marks;
 use crate::{Collider, Joint, RigidBody};
 use dome_ecs::{EffectiveHidden, Entity, Parent, World};
+use dome_ecs::{State, StateHasher};
 use dome_math::{Aabb, Vec3};
 
 const VACANT: u32 = u32::MAX;
@@ -550,4 +551,39 @@ fn root_of(world: &World, entity: Entity) -> Entity {
         ancestor = world.get::<Parent>(held).map(Parent::entity);
     }
     root
+}
+
+impl State for Slot {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u64(self.generation);
+        state.feed_u32(self.body);
+    }
+}
+
+impl State for Table {
+    fn feed_state(&self, state: &mut StateHasher) {
+        self.bodies.feed_state(state);
+        state.feed_u64(self.slots.len() as u64);
+        for slot in &self.slots {
+            slot.feed_state(state);
+        }
+        self.partners.feed_state(state);
+        self.active.feed_state(state);
+        self.dirty.feed_state(state);
+        self.dirty_set.feed_state(state);
+        self.wandering.feed_state(state);
+        self.requery.feed_state(state);
+        self.dead.feed_state(state);
+        self.found.feed_state(state);
+        self.stale.feed_state(state);
+        self.rewritten.feed_state(state);
+        self.rebuilt.feed_state(state);
+        self.joint_ends.feed_state(state);
+        self.touched.feed_state(state);
+        self.stamps.feed_state(state);
+        state.feed_u64(self.epoch);
+        state.feed_bool(self.scanned);
+        #[cfg(debug_assertions)]
+        state.feed_u64(self.audit as u64);
+    }
 }

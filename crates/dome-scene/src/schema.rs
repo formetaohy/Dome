@@ -258,6 +258,18 @@ pub(crate) fn check_object(name: &str, value: &Toml, what: &str) -> Result<(), S
     crate::check_object_fields(scene_object_fields(name), value, &[], what)
 }
 
+pub(crate) fn access(name: &str) -> crate::object::ObjectAccess {
+    crate::object::ObjectAccess::new(scene_object_fields(name).to_vec(), &[])
+}
+
+#[cfg(test)]
+pub(crate) fn declared_fields(name: &str) -> Vec<&'static str> {
+    scene_object_fields(name)
+        .iter()
+        .map(|field| field.name)
+        .collect()
+}
+
 pub(crate) fn parse_reference(
     name: &str,
     field: &str,
@@ -265,54 +277,6 @@ pub(crate) fn parse_reference(
     what: &str,
 ) -> Result<String, String> {
     crate::parse_reference_field(scene_object_fields(name), field, value, what)
-}
-
-pub(crate) fn check_object_references(
-    scene: &crate::scene::Scene,
-    name: &str,
-    value: &Toml,
-    what: &str,
-) -> Result<(), String> {
-    let fields = scene_object_fields(name);
-    for (key, held) in value.clone().object_fields(what)? {
-        let Some(field) = fields.iter().find(|field| field.name == key) else {
-            continue;
-        };
-        if field.references.is_empty() {
-            continue;
-        }
-        let field_what = format!("the {key} of {what}");
-        let id = held.string_value(&field_what)?;
-        if id.is_empty() {
-            if !field.allow_empty {
-                let names = field
-                    .references
-                    .iter()
-                    .map(|kind| kind.name())
-                    .collect::<Vec<_>>()
-                    .join(" or ");
-                return Err(format!("{field_what} holds no {names} id"));
-            }
-            continue;
-        }
-        crate::check_reference_id(field.references, &id, &field_what)?;
-        if !field
-            .references
-            .iter()
-            .any(|kind| scene.holds_reference(*kind, &id))
-        {
-            let names = field
-                .references
-                .iter()
-                .map(|kind| kind.name())
-                .collect::<Vec<_>>()
-                .join(" or ");
-            return Err(format!(
-                "{field_what} names the {names} {id}, which the scene does not hold"
-            ));
-        }
-    }
-    Ok(())
 }
 
 fn format_schema(format: &str) -> Vec<(&'static str, Toml)> {

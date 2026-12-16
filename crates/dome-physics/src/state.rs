@@ -1,64 +1,104 @@
 use crate::{Character, Collider, Collisions, Gravity, Joint, RigidBody, Shape};
-use dome_ecs::{Component, StateHasher, World};
-use dome_math::{Quat, Vec3, Vec4};
+use dome_ecs::{State, StateHasher};
+use dome_math::{Aabb, Mat3, Quat, Vec3};
 
-fn feed_column<T: Component>(
-    world: &World,
-    state: &mut StateHasher,
-    mut feed: impl FnMut(&T, &mut StateHasher),
-) {
-    let Some(column) = world.column::<T>() else {
-        return;
-    };
-    let mut entries = column.iter().collect::<Vec<_>>();
-    entries.sort_unstable_by_key(|(entity, _)| *entity);
-    for (entity, value) in entries {
-        state.feed_entity(entity);
-        feed(value, state);
+pub(crate) fn feed_mat3(value: Mat3, state: &mut StateHasher) {
+    for column in value.cols {
+        state.feed_vec3(column);
     }
 }
 
-pub fn feed_state(world: &World, state: &mut StateHasher) {
-    if let Some(gravity) = world.resource::<Gravity>() {
-        state.feed_vec3(gravity.acceleration());
+pub(crate) fn feed_aabb(value: Aabb, state: &mut StateHasher) {
+    state.feed_vec3(value.min);
+    state.feed_vec3(value.max);
+}
+
+pub(crate) fn feed_pose(position: Vec3, rotation: Quat, state: &mut StateHasher) {
+    state.feed_vec3(position);
+    state.feed_quat(rotation);
+}
+
+impl State for Gravity {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_vec3(self.acceleration());
     }
-    feed_column::<RigidBody>(world, state, |body, state| {
-        state.feed_text(body.kind.name());
-        state.feed_f32(body.mass);
-        state.feed_f32(body.gravity_scale);
-        state.feed_f32(body.linear_damping);
-        state.feed_f32(body.angular_damping);
-        state.feed_vec3(body.linear_velocity);
-        state.feed_vec3(body.angular_velocity);
-        state.feed_vec3(body.force);
-        state.feed_vec3(body.torque);
-        state.feed_bool(body.can_sleep);
-        state.feed_bool(body.sleeping);
-        state.feed_f32(body.sleep_time);
-    });
-    feed_column::<Collider>(world, state, |collider, state| {
-        feed_shape(&collider.shape(), state);
-        state.feed_vec3(collider.center());
-        state.feed_f32(collider.friction());
-        state.feed_f32(collider.rolling_friction());
-        state.feed_f32(collider.restitution());
-        state.feed_bool(collider.is_sensor());
-        let filter = collider.filter();
+}
+
+impl State for Shape {
+    fn feed_state(&self, state: &mut StateHasher) {
+        match self {
+            Self::Sphere { radius } => {
+                state.feed_u32(0);
+                state.feed_f32(*radius);
+            }
+            Self::Cuboid { half_extents } => {
+                state.feed_u32(1);
+                state.feed_vec3(*half_extents);
+            }
+            Self::Capsule {
+                radius,
+                half_height,
+            } => {
+                state.feed_u32(2);
+                state.feed_f32(*radius);
+                state.feed_f32(*half_height);
+            }
+            Self::Mesh { mesh, scale } => {
+                state.feed_u32(3);
+                state.feed_u64(mesh.triangle_count() as u64);
+                state.feed_f32(*scale);
+                let bounds = mesh.bounds();
+                state.feed_vec3(bounds.min);
+                state.feed_vec3(bounds.max);
+            }
+        }
+    }
+}
+
+impl State for RigidBody {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_text(self.kind.name());
+        state.feed_f32(self.mass);
+        state.feed_f32(self.gravity_scale);
+        state.feed_f32(self.linear_damping);
+        state.feed_f32(self.angular_damping);
+        state.feed_vec3(self.linear_velocity);
+        state.feed_vec3(self.angular_velocity);
+        state.feed_vec3(self.force);
+        state.feed_vec3(self.torque);
+        state.feed_bool(self.can_sleep);
+        state.feed_bool(self.sleeping);
+        state.feed_f32(self.sleep_time);
+    }
+}
+
+impl State for Collider {
+    fn feed_state(&self, state: &mut StateHasher) {
+        self.shape().feed_state(state);
+        state.feed_vec3(self.center());
+        state.feed_f32(self.friction());
+        state.feed_f32(self.rolling_friction());
+        state.feed_f32(self.restitution());
+        state.feed_bool(self.is_sensor());
+        let filter = self.filter();
         state.feed_u32(u32::from(filter.layer()));
         state.feed_u32(u32::from(filter.mask()));
-    });
-    feed_column::<Joint>(world, state, |joint, state| {
-        state.feed_text(joint.kind().name());
-        state.feed_entity(joint.other());
-        state.feed_vec3(joint.anchor());
-        state.feed_vec3(joint.other_anchor());
-        state.feed_vec3(joint.axis());
-        state.feed_vec3(joint.other_axis());
-        feed_quat(joint.reference(), state);
-        state.feed_f32(joint.rest_length());
-        state.feed_bool(joint.collide());
+    }
+}
+
+impl State for Joint {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_text(self.kind().name());
+        state.feed_entity(self.other());
+        state.feed_vec3(self.anchor());
+        state.feed_vec3(self.other_anchor());
+        state.feed_vec3(self.axis());
+        state.feed_vec3(self.other_axis());
+        state.feed_quat(self.reference());
+        state.feed_f32(self.rest_length());
+        state.feed_bool(self.collide());
         for coordinate in crate::Coordinate::ALL {
-            match joint.limit(coordinate) {
+            match self.limit(coordinate) {
                 Some(limit) => {
                     state.feed_bool(true);
                     state.feed_f32(limit.lower());
@@ -66,7 +106,7 @@ pub fn feed_state(world: &World, state: &mut StateHasher) {
                 }
                 None => state.feed_bool(false),
             }
-            match joint.motor(coordinate) {
+            match self.motor(coordinate) {
                 Some(motor) => {
                     state.feed_bool(true);
                     state.feed_f32(motor.speed());
@@ -75,85 +115,101 @@ pub fn feed_state(world: &World, state: &mut StateHasher) {
                 None => state.feed_bool(false),
             }
         }
-        let cache = joint.cache();
-        for value in cache.linear {
+        self.cache().feed_state(state);
+    }
+}
+
+impl State for crate::joint::JointCache {
+    fn feed_state(&self, state: &mut StateHasher) {
+        for value in self.linear {
             state.feed_f32(value);
         }
-        for value in cache.angular {
+        for value in self.angular {
             state.feed_f32(value);
         }
-        for drive in cache.drives {
+        for drive in self.drives {
             for value in drive.limit {
                 state.feed_f32(value);
             }
             state.feed_f32(drive.motor);
             state.feed_f32(drive.value);
         }
-    });
-    feed_column::<Character>(world, state, |character, state| {
-        state.feed_f32(character.radius());
-        state.feed_f32(character.half_height());
-        state.feed_f32(character.step_height());
-        state.feed_f32(character.max_slope());
-        state.feed_f32(character.snap_distance());
-        state.feed_vec3(character.velocity());
-        state.feed_bool(character.is_grounded());
-        state.feed_vec3(character.ground_normal());
-    });
-    if let Some(collisions) = world.resource::<Collisions>() {
-        for event in collisions.events() {
-            state.feed_entity(event.first);
-            state.feed_entity(event.second);
-            state.feed_text(event.phase.name());
-            state.feed_bool(event.sensor);
-        }
-        for touch in collisions.touching() {
-            state.feed_entity(touch.first());
-            state.feed_entity(touch.second());
-            state.feed_bool(touch.senses());
-        }
-    }
-    if let Some(simulation) = world.resource::<crate::step::Simulation>() {
-        simulation.feed_state(state);
     }
 }
 
-pub(crate) fn feed_shape(shape: &Shape, state: &mut StateHasher) {
-    match shape {
-        Shape::Sphere { radius } => {
-            state.feed_u32(0);
-            state.feed_f32(*radius);
-        }
-        Shape::Cuboid { half_extents } => {
-            state.feed_u32(1);
-            state.feed_vec3(*half_extents);
-        }
-        Shape::Capsule {
-            radius,
-            half_height,
-        } => {
-            state.feed_u32(2);
-            state.feed_f32(*radius);
-            state.feed_f32(*half_height);
-        }
-        Shape::Mesh { mesh, scale } => {
-            state.feed_u32(3);
-            state.feed_u64(mesh.triangle_count() as u64);
-            state.feed_f32(*scale);
-            let bounds = mesh.bounds();
-            state.feed_vec3(bounds.min);
-            state.feed_vec3(bounds.max);
-        }
+impl State for crate::JointKind {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_text(self.name());
     }
 }
 
-pub(crate) fn feed_quat(rotation: Quat, state: &mut StateHasher) {
-    state.feed_vec4(Vec4::new(rotation.x, rotation.y, rotation.z, rotation.w));
+impl State for crate::Coordinate {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_text(self.name());
+    }
 }
 
-pub(crate) fn feed_pose(position: Vec3, rotation: Quat, state: &mut StateHasher) {
-    state.feed_vec3(position);
-    feed_quat(rotation, state);
+impl State for crate::Limit {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_f32(self.lower());
+        state.feed_f32(self.upper());
+    }
+}
+
+impl State for crate::Motor {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_f32(self.speed());
+        state.feed_f32(self.force());
+    }
+}
+
+impl State for Character {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_f32(self.radius());
+        state.feed_f32(self.half_height());
+        state.feed_f32(self.step_height());
+        state.feed_f32(self.max_slope());
+        state.feed_f32(self.snap_distance());
+        state.feed_vec3(self.velocity());
+        state.feed_bool(self.is_grounded());
+        state.feed_vec3(self.ground_normal());
+    }
+}
+
+impl State for crate::CollisionPhase {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_text(self.name());
+    }
+}
+
+impl State for crate::CollisionEvent {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_entity(self.first);
+        state.feed_entity(self.second);
+        self.phase.feed_state(state);
+        state.feed_bool(self.sensor);
+    }
+}
+
+impl State for crate::touch::Touch {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_entity(self.first());
+        state.feed_entity(self.second());
+        state.feed_bool(self.senses());
+    }
+}
+
+impl State for Collisions {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u64(self.events().len() as u64);
+        for event in self.events() {
+            event.feed_state(state);
+        }
+        state.feed_u64(self.touching().len() as u64);
+        for touch in self.touching() {
+            touch.feed_state(state);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -161,11 +217,12 @@ mod tests {
     use super::*;
     use crate::BodyKind;
     use crate::touch::Touch;
-    use dome_math::{Transform, Vec3};
+    use dome_ecs::World;
+    use dome_math::Transform;
 
     fn digest(world: &World) -> u64 {
         let mut state = StateHasher::new();
-        feed_state(world, &mut state);
+        world.feed_state(&mut state);
         state.finish()
     }
 

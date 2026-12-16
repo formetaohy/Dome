@@ -1,6 +1,8 @@
 use crate::Collider;
+use crate::state::feed_aabb;
 use crate::tree::Tree;
-use dome_ecs::{EffectiveHidden, Entity, World};
+use dome_ecs::{EffectiveHidden, Entity};
+use dome_ecs::{State, StateHasher, World};
 use dome_math::{Aabb, Vec3};
 
 const VACANT: u32 = u32::MAX;
@@ -258,4 +260,43 @@ pub(crate) fn take(world: &mut World) -> Broad {
 pub(crate) fn give(world: &mut World, mut broad: Broad) {
     broad.sync(world);
     world.insert_resource(broad);
+}
+
+impl State for Slot {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u64(self.generation);
+        state.feed_u32(self.handle);
+    }
+}
+
+impl State for Leaf {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_entity(self.entity);
+        feed_aabb(self.aabb, state);
+        state.feed_u64(self.node as u64);
+    }
+}
+
+impl State for Broad {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u64(self.leaves.len() as u64);
+        for leaf in &self.leaves {
+            leaf.feed_state(state);
+        }
+        self.free.as_slice().feed_state(state);
+        state.feed_u64(self.slots.len() as u64);
+        for slot in &self.slots {
+            slot.feed_state(state);
+        }
+        self.tree.feed_state(state);
+        self.drained.feed_state(state);
+        self.shared.feed_state(state);
+        self.stamps.feed_state(state);
+        state.feed_u64(self.epoch);
+        self.found.feed_state(state);
+        self.hits.feed_state(state);
+        self.stack.as_slice().feed_state(state);
+        state.feed_bool(self.scanned);
+        self.reader.feed_state(state);
+    }
 }

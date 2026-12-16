@@ -1,3 +1,5 @@
+use crate::state::feed_aabb;
+use dome_ecs::{State, StateHasher};
 use dome_math::{Aabb, Vec3};
 
 const NONE: usize = usize::MAX;
@@ -324,4 +326,29 @@ fn grown(aabb: Aabb, center: Vec3) -> f32 {
         .half_extents()
         .length()
         - aabb.half_extents().length()
+}
+
+impl State for Node {
+    fn feed_state(&self, state: &mut StateHasher) {
+        feed_aabb(self.aabb, state);
+        state.feed_u64(self.parent as u64);
+        state.feed_u64(self.left as u64);
+        state.feed_u64(self.right as u64);
+        state.feed_u64(self.height as u64);
+    }
+}
+
+impl State for Tree {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u64(self.nodes.len() as u64);
+        for node in &self.nodes {
+            node.feed_state(state);
+        }
+        state.feed_u64(self.free.len() as u64);
+        for slot in &self.free {
+            state.feed_u64(*slot as u64);
+        }
+        state.feed_u64(self.root as u64);
+        state.feed_u64(self.height as u64);
+    }
 }

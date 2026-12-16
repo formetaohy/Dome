@@ -1,4 +1,5 @@
 use dome_ecs::Entity;
+use dome_ecs::{State, StateHasher};
 use dome_math::Mat4;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -50,5 +51,25 @@ impl Skin {
 
     pub fn joints(&self) -> &[Joint] {
         &self.joints
+    }
+}
+
+impl State for Joint {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_entity(self.entity);
+        state.feed_mat4(&self.inverse_bind);
+    }
+}
+
+impl State for Skin {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_text(&self.source);
+        self.joints.feed_state(state);
+    }
+}
+
+impl State for SkinAnchor {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_entity(self.0);
     }
 }

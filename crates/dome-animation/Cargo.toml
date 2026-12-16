@@ -11,5 +11,6 @@ workspace = true
 
 [dependencies]
 dome-ecs = { workspace = true }
+dome-material = { workspace = true }
 dome-math = { workspace = true }
 dome-time = { workspace = true }

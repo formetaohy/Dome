@@ -1,4 +1,5 @@
 use crate::contact::Manifold;
+use dome_ecs::{State, StateHasher};
 use dome_math::{Quat, Vec3};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -43,4 +44,22 @@ pub(crate) struct Detected {
     pub(crate) pair: Pair,
     pub(crate) poses: Poses,
     pub(crate) manifold: Manifold,
+}
+
+impl State for Pair {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u64(self.first as u64);
+        state.feed_u64(self.second as u64);
+        state.feed_u64(self.first_part as u64);
+        state.feed_u64(self.second_part as u64);
+    }
+}
+
+impl State for Poses {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_vec3(self.first.0);
+        state.feed_quat(self.first.1);
+        state.feed_vec3(self.second.0);
+        state.feed_quat(self.second.1);
+    }
 }

@@ -15,5 +15,4 @@ pub use graph::{
 };
 pub use machine::AnimationMachine;
 pub use source::ClipSource;
-pub use state::feed_state;
 pub use system::{advance, apply, settle};

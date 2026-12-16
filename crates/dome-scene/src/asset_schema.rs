@@ -216,103 +216,48 @@ fn transform() -> Toml {
     ])
 }
 
+fn factor_range(range: dome_material::FactorRange) -> FieldRange {
+    use dome_material::FactorRange as Source;
+    match range {
+        Source::Finite => FieldRange::finite(),
+        Source::Unit => FieldRange::unit(),
+        Source::NonNegative => FieldRange::non_negative(),
+        Source::Positive => FieldRange::positive(),
+        Source::PositiveInfinite => FieldRange::positive().infinite_allowed(),
+        Source::AtLeastOne => FieldRange::at_least(1.0),
+    }
+}
+
 fn material_entry() -> Entry {
     use dome_material::default as shared;
-    let mut entry = Entry::asset("materials", true)
-        .text("id")
-        .vector("base_color", FieldRange::unit(), VectorSize::Three)
-        .number("alpha", FieldRange::unit())
-        .enum_text("alpha_mode", "alpha_mode")
-        .number("alpha_cutoff", FieldRange::unit())
-        .boolean("double_sided")
-        .number("metallic", FieldRange::unit())
-        .number("roughness", FieldRange::unit())
-        .number("normal_scale", FieldRange::finite())
-        .number("occlusion_strength", FieldRange::unit())
-        .vector("emissive", FieldRange::unit(), VectorSize::Three)
-        .number("emissive_strength", FieldRange::non_negative())
-        .number("dielectric", FieldRange::unit())
-        .boolean("unlit")
-        .number("clearcoat", FieldRange::unit())
-        .number("clearcoat_roughness", FieldRange::unit())
-        .number("clearcoat_normal_scale", FieldRange::finite())
-        .number("specular", FieldRange::unit())
-        .vector(
-            "specular_color",
-            FieldRange::non_negative(),
-            VectorSize::Three,
-        )
-        .vector("sheen_color", FieldRange::unit(), VectorSize::Three)
-        .number("sheen_roughness", FieldRange::unit())
-        .number("anisotropy", FieldRange::unit())
-        .number("anisotropy_rotation", FieldRange::finite())
-        .number("ior", FieldRange::at_least(1.0))
-        .number("transmission", FieldRange::unit())
-        .number("thickness", FieldRange::non_negative())
-        .vector("attenuation_color", FieldRange::unit(), VectorSize::Three)
-        .number(
-            "attenuation_distance",
-            FieldRange::positive().infinite_allowed(),
-        )
-        .number("iridescence", FieldRange::unit())
-        .number("iridescence_ior", FieldRange::at_least(1.0))
-        .number("iridescence_thickness_minimum", FieldRange::non_negative())
-        .number("iridescence_thickness_maximum", FieldRange::non_negative())
-        .number("dispersion", FieldRange::non_negative())
+    use dome_material::{FACTORS, FactorDefault, FactorKind};
+    let mut entry = Entry::asset("materials", true).text("id");
+    for spec in FACTORS {
+        let name = spec.field.name();
+        entry = match spec.kind {
+            FactorKind::Number => entry.number(
+                name,
+                factor_range(spec.range.expect("a number factor bounds its range")),
+            ),
+            FactorKind::Vector3 => entry.vector(
+                name,
+                factor_range(spec.range.expect("a vector factor bounds its range")),
+                VectorSize::Three,
+            ),
+            FactorKind::Bool => entry.boolean(name),
+            FactorKind::Mode => entry.enum_text(name, "alpha_mode"),
+        };
+        let default = match spec.default {
+            FactorDefault::Number(value) if value.is_finite() => Toml::from(value),
+            FactorDefault::Number(_) => Toml::infinite(),
+            FactorDefault::Vector3(value) => numbers(&value.to_array()),
+            FactorDefault::Bool(value) => Toml::boolean(value),
+            FactorDefault::Mode(mode) => Toml::string(mode.name()),
+        };
+        entry = entry.default(name, default);
+    }
+    entry = entry
         .required_fields(&["id"])
-        .default("base_color", numbers(&shared::BASE_COLOR.to_array()))
-        .default("alpha", Toml::from(shared::ALPHA))
-        .default("alpha_mode", Toml::string(shared::ALPHA_MODE))
-        .default("alpha_cutoff", Toml::from(shared::ALPHA_CUTOFF))
-        .default("double_sided", Toml::boolean(shared::DOUBLE_SIDED))
-        .default("metallic", Toml::from(shared::METALLIC))
-        .default("roughness", Toml::from(shared::ROUGHNESS))
-        .default("normal_scale", Toml::from(shared::NORMAL_SCALE))
-        .default("occlusion_strength", Toml::from(shared::OCCLUSION_STRENGTH))
-        .default("emissive", numbers(&shared::EMISSIVE.to_array()))
-        .default("emissive_strength", Toml::from(shared::EMISSIVE_STRENGTH))
-        .default("dielectric", Toml::from(shared::DIELECTRIC))
-        .default("unlit", Toml::boolean(shared::UNLIT))
-        .default("clearcoat", Toml::from(shared::CLEARCOAT))
-        .default(
-            "clearcoat_roughness",
-            Toml::from(shared::CLEARCOAT_ROUGHNESS),
-        )
-        .default(
-            "clearcoat_normal_scale",
-            Toml::from(shared::CLEARCOAT_NORMAL_SCALE),
-        )
-        .default("specular", Toml::from(shared::SPECULAR))
-        .default(
-            "specular_color",
-            numbers(&shared::SPECULAR_COLOR.to_array()),
-        )
-        .default("sheen_color", numbers(&shared::SHEEN_COLOR.to_array()))
-        .default("sheen_roughness", Toml::from(shared::SHEEN_ROUGHNESS))
-        .default("anisotropy", Toml::from(shared::ANISOTROPY))
-        .default(
-            "anisotropy_rotation",
-            Toml::from(shared::ANISOTROPY_ROTATION),
-        )
-        .default("ior", Toml::from(shared::IOR))
-        .default("transmission", Toml::from(shared::TRANSMISSION))
-        .default("thickness", Toml::from(shared::THICKNESS))
-        .default(
-            "attenuation_color",
-            numbers(&shared::ATTENUATION_COLOR.to_array()),
-        )
-        .default("attenuation_distance", Toml::infinite())
-        .default("iridescence", Toml::from(shared::IRIDESCENCE))
-        .default("iridescence_ior", Toml::from(shared::IRIDESCENCE_IOR))
-        .default(
-            "iridescence_thickness_minimum",
-            Toml::from(shared::IRIDESCENCE_THICKNESS_MINIMUM),
-        )
-        .default(
-            "iridescence_thickness_maximum",
-            Toml::from(shared::IRIDESCENCE_THICKNESS_MAXIMUM),
-        )
-        .default("dispersion", Toml::from(shared::DISPERSION))
         .nested_objects(&["material.texture_transform"]);
     for slot in crate::TEXTURE_SLOT_NAMES {
         let image = static_name(format!("{slot}_image"));
@@ -534,6 +479,19 @@ pub fn entry_fields(name: &str) -> Vec<FieldMetadata<'static>> {
         .collect()
 }
 
+pub(crate) fn access(name: &str) -> crate::object::ObjectAccess {
+    crate::object::ObjectAccess::new(entry_fields(name), ENUM_DOMAINS)
+}
+
+#[cfg(test)]
+pub(crate) fn declared_fields(name: &str) -> Vec<&'static str> {
+    entry_of(name)
+        .fields
+        .iter()
+        .map(|field| field.name)
+        .collect()
+}
+
 fn field_of(entry: &str, field: &str) -> &'static AssetField {
     entry_of(entry)
         .fields
@@ -675,29 +633,6 @@ pub(crate) fn parse_reference(
     crate::parse_reference_field(&[held.metadata()], field, value, what)
 }
 
-pub(crate) fn check_references(
-    scene: &crate::scene::Scene,
-    entry: &str,
-    value: &Toml,
-    what: &str,
-) -> Result<(), String> {
-    for (key, held) in value.clone().object_fields(what)? {
-        let Some(field) = entry_of(entry)
-            .fields
-            .iter()
-            .find(|field| field.name == key)
-        else {
-            continue;
-        };
-        if field.references.is_empty() {
-            continue;
-        }
-        let field_what = format!("the {key} of {what}");
-        crate::check_field_references(scene, &field.metadata(), &held, ENUM_DOMAINS, &field_what)?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 pub(crate) fn reference_fields(entry: &str) -> Vec<&'static str> {
     entry_of(entry)
@@ -727,7 +662,7 @@ static ENUM_DOMAINS: &[EnumDomain] = &[
     },
     EnumDomain {
         name: "alpha_mode",
-        values: dome_render::AlphaMode::NAMES,
+        values: dome_material::AlphaMode::NAMES,
     },
     EnumDomain {
         name: "texture_coordinate",

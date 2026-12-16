@@ -1,4 +1,5 @@
 use crate::source::Source;
+use dome_ecs::{State, StateHasher};
 
 #[derive(Clone)]
 pub struct AudioSource {
@@ -152,3 +153,27 @@ impl AudioSource {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AudioListener;
+
+impl State for AudioSource {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_text(&self.name);
+        state.feed_text(&self.bus);
+        state.feed_f32(self.gain);
+        state.feed_bool(self.looping);
+        state.feed_bool(self.spatial);
+        state.feed_f32(self.min_distance);
+        state.feed_f32(self.max_distance);
+        state.feed_f32(self.pitch);
+        state.feed_u32(u32::from(self.priority));
+        state.feed_bool(self.playing);
+        state.feed_u64(self.generation);
+        state.feed_u64(self.source.identity());
+        state.feed_u32(self.source.sample_rate());
+        state.feed_u32(self.source.channels().count() as u32);
+        state.feed_u64(self.source.frame_count());
+    }
+}
+
+impl State for AudioListener {
+    fn feed_state(&self, _state: &mut StateHasher) {}
+}

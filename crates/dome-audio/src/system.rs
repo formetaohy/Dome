@@ -757,6 +757,45 @@ fn listener(world: &World, phase: f32) -> Option<Listener> {
     Some(Listener::of(&transform))
 }
 
+impl dome_ecs::State for Audio {
+    fn feed_state(&self, state: &mut dome_ecs::StateHasher) {
+        state.feed_u64(self.beat);
+        state.feed_u64(self.underruns);
+        state.feed_f32(self.master);
+        state.feed_bool(self.paused);
+        state.feed_u64(self.generation);
+        state.feed_u64(self.revision);
+        state.feed_bool(self.reopen);
+        state.feed_u64(self.bus_entities.len() as u64);
+        for entity in &self.bus_entities {
+            state.feed_entity(*entity);
+        }
+        state.feed_u64(self.queue.len() as u64);
+        for (priority, entity) in &self.queue {
+            state.feed_u32(u32::from(priority.0));
+            state.feed_entity(*entity);
+        }
+        state.feed_u64(self.stale.len() as u64);
+        for entity in &self.stale {
+            state.feed_entity(*entity);
+        }
+        state.feed_u64(self.ended.len() as u64);
+        for (entity, end) in &self.ended {
+            state.feed_entity(*entity);
+            state.feed_u32(match end {
+                End::Played => 0,
+                End::Lost => 1,
+            });
+        }
+        for bus in self.buses() {
+            state.feed_text(bus.id);
+            state.feed_f32(bus.gain_db);
+            state.feed_bool(bus.mute);
+            state.feed_f32(bus.send_db);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

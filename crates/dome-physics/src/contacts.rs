@@ -3,10 +3,10 @@ use crate::body::Body;
 use crate::contact::MANIFOLD_POINTS;
 use crate::detection::{Pair, Poses};
 use crate::solver::{self, Contact, ContactPoint};
-use crate::state::{feed_pose, feed_shape};
+use crate::state::feed_pose;
 use crate::tangent::Tangent;
 use arrayvec::ArrayVec;
-use dome_ecs::{Entity, StateHasher};
+use dome_ecs::{Entity, State, StateHasher};
 use dome_math::{Quat, Vec2, Vec3};
 
 const DISPLACEMENT_TOLERANCE: f32 = solver::LINEAR_SLOP * 2.0;
@@ -205,8 +205,8 @@ impl Contacts {
             state.feed_entity(held.pair.1);
             state.feed_entity(held.pair.2);
             state.feed_entity(held.pair.3);
-            feed_shape(&held.first_shape, state);
-            feed_shape(&held.second_shape, state);
+            held.first_shape.feed_state(state);
+            held.second_shape.feed_state(state);
             feed_pose(held.poses.first.0, held.poses.first.1, state);
             feed_pose(held.poses.second.0, held.poses.second.1, state);
             state.feed_u64(held.epoch);
@@ -395,6 +395,12 @@ pub(crate) fn revive(
             },
             bodies,
         ));
+    }
+}
+
+impl dome_ecs::State for Contacts {
+    fn feed_state(&self, state: &mut dome_ecs::StateHasher) {
+        Contacts::feed_state(self, state);
     }
 }
 

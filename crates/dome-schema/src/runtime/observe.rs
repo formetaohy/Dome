@@ -271,10 +271,8 @@ mod tests {
     #[test]
     fn observation_reports_effective_materials() {
         use crate::NodeMap;
-        use dome_ecs::{
-            AttenuationDistanceOverride, BaseColorOverride, Entity, MetallicOverride,
-            RoughnessOverride,
-        };
+        use dome_ecs::Entity;
+        use dome_material::{MaterialOverride, MaterialProperty};
         use dome_math::Vec4;
         use dome_scene::Scene;
         use std::sync::Arc;
@@ -314,31 +312,15 @@ camera = { vertical_fov = 60.0, near = 0.1, far = 1000.0 }
         let material = world.spawn();
         world.insert(
             material,
-            BaseColorOverride {
-                value: Vec4::new(1.0, 0.0, 0.0, 1.0),
-                weight: 0.5,
-            },
-        );
-        world.insert(
-            material,
-            MetallicOverride {
-                value: 1.0,
-                weight: 0.5,
-            },
-        );
-        world.insert(
-            material,
-            RoughnessOverride {
-                value: 0.0,
-                weight: 0.5,
-            },
-        );
-        world.insert(
-            material,
-            AttenuationDistanceOverride {
-                value: 12.0,
-                weight: 0.5,
-            },
+            MaterialOverride::new()
+                .with_vector4(
+                    MaterialProperty::BaseColor,
+                    Vec4::new(1.0, 0.0, 0.0, 1.0).to_array(),
+                    0.5,
+                )
+                .with_scalar(MaterialProperty::Metallic, 1.0, 0.5)
+                .with_scalar(MaterialProperty::Roughness, 0.0, 0.5)
+                .with_scalar(MaterialProperty::AttenuationDistance, 12.0, 0.5),
         );
         let entities: Arc<[Entity]> = Arc::from(vec![node]);
         let materials: Arc<[(String, Entity)]> = Arc::from(vec![(String::from("paint"), material)]);
@@ -347,12 +329,13 @@ camera = { vertical_fov = 60.0, near = 0.1, far = 1000.0 }
         let items = observed.array_items("materials").unwrap();
         assert_eq!(items.len(), 1);
         let fields = items[0].clone().object_fields("a material").unwrap();
+        let expected = crate::runtime::material::fields();
         assert_eq!(
             fields
                 .iter()
                 .map(|(name, _)| name.as_str())
                 .collect::<Vec<_>>(),
-            crate::runtime::material::FIELDS
+            expected
         );
         assert_eq!(find(&fields, "id").string_value("id").unwrap(), "paint");
         assert_eq!(numbers(find(&fields, "base_color")), [0.6, 0.2, 0.3]);
@@ -367,5 +350,153 @@ camera = { vertical_fov = 60.0, near = 0.1, far = 1000.0 }
                 .unwrap(),
             12.0
         );
+    }
+
+    enum MaterialTestValue {
+        One(f32),
+        Three([f32; 3]),
+        Four([f32; 4]),
+    }
+
+    fn material_test_value(property: dome_material::MaterialProperty) -> MaterialTestValue {
+        use dome_material::MaterialProperty as Property;
+        match property {
+            Property::BaseColor => MaterialTestValue::Four([0.1, 0.2, 0.3, 0.4]),
+            Property::Emissive | Property::SheenColor | Property::AttenuationColor => {
+                MaterialTestValue::Three([0.1, 0.2, 0.3])
+            }
+            Property::SpecularColor => MaterialTestValue::Three([0.2, 0.4, 0.6]),
+            Property::EmissiveStrength
+            | Property::Metallic
+            | Property::Roughness
+            | Property::Dispersion
+            | Property::SheenRoughness
+            | Property::Specular
+            | Property::Clearcoat
+            | Property::ClearcoatRoughness
+            | Property::Iridescence
+            | Property::Transmission
+            | Property::Thickness => MaterialTestValue::One(0.5),
+            Property::IridescenceIor => MaterialTestValue::One(1.6),
+            Property::IridescenceThicknessMinimum => MaterialTestValue::One(50.0),
+            Property::IridescenceThicknessMaximum => MaterialTestValue::One(200.0),
+            Property::Ior => MaterialTestValue::One(2.0),
+            Property::AttenuationDistance => MaterialTestValue::One(5.0),
+        }
+    }
+
+    #[test]
+    fn observation_blends_every_material_property_from_the_shared_table() {
+        use crate::NodeMap;
+        use dome_ecs::Entity;
+        use dome_material::{MaterialOverride, MaterialProperty};
+        use dome_scene::Scene;
+        use std::sync::Arc;
+
+        let text = "\
+format = \"dome_scene\"
+models = []
+images = []
+meshes = []
+sounds = []
+environments = []
+animations = []
+graphs = []
+[[materials]]
+id = \"paint\"
+[[nodes]]
+id = \"camera\"
+camera = { vertical_fov = 60.0, near = 0.1, far = 1000.0 }
+";
+        let scene = Arc::new(
+            Scene::parse(text, ".", "the test scene", Arc::new(Registry::default())).unwrap(),
+        );
+        for property in MaterialProperty::ALL {
+            let value = material_test_value(*property);
+            let mut world = World::new();
+            let node = world.spawn();
+            let material = world.spawn();
+            let overrides = match value {
+                MaterialTestValue::One(value) => {
+                    MaterialOverride::new().with_scalar(*property, value, 1.0)
+                }
+                MaterialTestValue::Three(values) => MaterialOverride::new().with_vector3(
+                    *property,
+                    Vec3::new(values[0], values[1], values[2]),
+                    1.0,
+                ),
+                MaterialTestValue::Four(values) => {
+                    MaterialOverride::new().with_vector4(*property, values, 1.0)
+                }
+            };
+            world.insert(material, overrides);
+            let entities: Arc<[Entity]> = Arc::from(vec![node]);
+            let materials: Arc<[(String, Entity)]> =
+                Arc::from(vec![(String::from("paint"), material)]);
+            world.insert_resource(NodeMap::new(Arc::clone(&scene), entities, materials));
+            let observed = crate::observe_materials(&world);
+            let fields = observed
+                .array_items("materials")
+                .unwrap()
+                .remove(0)
+                .object_fields("a material")
+                .unwrap();
+            let factor = property.factor().name();
+            match value {
+                MaterialTestValue::One(value) => {
+                    let held = fields
+                        .iter()
+                        .find(|(name, _)| name == factor)
+                        .unwrap_or_else(|| panic!("the material observes {factor}"))
+                        .1
+                        .clone()
+                        .f32_value(factor)
+                        .unwrap();
+                    assert!((held - value).abs() < 1e-5, "{}", property.gltf_name());
+                }
+                MaterialTestValue::Three(values) => {
+                    let held = fields
+                        .iter()
+                        .find(|(name, _)| name == factor)
+                        .unwrap_or_else(|| panic!("the material observes {factor}"))
+                        .1
+                        .clone()
+                        .array_items(factor)
+                        .unwrap()
+                        .into_iter()
+                        .map(|item| item.f32_value("lane").unwrap())
+                        .collect::<Vec<_>>();
+                    for (held, expected) in held.iter().zip(values) {
+                        assert!((held - expected).abs() < 1e-5, "{}", property.gltf_name(),);
+                    }
+                }
+                MaterialTestValue::Four(values) => {
+                    assert_eq!(*property, MaterialProperty::BaseColor);
+                    let color = fields
+                        .iter()
+                        .find(|(name, _)| name == "base_color")
+                        .unwrap()
+                        .1
+                        .clone()
+                        .array_items("base color")
+                        .unwrap()
+                        .into_iter()
+                        .map(|item| item.f32_value("lane").unwrap())
+                        .collect::<Vec<_>>();
+                    for (held, expected) in color.iter().zip(&values[..3]) {
+                        assert!((held - expected).abs() < 1e-5);
+                    }
+                    let alpha = fields
+                        .iter()
+                        .find(|(name, _)| name == "alpha")
+                        .unwrap()
+                        .1
+                        .clone()
+                        .f32_value("alpha")
+                        .unwrap();
+                    assert!((alpha - values[3]).abs() < 1e-5);
+                }
+            }
+        }
     }
 }

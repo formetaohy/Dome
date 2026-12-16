@@ -1,3 +1,4 @@
+use dome_ecs::{State, StateHasher};
 use dome_math::Vec3;
 
 const POINT_SHADOW_NEAR_RATIO: f32 = 1.0e-3;
@@ -114,4 +115,30 @@ pub(crate) fn spot_basis(forward: Vec3) -> (Vec3, Vec3) {
     };
     let right = forward.cross(hint).normalize();
     (right, right.cross(forward))
+}
+
+impl State for DirectionalLight {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_vec3(self.color);
+        state.feed_f32(self.intensity);
+        state.feed_f32(self.shadow_distance);
+    }
+}
+
+impl State for PointLight {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_vec3(self.color);
+        state.feed_f32(self.intensity);
+        state.feed_f32(self.range);
+    }
+}
+
+impl State for SpotLight {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_vec3(self.color);
+        state.feed_f32(self.intensity);
+        state.feed_f32(self.range);
+        state.feed_f32(self.inner);
+        state.feed_f32(self.outer);
+    }
 }

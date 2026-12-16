@@ -1,4 +1,5 @@
 use crate::view::View;
+use dome_ecs::{State, StateHasher};
 use dome_math::{Mat4, Vec2, Vec3, Vec4};
 
 #[derive(Clone, Copy)]
@@ -75,6 +76,14 @@ impl Camera {
             projection.col(3),
         );
         View::of(projection * Mat4::look_at(eye, eye + forward, up))
+    }
+}
+
+impl State for Camera {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_f32(self.vertical_fov);
+        state.feed_f32(self.near);
+        state.feed_f32(self.far);
     }
 }
 

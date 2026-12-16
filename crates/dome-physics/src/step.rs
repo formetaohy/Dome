@@ -34,11 +34,19 @@ pub(crate) struct Simulation {
     island: Islands,
 }
 
-impl Simulation {
-    pub(crate) fn feed_state(&self, state: &mut StateHasher) {
+impl dome_ecs::State for Simulation {
+    fn feed_state(&self, state: &mut StateHasher) {
+        self.walk.feed_state(state);
+        self.scratch.feed_state(state);
+        self.broad.feed_state(state);
         self.narrow.feed_state(state);
+        self.link.feed_state(state);
+        self.solve.feed_state(state);
+        self.island.feed_state(state);
     }
+}
 
+impl Simulation {
     fn run(
         &mut self,
         world: &mut World,
@@ -212,6 +220,94 @@ impl Simulation {
     }
 }
 
+#[cfg(test)]
+mod state_tests {
+    use super::*;
+    use crate::{BodyKind, Character, Collider, Joint, RigidBody, Shape};
+    use dome_ecs::{State, StateHasher};
+
+    fn digest(simulation: &Simulation) -> u64 {
+        let mut state = StateHasher::new();
+        simulation.feed_state(&mut state);
+        state.finish()
+    }
+
+    fn fixture() -> World {
+        let mut world = World::new();
+        let ground = world.spawn();
+        world.insert(
+            ground,
+            dome_ecs::LocalTransform(dome_math::Transform::IDENTITY),
+        );
+        world.insert(ground, RigidBody::new(BodyKind::Static));
+        world.insert(
+            ground,
+            Collider::new(Shape::cuboid(dome_math::Vec3::new(5.0, 0.5, 5.0))),
+        );
+        let ball = world.spawn();
+        world.insert(
+            ball,
+            dome_ecs::LocalTransform(dome_math::Transform::from_translation(
+                dome_math::Vec3::new(0.0, 2.0, 0.0),
+            )),
+        );
+        world.insert(ball, RigidBody::new(BodyKind::Dynamic));
+        world.insert(ball, Collider::new(Shape::sphere(0.5)));
+        let second = world.spawn();
+        world.insert(
+            second,
+            dome_ecs::LocalTransform(dome_math::Transform::from_translation(
+                dome_math::Vec3::new(1.0, 2.0, 0.0),
+            )),
+        );
+        world.insert(second, RigidBody::new(BodyKind::Dynamic));
+        world.insert(second, Collider::new(Shape::sphere(0.5)));
+        world.insert(
+            ball,
+            Joint::distance(
+                second,
+                dome_math::Vec3::ZERO,
+                dome_math::Vec3::new(0.0, 0.0, 1.0),
+                2.0,
+            ),
+        );
+        let character = world.spawn();
+        world.insert(
+            character,
+            dome_ecs::LocalTransform(dome_math::Transform::from_translation(
+                dome_math::Vec3::new(3.0, 1.0, 0.0),
+            )),
+        );
+        world.insert(character, Character::default());
+        step(&mut world, dome_time::Step::from_hz(60.0));
+        world
+    }
+
+    #[test]
+    fn every_simulation_subsystem_reaches_the_digest() {
+        let mut world = fixture();
+        let entities = world.entities().collect::<Vec<_>>();
+        let first = entities[0];
+        let second = entities[1];
+        for at in 0..7 {
+            let mut held = world.remove_resource::<Simulation>().unwrap();
+            let before = digest(&held);
+            match at {
+                0 => held.walk.perturb(first),
+                1 => held.scratch.perturb(first),
+                2 => held.broad.perturb(first),
+                3 => held.narrow.perturb(),
+                4 => held.link.perturb(),
+                5 => held.solve.perturb(first, second),
+                6 => held.island.perturb(),
+                _ => unreachable!(),
+            }
+            assert_ne!(before, digest(&held), "subsystem {at}");
+            held.walk = crate::character::Walk::default();
+            world.insert_resource(held);
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::step;

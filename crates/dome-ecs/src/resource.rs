@@ -1,3 +1,5 @@
-pub trait Resource: Send + Sync + 'static {}
+use crate::state::State;
 
-impl<T: Send + Sync + 'static> Resource for T {}
+pub trait Resource: State + Send + Sync + 'static {}
+
+impl<T: State + Send + Sync + 'static> Resource for T {}

@@ -176,6 +176,196 @@ pub fn check_object_fields(
     Ok(())
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum FieldValue {
+    Bool(bool),
+    Whole(u64),
+    Number(f32),
+    Text(String),
+    Texts(Vec<String>),
+    Vector(Vec<f32>),
+    Object,
+    Objects(usize),
+    Value(crate::Value),
+}
+
+impl FieldValue {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Bool(_) => "boolean",
+            Self::Whole(_) => "whole",
+            Self::Number(_) => "number",
+            Self::Text(_) => "text",
+            Self::Texts(_) => "texts",
+            Self::Vector(_) => "vector",
+            Self::Object => "object",
+            Self::Objects(_) => "objects",
+            Self::Value(_) => "value",
+        }
+    }
+}
+
+fn check_number_value(
+    range: Option<crate::field_schema::FieldRange>,
+    value: f32,
+    what: &str,
+) -> Result<(), String> {
+    match range {
+        Some(range) if !range.contains(value) => {
+            Err(format!("{what} holds {value} outside its range"))
+        }
+        None if !value.is_finite() => Err(format!("{what} holds {value} outside its range")),
+        _ => Ok(()),
+    }
+}
+
+pub fn check_field_typed(
+    field: &FieldMetadata<'_>,
+    value: &FieldValue,
+    domains: &[EnumDomain],
+    what: &str,
+) -> Result<(), String> {
+    match (field.kind, value) {
+        (FieldType::Bool, FieldValue::Bool(_)) => Ok(()),
+        (FieldType::Whole, FieldValue::Whole(number)) => {
+            check_number_value(field.range, *number as f32, what)
+        }
+        (FieldType::Number, FieldValue::Number(number)) => {
+            check_number_value(field.range, *number, what)
+        }
+        (FieldType::Text, FieldValue::Text(text)) => check_text(field, text, domains, what),
+        (FieldType::Texts(length), FieldValue::Texts(items)) => {
+            length.check(items.len(), what)?;
+            for item in items {
+                check_text(field, item, domains, what)?;
+            }
+            Ok(())
+        }
+        (FieldType::Vector(size), FieldValue::Vector(values)) => {
+            if values.len() != size.count() {
+                return Err(format!(
+                    "{what} holds {} numbers where a vector of {} stands",
+                    values.len(),
+                    size.count(),
+                ));
+            }
+            for value in values {
+                check_number_value(field.range, *value, what)?;
+            }
+            Ok(())
+        }
+        (FieldType::Object, FieldValue::Object) => Ok(()),
+        (FieldType::Objects(length), FieldValue::Objects(items)) => length.check(*items, what),
+        (FieldType::Value, FieldValue::Value(_)) => Ok(()),
+        (kind, value) => Err(format!(
+            "{what} holds a {} where a {} stands",
+            value.kind(),
+            kind.name(),
+        )),
+    }
+}
+
+pub fn check_field_scene(
+    scene: &Scene,
+    field: &FieldMetadata<'_>,
+    value: &FieldValue,
+    domains: &[EnumDomain],
+    what: &str,
+) -> Result<(), String> {
+    check_field_typed(field, value, domains, what)?;
+    if field.references.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<&str> = match value {
+        FieldValue::Text(text) => vec![text.as_str()],
+        FieldValue::Texts(items) => items.iter().map(String::as_str).collect(),
+        _ => panic!(
+            "the schema field {} declares references on no text field",
+            field.name,
+        ),
+    };
+    for id in ids {
+        if id.is_empty() {
+            continue;
+        }
+        if !field
+            .references
+            .iter()
+            .any(|kind| scene.holds_reference(*kind, id))
+        {
+            let names = field
+                .references
+                .iter()
+                .map(|kind| kind.name())
+                .collect::<Vec<_>>()
+                .join(" or ");
+            return Err(format!(
+                "{what} names the {names} {id}, which the scene does not hold"
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub struct ObjectAccess {
+    fields: Vec<FieldMetadata<'static>>,
+    domains: &'static [EnumDomain],
+}
+
+impl ObjectAccess {
+    pub fn new(fields: Vec<FieldMetadata<'static>>, domains: &'static [EnumDomain]) -> Self {
+        for required in fields.iter() {
+            assert!(
+                !required.name.is_empty(),
+                "an object schema field holds a name",
+            );
+        }
+        Self { fields, domains }
+    }
+
+    pub fn field(&self, name: &str) -> &FieldMetadata<'static> {
+        self.fields
+            .iter()
+            .find(|field| field.name == name)
+            .unwrap_or_else(|| panic!("the object schema holds no field {name}"))
+    }
+
+    pub fn check(&self, field: &str, value: &FieldValue, what: &str) -> Result<(), String> {
+        check_field_typed(self.field(field), value, self.domains, what)
+    }
+
+    pub fn check_scene(
+        &self,
+        scene: &Scene,
+        field: &str,
+        value: &FieldValue,
+        what: &str,
+    ) -> Result<(), String> {
+        check_field_scene(scene, self.field(field), value, self.domains, what)
+    }
+}
+
+pub trait StructuredEntry {
+    const SCHEMA: &'static str;
+
+    fn visit_fields(&self, out: &mut Vec<(&'static str, FieldValue)>);
+}
+
+pub fn check_structured(
+    scene: &Scene,
+    access: &ObjectAccess,
+    entry: &impl StructuredEntry,
+    what: &str,
+) -> Result<(), String> {
+    let mut fields = Vec::new();
+    entry.visit_fields(&mut fields);
+    for (name, value) in fields {
+        let field_what = format!("the {name} of {what}");
+        access.check_scene(scene, name, &value, &field_what)?;
+    }
+    Ok(())
+}
+
 pub struct ObjectSpec {
     pub fields: &'static [FieldMetadata<'static>],
     pub required: &'static [&'static str],

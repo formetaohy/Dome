@@ -172,9 +172,10 @@ fn runtime_objects(registry: &Registry) -> Vec<Toml> {
             &[],
         )
     });
+    let material_names = material::fields();
     let mut material_fields = vec![text_field("id")];
     let schema = dome_scene::entry_fields("materials");
-    for name in &material::FIELDS[1..] {
+    for name in &material_names[1..] {
         let held = schema
             .iter()
             .find(|held| held.name == *name)
@@ -213,7 +214,7 @@ fn runtime_objects(registry: &Registry) -> Vec<Toml> {
         object_entry(
             "observe.material",
             &material_fields,
-            material::FIELDS,
+            &material_names,
             Vec::new(),
         ),
     ]
@@ -817,7 +818,7 @@ mod tests {
         let held_material = find_object(&objects, "observe.material");
         assert_eq!(
             list(field(&held_material, "fields")),
-            crate::runtime::material::FIELDS
+            crate::runtime::material::fields()
         );
         assert!(
             field(&held_material, "defaults")

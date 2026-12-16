@@ -27,6 +27,7 @@ mod schema;
 mod shape;
 mod skin;
 mod sound;
+mod structured;
 mod table;
 pub mod transform;
 mod validation;
@@ -58,8 +59,9 @@ pub use model::{ModelEntry, ModelExpansion};
 pub use node::{InstanceOverride, Node};
 pub use nodes::Nodes;
 pub use object::{
-    ObjectFields, ObjectSpec, check_domain_value, check_field_references, check_field_value,
-    check_object_fields, check_reference_id, enum_values, parse_enum_field,
+    FieldValue, ObjectAccess, ObjectFields, ObjectSpec, StructuredEntry, check_domain_value,
+    check_field_references, check_field_scene, check_field_typed, check_field_value,
+    check_object_fields, check_reference_id, check_structured, enum_values, parse_enum_field,
     parse_optional_enum_field, parse_reference_field,
 };
 pub use reference::{

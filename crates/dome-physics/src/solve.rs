@@ -4,6 +4,7 @@ use crate::joint_solver::{self, JointConstraint};
 use crate::link::JointBodies;
 use crate::solver::{self, Contact};
 use dome_ecs::World;
+use dome_ecs::{State, StateHasher};
 
 #[derive(Default)]
 pub(crate) struct Solve {
@@ -65,5 +66,27 @@ impl Solve {
             joint.set_cache(self.constraints[at].cache());
             world.insert(entity, joint);
         }
+    }
+}
+
+impl State for Solve {
+    fn feed_state(&self, state: &mut StateHasher) {
+        self.constraints.feed_state(state);
+        self.joints.feed_state(state);
+    }
+}
+
+#[cfg(test)]
+impl Solve {
+    pub(crate) fn perturb(&mut self, first: dome_ecs::Entity, second: dome_ecs::Entity) {
+        self.joints.push((
+            first,
+            Joint::distance(
+                second,
+                dome_math::Vec3::ZERO,
+                dome_math::Vec3::new(0.0, 0.0, 1.0),
+                1.0,
+            ),
+        ));
     }
 }

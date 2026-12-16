@@ -65,3 +65,20 @@ impl Time {
         self.frame += 1;
     }
 }
+
+impl dome_ecs::State for Time {
+    fn feed_state(&self, state: &mut dome_ecs::StateHasher) {
+        state.feed_u64(self.step.duration().as_nanos() as u64);
+        state.feed_u64(self.budget.as_nanos() as u64);
+        state.feed_u64(self.accumulator.as_nanos() as u64);
+        state.feed_u64(self.elapsed.as_nanos() as u64);
+        state.feed_u64(self.frame);
+        match self.span {
+            Some(span) => {
+                state.feed_bool(true);
+                state.feed_u64(span.duration().as_nanos() as u64);
+            }
+            None => state.feed_bool(false),
+        }
+    }
+}

@@ -2,7 +2,9 @@ use crate::collider::Collider;
 use crate::filter::CollisionFilter;
 use crate::shape::Shape;
 use crate::solid::Solid;
+use crate::state::feed_aabb;
 use dome_ecs::Entity;
+use dome_ecs::{State, StateHasher};
 use dome_math::{Aabb, Quat, Transform, Vec3};
 
 pub(crate) struct Reach {
@@ -94,5 +96,25 @@ impl Part {
             filter: self.collider.filter(),
             sensor: self.collider.is_sensor(),
         }
+    }
+}
+
+impl State for Reach {
+    fn feed_state(&self, state: &mut StateHasher) {
+        self.solid.feed_state(state);
+        feed_aabb(self.aabb, state);
+        self.filter.feed_state(state);
+        state.feed_bool(self.sensor);
+    }
+}
+
+impl State for Part {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_entity(self.entity);
+        self.collider.feed_state(state);
+        self.shape.feed_state(state);
+        state.feed_vec3(self.offset);
+        state.feed_quat(self.rotation);
+        self.relative.feed_state(state);
     }
 }

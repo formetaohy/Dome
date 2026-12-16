@@ -2,6 +2,7 @@ use crate::Joint;
 use crate::assembly;
 use crate::body::Body;
 use dome_ecs::Entity;
+use dome_ecs::{State, StateHasher};
 
 pub(crate) type JointBodies = (Entity, Joint, usize, usize);
 
@@ -48,5 +49,21 @@ impl Link {
 
     pub(crate) fn wake_links(&mut self, bodies: &mut [Body]) {
         assembly::propagate(bodies, &self.adjacency, &mut self.pending);
+    }
+}
+
+impl State for Link {
+    fn feed_state(&self, state: &mut StateHasher) {
+        self.driven.feed_state(state);
+        self.adjacency.feed_state(state);
+        self.pending.as_slice().feed_state(state);
+        self.links.feed_state(state);
+    }
+}
+
+#[cfg(test)]
+impl Link {
+    pub(crate) fn perturb(&mut self) {
+        self.pending.push(usize::MAX);
     }
 }

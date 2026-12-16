@@ -1,7 +1,66 @@
 use dome_image::ColorSpace;
 
 pub mod default;
+mod property;
 
+pub use property::{
+    FACTORS, FactorDefault, FactorField, FactorKind, FactorRange, FactorSpec, FactorValue,
+    MATERIAL_PROPERTIES, MATERIAL_PROPERTY_COUNT, MaterialFactors, MaterialOverride,
+    MaterialProperty, MaterialPropertyKind, MaterialPropertySpec, OverrideValue,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AlphaMode {
+    Opaque,
+    Mask,
+    Blend,
+}
+
+impl AlphaMode {
+    pub const ALL: [Self; 3] = [Self::Opaque, Self::Mask, Self::Blend];
+    pub const NAMES: &'static [&'static str] = &["opaque", "mask", "blend"];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Opaque => "opaque",
+            Self::Mask => "mask",
+            Self::Blend => "blend",
+        }
+    }
+
+    pub fn of(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|held| held.name() == name)
+    }
+}
+
+#[macro_export]
+macro_rules! material_animated_properties {
+    ($callback:ident) => {
+        $callback! {
+            (BaseColor, "baseColorFactor", vector4),
+            (Emissive, "emissiveFactor", vector3),
+            (EmissiveStrength, "emissiveStrength", scalar),
+            (Metallic, "metallicFactor", scalar),
+            (Roughness, "roughnessFactor", scalar),
+            (Dispersion, "dispersion", scalar),
+            (SheenColor, "sheenColorFactor", vector3),
+            (SheenRoughness, "sheenRoughnessFactor", scalar),
+            (Specular, "specularFactor", scalar),
+            (SpecularColor, "specularColorFactor", vector3),
+            (Clearcoat, "clearcoatFactor", scalar),
+            (ClearcoatRoughness, "clearcoatRoughnessFactor", scalar),
+            (Iridescence, "iridescenceFactor", scalar),
+            (IridescenceIor, "iridescenceIor", scalar),
+            (IridescenceThicknessMinimum, "iridescenceThicknessMinimum", scalar),
+            (IridescenceThicknessMaximum, "iridescenceThicknessMaximum", scalar),
+            (Ior, "ior", scalar),
+            (Transmission, "transmissionFactor", scalar),
+            (AttenuationColor, "attenuationColor", vector3),
+            (AttenuationDistance, "attenuationDistance", scalar),
+            (Thickness, "thicknessFactor", scalar),
+        }
+    };
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(usize)]
 pub enum TextureSlot {

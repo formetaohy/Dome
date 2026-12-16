@@ -5,6 +5,7 @@ use crate::broad::Broad;
 use crate::link::JointBodies;
 use crate::table::Table;
 use dome_ecs::{EffectiveHidden, Entity, World};
+use dome_ecs::{State, StateHasher};
 use dome_math::Vec3;
 
 #[derive(Default)]
@@ -258,5 +259,25 @@ impl BroadPhase {
                 entity.index(),
             )
         })
+    }
+}
+
+impl State for BroadPhase {
+    fn feed_state(&self, state: &mut StateHasher) {
+        self.table.feed_state(state);
+        self.held.feed_state(state);
+        self.active.feed_state(state);
+        self.joints.feed_state(state);
+        self.jointed.feed_state(state);
+        self.reader.feed_state(state);
+        self.stream.feed_state(state);
+        self.changed_ends.feed_state(state);
+    }
+}
+
+#[cfg(test)]
+impl BroadPhase {
+    pub(crate) fn perturb(&mut self, entity: Entity) {
+        self.stream.push(entity);
     }
 }

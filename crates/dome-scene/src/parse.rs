@@ -481,231 +481,34 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
     let id = fields
         .need("id")?
         .string_value(&format!("the id of {what}"))?;
-    let base_color = vec3(
-        defaulted(&mut fields, "materials", "base_color"),
-        &format!("the base color of {what}"),
-    )?;
-    let alpha = defaulted_f32(
-        &mut fields,
-        "materials",
-        "alpha",
-        &format!("the alpha of {what}"),
-    )?;
-    let alpha_mode = alpha_mode(
-        defaulted(&mut fields, "materials", "alpha_mode"),
-        &format!("the alpha mode of {what}"),
-    )?;
-    let alpha_cutoff = defaulted_f32(
-        &mut fields,
-        "materials",
-        "alpha_cutoff",
-        &format!("the alpha cutoff of {what}"),
-    )?;
-    let double_sided = defaulted_bool(
-        &mut fields,
-        "materials",
-        "double_sided",
-        &format!("the double sided flag of {what}"),
-    )?;
-    let metallic = defaulted_f32(
-        &mut fields,
-        "materials",
-        "metallic",
-        &format!("the metallic of {what}"),
-    )?;
-    let roughness = defaulted_f32(
-        &mut fields,
-        "materials",
-        "roughness",
-        &format!("the roughness of {what}"),
-    )?;
-    let normal_scale = defaulted_f32(
-        &mut fields,
-        "materials",
-        "normal_scale",
-        &format!("the normal scale of {what}"),
-    )?;
-    let occlusion_strength = defaulted_f32(
-        &mut fields,
-        "materials",
-        "occlusion_strength",
-        &format!("the occlusion strength of {what}"),
-    )?;
-    let emissive = vec3(
-        defaulted(&mut fields, "materials", "emissive"),
-        &format!("the emissive of {what}"),
-    )?;
-    let emissive_strength = defaulted_f32(
-        &mut fields,
-        "materials",
-        "emissive_strength",
-        &format!("the emissive strength of {what}"),
-    )?;
-    let dielectric = defaulted_f32(
-        &mut fields,
-        "materials",
-        "dielectric",
-        &format!("the dielectric reflectance of {what}"),
-    )?;
-    let unlit = defaulted_bool(
-        &mut fields,
-        "materials",
-        "unlit",
-        &format!("the unlit flag of {what}"),
-    )?;
-    let clearcoat = defaulted_f32(
-        &mut fields,
-        "materials",
-        "clearcoat",
-        &format!("the clearcoat factor of {what}"),
-    )?;
-    let clearcoat_roughness = defaulted_f32(
-        &mut fields,
-        "materials",
-        "clearcoat_roughness",
-        &format!("the clearcoat roughness factor of {what}"),
-    )?;
-    let specular = defaulted_f32(
-        &mut fields,
-        "materials",
-        "specular",
-        &format!("the specular factor of {what}"),
-    )?;
-    let specular_color = vec3(
-        defaulted(&mut fields, "materials", "specular_color"),
-        &format!("the specular color of {what}"),
-    )?;
-    let clearcoat_normal_scale = defaulted_f32(
-        &mut fields,
-        "materials",
-        "clearcoat_normal_scale",
-        &format!("the clearcoat normal scale of {what}"),
-    )?;
-    let sheen_color = vec3(
-        defaulted(&mut fields, "materials", "sheen_color"),
-        &format!("the sheen color of {what}"),
-    )?;
-    let sheen_roughness = defaulted_f32(
-        &mut fields,
-        "materials",
-        "sheen_roughness",
-        &format!("the sheen roughness factor of {what}"),
-    )?;
-    let anisotropy = defaulted_f32(
-        &mut fields,
-        "materials",
-        "anisotropy",
-        &format!("the anisotropy strength of {what}"),
-    )?;
-    let anisotropy_rotation = defaulted_f32(
-        &mut fields,
-        "materials",
-        "anisotropy_rotation",
-        &format!("the anisotropy rotation of {what}"),
-    )?;
-    let ior = defaulted_f32(
-        &mut fields,
-        "materials",
-        "ior",
-        &format!("the index of refraction of {what}"),
-    )?;
-    let transmission = defaulted_f32(
-        &mut fields,
-        "materials",
-        "transmission",
-        &format!("the transmission factor of {what}"),
-    )?;
-    let thickness = defaulted_f32(
-        &mut fields,
-        "materials",
-        "thickness",
-        &format!("the thickness factor of {what}"),
-    )?;
-    let attenuation_color = vec3(
-        defaulted(&mut fields, "materials", "attenuation_color"),
-        &format!("the attenuation color of {what}"),
-    )?;
-    let attenuation_distance = defaulted_f32(
-        &mut fields,
-        "materials",
-        "attenuation_distance",
-        &format!("the attenuation distance of {what}"),
-    )?;
-    let iridescence = defaulted_f32(
-        &mut fields,
-        "materials",
-        "iridescence",
-        &format!("the iridescence factor of {what}"),
-    )?;
-    let iridescence_ior = defaulted_f32(
-        &mut fields,
-        "materials",
-        "iridescence_ior",
-        &format!("the iridescence index of refraction of {what}"),
-    )?;
-    let iridescence_thickness_minimum = defaulted_f32(
-        &mut fields,
-        "materials",
-        "iridescence_thickness_minimum",
-        &format!("the iridescence thickness minimum of {what}"),
-    )?;
-    let iridescence_thickness_maximum = defaulted_f32(
-        &mut fields,
-        "materials",
-        "iridescence_thickness_maximum",
-        &format!("the iridescence thickness maximum of {what}"),
-    )?;
-    let dispersion = defaulted_f32(
-        &mut fields,
-        "materials",
-        "dispersion",
-        &format!("the dispersion of {what}"),
-    )?;
+    let mut factors = dome_material::MaterialFactors::default();
+    for spec in dome_material::FACTORS {
+        let name = spec.field.name();
+        let value = defaulted(&mut fields, "materials", name);
+        let field_what = format!("the {name} of {what}");
+        let parsed = match spec.kind {
+            dome_material::FactorKind::Number => {
+                dome_material::FactorValue::number(value.f32_unbounded(&field_what)?)
+            }
+            dome_material::FactorKind::Vector3 => dome_material::FactorValue::vector3(
+                Vec3::from_array(floats::<3>(value, &field_what)?),
+            ),
+            dome_material::FactorKind::Bool => {
+                dome_material::FactorValue::Bool(value.boolean_value(&field_what)?)
+            }
+            dome_material::FactorKind::Mode => {
+                dome_material::FactorValue::Mode(alpha_mode(value, &field_what)?)
+            }
+        };
+        factors.set_factor(spec.field, parsed);
+    }
     let mut textures = std::array::from_fn(|_| None);
     for slot in dome_material::TextureSlot::ALL {
         textures[slot.index()] = material_texture(&mut fields, slot.name(), what)?;
     }
     fields.done()?;
-    Ok(MaterialEntry::new(
-        id,
-        MaterialAsset {
-            base_color,
-            alpha,
-            alpha_mode,
-            alpha_cutoff,
-            double_sided,
-            textures,
-            metallic,
-            roughness,
-            normal_scale,
-            occlusion_strength,
-            emissive,
-            emissive_strength,
-            dielectric,
-            specular,
-            specular_color,
-            unlit,
-            clearcoat,
-            clearcoat_roughness,
-            clearcoat_normal_scale,
-            sheen_color,
-            sheen_roughness,
-            anisotropy,
-            anisotropy_rotation,
-            ior,
-            transmission,
-            thickness,
-            attenuation_color,
-            attenuation_distance,
-            iridescence,
-            iridescence_ior,
-            iridescence_thickness_minimum,
-            iridescence_thickness_maximum,
-            dispersion,
-        },
-    ))
+    Ok(MaterialEntry::new(id, MaterialAsset { factors, textures }))
 }
-
 fn material_texture(
     fields: &mut Fields,
     slot: &str,
@@ -921,10 +724,6 @@ fn instance_overrides(value: Toml, what: &str) -> Result<Vec<InstanceOverride>, 
             })
         })
         .collect()
-}
-
-fn vec3(value: Toml, what: &str) -> Result<Vec3, String> {
-    Ok(Vec3::from_array(floats(value, what)?))
 }
 
 #[cfg(test)]

@@ -101,6 +101,12 @@ mod tests {
     #[derive(Clone, Debug, PartialEq)]
     struct Probe(String);
 
+    impl dome_ecs::State for Probe {
+        fn feed_state(&self, state: &mut dome_ecs::StateHasher) {
+            state.feed_text(self.0.as_str());
+        }
+    }
+
     impl SceneComponent for Probe {
         const SPEC: &'static ComponentSpec = &PROBE_SPEC;
 

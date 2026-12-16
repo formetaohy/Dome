@@ -4,6 +4,7 @@ use crate::abi::{
 use crate::packing;
 use crate::stats::Footprint;
 use crate::watermark::Watermark;
+use dome_ecs::{State, StateHasher};
 use dome_gpu::{BufferUsages, Device, GpuBuffer, Queue, Submission};
 use dome_math::{Aabb, Vec3};
 use std::collections::{HashMap, VecDeque};
@@ -57,6 +58,13 @@ impl Mesh {
             index,
             generation: 1,
         }
+    }
+}
+
+impl State for Mesh {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u32(self.index);
+        state.feed_u64(self.generation);
     }
 }
 

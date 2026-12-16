@@ -1,4 +1,4 @@
-use dome_ecs::Entity;
+use dome_ecs::{Entity, State, StateHasher};
 use dome_scene::Scene;
 use std::sync::Arc;
 
@@ -46,5 +46,22 @@ impl NodeMap {
 
     pub(crate) fn scene(&self) -> &Scene {
         &self.scene
+    }
+}
+
+impl State for NodeMap {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u64(self.scene.nodes().len() as u64);
+        for (index, node) in self.scene.nodes().iter().enumerate() {
+            state.feed_text(node.id.as_str());
+            if let Some(entity) = self.entities.get(index) {
+                state.feed_entity(*entity);
+            }
+        }
+        state.feed_u64(self.materials.len() as u64);
+        for (id, entity) in self.materials.iter() {
+            state.feed_text(id.as_str());
+            state.feed_entity(*entity);
+        }
     }
 }

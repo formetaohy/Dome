@@ -1,3 +1,4 @@
+use dome_ecs::{State, StateHasher};
 mod atmosphere;
 mod bake;
 mod brdf;
@@ -166,5 +167,22 @@ impl Environment {
             self.sampler.identity(),
             self.reach.as_ref().map(Texture::range),
         )
+    }
+}
+
+impl State for Environment {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u32(self.levels);
+        self.irradiance.feed_state(state);
+        state.feed_f32(self.intensity);
+        state.feed_bool(self.background);
+        state.feed_bool(self.local);
+        state.feed_f32(self.blend);
+        state.feed_f32(self.fog_density);
+        state.feed_f32(self.fog_height);
+        state.feed_f32(self.fog_scale);
+        state.feed_vec3(self.fog_color);
+        state.feed_f32(self.fog_volume);
+        self.atmosphere.feed_state(state);
     }
 }

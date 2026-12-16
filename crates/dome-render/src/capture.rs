@@ -16,6 +16,7 @@ use crate::shadow::Cascade;
 use crate::upload::Upload;
 use crate::view::View;
 use dome_ecs::{Entity, World, WorldTransform};
+use dome_ecs::{State, StateHasher};
 use dome_gpu::{
     AddressMode, BufferBinding, BufferUsages, ColorTarget, ColorWrites, Committed, Device,
     FilterMode, Gpu, GpuBuffer, GraphicsPipeline, MipFilter, PipelineState, Queue, Sampler,
@@ -925,3 +926,15 @@ const _: () = assert!(
     CASCADE_BYTES == size_of::<CascadeRecord>() as u64,
     "the capture cascade record keeps the layout its shader reads",
 );
+
+impl State for CaptureProbe {
+    fn feed_state(&self, state: &mut StateHasher) {
+        match self.captured {
+            Some(transform) => {
+                state.feed_bool(true);
+                state.feed_mat4(&transform);
+            }
+            None => state.feed_bool(false),
+        }
+    }
+}

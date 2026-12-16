@@ -8,7 +8,8 @@ use crate::detection::{Detected, Pair, Poses};
 use crate::scratch::Scratch;
 use crate::solver::{self, Contact};
 use crate::touch::{Touch, Window};
-use dome_ecs::{Entity, StateHasher};
+use dome_ecs::Entity;
+use dome_ecs::{State, StateHasher};
 use dome_math::Vec3;
 
 #[derive(Default)]
@@ -298,10 +299,6 @@ impl Narrow {
         self.held.prune();
     }
 
-    pub(crate) fn feed_state(&self, state: &mut StateHasher) {
-        self.held.feed_state(state);
-    }
-
     pub(crate) fn settled(&self) -> &[Touch] {
         &self.touched
     }
@@ -445,4 +442,24 @@ fn renew(
         }
     }
     false
+}
+
+impl State for Narrow {
+    fn feed_state(&self, state: &mut StateHasher) {
+        self.held.feed_state(state);
+        self.contacts.feed_state(state);
+        self.revived.feed_state(state);
+        self.touched.feed_state(state);
+        self.merged.feed_state(state);
+        self.wakes.feed_state(state);
+        self.retired.feed_state(state);
+        self.stale.feed_state(state);
+    }
+}
+
+#[cfg(test)]
+impl Narrow {
+    pub(crate) fn perturb(&mut self) {
+        self.wakes.push(usize::MAX);
+    }
 }
