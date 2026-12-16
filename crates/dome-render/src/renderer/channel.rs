@@ -1,6 +1,6 @@
 use super::capture::CaptureBake;
 use super::*;
-use dome_gpu::Binding;
+use dome_gpu::{Binding, Scissor};
 
 pub(super) struct ChannelFrame<'a> {
     pub(super) clear: [f32; 4],
@@ -11,12 +11,18 @@ pub(super) struct ChannelFrame<'a> {
     pub(super) cluster_view: ViewRecord,
     pub(super) sky: bool,
     pub(super) depth: Texture,
-    pub(super) cascades: [Cascade; CASCADE_COUNT as usize],
     pub(super) pose: Pose,
     pub(super) near: f32,
     pub(super) far: f32,
     pub(super) vertical: f32,
     pub(super) texture: Texture,
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) primary_view: bool,
+    pub(super) single_view: bool,
+    pub(super) output_clear: bool,
+    pub(super) output_viewport: Option<Viewport>,
+    pub(super) output_scissor: Option<Scissor>,
     pub(super) blended: bool,
     pub(super) probe: Option<Probe>,
     pub(super) travel: Travel,
@@ -88,14 +94,14 @@ impl Renderer {
         let points = collection.lights;
         let batches = collection.batches;
         let records = collection.batch_records;
-        let slots = collection.slots;
         let total = collection.total;
         let cluster_view = frame.cluster_view;
         let cluster_bytes = frame.cluster_bytes;
         let lighting = !points.is_empty()
-            && !self.cluster_view.is_some_and(|held| {
-                held == cluster_view && self.cluster_lights.as_slice() == points
-            });
+            && (!frame.single_view
+                || !self.cluster_view.is_some_and(|held| {
+                    held == cluster_view && self.cluster_lights.as_slice() == points
+                }));
         frame.lighting = lighting;
         if lighting {
             submission.clear(self.cluster_ranges.buffer(), 0, cluster_bytes);
@@ -114,24 +120,8 @@ impl Renderer {
                 .all(|record| record.material < self.materials.records().len() as u32),
             "a rendered instance names a material this renderer does not hold"
         );
-        let reallocated = self.upload(&collection.uploads, records, collection.batch_runs, slots);
         self.main_ids.clear();
         self.main_ids.extend(batches.iter().map(|batch| batch.id));
-        let lost = reallocated || self.shadow_stale;
-        self.shadow_stale = false;
-        self.vsm.prepare(
-            &self.queue,
-            ShadowPrepare {
-                cascades: &frame.cascades,
-                points: collection.casting,
-                instances: &self.instances,
-                swept: collection.swept,
-                palette_base: self.palettes.base(),
-                total,
-                lost,
-                frame: frame.frame,
-            },
-        );
         frame.base_bytes = (records.len().max(1) as u64) * BATCH_BYTES;
         frame.workgroups = [total.div_ceil(WORKGROUP), 1, 1];
         submission.clear(
@@ -363,8 +353,8 @@ impl Renderer {
             frame.pose,
             frame.near,
             frame.far,
-            frame.texture.width(),
-            frame.texture.height(),
+            frame.width,
+            frame.height,
         );
         self.ssao_record
             .write(&self.queue, bytemuck::bytes_of(&record));
@@ -383,11 +373,7 @@ impl Renderer {
         compute.dispatch(
             &self.ssao,
             &group,
-            [
-                frame.texture.width().div_ceil(16),
-                frame.texture.height().div_ceil(16),
-                1,
-            ],
+            [frame.width.div_ceil(16), frame.height.div_ceil(16), 1],
         );
     }
 
@@ -725,7 +711,7 @@ impl Renderer {
                 let generations = self
                     .reflection_generations
                     .clamp(MIN_REFLECTION_GENERATIONS, MAX_REFLECTION_GENERATIONS);
-                let measure = self.reflection_gain.free();
+                let measure = frame.primary_view && self.reflection_gain.free();
                 for generation in 0..generations {
                     submission.render(
                         Pass::keep("reflection", self.post.hdr())
@@ -748,7 +734,7 @@ impl Renderer {
                     self.post.transmit(submission, &scene_depth);
                 }
                 if measure {
-                    self.reflection_pixels = frame.texture.width() * frame.texture.height();
+                    self.reflection_pixels = frame.width * frame.height;
                     self.post.measure(submission, &mut self.reflection_gain);
                 }
             }

@@ -5,6 +5,7 @@ mod camera;
 mod capture;
 mod cook;
 mod damage;
+mod demand;
 mod effect;
 pub mod environment;
 mod frame;
@@ -45,6 +46,7 @@ pub use camera::Camera;
 pub use capture::{Capture, CaptureProbe, PROBE_RESOLUTION, install_captures};
 pub use cook::CookedMesh;
 pub use damage::SceneDamage;
+pub use demand::MaterialDemand;
 pub use dome_gpu::{
     AstcBlock, AstcChannel, Compression, Sampler, Texture, TextureFormat, TextureFormatExt,
     TextureUsages,
@@ -63,7 +65,7 @@ pub use material::{
 };
 pub use mesh::{GeometryError, Mesh, MorphTarget};
 pub use pick::Pick;
-pub use renderer::{Renderer, Target};
+pub use renderer::{RenderView, Renderer, Target, ViewRect};
 pub use skin::{Joint, Skin, SkinAnchor};
 pub use stats::{Footprint, FrameStats, Memory};
 pub use view::View;

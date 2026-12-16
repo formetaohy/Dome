@@ -37,6 +37,13 @@ pub(super) struct Job {
     pub(super) compression: dome_render::Compression,
     pub(super) cache: Option<Arc<CookStore>>,
     pub(super) counters: Arc<Counters>,
+    pub(super) mode: JobMode,
+}
+
+#[derive(Clone)]
+pub(super) enum JobMode {
+    Scan,
+    Images(Vec<ImageWork>),
 }
 
 #[derive(Default)]
@@ -339,6 +346,7 @@ pub(super) enum Event {
     },
 }
 
+#[derive(Clone)]
 pub(super) struct ImageWork {
     pub(super) id: String,
     pub(super) fingerprint: Digest,

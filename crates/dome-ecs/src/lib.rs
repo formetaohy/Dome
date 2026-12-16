@@ -1,5 +1,6 @@
 mod access;
 mod column;
+mod command;
 mod component;
 mod entity;
 mod hierarchy;
@@ -15,6 +16,7 @@ mod world;
 
 pub use access::Access;
 pub use column::{Added, Changed, Column, Iter, IterMut, Removed};
+pub use command::{Applied, CommandBuffer, Commands, DeferredEntity, EntityRef, EntityResolver};
 pub use component::Component;
 
 pub use entity::{Entity, EntityAllocator};

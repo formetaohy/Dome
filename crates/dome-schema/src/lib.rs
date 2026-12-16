@@ -13,6 +13,7 @@ mod node;
 mod registry;
 mod runtime;
 mod schema;
+mod snapshot;
 mod sync;
 mod validate;
 

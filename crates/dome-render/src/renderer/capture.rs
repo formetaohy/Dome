@@ -264,7 +264,7 @@ impl Renderer {
                         let view_group = self.shadow.bind_group(
                             2,
                             &crate::batch::view_entries(
-                                self.vsm.page_view_binding(at + offset),
+                                self.vsm.probe_page_view_binding(at + offset),
                                 self.captures.visible_view(crate::capture::SHADOW_VIEW),
                             ),
                         );

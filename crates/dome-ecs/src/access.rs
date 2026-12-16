@@ -59,6 +59,11 @@ impl Access {
         self
     }
 
+    pub fn declare_component_write<T: Component>(mut self) -> Self {
+        self.component_writes.insert(TypeId::of::<T>());
+        self
+    }
+
     pub fn read_resource<T: Resource>(mut self) -> Self {
         self.resource_reads.insert(TypeId::of::<T>());
         self

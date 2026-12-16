@@ -3,8 +3,8 @@ use crate::program;
 use dome_gpu::{
     AddressMode, Binding, BufferUsages, ColorTarget, ComputePipeline, Device, Draw, FilterMode,
     GpuBuffer, GraphicsPipeline, MipFilter, Pass, PipelineState, Queue, Readback, Resident,
-    Sampler, SamplerDesc, Submission, Texture, TextureFormat, TextureRegion, TextureUsages,
-    Timestamps, Timing,
+    Sampler, SamplerDesc, Scissor, Submission, Texture, TextureFormat, TextureRegion,
+    TextureUsages, Timestamps, Timing, Viewport,
 };
 use std::mem::size_of;
 
@@ -82,6 +82,13 @@ pub(crate) struct Post {
     up_sources: Vec<Resident>,
     tonemap_settings: Resident,
     tonemap_source: Resident,
+}
+
+pub(crate) struct TonemapTarget<'a> {
+    pub(crate) texture: &'a Texture,
+    pub(crate) clear: bool,
+    pub(crate) viewport: Option<Viewport>,
+    pub(crate) scissor: Option<Scissor>,
 }
 
 impl Post {
@@ -583,7 +590,7 @@ impl Post {
     pub(crate) fn tonemap(
         &mut self,
         submission: &mut Submission,
-        target: &Texture,
+        output: TonemapTarget<'_>,
         source: &Texture,
         cover: &Texture,
         timings: Option<&Timestamps>,
@@ -592,6 +599,7 @@ impl Post {
             .screen
             .as_ref()
             .expect("a post pipeline holds the frame it renders");
+        let target = output.texture;
         let settings = &screen.settings;
         let frame_entries = [Binding::buffer(
             program::TONEMAP_SETTINGS,
@@ -613,14 +621,23 @@ impl Post {
         let source = resident.resolve(layout, &source_entries, || {
             self.tonemap.bind_group(1, &source_entries)
         });
+        let pass = if output.clear {
+            Pass::new("tonemap", target, CLEAR)
+        } else {
+            Pass::keep("tonemap", target)
+        };
         submission.render(
-            Pass::new("tonemap", target, CLEAR).timed(timings.map(|held| held.pass("tonemap"))),
+            pass.timed(timings.map(|held| held.pass("tonemap"))),
             |render| {
-                render.draw(Draw::new(
-                    &self.tonemap,
-                    &[frame, source],
-                    FULLSCREEN_VERTICES,
-                ));
+                let groups = [frame, source];
+                let mut draw = Draw::new(&self.tonemap, &groups, FULLSCREEN_VERTICES);
+                if let Some(viewport) = output.viewport {
+                    draw = draw.viewport(viewport);
+                }
+                if let Some(scissor) = output.scissor {
+                    draw = draw.scissor(scissor);
+                }
+                render.draw(draw);
             },
         );
     }

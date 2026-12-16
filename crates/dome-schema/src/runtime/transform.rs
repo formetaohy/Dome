@@ -1,5 +1,4 @@
-use dome_ecs::{AuthoredTransform, Entity, LocalTransform, World, WorldTransform, propagate_step};
-use dome_math::Transform;
+use dome_ecs::{Entity, LocalTransform, World, WorldTransform, propagate_step};
 use dome_scene::Value;
 use dome_scene::field::{Axis, array_toml, euler, vector_toml};
 use dome_toml::Toml;
@@ -64,9 +63,4 @@ pub fn write(
     world.insert(entity, local);
     propagate_step(world);
     Ok(())
-}
-
-pub fn install(world: &mut World, entity: Entity, transform: Transform) {
-    world.insert(entity, AuthoredTransform(transform));
-    world.insert(entity, LocalTransform(transform));
 }

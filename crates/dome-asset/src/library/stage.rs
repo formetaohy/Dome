@@ -113,6 +113,14 @@ impl Staging {
         }
     }
 
+    pub(super) fn stream(library: &Library) -> Self {
+        let mut staging = Self::new(library);
+        staging.ledger = library.ledger.clone();
+        staging.descriptors = library.descriptors.clone();
+        staging.live = library.live_textures();
+        staging
+    }
+
     pub(super) fn apply(&mut self, event: Event) {
         match event {
             Event::Manifest(manifest) => self.manifest(*manifest),
@@ -310,25 +318,20 @@ impl Staging {
             .collect();
         for key in removed_textures {
             library.textures.remove(&key);
+            library.footprints.remove(&key);
             changed_keys.insert(key);
         }
         library.resident.retain(&self.live);
         for (key, texture) in self.textures {
-            let (texels, _) = texture_footprint(&texture);
+            let footprint = texture_footprint(&texture);
+            library.footprints.insert(key.clone(), footprint);
             library.textures.insert(key.clone(), texture);
-            library.resident.admit(key.clone(), texels);
+            library.resident.admit(key.clone(), footprint.0);
             changed_keys.insert(key);
         }
         library.descriptors = self.descriptors;
         library.samplers.extend(self.samplers);
         for (id, ready) in self.materials {
-            for (image, color) in image_modes(&ready.entry) {
-                if let Some(image) = image {
-                    library
-                        .resident
-                        .touch(&super::work::texture_key(image, color));
-                }
-            }
             if let Some(record) = library.materials.get_mut(&id) {
                 if record.fingerprint == ready.fingerprint {
                     renderer.rebind_material(record.handle, ready.desc);
@@ -351,8 +354,14 @@ impl Staging {
                 );
             }
         }
-        for key in library.resident.evict_over_budget() {
-            library.textures.remove(&key);
+        let required = library.demand.clone();
+        let preferred = library.prefetch.clone();
+        for key in library.resident.evict_over_budget(&required, &preferred) {
+            if let Some(texture) = library.textures.remove(&key) {
+                library
+                    .footprints
+                    .insert(key.clone(), texture_footprint(&texture));
+            }
             changed_keys.insert(key);
         }
         let affected: Vec<String> = library

@@ -1,5 +1,5 @@
 use crate::bus::{AudioBus, AudioCompressor, AudioFilter, AudioReverb};
-use dome_ecs::{Entity, State, StateHasher, World};
+use dome_ecs::{Entity, State, StateHasher, WorldView};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -118,7 +118,7 @@ pub fn validate_buses(links: &[BusLink<'_>]) -> Result<(), String> {
     topology(links).map(|_| ())
 }
 
-pub(crate) fn compile(world: &World) -> (Layout, Vec<Entity>) {
+pub(crate) fn compile(world: &WorldView) -> (Layout, Vec<Entity>) {
     let mut held = world
         .iter::<AudioBus>()
         .map(|(entity, bus)| (entity, bus.clone()))
@@ -165,7 +165,7 @@ fn layout_of(links: &[BusLink<'_>]) -> Result<Layout, String> {
 }
 
 pub(crate) fn params(
-    world: &World,
+    world: &WorldView,
     layout: &Layout,
     entities: &[Entity],
     out: &mut Vec<BusParams>,

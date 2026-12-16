@@ -266,6 +266,9 @@ impl Renderer {
             .submit(&self.queue)
             .unwrap_or_else(|failure| panic!("{failure}"));
         self.transparency.committed(&committed);
+        for state in self.view_states.iter_mut().flatten() {
+            state.transparency.committed(&committed);
+        }
         self.captures.committed(&committed);
         if self.reflection_gain.staged() {
             self.reflection_gain.commit(&committed);

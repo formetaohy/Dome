@@ -10,6 +10,8 @@ mod query;
 mod scene;
 mod scratch;
 mod setup;
+mod view_plan;
+mod view_state;
 mod vsm;
 
 mod record;
@@ -21,6 +23,8 @@ use present::{InFlight, MAX_IN_FLIGHT_FRAMES, Queued, spot_cone_gap};
 use record::{FrameRecord, FrameShared};
 use scene::Collection;
 use scratch::Scratch;
+use view_plan::{PlanRequest, plan_views};
+use view_state::ViewState;
 use vsm::{
     BLUR_BOUND_STRIDE, BlurBounds, POINT_SHADOW_NONE, ProbePrepare, ShadowPrepare, VirtualShadows,
     point_base, point_generation, probe_base, probe_generation, smooth_grace_display,
@@ -33,15 +37,14 @@ use crate::abi::{
     JointRecord, LIGHT_SLICES, LIGHT_TILE, LightRecord, MaterialRecord, NO_HIGHLIGHT,
     POINT_LIGHT_WORDS, PointLightRecord, SHADOW_CASCADES, SkyRecord, ViewRecord, WORKGROUP,
 };
-use crate::camera::Sight;
 use crate::capture::{Capture, CaptureFrame, CaptureProbe, Captures, Probe};
 use crate::damage::Damage;
 use crate::environment::{
     Atmosphere, AtmosphereBaker, AtmospherePanorama, BakeRequest, Baked, Baker, Environment,
 };
 use crate::frame::{
-    Batch, Placement, Run, Screen, ambient_of, camera_of, direction_record, light_of, record_of,
-    record_of_cascade, record_of_depth_view, record_of_main_view, vector,
+    Batch, Placement, Run, Screen, direction_record, record_of, record_of_cascade,
+    record_of_depth_view, record_of_main_view, vector,
 };
 use crate::growing::Growing;
 use crate::hzb::{CullTarget, Hzb, HzbPipelines};
@@ -59,7 +62,7 @@ use crate::post::Post;
 use crate::probe::Probes;
 use crate::program;
 use crate::shading::Shading;
-use crate::shadow::{self, Cascade, CascadeKey, Travel};
+use crate::shadow::{self, Cascade, Travel};
 use crate::skin::{Skin, SkinAnchor};
 use crate::span;
 use crate::statistics::Statistics;
@@ -124,6 +127,90 @@ pub enum Target<'a> {
     Surface(Box<SurfaceFrame>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl ViewRect {
+    pub fn new(x: u32, y: u32, width: u32, height: u32) -> Self {
+        assert!(
+            width > 0 && height > 0,
+            "a view rect at ({x}, {y}) spans {width} by {height}",
+        );
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    pub fn full(width: u32, height: u32) -> Self {
+        Self::new(0, 0, width, height)
+    }
+
+    fn assert_within(self, width: u32, height: u32) {
+        assert!(
+            self.x
+                .checked_add(self.width)
+                .is_some_and(|right| right <= width)
+                && self
+                    .y
+                    .checked_add(self.height)
+                    .is_some_and(|bottom| bottom <= height),
+            "a view rect of {} by {} at ({}, {}) outruns a {width} by {height} target",
+            self.width,
+            self.height,
+            self.x,
+            self.y,
+        );
+    }
+}
+
+pub struct RenderView<'a> {
+    pub target: Target<'a>,
+    pub rect: Option<ViewRect>,
+    pub camera: Option<Entity>,
+    pub light: Option<Entity>,
+    pub environment: Option<Entity>,
+}
+
+impl<'a> RenderView<'a> {
+    pub fn new(target: Target<'a>) -> Self {
+        Self {
+            target,
+            rect: None,
+            camera: None,
+            light: None,
+            environment: None,
+        }
+    }
+
+    pub fn rect(mut self, rect: ViewRect) -> Self {
+        self.rect = Some(rect);
+        self
+    }
+
+    pub fn camera(mut self, camera: Entity) -> Self {
+        self.camera = Some(camera);
+        self
+    }
+
+    pub fn light(mut self, light: Entity) -> Self {
+        self.light = Some(light);
+        self
+    }
+
+    pub fn environment(mut self, environment: Entity) -> Self {
+        self.environment = Some(environment);
+        self
+    }
+}
+
 enum Retired {
     Mesh(Mesh),
     Material(Material),
@@ -132,6 +219,7 @@ enum Retired {
 pub struct Renderer {
     device: Device,
     queue: Queue,
+    format: TextureFormat,
     cull: ComputePipeline,
     depth_cull: ComputePipeline,
     capture_cull: ComputePipeline,
@@ -185,6 +273,7 @@ pub struct Renderer {
     atmospheres: AtmosphereBaker,
     captures: Captures,
     ambient: Option<crate::shading::ShadingIdentity>,
+    demand: crate::demand::MaterialDemand,
     cascades: GpuBuffer,
     instance_buffer: Growing,
     lod_state: Growing,
@@ -265,6 +354,7 @@ pub struct Renderer {
     mesh_generation: u64,
     skin_generation: u64,
     skin_joints: std::collections::HashMap<Entity, Vec<Entity>>,
+    view_states: Vec<Option<ViewState>>,
 }
 
 impl Renderer {
@@ -275,10 +365,16 @@ impl Renderer {
         clear: [f32; 4],
         highlight: Option<Entity>,
     ) {
-        let (texture, surface) = match target {
-            Target::Texture(texture) => (texture.clone(), None),
-            Target::Surface(frame) => (frame.texture().clone(), Some(*frame)),
-        };
+        self.render_views(world, vec![RenderView::new(target)], clear, highlight);
+    }
+
+    pub fn render_views(
+        &mut self,
+        world: &mut World,
+        views: Vec<RenderView<'_>>,
+        clear: [f32; 4],
+        highlight: Option<Entity>,
+    ) {
         self.release_retired();
         self.progress_mesh_uploads(MESH_UPLOAD_BYTES);
         self.settle_memory();
@@ -291,151 +387,210 @@ impl Renderer {
             held.begin();
         }
         let phase = self.interpolation;
-        let (camera, transform) = camera_of(world, phase);
-        let (light, light_transform) = light_of(world, phase);
-        let eye = transform.translation();
-        let forward = transform.rotation().rotate_vec3(-Vec3::Z).normalize();
+        let jitter = self.temporality.jitter(drawn as u32);
+        let mut surface = None;
+        let plans = plan_views(
+            &mut self.vsm,
+            PlanRequest {
+                limit: self.device.limits().max_texture_dimension_2d,
+                jitter,
+                drawn: drawn as u32,
+                world,
+                phase,
+                views,
+            },
+            &mut surface,
+        );
+        while self.view_states.len() < plans.len() {
+            let state = self.make_view_state();
+            self.view_states.push(Some(state));
+        }
+        let primary = &plans[0];
         let mut scratch = std::mem::take(&mut self.scratch);
         let collection = self.collect(
             world,
             highlight,
             phase,
-            eye,
+            primary.eye,
             materials_changed,
             &mut scratch,
         );
         self.absorb_damage(world, &collection);
-        let template = ambient_of(world, phase)
-            .global
-            .map(|(held, _)| held.clone());
-        if self.probes.prepare(&self.queue, world, eye, template) {
+        let views_for_demand: Vec<(&View, f32)> = plans
+            .iter()
+            .map(|plan| (&plan.view, (plan.camera.far - plan.camera.near) * 0.05))
+            .collect();
+        let instances = self
+            .instances
+            .slots()
+            .iter()
+            .filter_map(|slot| {
+                let record = slot.record?;
+                let material = self.materials.handle(record.material)?;
+                let (center, radius) = slot.bounds?;
+                Some((material, center, radius))
+            })
+            .collect::<Vec<_>>();
+        self.demand = crate::demand::classify(&views_for_demand, &instances);
+        let template = plans[0].environment.clone();
+        let probes_changed = self
+            .probes
+            .prepare(&self.queue, world, primary.eye, template);
+        if probes_changed {
             self.ambient = None;
+            for state in self.view_states.iter_mut().flatten() {
+                state.ambient = None;
+            }
         }
-        let ambient = ambient_of(world, phase);
-        let (environment, environment_transform) = match ambient.global {
-            Some((environment, transform)) => (Some(environment), transform),
-            None => (None, Mat4::IDENTITY),
-        };
-        let (capture_rotation, capture_intensity) = match ambient.global {
-            Some((held, transform)) => (
-                Mat4::from_quat(transform.rotation().inverse()),
+        let (capture_rotation, capture_intensity) = match plans[0].environment.as_ref() {
+            Some(held) => (
+                Mat4::from_quat(plans[0].environment_transform.rotation().inverse()),
                 held.intensity,
             ),
             None => (Mat4::IDENTITY, 0.0),
         };
-        self.refresh_ambient(environment);
-        let width = texture.width();
-        let height = texture.height();
-        let vertical = crate::frame::vertical();
-        self.temporality
-            .prepare(&self.device, &self.queue, width, height);
-        let jitter = self.temporality.jitter(drawn as u32);
-        let aspect = width as f32 / height as f32;
-        let view = camera.view_jittered(transform, aspect, jitter, width, height);
-        let cluster_view = camera.view(transform, aspect);
-        let pose = Pose {
-            clip: view.clip,
-            eye,
-            forward,
-            frame: drawn as u32,
-        };
-        self.temporality.begin(
-            &self.queue,
-            pose,
-            vertical,
-            self.palettes.base(),
-            self.palettes.previous_base(),
-        );
-        let probe = if self.captures_ready() {
+        let mut probe = if self.captures_ready() {
             self.stale_probe(world)
         } else {
             None
         };
-        let recorded = self.record(FrameRecord {
-            texture: &texture,
-            clear,
-            view: &view,
-            cluster: &cluster_view,
-            eye,
-            forward,
-            camera,
-            transform,
-            light,
-            light_transform,
-            environment,
-            environment_transform,
-            vertical,
-            aspect,
-            point_lights: collection.lights,
-            highlight: collection.highlight,
-            total: collection.total,
-            frame: drawn as u32,
-            world,
-        });
-        let FrameShared {
-            travel,
-            sky,
-            cluster_bytes,
-            cluster_x,
-            cluster_y,
-            cluster_view,
-            cascades,
-        } = recorded;
-        self.cluster_range_capacity = cluster_bytes;
-        let depth = self.scene_depth(width, height);
-        let mut submission = Submission::new(&self.device, "dome frame");
+        let reallocated = self.upload(
+            &collection.uploads,
+            collection.batch_records,
+            collection.batch_runs,
+            collection.slots,
+        );
+        let lost = reallocated || self.shadow_stale;
+        self.shadow_stale = false;
+        let cascades: Vec<[Cascade; CASCADE_COUNT as usize]> =
+            plans.iter().map(|plan| plan.cascades).collect();
+        self.vsm.prepare(
+            &self.queue,
+            ShadowPrepare {
+                cascades: &cascades,
+                points: collection.casting,
+                instances: &self.instances,
+                swept: collection.swept,
+                palette_base: self.palettes.base(),
+                total: collection.total,
+                lost,
+                frame: drawn as u32,
+            },
+        );
+        let blended = collection.depth_batches < collection.batches.len() as u32;
+        let empty = collection.total == 0;
         if collection.total == 0 {
             self.picker.stage(&[], &[]);
         } else {
             self.picker.stage(collection.batches, collection.entities);
         }
-        self.pick_frame = Some(PickFrame {
-            clip: view.clip,
-            palette_base: self.palettes.base(),
-            width: texture.width(),
-            height: texture.height(),
-            frame: drawn as u32,
-        });
-        let blended = collection.depth_batches < collection.batches.len() as u32;
-        let empty = collection.total == 0;
-        let mut frame = ChannelFrame {
-            clear,
-            collection: &collection,
-            cluster_bytes,
-            cluster_x,
-            cluster_y,
-            cluster_view,
-            sky,
-            depth,
-            cascades,
-            pose,
-            near: camera.near,
-            far: camera.far,
-            vertical,
-            texture,
-            blended,
-            probe,
-            travel,
-            capture_rotation,
-            capture_intensity,
-            lighting: false,
-            base_bytes: 0,
-            argument_bytes: 0,
-            workgroups: [0, 0, 0],
-            resolved: None,
-            bake: None,
-            frame: drawn as u32,
-            geometry: None,
-            draw: None,
-            depth_view: None,
-            main_view: None,
-            pool: None,
-        };
         self.graph.build(empty, blended);
         self.graph.compile();
-        for at in 0..self.graph.len() {
-            let kind = self.graph.kind(at);
-            self.run(kind, &mut submission, &mut frame, timings);
+        let mut submission = Submission::new(&self.device, "dome frame");
+        let mut bake = None;
+        for (at, plan) in plans.iter().enumerate() {
+            let mut state = self.view_states[at]
+                .take()
+                .expect("a planned view holds its renderer state");
+            self.swap_view_state(&mut state);
+            self.refresh_ambient(plan.environment.as_ref());
+            self.temporality
+                .prepare(&self.device, &self.queue, plan.width, plan.height);
+            self.temporality.begin(
+                &self.queue,
+                plan.pose,
+                plan.vertical,
+                self.palettes.base(),
+                self.palettes.previous_base(),
+            );
+            let recorded = self.record(FrameRecord {
+                clear,
+                width: plan.width,
+                height: plan.height,
+                cascades: plan.cascades,
+                view: &plan.view,
+                cluster: &plan.cluster,
+                eye: plan.eye,
+                forward: plan.forward,
+                camera: plan.camera,
+                light: plan.light,
+                light_transform: plan.light_transform,
+                environment: plan.environment.as_ref(),
+                environment_transform: plan.environment_transform,
+                vertical: plan.vertical,
+                point_lights: collection.lights,
+                highlight: collection.highlight,
+                total: collection.total,
+                frame: drawn as u32,
+                world,
+            });
+            let FrameShared {
+                travel,
+                sky,
+                cluster_bytes,
+                cluster_x,
+                cluster_y,
+                cluster_view,
+            } = recorded;
+            self.cluster_range_capacity = cluster_bytes;
+            let depth = self.scene_depth(plan.width, plan.height);
+            self.pick_frame = Some(PickFrame {
+                clip: plan.view.clip,
+                palette_base: self.palettes.base(),
+                width: plan.target.width(),
+                height: plan.target.height(),
+                frame: drawn as u32,
+            });
+            let probe = if at == 0 { probe.take() } else { None };
+            let mut frame = ChannelFrame {
+                clear,
+                collection: &collection,
+                cluster_bytes,
+                cluster_x,
+                cluster_y,
+                cluster_view,
+                sky,
+                depth,
+                pose: plan.pose,
+                near: plan.camera.near,
+                far: plan.camera.far,
+                vertical: plan.vertical,
+                texture: plan.target.clone(),
+                width: plan.width,
+                height: plan.height,
+                primary_view: at == 0,
+                single_view: plans.len() == 1,
+                output_clear: plan.output_clear,
+                output_viewport: plan.output_viewport,
+                output_scissor: plan.output_scissor,
+                blended,
+                probe,
+                travel,
+                capture_rotation,
+                capture_intensity,
+                lighting: false,
+                base_bytes: 0,
+                argument_bytes: 0,
+                workgroups: [0, 0, 0],
+                resolved: None,
+                bake: None,
+                frame: drawn as u32,
+                geometry: None,
+                draw: None,
+                depth_view: None,
+                main_view: None,
+                pool: None,
+            };
+            for step in 0..self.graph.len() {
+                let kind = self.graph.kind(step);
+                self.run(kind, &mut submission, &mut frame, timings);
+            }
+            if let Some(held) = frame.bake.take() {
+                bake = Some(held);
+            }
+            self.temporality.finish(plan.pose);
+            self.swap_view_state(&mut state);
+            self.view_states[at] = Some(state);
         }
         let (cascade_grace, point_grace) = self.vsm.grace_ranges();
         self.cascade_grace_display = Some(smooth_grace_display(
@@ -447,8 +602,8 @@ impl Renderer {
         let telemetry = self.baker.telemetry();
         let queued = Queued {
             frame: drawn,
-            width,
-            height,
+            width: plans[0].width,
+            height: plans[0].height,
             batches: if empty {
                 0
             } else {
@@ -468,13 +623,16 @@ impl Renderer {
             bake_jobs: telemetry.jobs,
         };
         self.commit(submission, timings, surface, queued, drawn);
-        if let Some(bake) = frame.bake {
+        if let Some(bake) = bake {
             self.bake_capture(bake);
         }
         self.timestamps = clock;
         self.palettes.finish();
-        self.temporality.finish(pose);
         self.scratch = scratch;
+    }
+
+    pub fn material_demand(&self) -> &crate::demand::MaterialDemand {
+        &self.demand
     }
 }
 const _: () = assert!(
@@ -525,3 +683,224 @@ const _: () = assert!(
     VIEW_BYTES == 256,
     "a frame keeps its main and culling views on a storage binding boundary",
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Camera, DirectionalLight, Vertex};
+    use dome_ecs::WorldTransform;
+    use dome_gpu::{
+        Gpu, GpuRequest, GpuUnavailable, Readbacks, Submission, TextureFormat, TextureUsages,
+    };
+    use std::time::{Duration, Instant};
+
+    fn device() -> Option<Gpu> {
+        match Gpu::open(&GpuRequest::default()) {
+            Ok(gpu) => Some(gpu),
+            Err(GpuUnavailable::NoAdapter(_) | GpuUnavailable::NoDevice(_)) => None,
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    fn camera(world: &mut World, translation: Vec3) -> Entity {
+        let entity = world.spawn();
+        world.insert(entity, WorldTransform(Mat4::from_translation(translation)));
+        world.insert(entity, Camera::new(1.0, 0.1, 100.0));
+        entity
+    }
+
+    fn read_rgba(gpu: &Gpu, texture: &Texture) -> Vec<u8> {
+        let device = gpu.device();
+        let queue = gpu.queue();
+        let mut reads = Readbacks::new(device);
+        let mut readback = reads.acquire("dome view test", texture.readback_bytes());
+        let mut submission = Submission::new(device, "dome view test readback");
+        readback.copy_texture(&mut submission, texture);
+        let committed = submission
+            .submit(&queue)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        reads.submit(readback);
+        reads.committed(&committed);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            gpu.poll_events();
+            if let Some(bytes) = reads.take() {
+                return texture.rgba(&bytes);
+            }
+            assert!(Instant::now() < deadline, "a view readback arrives");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn target(device: &Device, width: u32, height: u32) -> Texture {
+        Texture::new(
+            device,
+            "dome view test target",
+            width,
+            height,
+            1,
+            TextureFormat::Rgba8Unorm,
+            TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        )
+    }
+
+    fn pixel(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+        let at = ((y * width + x) * 4) as usize;
+        rgba[at..at + 4]
+            .try_into()
+            .expect("a pixel spans four bytes")
+    }
+
+    #[test]
+    fn single_and_multi_view_frames_render_without_validation_faults() {
+        let Some(gpu) = device() else {
+            return;
+        };
+        let device = gpu.device();
+        let mut renderer = Renderer::new(&gpu, TextureFormat::Rgba8Unorm)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        let mut world = World::new();
+        let first = camera(&mut world, Vec3::new(0.0, 0.0, 1.5));
+        let second = camera(&mut world, Vec3::new(0.3, 0.0, 1.5));
+        let light = world.spawn();
+        world.insert(light, WorldTransform(Mat4::IDENTITY));
+        world.insert(
+            light,
+            DirectionalLight {
+                color: Vec3::ONE,
+                intensity: 1.0,
+                shadow_distance: 100.0,
+            },
+        );
+        let vertices = [
+            Vertex {
+                position: [-0.6, -0.6, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.0, 0.0],
+                uv1: [0.0, 0.0],
+                color: [1.0; 4],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                position: [0.6, -0.6, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [1.0, 0.0],
+                uv1: [0.0, 0.0],
+                color: [1.0; 4],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                position: [0.0, 0.6, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.5, 1.0],
+                uv1: [0.0, 0.0],
+                color: [1.0; 4],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+        ];
+        let cooked = crate::CookedMesh::cook(&vertices, &[0, 1, 2], None, &[], [0.0; 4]);
+        let mesh = renderer
+            .upload_mesh(&cooked)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        renderer.progress_mesh_uploads(u64::MAX);
+        let material =
+            renderer.material(crate::MaterialDesc::new(Vec3::new(0.8, 0.2, 0.2)).unlit(true));
+        let object = world.spawn();
+        world.insert(object, WorldTransform(Mat4::IDENTITY));
+        world.insert(
+            object,
+            MeshInstance {
+                mesh,
+                material,
+                tint: Vec3::ONE,
+            },
+        );
+        let output = target(device, 64, 32);
+        renderer.render(
+            &mut world,
+            Target::Texture(&output),
+            [0.25, 0.5, 0.75, 1.0],
+            None,
+        );
+        let single = read_rgba(&gpu, &output);
+        let center = pixel(&single, 64, 32, 16);
+        let corner = pixel(&single, 64, 1, 1);
+        assert!(center[0] > 0 && center[1] > 0 && center[2] > 0 && center[3] == 255);
+        assert_ne!(center, corner, "the mesh covers the center of the frame");
+        renderer.wait();
+        let views = vec![
+            RenderView::new(Target::Texture(&output))
+                .camera(first)
+                .rect(ViewRect::new(0, 0, 16, 32)),
+            RenderView::new(Target::Texture(&output))
+                .camera(second)
+                .rect(ViewRect::new(16, 0, 16, 32)),
+        ];
+        renderer.render_views(&mut world, views, [0.25, 0.5, 0.75, 1.0], None);
+        let split = read_rgba(&gpu, &output);
+        assert_ne!(pixel(&split, 64, 8, 16), [0, 0, 0, 255]);
+        assert_ne!(pixel(&split, 64, 24, 16), [0, 0, 0, 255]);
+        assert_eq!(pixel(&split, 64, 48, 16), [0, 0, 0, 255]);
+        assert_ne!(pixel(&split, 64, 8, 16), pixel(&split, 64, 1, 1));
+        let radiance = renderer.texture(
+            "dome view test radiance",
+            1,
+            1,
+            1,
+            TextureFormat::Rgba16Float,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        );
+        let panorama = renderer.texture(
+            "dome view test panorama",
+            1,
+            1,
+            1,
+            TextureFormat::Rgba16Float,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        );
+        let zero = [0u8; 8];
+        renderer.write_texture(&radiance, &[&zero]);
+        renderer.write_texture(&panorama, &[&zero]);
+        let sampler = renderer.sampler(crate::SamplerDesc {
+            min_filter: crate::FilterMode::Nearest,
+            mag_filter: crate::FilterMode::Nearest,
+            mip_filter: crate::MipFilter::Nearest,
+            address_mode_u: crate::AddressMode::ClampToEdge,
+            address_mode_v: crate::AddressMode::ClampToEdge,
+            compare: None,
+        });
+        let environment = |world: &mut World, intensity: f32| {
+            let entity = world.spawn();
+            world.insert(entity, WorldTransform(Mat4::IDENTITY));
+            world.insert(
+                entity,
+                Environment::new(
+                    radiance.clone(),
+                    panorama.clone(),
+                    sampler.clone(),
+                    1,
+                    [Vec3::ZERO; 9],
+                )
+                .lit(intensity, false),
+            );
+            entity
+        };
+        let first_environment = environment(&mut world, 1.0);
+        let second_environment = environment(&mut world, 2.0);
+        let views = vec![
+            RenderView::new(Target::Texture(&output))
+                .camera(first)
+                .environment(first_environment)
+                .rect(ViewRect::new(0, 0, 32, 32)),
+            RenderView::new(Target::Texture(&output))
+                .camera(second)
+                .environment(second_environment)
+                .rect(ViewRect::new(32, 0, 32, 32)),
+        ];
+        renderer.render_views(&mut world, views, [0.25, 0.5, 0.75, 1.0], None);
+        let environments = read_rgba(&gpu, &output);
+        assert_ne!(pixel(&environments, 64, 16, 16), [0, 0, 0, 255]);
+        assert_ne!(pixel(&environments, 64, 48, 16), [0, 0, 0, 255]);
+        renderer.wait();
+    }
+}

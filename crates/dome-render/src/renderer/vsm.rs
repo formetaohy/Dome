@@ -1,8 +1,8 @@
 use super::*;
 use crate::abi::{
-    CAPTURE_SLOTS, GRACE_DISPLAY_SMOOTHING, PAGE_TEXELS, POINT_PAGE_BASE, POINT_PAGES_X,
+    CAPTURE_SLOTS, GRACE_DISPLAY_SMOOTHING, MAX_VIEWS, PAGE_TEXELS, POINT_PAGE_BASE, POINT_PAGES_X,
     POINT_SHADOW_CASTERS, POINT_SHADOW_FACES, POINT_SHADOW_SIDE, POINT_SLOT_PAGES, POOL_SIZE,
-    PROBE_PAGES_X, PointLightRecord,
+    PROBE_PAGES_X, PointLightRecord, SHADOW_CASCADES,
 };
 use crate::frame::record_of_view;
 use crate::instances::Instances;
@@ -24,7 +24,9 @@ pub(crate) const POINT_SLOTS: usize = POINT_SHADOW_CASTERS as usize;
 
 pub(crate) const POOL_PAGES: u32 = (POOL_SIZE / PAGE_TEXELS) * (POOL_SIZE / PAGE_TEXELS);
 pub(crate) const SHADOW_BATCH: usize = 8;
+pub(crate) const CASCADE_VIEWS: usize = SHADOW_CASCADES as usize * MAX_VIEWS as usize;
 const TOTAL_VPAGES: usize = PROBE_BASE + PROBE_SLOTS * PROBE_PAGES_PER_SLOT;
+const PAGE_VIEWS: usize = TOTAL_VPAGES + PROBE_PAGES_PER_SLOT;
 const VIEW_BYTES: u64 = std::mem::size_of::<ViewRecord>() as u64;
 const WIDE: f32 = std::f32::consts::FRAC_PI_2;
 const DEFAULT_GRACE_FRAMES: u8 = 1;
@@ -78,8 +80,8 @@ pub(crate) fn probe_generation(key: &CascadeKey) -> u32 {
 const PROBE_PAGES_PER_SLOT_U32: u32 = PROBE_PAGES_X * PROBE_PAGES_X;
 
 const _: () = assert!(
-    POINT_PAGE_BASE == CASCADE_PAGE_STRIDE * 4,
-    "point pages follow the cascade pages in the shared pool",
+    POINT_PAGE_BASE == CASCADE_PAGE_STRIDE * SHADOW_CASCADES * MAX_VIEWS,
+    "point pages follow the cascade pages of every view in the shared pool",
 );
 const _: () = assert!(
     POINT_SHADOW_SIDE == POINT_PAGES_X * PAGE_TEXELS,
@@ -87,7 +89,7 @@ const _: () = assert!(
 );
 
 pub(crate) struct ShadowPrepare<'a> {
-    pub(crate) cascades: &'a [Cascade; 4],
+    pub(crate) cascades: &'a [[Cascade; 4]],
     pub(crate) points: &'a [(u32, PointLightRecord)],
     pub(crate) instances: &'a Instances,
     pub(crate) swept: &'a [(Vec3, f32)],
@@ -127,8 +129,8 @@ pub(crate) const BLUR_BOUND_STRIDE: u64 = 256;
 
 fn locate(
     vpage: usize,
-    cascade_pages: &[u32; 4],
-    cascade_gens: &[u32; 4],
+    cascade_pages: &[u32],
+    cascade_gens: &[u32],
     point_gens: &[u32],
     probe_gens: &[u32],
 ) -> Option<(usize, u32, u32, u32, u32)> {
@@ -176,8 +178,8 @@ fn locate(
 fn neighbors_of(
     table: &[u32],
     vpage: usize,
-    cascade_pages: &[u32; 4],
-    cascade_gens: &[u32; 4],
+    cascade_pages: &[u32],
+    cascade_gens: &[u32],
     point_gens: &[u32],
     probe_gens: &[u32],
 ) -> ([i32; 2], [i32; 2], [i32; 2], [i32; 2]) {
@@ -220,11 +222,11 @@ pub(crate) struct VirtualShadows {
     table: Vec<u32>,
     reverse: Vec<i32>,
     ring: u32,
-    gens: [u32; 4],
-    cascade_pages: [u32; 4],
+    gens: [u32; CASCADE_VIEWS],
+    cascade_pages: [u32; CASCADE_VIEWS],
     point_gens: Vec<u32>,
     probe_gens: Vec<u32>,
-    prev_keys: [Option<CascadeKey>; 4],
+    prev_keys: [Option<CascadeKey>; CASCADE_VIEWS],
     demanded: Vec<bool>,
     idle: Vec<u8>,
     jitter: Vec<u8>,
@@ -269,17 +271,17 @@ impl VirtualShadows {
             page_views: GpuBuffer::new(
                 device,
                 "dome shadow page views",
-                TOTAL_VPAGES as u64 * VIEW_BYTES,
+                PAGE_VIEWS as u64 * VIEW_BYTES,
                 BufferUsages::STORAGE | BufferUsages::COPY_DST,
             ),
             table: vec![0; TOTAL_VPAGES],
             reverse: vec![-1; POOL_PAGES as usize],
             ring: 0,
-            gens: [1, 1, 1, 1],
-            cascade_pages: [0; 4],
+            gens: [1; CASCADE_VIEWS],
+            cascade_pages: [0; CASCADE_VIEWS],
             point_gens: vec![0; POINT_SLOTS],
             probe_gens: vec![0; PROBE_SLOTS],
-            prev_keys: [None, None, None, None],
+            prev_keys: [None; CASCADE_VIEWS],
             demanded: vec![false; TOTAL_VPAGES],
             idle: vec![0; TOTAL_VPAGES],
             jitter: vec![0; TOTAL_VPAGES],
@@ -291,14 +293,16 @@ impl VirtualShadows {
         }
     }
 
-    pub(crate) fn note_cascades(&mut self, cascades: &mut [Cascade; 4]) {
+    pub(crate) fn note_cascades(&mut self, view: usize, cascades: &mut [Cascade; 4]) {
+        assert!(view < MAX_VIEWS as usize, "a shadow view names view {view}");
         for (at, cascade) in cascades.iter_mut().enumerate() {
-            if self.prev_keys[at] != Some(cascade.key) {
-                let next = (self.gens[at] & 0xFFFF).wrapping_add(1);
-                self.gens[at] = if next == 0 { 1 } else { next };
-                self.prev_keys[at] = Some(cascade.key);
+            let slot = view * SHADOW_CASCADES as usize + at;
+            if self.prev_keys[slot] != Some(cascade.key) {
+                let next = (self.gens[slot] & 0xFFFF).wrapping_add(1);
+                self.gens[slot] = if next == 0 { 1 } else { next };
+                self.prev_keys[slot] = Some(cascade.key);
             }
-            cascade.generation = self.gens[at];
+            cascade.generation = self.gens[slot];
         }
     }
 
@@ -322,8 +326,11 @@ impl VirtualShadows {
         self.point_grace = grace;
     }
 
-    pub(crate) fn cascade_key(&self, at: usize) -> Option<CascadeKey> {
-        self.prev_keys.get(at).copied().flatten()
+    pub(crate) fn cascade_key(&self, view: usize, at: usize) -> Option<CascadeKey> {
+        self.prev_keys
+            .get(view * SHADOW_CASCADES as usize + at)
+            .copied()
+            .flatten()
     }
 
     pub(crate) fn prepare(&mut self, queue: &Queue, frame: ShadowPrepare<'_>) {
@@ -350,16 +357,22 @@ impl VirtualShadows {
             let Some(bounds) = slot.bounds else {
                 continue;
             };
-            for (at, cascade) in cascades.iter().enumerate() {
-                if let Some(rect) = project(cascade, bounds) {
-                    mark(&mut self.demanded, at, cascade.pages_x, rect);
+            for (view, cascades) in cascades.iter().take(MAX_VIEWS as usize).enumerate() {
+                for (at, cascade) in cascades.iter().enumerate() {
+                    if let Some(rect) = project(cascade, bounds) {
+                        let slot = view * SHADOW_CASCADES as usize + at;
+                        mark(&mut self.demanded, slot, cascade.pages_x, rect);
+                    }
                 }
             }
         }
         for &(center, radius) in swept {
-            for (at, cascade) in cascades.iter().enumerate() {
-                if let Some(rect) = project(cascade, (center, radius)) {
-                    mark(&mut self.dirty, at, cascade.pages_x, rect);
+            for (view, cascades) in cascades.iter().take(MAX_VIEWS as usize).enumerate() {
+                for (at, cascade) in cascades.iter().enumerate() {
+                    if let Some(rect) = project(cascade, (center, radius)) {
+                        let slot = view * SHADOW_CASCADES as usize + at;
+                        mark(&mut self.dirty, slot, cascade.pages_x, rect);
+                    }
                 }
             }
         }
@@ -434,36 +447,39 @@ impl VirtualShadows {
             POINT_BASE..PROBE_BASE,
         );
         self.tasks.clear();
-        for (at, cascade) in cascades.iter().enumerate() {
-            self.cascade_pages[at] = cascade.pages_x;
-            let generation = cascade.generation & 0xFFFF;
-            for py in 0..cascade.pages_x {
-                for px in 0..cascade.pages_x {
-                    let vpage =
-                        at * CASCADE_PAGE_STRIDE as usize + (py * cascade.pages_x + px) as usize;
-                    if !self.demanded[vpage] {
-                        continue;
-                    }
-                    let entry = self.table[vpage];
-                    let valid = entry & 0xFFFF != 0 && (entry >> 16) == generation;
-                    let phys = if valid {
-                        (entry & 0xFFFF) - 1
-                    } else {
-                        self.alloc(vpage, generation)
-                    };
-                    if !valid || self.dirty[vpage] {
-                        self.tasks.push(PageTask {
-                            phys,
-                            statistics: STATISTICS_CASCADE + at as u32,
-                            view: record_of_view(
-                                &View::of(squeezed(cascade.clip, px, py, cascade.pages_x)),
-                                total,
-                                Vec3::ZERO,
-                                Vec3::Z,
-                                palette_base,
-                                frame,
-                            ),
-                        });
+        for (view, cascades) in cascades.iter().take(MAX_VIEWS as usize).enumerate() {
+            for (at, cascade) in cascades.iter().enumerate() {
+                let slot = view * SHADOW_CASCADES as usize + at;
+                self.cascade_pages[slot] = cascade.pages_x;
+                let generation = cascade.generation & 0xFFFF;
+                for py in 0..cascade.pages_x {
+                    for px in 0..cascade.pages_x {
+                        let vpage = slot * CASCADE_PAGE_STRIDE as usize
+                            + (py * cascade.pages_x + px) as usize;
+                        if !self.demanded[vpage] {
+                            continue;
+                        }
+                        let entry = self.table[vpage];
+                        let valid = entry & 0xFFFF != 0 && (entry >> 16) == generation;
+                        let phys = if valid {
+                            (entry & 0xFFFF) - 1
+                        } else {
+                            self.alloc(vpage, generation)
+                        };
+                        if !valid || self.dirty[vpage] {
+                            self.tasks.push(PageTask {
+                                phys,
+                                statistics: STATISTICS_CASCADE + at as u32,
+                                view: record_of_view(
+                                    &View::of(squeezed(cascade.clip, px, py, cascade.pages_x)),
+                                    total,
+                                    Vec3::ZERO,
+                                    Vec3::Z,
+                                    palette_base,
+                                    frame,
+                                ),
+                            });
+                        }
                     }
                 }
             }
@@ -507,8 +523,14 @@ impl VirtualShadows {
         self.table_buffer
             .write(queue, bytemuck::cast_slice(&self.table));
         let views: Vec<ViewRecord> = self.tasks.iter().map(|task| task.view).collect();
+        assert!(
+            views.len() <= TOTAL_VPAGES,
+            "a frame schedules {} shadow views where its page view buffer holds {TOTAL_VPAGES}",
+            views.len(),
+        );
         if !views.is_empty() {
-            self.page_views.write(queue, bytemuck::cast_slice(&views));
+            self.page_views
+                .write_at(queue, 0, bytemuck::cast_slice(&views));
         }
     }
 
@@ -606,8 +628,17 @@ impl VirtualShadows {
         self.table_buffer
             .write(queue, bytemuck::cast_slice(&self.table));
         let views: Vec<ViewRecord> = self.probe_tasks.iter().map(|task| task.view).collect();
+        assert!(
+            views.len() <= PROBE_PAGES_PER_SLOT,
+            "a probe schedules {} shadow views where its page view slice holds {PROBE_PAGES_PER_SLOT}",
+            views.len(),
+        );
         if !views.is_empty() {
-            self.page_views.write(queue, bytemuck::cast_slice(&views));
+            self.page_views.write_at(
+                queue,
+                TOTAL_VPAGES as u64 * VIEW_BYTES,
+                bytemuck::cast_slice(&views),
+            );
         }
     }
 
@@ -629,6 +660,11 @@ impl VirtualShadows {
 
     pub(crate) fn page_view_binding(&self, at: usize) -> BufferBinding<'_> {
         self.page_views.binding(at as u64 * VIEW_BYTES, VIEW_BYTES)
+    }
+
+    pub(crate) fn probe_page_view_binding(&self, at: usize) -> BufferBinding<'_> {
+        self.page_views
+            .binding((TOTAL_VPAGES + at) as u64 * VIEW_BYTES, VIEW_BYTES)
     }
 
     pub(crate) fn page_viewport(&self, phys: u32) -> (f32, f32) {

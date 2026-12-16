@@ -107,6 +107,7 @@ pub(crate) fn cascades(
     height: u32,
     limit: u32,
     previous: &[Option<CascadeKey>; SHADOW_CASCADES as usize],
+    view: u32,
 ) -> [Cascade; SHADOW_CASCADES as usize] {
     let Sight {
         camera,
@@ -159,7 +160,7 @@ pub(crate) fn cascades(
     let mut fits = fits;
     for (index, fit) in fits.iter_mut().enumerate() {
         fit.side = sides[index];
-        fit.base = index as u32 * CASCADE_PAGE_STRIDE;
+        fit.base = (view * SHADOW_CASCADES + index as u32) * CASCADE_PAGE_STRIDE;
         fit.pages_x = sides[index].div_ceil(crate::abi::PAGE_TEXELS).max(1);
     }
     let quantized = travel.quantized();
@@ -295,5 +296,50 @@ fn volume(
         pages_x,
         base,
         generation: 0,
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::abi::MAX_VIEWS;
+    use dome_math::Vec2;
+
+    fn sample_light() -> DirectionalLight {
+        DirectionalLight {
+            color: Vec3::ONE,
+            intensity: 1.0,
+            shadow_distance: 100.0,
+        }
+    }
+
+    #[test]
+    fn cascades_reserve_disjoint_virtual_pages_per_view() {
+        let sight = Sight {
+            camera: crate::camera::Camera::new(1.0, 0.1, 100.0),
+            transform: Mat4::IDENTITY,
+            aspect: 16.0 / 9.0,
+        };
+        let light = sample_light();
+        let travel = Travel::of(Mat4::IDENTITY);
+        let previous = [None; SHADOW_CASCADES as usize];
+        let first = cascades(sight, light, &travel, 720, 8192, &previous, 0);
+        let second = cascades(sight, light, &travel, 720, 8192, &previous, 1);
+        for at in 0..SHADOW_CASCADES as usize {
+            assert_eq!(first[at].base, at as u32 * CASCADE_PAGE_STRIDE);
+            assert_eq!(
+                second[at].base,
+                (SHADOW_CASCADES as usize + at) as u32 * CASCADE_PAGE_STRIDE,
+            );
+            assert!(
+                second[at].base < crate::abi::POINT_PAGE_BASE,
+                "a view of {MAX_VIEWS} reserves cascade pages inside the virtual pool",
+            );
+        }
+        for (at, cascade) in first.iter().enumerate() {
+            for (other, held) in second.iter().enumerate() {
+                assert_ne!(cascade.base, held.base, "cascade {at} against {other}");
+            }
+        }
+        let _ = Vec2::ZERO;
     }
 }

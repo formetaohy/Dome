@@ -1,5 +1,6 @@
 use crate::access::Access;
 use crate::column::{Added, Changed, Column, Mut, Removed};
+use crate::command::{CommandBuffer, Commands};
 use crate::component::Component;
 use crate::entity::Entity;
 use crate::query::{ChangeCursor, Marker};
@@ -10,11 +11,20 @@ use std::any::TypeId;
 pub struct WorldView {
     world: *mut World,
     access: Access,
+    commands: *mut CommandBuffer,
 }
 
 impl WorldView {
-    pub(crate) fn new(world: *mut World, access: Access) -> Self {
-        Self { world, access }
+    pub(crate) fn new(world: *mut World, access: Access, commands: *mut CommandBuffer) -> Self {
+        Self {
+            world,
+            access,
+            commands,
+        }
+    }
+
+    pub fn commands(&mut self) -> Commands<'_> {
+        Commands::new(unsafe { &mut *self.commands }, self.access.clone())
     }
 
     fn require_read_component<T: Component>(&self) {
@@ -264,6 +274,16 @@ impl WorldView {
         self.require_write_resource::<T>();
         let ptr = self.resource_ptr::<T>()?;
         Some(unsafe { &mut *ptr })
+    }
+
+    pub fn with_resource_mut<T: Resource, R>(
+        &mut self,
+        run: impl FnOnce(&mut T, &mut WorldView) -> R,
+    ) -> Option<R> {
+        self.require_write_resource::<T>();
+        let ptr = self.resource_ptr::<T>()?;
+        let mut view = WorldView::new(self.world, self.access.clone(), self.commands);
+        Some(run(unsafe { &mut *ptr }, &mut view))
     }
 
     pub fn changed<T: Component>(&self, cursor: &mut ChangeCursor) -> Changed<'_, T> {

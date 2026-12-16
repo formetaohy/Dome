@@ -1,5 +1,6 @@
 use crate::access::Access;
 use crate::column::{Column, Mut};
+use crate::command::CommandBuffer;
 use crate::component::Component;
 use crate::view::WorldView;
 
@@ -303,8 +304,25 @@ impl World {
     }
 
     pub fn with_view<R>(&mut self, access: Access, run: impl FnOnce(&mut WorldView) -> R) -> R {
-        let mut view = WorldView::new(self as *mut World, access);
-        run(&mut view)
+        self.with_view_applied(access, run).0
+    }
+
+    pub fn with_view_applied<R>(
+        &mut self,
+        access: Access,
+        run: impl FnOnce(&mut WorldView) -> R,
+    ) -> (R, crate::command::Applied) {
+        let mut commands = crate::command::CommandBuffer::new();
+        let result = {
+            let mut view = WorldView::new(
+                self as *mut World,
+                access,
+                &mut commands as *mut CommandBuffer,
+            );
+            run(&mut view)
+        };
+        let applied = commands.apply(self);
+        (result, applied)
     }
 
     pub fn spawn(&mut self) -> Entity {

@@ -291,7 +291,7 @@ impl Renderer {
             storage | BufferUsages::COPY_SRC,
         );
         let picker = Picker::new(&device, tables);
-        let atmospheres = AtmosphereBaker::new(context);
+        let atmospheres = AtmosphereBaker::new(&device);
         let live_bindings_group = sky_live.bind_group(
             1,
             &[
@@ -312,6 +312,7 @@ impl Renderer {
             cull,
             depth_cull,
             capture_cull,
+            format,
             shadow_occluder,
             cluster_append,
             draw,
@@ -366,6 +367,7 @@ impl Renderer {
             baker,
             atmospheres,
             ambient: None,
+            demand: crate::demand::MaterialDemand::default(),
             cascades,
             instance_buffer,
             lod_state,
@@ -449,6 +451,7 @@ impl Renderer {
             mesh_generation: 0,
             skin_generation: 0,
             skin_joints: std::collections::HashMap::new(),
+            view_states: Vec::new(),
         })
     }
 }

@@ -1,4 +1,5 @@
 use crate::access::Access;
+use crate::command::CommandBuffer;
 use crate::system::System;
 use crate::view::WorldView;
 use crate::world::World;
@@ -12,7 +13,11 @@ type SharedRun = Box<dyn FnMut(&mut WorldView) + Send>;
 
 enum Entry {
     Exclusive(Box<dyn System>),
-    Shared { access: Access, run: SharedRun },
+    Shared {
+        access: Access,
+        run: SharedRun,
+        commands: CommandBuffer,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -56,10 +61,16 @@ impl BatchContext {
                 let entry = (*self.entries.add(slot))
                     .as_mut()
                     .expect("a planned shared batch holds a shared system");
-                let Entry::Shared { access, run } = entry else {
+                let Entry::Shared {
+                    access,
+                    run,
+                    commands,
+                } = entry
+                else {
                     unreachable!("a planned shared batch holds shared systems")
                 };
-                let mut view = WorldView::new(self.world, access.clone());
+                let mut view =
+                    WorldView::new(self.world, access.clone(), commands as *mut CommandBuffer);
                 run(&mut view);
             }));
             if let Err(payload) = result {
@@ -203,6 +214,7 @@ impl Schedule {
         self.systems.push(Some(Entry::Shared {
             access,
             run: Box::new(run),
+            commands: CommandBuffer::new(),
         }));
         self
     }
@@ -211,6 +223,25 @@ impl Schedule {
         for batch in self.batches() {
             self.prepare(&batch, world);
             self.run_batch(&batch, world);
+            self.apply(&batch, world);
+        }
+    }
+
+    fn apply(&mut self, batch: &[usize], world: &mut World) {
+        for &at in batch {
+            let Some(Entry::Shared { commands, .. }) = self.systems[at].as_mut() else {
+                continue;
+            };
+            let buffer = std::mem::take(commands);
+            buffer.apply(world);
+        }
+    }
+
+    fn discard(&mut self, batch: &[usize]) {
+        for &at in batch {
+            if let Some(Entry::Shared { commands, .. }) = self.systems[at].as_mut() {
+                *commands = CommandBuffer::new();
+            }
         }
     }
 
@@ -257,7 +288,15 @@ impl Schedule {
 
     fn run_batch(&mut self, batch: &[usize], world: &mut World) {
         match batch {
-            [at] => self.run_one(*at, world),
+            [at] => {
+                let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                    self.run_one(*at, world);
+                }));
+                if let Err(payload) = result {
+                    self.discard(batch);
+                    resume_unwind(payload);
+                }
+            }
             many => {
                 let entries = self.systems.as_mut_ptr();
                 let context = BatchContext {
@@ -276,6 +315,7 @@ impl Schedule {
                     .unwrap_or_else(|held| held.into_inner());
                 failures.sort_by_key(|(at, _)| *at);
                 if let Some((_, payload)) = failures.into_iter().next() {
+                    self.discard(batch);
                     resume_unwind(payload);
                 }
             }
@@ -288,9 +328,17 @@ impl Schedule {
             .expect("a scheduled system occupies its slot");
         match entry {
             Entry::Exclusive(system) => system.run(world),
-            Entry::Shared { access, run } => {
+            Entry::Shared {
+                access,
+                run,
+                commands,
+            } => {
                 let pointer = WorldPointer(world as *mut World);
-                let mut view = WorldView::new(pointer.raw(), access.clone());
+                let mut view = WorldView::new(
+                    pointer.raw(),
+                    access.clone(),
+                    commands as *mut CommandBuffer,
+                );
                 run(&mut view);
             }
         }
@@ -320,6 +368,7 @@ impl Default for Schedule {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Entity;
     use crate::query::ChangeCursor;
     use crate::state::{State, StateHasher};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -793,5 +842,155 @@ mod tests {
         schedule.run(&mut world);
         assert_eq!(*seen_changed.lock().unwrap(), [(fresh.index(), 1)]);
         assert_eq!(*seen_added.lock().unwrap(), [(fresh.index(), 1)]);
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Lazy(u32);
+
+    impl State for Lazy {
+        fn feed_state(&self, state: &mut StateHasher) {
+            state.feed_u32(self.0);
+        }
+    }
+
+    fn command_world() -> (World, Entity) {
+        let mut world = World::new();
+        let entity = world.spawn();
+        world.insert(entity, First(1));
+        world.insert_resource(Total(0));
+        (world, entity)
+    }
+
+    fn command_schedule(entity: Entity) -> Schedule {
+        let mut schedule = Schedule::new();
+        schedule.add_parallel(
+            Access::new()
+                .write_world()
+                .declare_component_write::<First>()
+                .declare_component_write::<Second>()
+                .declare_component_write::<Lazy>()
+                .write_resource::<Total>(),
+            move |view| {
+                let mut commands = view.commands();
+                let spawned = commands.spawn();
+                commands.insert(spawned, Second(7));
+                commands.insert(spawned, Lazy(3));
+                let removed = commands.spawn();
+                commands.insert(removed, First(9));
+                commands.despawn(removed);
+                commands.insert_resource(Total(42));
+                commands.remove::<First>(entity);
+                commands.ensure_column::<Second>();
+            },
+        );
+        schedule
+    }
+
+    #[test]
+    fn command_buffers_spawn_despawn_and_create_columns_on_demand() {
+        let (mut world, entity) = command_world();
+        assert!(world.column::<Second>().is_none());
+        assert!(world.column::<Lazy>().is_none());
+        let mut schedule = command_schedule(entity);
+        schedule.run(&mut world);
+        assert!(world.column::<Second>().is_some());
+        assert!(world.column::<Lazy>().is_some());
+        assert!(!world.contains::<First>(entity));
+        assert_eq!(world.resource::<Total>(), Some(&Total(42)));
+        let seconds: Vec<_> = world.iter::<Second>().map(|(_, held)| held.0).collect();
+        assert_eq!(seconds, [7]);
+        assert_eq!(world.iter::<Lazy>().next().unwrap().1.0, 3);
+        assert_eq!(world.len(), 2);
+        let (mut direct, entity) = command_world();
+        let spawned = direct.spawn();
+        direct.insert(spawned, Second(7));
+        direct.insert(spawned, Lazy(3));
+        let removed = direct.spawn();
+        direct.insert(removed, First(9));
+        direct.despawn(removed);
+        direct.insert_resource(Total(42));
+        direct.remove::<First>(entity);
+        assert_eq!(digest(&world), digest(&direct));
+    }
+
+    #[test]
+    fn command_buffers_apply_deterministically_in_order() {
+        let build = || {
+            let (mut world, entity) = command_world();
+            let mut schedule = command_schedule(entity);
+            schedule.run(&mut world);
+            world
+        };
+        let first = build();
+        let second = build();
+        assert_eq!(digest(&first), digest(&second));
+    }
+
+    #[test]
+    fn command_buffers_wait_for_the_batch_boundary() {
+        let (mut world, entity) = command_world();
+        let mut schedule = Schedule::new();
+        schedule.add_parallel(
+            Access::new()
+                .write_world()
+                .declare_component_write::<First>(),
+            move |view| {
+                let mut commands = view.commands();
+                commands.insert(entity, First(2));
+                assert_eq!(view.get::<First>(entity), Some(&First(1)));
+            },
+        );
+        schedule.run(&mut world);
+        assert_eq!(world.get::<First>(entity), Some(&First(2)));
+    }
+
+    #[test]
+    #[should_panic(expected = "without declaring write_world")]
+    fn command_buffers_reject_undeclared_spawns() {
+        let mut world = World::new();
+        let mut schedule = Schedule::new();
+        schedule.add_parallel(Access::new(), |view| {
+            let _ = view.commands().spawn();
+        });
+        schedule.run(&mut world);
+    }
+
+    #[test]
+    #[should_panic(expected = "without declaring it")]
+    fn command_buffers_reject_undeclared_component_writes() {
+        let mut world = World::new();
+        let entity = world.spawn();
+        let mut schedule = Schedule::new();
+        schedule.add_parallel(Access::new().write_world(), move |view| {
+            view.commands().insert(entity, First(2));
+        });
+        schedule.run(&mut world);
+    }
+
+    #[test]
+    fn command_buffers_discard_commands_of_a_panicking_system() {
+        let (mut world, _) = command_world();
+        let armed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let trigger = Arc::clone(&armed);
+        let mut schedule = Schedule::new();
+        schedule.add_parallel(
+            Access::new()
+                .write_world()
+                .declare_component_write::<Second>()
+                .write_resource::<Total>(),
+            move |view| {
+                view.commands().insert_resource(Total(99));
+                assert!(
+                    !trigger.swap(false, Ordering::SeqCst),
+                    "armed command failure"
+                );
+            },
+        );
+        let failed = std::panic::catch_unwind(AssertUnwindSafe(|| schedule.run(&mut world)));
+        assert!(failed.is_err());
+        assert_eq!(world.resource::<Total>(), Some(&Total(0)));
+        assert!(world.column::<Second>().is_none());
+        schedule.run(&mut world);
+        assert_eq!(world.resource::<Total>(), Some(&Total(99)));
     }
 }

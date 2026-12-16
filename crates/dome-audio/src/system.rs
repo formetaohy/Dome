@@ -1,4 +1,4 @@
-use crate::bus::{AudioBus, BusState};
+use crate::bus::{AudioBus, AudioCompressor, AudioFilter, AudioReverb, BusState};
 use crate::command::{Command, Voice};
 use crate::component::{AudioListener, AudioSource};
 use crate::deck::Deck;
@@ -10,7 +10,10 @@ use crate::playing::{End, Fate, MISSING_BEATS, Params, Playing, Voices};
 use crate::source::Source;
 use crate::spatial::{self, Listener};
 use dome_ecs::State as _;
-use dome_ecs::{EffectiveHidden, Entity, World};
+use dome_ecs::{
+    Access, EffectiveHidden, Entity, PreviousTransform, World, WorldTransform, WorldView,
+};
+use dome_math::Mat4;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -238,7 +241,7 @@ impl Audio {
         }
     }
 
-    fn sync_buses(&mut self, world: &World) {
+    fn sync_buses(&mut self, world: &WorldView) {
         let generation = world.generation::<AudioBus>();
         let empty = world.count::<AudioBus>() == 0;
         let mut rebuilt = std::mem::take(&mut self.reopen);
@@ -642,7 +645,7 @@ impl Audio {
         }
     }
 
-    fn retain(&mut self, world: &World) {
+    fn retain(&mut self, world: &WorldView) {
         self.stale.clear();
         self.stale.extend(
             self.voices
@@ -660,96 +663,126 @@ impl Audio {
     }
 }
 
+pub fn access() -> Access {
+    Access::new()
+        .write_resource::<Audio>()
+        .write_component::<AudioSource>()
+        .read_component::<AudioListener>()
+        .read_component::<AudioBus>()
+        .read_component::<AudioFilter>()
+        .read_component::<AudioCompressor>()
+        .read_component::<AudioReverb>()
+        .read_component::<EffectiveHidden>()
+        .read_component::<WorldTransform>()
+        .read_component::<PreviousTransform>()
+}
+
 pub fn sync(world: &mut World, phase: f32) {
-    if !world.contains_resource::<Audio>() {
+    world.with_view(access(), |view| sync_view(view, phase));
+}
+
+pub fn sync_view(view: &mut WorldView, phase: f32) {
+    if !view.contains_resource::<Audio>() {
         return;
     }
-    let listener = listener(world, phase);
-    let Some(mut audio) = world.remove_resource::<Audio>() else {
-        return;
-    };
-    audio.supervise();
-    audio.sync_buses(world);
-    audio.sync_mixer();
-    audio.reconcile();
-    for (entity, generation) in audio.take_finished() {
-        if let Some(mut source) = world.get_mut::<AudioSource>(entity) {
-            source.finished(generation);
+    let listener = listener(view, phase);
+    view.with_resource_mut::<Audio, _>(|audio, view| {
+        audio.supervise();
+        audio.sync_buses(view);
+        audio.sync_mixer();
+        audio.reconcile();
+        for (entity, generation) in audio.take_finished() {
+            if let Some(mut source) = view.get_mut::<AudioSource>(entity) {
+                source.finished(generation);
+            }
         }
-    }
-    audio.retain(world);
-    let mut queue = std::mem::take(&mut audio.queue);
-    queue.clear();
-    queue.extend(
-        world
-            .iter::<AudioSource>()
-            .map(|(entity, source)| (std::cmp::Reverse(source.priority()), entity)),
-    );
-    queue.sort_unstable();
-    let routing = audio.settled();
-    let hidden = world.column::<EffectiveHidden>();
-    for (.., entity) in queue.drain(..) {
-        let Some(source) = world.get::<AudioSource>(entity) else {
-            continue;
-        };
-        if !source.is_playing() || hidden.is_some_and(|column| column.contains(entity)) {
-            audio.stop(entity, Fate::Stopped);
-            continue;
-        }
-        let position = source.spatial().then(|| {
-            dome_ecs::pose(world, entity, phase)
-                .map(|transform| transform.translation())
-                .unwrap_or_else(|| {
-                    panic!(
-                        "the spatial audio source of entity {} holds no transform",
-                        entity.index(),
-                    )
-                })
-        });
-        let (gain, pan, cutoff) = spatial::place(
-            listener.as_ref(),
-            position,
-            source.gain(),
-            source.min_distance(),
-            source.max_distance(),
-            source.spatial(),
+        audio.retain(view);
+        let mut queue = std::mem::take(&mut audio.queue);
+        queue.clear();
+        queue.extend(
+            view.iter::<AudioSource>()
+                .map(|(entity, source)| (std::cmp::Reverse(source.priority()), entity)),
         );
-        let params = Params { gain, pan, cutoff };
-        if !routing {
-            break;
+        queue.sort_unstable();
+        let routing = audio.settled();
+        let hidden = view.column::<EffectiveHidden>();
+        for (.., entity) in queue.drain(..) {
+            let Some(source) = view.get::<AudioSource>(entity) else {
+                continue;
+            };
+            if !source.is_playing() || hidden.is_some_and(|column| column.contains(entity)) {
+                audio.stop(entity, Fate::Stopped);
+                continue;
+            }
+            let position = source.spatial().then(|| {
+                pose_view(view, entity, phase)
+                    .map(|transform| transform.translation())
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "the spatial audio source of entity {} holds no transform",
+                            entity.index(),
+                        )
+                    })
+            });
+            let (gain, pan, cutoff) = spatial::place(
+                listener.as_ref(),
+                position,
+                source.gain(),
+                source.min_distance(),
+                source.max_distance(),
+                source.spatial(),
+            );
+            let params = Params { gain, pan, cutoff };
+            if !routing {
+                break;
+            }
+            let held = audio
+                .voices
+                .suspended
+                .get(&entity)
+                .copied()
+                .filter(|(generation, _)| *generation == source.generation());
+            if let Some((_, start)) = held {
+                audio.start(entity, source, params, resume_at(start, source));
+                continue;
+            }
+            if audio.voices.suspended.remove(&entity).is_some() {
+                audio.start(entity, source, params, 0);
+                continue;
+            }
+            audio.ensure(entity, source, params);
         }
-        let held = audio
-            .voices
-            .suspended
-            .get(&entity)
-            .copied()
-            .filter(|(generation, _)| *generation == source.generation());
-        if let Some((_, start)) = held {
-            audio.start(entity, source, params, resume_at(start, source));
-            continue;
-        }
-        if audio.voices.suspended.remove(&entity).is_some() {
-            audio.start(entity, source, params, 0);
-            continue;
-        }
-        audio.ensure(entity, source, params);
+        audio.queue = queue;
+    });
+}
+
+fn pose_view(view: &WorldView, entity: Entity, phase: f32) -> Option<Mat4> {
+    assert!(
+        phase.is_finite() && (0.0..=1.0).contains(&phase),
+        "an entity poses at {phase} outside the span of its fixed step",
+    );
+    let current = view.get::<WorldTransform>(entity)?.0;
+    if phase >= 1.0 {
+        return Some(current);
     }
-    audio.queue = queue;
-    world.insert_resource(audio);
+    Some(match view.get::<PreviousTransform>(entity) {
+        Some(previous) => Mat4::interpolate(previous.0, current, phase),
+        None => current,
+    })
 }
 
 fn resume_at(position: u64, source: &AudioSource) -> u64 {
     position.min(source.source().frame_count())
 }
 
-fn listener(world: &World, phase: f32) -> Option<Listener> {
+fn listener(world: &WorldView, phase: f32) -> Option<Listener> {
     let hidden = world.column::<EffectiveHidden>();
     let entity = world
         .iter::<AudioListener>()
         .filter(|(entity, _)| !hidden.is_some_and(|column| column.contains(*entity)))
         .map(|(entity, _)| entity)
         .min()?;
-    let transform = dome_ecs::pose(world, entity, phase).unwrap_or_else(|| {
+    let transform = pose_view(world, entity, phase).unwrap_or_else(|| {
         panic!(
             "the audio listener of entity {} holds no transform",
             entity.index()
@@ -929,7 +962,9 @@ mod tests {
         world.insert(visible_listener, AudioListener);
         world.insert(root, Hidden);
         propagate(&mut world);
-        let selected = listener(&world, 1.0).expect("a visible listener remains");
+        let selected = world
+            .with_view(access(), |view| listener(view, 1.0))
+            .expect("a visible listener remains");
         let (gain, _, _) = crate::spatial::place(
             Some(&selected),
             Some(Vec3::new(5.0, 0.0, 0.0)),
@@ -939,5 +974,25 @@ mod tests {
             true,
         );
         assert_eq!(gain, 2.0);
+    }
+
+    #[test]
+    fn audio_sync_runs_as_a_declared_shared_system() {
+        let mut world = World::new();
+        let entity = placed(&mut world, 0.0);
+        let sound = Arc::new(crate::sound::Sound::new(
+            48_000,
+            crate::sound::Channels::Mono,
+            vec![0.0; 16],
+        ));
+        let mut source = AudioSource::new("beep", Source::decoded(sound));
+        source.set_spatial(false);
+        world.insert(entity, source);
+        world.insert_resource(silent());
+        let mut schedule = dome_ecs::Schedule::new();
+        schedule.add_parallel(access(), |view| sync_view(view, 1.0));
+        schedule.run(&mut world);
+        assert!(world.contains_resource::<Audio>());
+        assert!(world.contains::<AudioSource>(entity));
     }
 }

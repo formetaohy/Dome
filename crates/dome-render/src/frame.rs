@@ -39,8 +39,30 @@ pub(crate) fn vertical() -> f32 {
     -0.5
 }
 
-pub(crate) fn camera_of(world: &World, phase: f32) -> (Camera, Mat4) {
+pub(crate) fn camera_for(world: &World, phase: f32, requested: Option<Entity>) -> (Camera, Mat4) {
     let hidden = world.column::<EffectiveHidden>();
+    if let Some(entity) = requested {
+        assert!(
+            world.is_alive(entity),
+            "a view camera entity {} holds no live entity",
+            entity.index(),
+        );
+        assert!(
+            !hidden.is_some_and(|column| column.contains(entity)),
+            "a view camera entity {} stays visible",
+            entity.index(),
+        );
+        let camera = *world.get::<Camera>(entity).unwrap_or_else(|| {
+            panic!(
+                "a view camera entity {} holds no camera component",
+                entity.index()
+            )
+        });
+        let transform = pose(world, entity, phase).unwrap_or_else(|| {
+            panic!("a view camera entity {} holds no transform", entity.index())
+        });
+        return (camera, transform);
+    }
     world
         .iter::<Camera>()
         .filter(|(entity, _)| !hidden.is_some_and(|column| column.contains(*entity)))
@@ -52,8 +74,36 @@ pub(crate) fn camera_of(world: &World, phase: f32) -> (Camera, Mat4) {
         .unwrap_or_else(|| panic!("a rendered world holds a camera with a transform"))
 }
 
-pub(crate) fn light_of(world: &World, phase: f32) -> (DirectionalLight, Mat4) {
+pub(crate) fn light_for(
+    world: &World,
+    phase: f32,
+    requested: Option<Entity>,
+) -> (DirectionalLight, Mat4) {
     let hidden = world.column::<EffectiveHidden>();
+    if let Some(entity) = requested {
+        assert!(
+            world.is_alive(entity),
+            "a view light entity {} holds no live entity",
+            entity.index(),
+        );
+        assert!(
+            !hidden.is_some_and(|column| column.contains(entity)),
+            "a view light entity {} stays visible",
+            entity.index(),
+        );
+        let mut light = *world.get::<DirectionalLight>(entity).unwrap_or_else(|| {
+            panic!(
+                "a view light entity {} holds no directional light",
+                entity.index()
+            )
+        });
+        let transform = pose(world, entity, phase)
+            .unwrap_or_else(|| panic!("a view light entity {} holds no transform", entity.index()));
+        let (color, intensity) = effective_radiance(world, entity, light.color, light.intensity);
+        light.color = color;
+        light.intensity = intensity;
+        return (light, transform);
+    }
     world
         .iter::<DirectionalLight>()
         .filter(|(entity, _)| !hidden.is_some_and(|column| column.contains(*entity)))
@@ -103,6 +153,45 @@ pub(crate) fn ambient_of(world: &World, phase: f32) -> Ambient<'_> {
             })
         }),
     }
+}
+
+pub(crate) fn environment_for(
+    world: &World,
+    phase: f32,
+    requested: Option<Entity>,
+) -> Option<(Environment, Mat4)> {
+    if let Some(entity) = requested {
+        let hidden = world.column::<EffectiveHidden>();
+        assert!(
+            world.is_alive(entity),
+            "a view environment entity {} holds no live entity",
+            entity.index(),
+        );
+        assert!(
+            !hidden.is_some_and(|column| column.contains(entity)),
+            "a view environment entity {} stays visible",
+            entity.index(),
+        );
+        let environment = world
+            .get::<Environment>(entity)
+            .unwrap_or_else(|| {
+                panic!(
+                    "a view environment entity {} holds no environment",
+                    entity.index()
+                )
+            })
+            .clone();
+        let transform = pose(world, entity, phase).unwrap_or_else(|| {
+            panic!(
+                "a view environment entity {} holds no transform",
+                entity.index()
+            )
+        });
+        return Some((environment, transform));
+    }
+    ambient_of(world, phase)
+        .global
+        .map(|(environment, transform)| (environment.clone(), transform))
 }
 
 pub(crate) fn record_of_view(
@@ -464,9 +553,52 @@ mod tests {
         );
         world.insert(root, Hidden);
         propagate(&mut world);
-        let (_, transform) = camera_of(&world, 1.0);
+        let (_, transform) = camera_for(&world, 1.0, None);
         assert_eq!(transform.translation().x, 5.0);
-        let (light, _) = light_of(&world, 1.0);
+        let (light, _) = light_for(&world, 1.0, None);
         assert_eq!(light.intensity, 2.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "stays visible")]
+    fn explicit_hidden_camera_is_rejected() {
+        let mut world = World::new();
+        let hidden_camera = placed(&mut world, 1.0);
+        world.insert(
+            hidden_camera,
+            Camera::new(std::f32::consts::FRAC_PI_2, 0.1, 100.0),
+        );
+        world.insert(hidden_camera, Hidden);
+        propagate(&mut world);
+        let _ = camera_for(&world, 1.0, Some(hidden_camera));
+    }
+
+    #[test]
+    fn auto_selection_matches_requesting_the_least_entity() {
+        let mut world = World::new();
+        let first = placed(&mut world, 0.0);
+        let second = placed(&mut world, 4.0);
+        for entity in [first, second] {
+            world.insert(entity, Camera::new(1.0, 0.1, 100.0));
+            world.insert(
+                entity,
+                DirectionalLight {
+                    color: Vec3::ONE,
+                    intensity: 1.0,
+                    shadow_distance: 10.0,
+                },
+            );
+        }
+        propagate(&mut world);
+        assert_eq!(
+            camera_for(&world, 1.0, None).1.cols,
+            camera_for(&world, 1.0, Some(first)).1.cols
+        );
+        assert_eq!(
+            light_for(&world, 1.0, None).0,
+            light_for(&world, 1.0, Some(first)).0
+        );
+        let (_, transform) = camera_for(&world, 1.0, Some(second));
+        assert_eq!(transform.translation().x, 4.0);
     }
 }

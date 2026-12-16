@@ -4,7 +4,7 @@ use crate::frame::vertical;
 use crate::program;
 use dome_ecs::{State, StateHasher};
 use dome_gpu::{
-    AddressMode, BindGroup, Binding, BufferUsages, ColorTarget, Device, Draw, FilterMode, Gpu,
+    AddressMode, BindGroup, Binding, BufferUsages, ColorTarget, Device, Draw, FilterMode,
     GpuBuffer, GraphicsPipeline, MipFilter, Pass, PipelineState, Queue, Sampler, SamplerDesc,
     Submission, Texture, TextureFormat, TextureUsages,
 };
@@ -195,8 +195,8 @@ pub(crate) struct AtmosphereBaker {
 }
 
 impl AtmosphereBaker {
-    pub(crate) fn new(context: &Gpu) -> Self {
-        let device = context.device().clone();
+    pub(crate) fn new(device: &Device) -> Self {
+        let device = device.clone();
         let queue = Queue::of(&device);
         let lut = TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT;
         let transmittance = Texture::new(

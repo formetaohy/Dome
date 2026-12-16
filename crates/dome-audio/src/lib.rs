@@ -34,4 +34,4 @@ pub use graph::{BusLink, validate_buses};
 pub use sound::{Channels, Sound};
 pub use source::Source;
 pub use stream::Stream;
-pub use system::{Audio, AudioUnavailable, sync};
+pub use system::{Audio, AudioUnavailable, access, sync, sync_view};

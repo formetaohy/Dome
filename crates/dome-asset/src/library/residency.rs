@@ -1,6 +1,6 @@
 use super::work::TextureKey;
 use dome_image::ColorSpace;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Copy)]
 struct Held {
@@ -55,7 +55,11 @@ impl ResidentTextures {
         self.held.retain(|key, _| live.contains(key));
     }
 
-    pub(super) fn evict_over_budget(&mut self) -> Vec<TextureKey> {
+    pub(super) fn evict_over_budget(
+        &mut self,
+        required: &BTreeSet<TextureKey>,
+        preferred: &BTreeSet<TextureKey>,
+    ) -> Vec<TextureKey> {
         let mut evicted = Vec::new();
         loop {
             let total = self
@@ -70,8 +74,9 @@ impl ResidentTextures {
                 .held
                 .iter()
                 .min_by(|(left, a), (right, b)| {
-                    a.used
-                        .cmp(&b.used)
+                    class(left, required, preferred)
+                        .cmp(&class(right, required, preferred))
+                        .then_with(|| a.used.cmp(&b.used))
                         .then_with(|| color_code(left.1).cmp(&color_code(right.1)))
                         .then_with(|| left.0.cmp(&right.0))
                 })
@@ -93,6 +98,20 @@ impl ResidentTextures {
     #[cfg(test)]
     fn contains(&self, key: &TextureKey) -> bool {
         self.held.contains_key(key)
+    }
+}
+
+fn class(
+    key: &TextureKey,
+    required: &BTreeSet<TextureKey>,
+    preferred: &BTreeSet<TextureKey>,
+) -> u8 {
+    if required.contains(key) {
+        2
+    } else if preferred.contains(key) {
+        1
+    } else {
+        0
     }
 }
 
@@ -122,7 +141,7 @@ mod tests {
     #[test]
     fn eviction_drops_the_least_recently_used_textures_until_the_cap_holds() {
         let mut held = set(10, &[("a", 4), ("b", 4), ("c", 4)]);
-        let evicted = held.evict_over_budget();
+        let evicted = held.evict_over_budget(&BTreeSet::new(), &BTreeSet::new());
         assert_eq!(evicted, [key("a", ColorSpace::Srgb)]);
         assert_eq!(held.total_texels(), 8);
         assert!(!held.contains(&key("a", ColorSpace::Srgb)));
@@ -135,7 +154,7 @@ mod tests {
         let mut held = set(10, &[("a", 4), ("b", 4), ("c", 4)]);
         assert!(held.touch(&key("a", ColorSpace::Srgb)));
         assert!(!held.touch(&key("gone", ColorSpace::Srgb)));
-        let evicted = held.evict_over_budget();
+        let evicted = held.evict_over_budget(&BTreeSet::new(), &BTreeSet::new());
         assert_eq!(evicted, [key("b", ColorSpace::Srgb)]);
         assert!(held.contains(&key("a", ColorSpace::Srgb)));
         assert!(held.contains(&key("c", ColorSpace::Srgb)));
@@ -144,7 +163,7 @@ mod tests {
     #[test]
     fn eviction_keeps_evicting_until_even_one_oversized_texture_leaves() {
         let mut held = set(5, &[("a", 3), ("b", 3), ("huge", 9)]);
-        let evicted = held.evict_over_budget();
+        let evicted = held.evict_over_budget(&BTreeSet::new(), &BTreeSet::new());
         assert_eq!(
             evicted,
             [
@@ -159,13 +178,16 @@ mod tests {
     #[test]
     fn admitting_again_reloads_an_evicted_texture_and_refreshes_its_use() {
         let mut held = set(8, &[("a", 4), ("b", 4)]);
-        assert!(held.evict_over_budget().is_empty());
+        assert!(
+            held.evict_over_budget(&BTreeSet::new(), &BTreeSet::new())
+                .is_empty()
+        );
         held.admit(key("a", ColorSpace::Srgb), 4);
         held.admit(key("c", ColorSpace::Srgb), 4);
-        let evicted = held.evict_over_budget();
+        let evicted = held.evict_over_budget(&BTreeSet::new(), &BTreeSet::new());
         assert_eq!(evicted, [key("b", ColorSpace::Srgb)]);
         held.admit(key("b", ColorSpace::Srgb), 4);
-        let evicted = held.evict_over_budget();
+        let evicted = held.evict_over_budget(&BTreeSet::new(), &BTreeSet::new());
         assert_eq!(evicted, [key("a", ColorSpace::Srgb)]);
         assert!(held.contains(&key("b", ColorSpace::Srgb)));
         assert!(held.contains(&key("c", ColorSpace::Srgb)));
@@ -184,8 +206,44 @@ mod tests {
     #[test]
     fn budget_edges_are_inclusive() {
         let mut exact = set(8, &[("a", 4), ("b", 4)]);
-        assert!(exact.evict_over_budget().is_empty());
+        assert!(
+            exact
+                .evict_over_budget(&BTreeSet::new(), &BTreeSet::new())
+                .is_empty()
+        );
         let mut over = set(7, &[("a", 4), ("b", 4)]);
-        assert_eq!(over.evict_over_budget(), [key("a", ColorSpace::Srgb)]);
+        assert_eq!(
+            over.evict_over_budget(&BTreeSet::new(), &BTreeSet::new()),
+            [key("a", ColorSpace::Srgb)]
+        );
+    }
+
+    #[test]
+    fn required_textures_are_evicted_after_prefetch_and_unused_textures() {
+        let mut held = set(8, &[("used", 4), ("near", 4), ("needed", 4)]);
+        let required = BTreeSet::from([key("needed", ColorSpace::Srgb)]);
+        let preferred = BTreeSet::from([key("near", ColorSpace::Srgb)]);
+        let evicted = held.evict_over_budget(&required, &preferred);
+        assert_eq!(evicted, [key("used", ColorSpace::Srgb)]);
+        assert!(held.contains(&key("near", ColorSpace::Srgb)));
+        assert!(held.contains(&key("needed", ColorSpace::Srgb)));
+    }
+
+    #[test]
+    fn required_textures_survive_when_the_budget_allows() {
+        let mut held = set(8, &[("needed", 4), ("other", 4), ("extra", 4)]);
+        let required = BTreeSet::from([key("needed", ColorSpace::Srgb)]);
+        let evicted = held.evict_over_budget(&required, &BTreeSet::new());
+        assert_eq!(evicted, [key("other", ColorSpace::Srgb)]);
+        assert!(held.contains(&key("needed", ColorSpace::Srgb)));
+    }
+
+    #[test]
+    fn required_textures_still_evict_oldest_when_they_alone_exceed_the_budget() {
+        let mut held = set(5, &[("a", 4), ("b", 4)]);
+        let required = BTreeSet::from([key("a", ColorSpace::Srgb), key("b", ColorSpace::Srgb)]);
+        let evicted = held.evict_over_budget(&required, &BTreeSet::new());
+        assert_eq!(evicted, [key("a", ColorSpace::Srgb)]);
+        assert!(held.contains(&key("b", ColorSpace::Srgb)));
     }
 }

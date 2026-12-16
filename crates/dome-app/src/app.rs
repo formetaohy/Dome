@@ -570,6 +570,19 @@ impl LiveScene {
             .sync(&self.scene, world, &self.assets, &Changed::none());
     }
 
+    fn stream(&mut self, renderer: &mut Renderer, budget: u64) {
+        if self.assets.loading() || self.recovering {
+            return;
+        }
+        if let Some(refresh) = self
+            .assets
+            .stream(Arc::clone(&self.scene), renderer, budget)
+            && !refresh.errors.is_empty()
+        {
+            self.messages.push(refresh.message());
+        }
+    }
+
     fn take_error(&mut self) -> Option<String> {
         joined(&std::mem::take(&mut self.messages))
     }
@@ -1345,7 +1358,9 @@ impl App {
         }
         propagate_step(&mut self.world);
         let phase = phase_of(&self.world);
-        dome_audio::sync(&mut self.world, phase);
+        self.world.with_view(dome_audio::access(), |view| {
+            dome_audio::sync_view(view, phase);
+        });
         if let Some(reason) = self
             .world
             .resource_mut::<Audio>()
@@ -1426,6 +1441,9 @@ impl App {
             blocking: self.headless,
             timeout: asset_timeout,
         };
+        if let Some(live) = &mut self.live {
+            live.stream(&mut session.renderer, ASSET_UPLOAD_BYTES);
+        }
         let reload = {
             let health = GpuHealth {
                 context: &session.context,

@@ -518,8 +518,10 @@ impl Renderer {
     ) {
         match kind {
             Kind::Reset => {
-                self.statistics.reset(submission);
-                self.captures.pool.reset(submission);
+                if frame.primary_view {
+                    self.statistics.reset(submission);
+                    self.captures.pool.reset(submission);
+                }
             }
             Kind::Prepare => self.prepare_stage(submission, frame),
             Kind::Cull => self.cull_stage(submission, frame, timings),
@@ -529,7 +531,11 @@ impl Renderer {
             Kind::Visibility => self.visibility_stage(submission, frame, timings),
             Kind::Ssao => self.ssao_stage(submission, frame, timings),
             Kind::SsaoBlur => self.ssao_blur_stage(submission, frame, timings),
-            Kind::Shadow => self.shadow_stage(submission, frame, timings),
+            Kind::Shadow => {
+                if frame.primary_view {
+                    self.shadow_stage(submission, frame, timings);
+                }
+            }
             Kind::TransparencyPrepare => self.transparency.prepare(submission),
             Kind::Forward => self.forward_stage(submission, frame, timings),
             Kind::Sky => self.sky_stage(submission, frame, timings),
@@ -578,8 +584,18 @@ impl Renderer {
                     .expect("a temporal frame resolves before the tonemap reads it");
                 let cover = self.post.hdr().clone();
                 let texture = frame.texture.clone();
-                self.post
-                    .tonemap(submission, &texture, &resolved, &cover, timings);
+                self.post.tonemap(
+                    submission,
+                    crate::post::TonemapTarget {
+                        texture: &texture,
+                        clear: frame.output_clear,
+                        viewport: frame.output_viewport,
+                        scissor: frame.output_scissor,
+                    },
+                    &resolved,
+                    &cover,
+                    timings,
+                );
             }
             Kind::TransparencyFeedback => self.transparency.feedback(submission),
             Kind::Sample => {
@@ -587,6 +603,9 @@ impl Renderer {
                 self.sample_transparency(submission);
             }
             Kind::Capture => {
+                if !frame.primary_view {
+                    return;
+                }
                 let probe = frame.probe.take();
                 let collection = frame.collection;
                 let inputs = if collection.total == 0 {
@@ -619,7 +638,11 @@ impl Renderer {
                     frame.capture_intensity,
                 );
             }
-            Kind::Overflow => self.sample_capture_overflow(submission),
+            Kind::Overflow => {
+                if frame.primary_view {
+                    self.sample_capture_overflow(submission);
+                }
+            }
         }
     }
 }

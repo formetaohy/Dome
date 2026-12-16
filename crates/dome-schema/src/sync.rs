@@ -4,20 +4,29 @@ use crate::assets::Assets;
 use crate::graph_library::GraphLibrary;
 use crate::install::NodeMap;
 use crate::registry::Registry;
+use crate::snapshot::SnapshotAssets;
+use dome_animation::AnimationMachine;
+use dome_audio::{AudioBus, AudioCompressor, AudioFilter, AudioListener, AudioReverb, AudioSource};
 use dome_ecs::{
-    AuthoredTransform, Entity, World, clear_parent, propagate, propagate_step, set_parent,
+    Access, AuthoredTransform, EffectiveHidden, Entity, EntityRef, Hidden, LocalTransform,
+    MorphWeights, Parent, PreviousTransform, World, WorldTransform, WorldView, propagate,
+    propagate_step,
 };
+use dome_material::MaterialOverride;
 use dome_math::Transform;
-use dome_render::SceneDamage;
+use dome_physics::{Character, Collider, Joint, RigidBody};
+use dome_render::{
+    Camera, CaptureProbe, DirectionalLight, Environment, MaterialBinding, MeshInstance, PointLight,
+    Skin, SkinAnchor, SpotLight,
+};
 use dome_scene::Changed;
 use dome_scene::Node;
 use dome_scene::Scene;
 use dome_scene::{Reach, ReferenceKind};
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-pub struct SceneSync {
-    registry: Arc<Registry>,
+struct SyncState {
     applied: Option<Arc<Scene>>,
     entities: Arc<[Entity]>,
     material_entities: Vec<(String, Entity)>,
@@ -25,10 +34,9 @@ pub struct SceneSync {
     stale: bool,
 }
 
-impl SceneSync {
-    pub fn new(registry: Arc<Registry>) -> Self {
+impl Default for SyncState {
+    fn default() -> Self {
         Self {
-            registry,
             applied: None,
             entities: Arc::from(Vec::new()),
             material_entities: Vec::new(),
@@ -36,26 +44,107 @@ impl SceneSync {
             stale: false,
         }
     }
+}
 
-    pub fn entities(&self) -> &[Entity] {
-        &self.entities
+pub struct SceneSync {
+    registry: Arc<Registry>,
+    state: Arc<Mutex<SyncState>>,
+}
+
+#[derive(Clone, Copy)]
+enum Action {
+    Replace,
+    Refresh,
+    Remove,
+}
+
+impl SceneSync {
+    pub fn new(registry: Arc<Registry>) -> Self {
+        Self {
+            registry,
+            state: Arc::new(Mutex::new(SyncState::default())),
+        }
     }
 
-    pub fn applied(&self) -> Option<&Scene> {
-        self.applied.as_deref()
+    pub fn access(&self) -> Access {
+        Access::new()
+            .write_world()
+            .declare_component_write::<SceneNode>()
+            .declare_component_write::<AuthoredTransform>()
+            .declare_component_write::<LocalTransform>()
+            .declare_component_write::<WorldTransform>()
+            .declare_component_write::<PreviousTransform>()
+            .declare_component_write::<EffectiveHidden>()
+            .declare_component_write::<Hidden>()
+            .declare_component_write::<Parent>()
+            .declare_component_write::<AnimationMachine>()
+            .declare_component_write::<MeshInstance>()
+            .declare_component_write::<MaterialBinding>()
+            .declare_component_write::<MaterialOverride>()
+            .declare_component_write::<MorphWeights>()
+            .declare_component_write::<Camera>()
+            .declare_component_write::<DirectionalLight>()
+            .declare_component_write::<PointLight>()
+            .declare_component_write::<SpotLight>()
+            .declare_component_write::<Environment>()
+            .declare_component_write::<CaptureProbe>()
+            .declare_component_write::<Skin>()
+            .declare_component_write::<SkinAnchor>()
+            .declare_component_write::<RigidBody>()
+            .declare_component_write::<Collider>()
+            .declare_component_write::<Character>()
+            .declare_component_write::<Joint>()
+            .declare_component_write::<AudioSource>()
+            .declare_component_write::<AudioListener>()
+            .declare_component_write::<AudioBus>()
+            .declare_component_write::<AudioFilter>()
+            .declare_component_write::<AudioCompressor>()
+            .declare_component_write::<AudioReverb>()
+            .write_resource::<NodeMap>()
+            .write_resource::<AnimationLibrary>()
+            .write_resource::<GraphLibrary>()
+            .write_resource::<dome_render::SceneDamage>()
     }
 
-    pub fn invalidate(&mut self) {
-        self.stale = true;
+    pub fn entities(&self) -> Arc<[Entity]> {
+        let held = self
+            .state
+            .lock()
+            .expect("the scene sync state is not poisoned");
+        Arc::clone(&held.entities)
+    }
+
+    pub fn applied(&self) -> Option<Arc<Scene>> {
+        let held = self
+            .state
+            .lock()
+            .expect("the scene sync state is not poisoned");
+        held.applied.clone()
+    }
+
+    pub fn invalidate(&self) {
+        let mut held = self
+            .state
+            .lock()
+            .expect("the scene sync state is not poisoned");
+        held.stale = true;
     }
 
     pub fn entity(&self, index: usize) -> Option<Entity> {
-        self.entities.get(index).copied()
+        let held = self
+            .state
+            .lock()
+            .expect("the scene sync state is not poisoned");
+        held.entities.get(index).copied()
     }
 
     pub fn id(&self, id: &str) -> Option<Entity> {
-        let applied = self.applied.as_ref()?;
-        self.entities.get(applied.node_index(id)?).copied()
+        let held = self
+            .state
+            .lock()
+            .expect("the scene sync state is not poisoned");
+        let applied = held.applied.as_ref()?;
+        held.entities.get(applied.node_index(id)?).copied()
     }
 
     pub fn sync(
@@ -65,77 +154,82 @@ impl SceneSync {
         assets: &dyn Assets,
         changed: &Changed,
     ) {
-        let generation = world.despawn_generation();
-        let obsolete = self.obsolete(world, generation);
+        let access = self.access();
+        world.with_view(access, |view| {
+            self.sync_view(scene, view, assets, changed);
+        });
+    }
+
+    pub fn sync_view(
+        &self,
+        scene: &Arc<Scene>,
+        view: &mut WorldView,
+        assets: &dyn Assets,
+        changed: &Changed,
+    ) {
+        let generation = view.despawn_generation();
+        let (applied, previous_entities, previous_materials, despawn_generation, stale) = {
+            let held = self
+                .state
+                .lock()
+                .expect("the scene sync state is not poisoned");
+            (
+                held.applied.clone(),
+                Arc::clone(&held.entities),
+                held.material_entities.clone(),
+                held.despawn_generation,
+                held.stale,
+            )
+        };
+        let obsolete = generation != despawn_generation
+            && previous_entities
+                .iter()
+                .any(|entity| !view.is_alive(*entity));
         if !obsolete {
-            self.despawn_generation = generation;
+            let mut held = self
+                .state
+                .lock()
+                .expect("the scene sync state is not poisoned");
+            held.despawn_generation = generation;
         }
-        let differed = self
-            .applied
+        let differed = applied
             .as_ref()
             .map(|applied| applied.diff(scene))
             .unwrap_or_default();
-        let scene_changed = self.stale || self.applied.is_none();
+        let scene_changed = stale || applied.is_none();
         if !obsolete && !scene_changed && !changed.any() && !differed.any() {
             return;
         }
         let registry = Arc::clone(&self.registry);
         registry.check(scene);
-        let applied = self.applied.as_deref();
+        let snapshot_assets = Arc::new(SnapshotAssets::capture(scene, assets));
+        let applied_ref = applied.as_deref();
         let mut changed = changed.clone();
         changed.extend(&differed);
-        let mut entities = Vec::with_capacity(scene.nodes().len());
-        let mut fresh = Vec::with_capacity(scene.nodes().len());
-        let mut installed = HashSet::new();
+
+        let alive_nodes: HashSet<Entity> = previous_entities
+            .iter()
+            .copied()
+            .filter(|entity| view.is_alive(*entity))
+            .collect();
+        let alive_materials: HashSet<Entity> = previous_materials
+            .iter()
+            .map(|(_, entity)| *entity)
+            .filter(|entity| view.is_alive(*entity))
+            .collect();
+
+        let mut existing: Vec<Option<Entity>> = Vec::with_capacity(scene.nodes().len());
+        let mut fresh: Vec<bool> = Vec::with_capacity(scene.nodes().len());
         for node in scene.nodes() {
-            let alive = self.id(&node.id).filter(|entity| world.is_alive(*entity));
-            let entity = match alive {
-                Some(entity) => entity,
-                None => {
-                    installed.insert(node.id.clone());
-                    world.spawn()
-                }
-            };
-            entities.push(entity);
+            let alive = applied
+                .as_ref()
+                .and_then(|held| held.node_index(&node.id))
+                .and_then(|index| previous_entities.get(index).copied())
+                .filter(|entity| alive_nodes.contains(entity));
+            existing.push(alive);
             fresh.push(alive.is_none());
         }
-        for (index, node) in scene.nodes().iter().enumerate() {
-            let entity = entities[index];
-            if fresh[index] {
-                world.insert(
-                    entity,
-                    SceneNode {
-                        id: node.id.clone(),
-                    },
-                );
-            }
-            if fresh[index]
-                || self.stale
-                || previous(applied, index, node)
-                    .is_none_or(|held| held.transform() != node.transform())
-            {
-                crate::runtime::transform::install(world, entity, node.transform());
-            }
-        }
-        let retained = entities.iter().copied().collect::<HashSet<_>>();
-        let mut damaged = Vec::new();
-        for (index, node) in scene.nodes().iter().enumerate() {
-            let entity = entities[index];
-            match node.parent.as_deref() {
-                Some(parent) => {
-                    let parent = scene.node_index(parent).unwrap_or_else(|| {
-                        panic!(
-                            "the scene parents {} to {parent}, which it does not hold",
-                            node.id,
-                        )
-                    });
-                    set_parent(world, entity, entities[parent]);
-                }
-                None => {
-                    clear_parent(world, entity);
-                }
-            }
-        }
+
         let mut wanted_materials: Vec<String> = Vec::new();
         for animation in scene.animations() {
             for target in animation.asset.targets() {
@@ -147,37 +241,51 @@ impl SceneSync {
                 }
             }
         }
-        self.material_entities.retain(|(id, entity)| {
-            let keep = wanted_materials.contains(id) && world.is_alive(*entity);
-            if !keep {
-                world.despawn(*entity);
-                installed.insert(id.clone());
-            }
-            keep
-        });
-        for id in &wanted_materials {
-            if !self.material_entities.iter().any(|(held, _)| held == id) {
-                let entity = world.spawn();
-                world.insert(entity, AuthoredTransform(Transform::IDENTITY));
-                installed.insert(id.clone());
-                self.material_entities.push((id.clone(), entity));
+        let mut kept_materials = Vec::new();
+        let mut removed_materials = Vec::new();
+        for (id, entity) in &previous_materials {
+            let keep = wanted_materials.contains(id) && alive_materials.contains(entity);
+            if keep {
+                kept_materials.push((id.clone(), *entity));
+            } else {
+                removed_materials.push((id.clone(), *entity));
             }
         }
+        let new_materials: Vec<String> = wanted_materials
+            .iter()
+            .filter(|id| !kept_materials.iter().any(|(held, _)| held == *id))
+            .cloned()
+            .collect();
+
+        let mut installed = HashSet::new();
+        for (index, node) in scene.nodes().iter().enumerate() {
+            if fresh[index] {
+                installed.insert(node.id.clone());
+            }
+        }
+        for (id, _) in &removed_materials {
+            installed.insert(id.clone());
+        }
+        for id in &new_materials {
+            installed.insert(id.clone());
+        }
+        let retained_real: HashSet<Entity> = existing.iter().flatten().copied().collect();
+        let mut obsolete_nodes: Vec<(Entity, Option<&Node>)> = Vec::new();
         let mut sky = changed.holds(ReferenceKind::Environment);
-        for (index, entity) in self.entities.iter().enumerate() {
-            if retained.contains(entity) {
+        for (index, entity) in previous_entities.iter().enumerate() {
+            if retained_real.contains(entity) {
                 continue;
             }
-            if let Some(previous) = applied.and_then(|held| held.nodes().get(index)) {
+            if let Some(previous) = applied_ref.and_then(|held| held.nodes().get(index)) {
                 installed.insert(previous.id.clone());
                 sky |= registry.registrations().iter().any(|registration| {
                     registration.spec.reach == Reach::World
                         && previous.component_by_name(registration.spec.name).is_some()
                 });
+                obsolete_nodes.push((*entity, Some(previous)));
+            } else {
+                obsolete_nodes.push((*entity, None));
             }
-            retire(&registry, world, *entity);
-            world.despawn(*entity);
-            damaged.push(*entity);
         }
         if !installed.is_empty() {
             for entry in scene.animations() {
@@ -191,40 +299,11 @@ impl SceneSync {
                 }
             }
         }
-
-        let snapshot = Arc::clone(scene);
-        let entities: Arc<[Entity]> = entities.into();
-        let nodes = NodeMap::new(
-            Arc::clone(&snapshot),
-            Arc::clone(&entities),
-            Arc::from(self.material_entities.clone().into_boxed_slice()),
-        );
-        if scene_changed
-            || world.resource::<GraphLibrary>().is_none()
-            || changed.holds(ReferenceKind::Animation)
-            || changed.holds(ReferenceKind::Graph)
-        {
-            let mut animations = world
-                .remove_resource::<AnimationLibrary>()
-                .unwrap_or_default();
-            let mut graphs = world.remove_resource::<GraphLibrary>().unwrap_or_default();
-            if scene_changed {
-                animations.rebuild(scene, assets, &nodes);
-                graphs.rebuild(scene, &animations);
-            } else {
-                let revised = animations.revise(scene, assets, &nodes, &changed);
-                graphs.revise(scene, &animations, &revised, &changed);
-            }
-            world.insert_resource(animations);
-            world.insert_resource(graphs);
-        }
-        world.insert_resource(nodes);
         let visual = Visual::of(scene, &changed);
+        let mut plan: Vec<(usize, &'static str, Action, bool)> = Vec::new();
         for (index, node) in scene.nodes().iter().enumerate() {
-            let entity = entities[index];
+            let previous = previous(applied_ref, index, node);
             let reused = !fresh[index];
-            let previous = previous(applied, index, node);
-            let mut touched = !reused;
             for registration in registry.registrations() {
                 let spec = registration.spec;
                 let authored = node.component_by_name(spec.name);
@@ -239,7 +318,7 @@ impl SceneSync {
                     || authored
                         .is_some_and(|component| (registration.runtime)(component).stale(&changed));
                 let replaced = !reused
-                    || self.stale
+                    || stale
                     || previous.is_none_or(|previous| {
                         match (previous.component_by_name(spec.name), authored) {
                             (None, None) => false,
@@ -250,37 +329,223 @@ impl SceneSync {
                 if !refreshed && !replaced {
                     continue;
                 }
-                touched |= spec.reach == Reach::Node;
-                sky |= spec.reach == Reach::World;
-                match authored {
-                    Some(component) if replaced => (registration.runtime)(component)
-                        .replace(scene, &node.id, world, entity, assets),
-                    Some(component) => (registration.runtime)(component)
-                        .refresh(scene, &node.id, world, entity, assets),
-                    None => registry.remove(spec.name, world, entity),
+                let touched = !reused || spec.reach == Reach::Node;
+                let action = match (authored, replaced) {
+                    (Some(_), true) => Action::Replace,
+                    (Some(_), false) => Action::Refresh,
+                    (None, _) => Action::Remove,
+                };
+                plan.push((index, spec.name, action, touched));
+            }
+        }
+
+        let mut damaged_refs = Vec::new();
+        for (entity, _) in &obsolete_nodes {
+            damaged_refs.push(EntityRef::Entity(*entity));
+        }
+        let library_changed = scene_changed
+            || !view.contains_resource::<GraphLibrary>()
+            || changed.holds(ReferenceKind::Animation)
+            || changed.holds(ReferenceKind::Graph);
+        let mut touched_nodes = Vec::with_capacity(scene.nodes().len());
+        for (index, node) in scene.nodes().iter().enumerate() {
+            let touched = fresh[index]
+                || visual.holds(node)
+                || plan
+                    .iter()
+                    .any(|(at, _, _, touched)| *at == index && *touched);
+            touched_nodes.push(touched);
+        }
+
+        let mut commands = view.commands();
+        let mut entities_refs: Vec<EntityRef> = Vec::with_capacity(scene.nodes().len());
+        for entity in &existing {
+            let entity_ref = match *entity {
+                Some(entity) => EntityRef::Entity(entity),
+                None => EntityRef::Deferred(commands.spawn()),
+            };
+            entities_refs.push(entity_ref);
+        }
+        for (index, node) in scene.nodes().iter().enumerate() {
+            if fresh[index] {
+                commands.insert(
+                    entities_refs[index],
+                    SceneNode {
+                        id: node.id.clone(),
+                    },
+                );
+            }
+            if fresh[index]
+                || stale
+                || previous(applied_ref, index, node)
+                    .is_none_or(|held| held.transform() != node.transform())
+            {
+                commands.insert(entities_refs[index], AuthoredTransform(node.transform()));
+                commands.insert(entities_refs[index], LocalTransform(node.transform()));
+            }
+            if touched_nodes[index] {
+                damaged_refs.push(entities_refs[index]);
+            }
+        }
+        for (index, node) in scene.nodes().iter().enumerate() {
+            match node.parent.as_deref() {
+                Some(parent) => {
+                    let parent = scene.node_index(parent).unwrap_or_else(|| {
+                        panic!(
+                            "the scene parents {} to {parent}, which it does not hold",
+                            node.id,
+                        )
+                    });
+                    commands.set_parent(entities_refs[index], entities_refs[parent]);
+                }
+                None => {
+                    commands.clear_parent(entities_refs[index]);
                 }
             }
-            touched |= visual.holds(node);
-            if touched {
-                damaged.push(entity);
+        }
+        for (_, entity) in &removed_materials {
+            commands.despawn(*entity);
+        }
+        let mut material_refs: Vec<(String, EntityRef)> = kept_materials
+            .into_iter()
+            .map(|(id, entity)| (id, EntityRef::Entity(entity)))
+            .collect();
+        for id in &new_materials {
+            let token = commands.spawn();
+            commands.insert(token, AuthoredTransform(Transform::IDENTITY));
+            material_refs.push((id.clone(), EntityRef::Deferred(token)));
+        }
+        for (entity, _) in &obsolete_nodes {
+            let registry = Arc::clone(&registry);
+            let entity = *entity;
+            commands.execute(move |world, _| {
+                retire(&registry, world, entity);
+                world.despawn(entity);
+            });
+        }
+        {
+            let scene = Arc::clone(scene);
+            let entities = entities_refs.clone();
+            let materials = material_refs.clone();
+            commands.execute(move |world, resolver| {
+                let entities: Vec<Entity> = entities
+                    .iter()
+                    .map(|entity| resolver.resolve(*entity))
+                    .collect();
+                let materials: Vec<(String, Entity)> = materials
+                    .iter()
+                    .map(|(id, entity)| (id.clone(), resolver.resolve(*entity)))
+                    .collect();
+                world.insert_resource(NodeMap::new(
+                    scene,
+                    Arc::from(entities),
+                    Arc::from(materials),
+                ));
+            });
+        }
+        if library_changed {
+            let scene = Arc::clone(scene);
+            let snapshot = Arc::clone(&snapshot_assets);
+            let changed = changed.clone();
+            commands.execute(move |world, _| {
+                let nodes = world
+                    .resource::<NodeMap>()
+                    .expect("a scene installs the node map its libraries read")
+                    .clone();
+                let mut animations = world
+                    .remove_resource::<AnimationLibrary>()
+                    .unwrap_or_default();
+                let mut graphs = world.remove_resource::<GraphLibrary>().unwrap_or_default();
+                let assets = snapshot.as_ref() as &dyn Assets;
+                if scene_changed {
+                    animations.rebuild(&scene, assets, &nodes);
+                    graphs.rebuild(&scene, &animations);
+                } else {
+                    let revised = animations.revise(&scene, assets, &nodes, &changed);
+                    graphs.revise(&scene, &animations, &revised, &changed);
+                }
+                world.insert_resource(animations);
+                world.insert_resource(graphs);
+            });
+        }
+        for (index, name, action, _) in plan {
+            let registry = Arc::clone(&registry);
+            let scene = Arc::clone(scene);
+            let snapshot = Arc::clone(&snapshot_assets);
+            let entity = entities_refs[index];
+            commands.execute(move |world, resolver| {
+                let entity = resolver.resolve(entity);
+                let node = &scene.nodes()[index];
+                match action {
+                    Action::Replace => {
+                        let component = node
+                            .component_by_name(name)
+                            .expect("a replaced component stays in its scene");
+                        let registration = registry
+                            .registration(name)
+                            .expect("a scene component stays in its registry");
+                        (registration.runtime)(component).replace(
+                            &scene,
+                            &node.id,
+                            world,
+                            entity,
+                            snapshot.as_ref() as &dyn Assets,
+                        );
+                    }
+                    Action::Refresh => {
+                        let component = node
+                            .component_by_name(name)
+                            .expect("a refreshed component stays in its scene");
+                        let registration = registry
+                            .registration(name)
+                            .expect("a scene component stays in its registry");
+                        (registration.runtime)(component).refresh(
+                            &scene,
+                            &node.id,
+                            world,
+                            entity,
+                            snapshot.as_ref() as &dyn Assets,
+                        );
+                    }
+                    Action::Remove => {
+                        registry.remove(name, world, entity);
+                    }
+                }
+            });
+        }
+        let state = Arc::clone(&self.state);
+        let scene = Arc::clone(scene);
+        let entities = entities_refs;
+        let materials = material_refs;
+        commands.execute(move |world, resolver| {
+            let resolved_entities = entities
+                .iter()
+                .map(|entity| resolver.resolve(*entity))
+                .collect::<Vec<_>>();
+            let resolved_materials = materials
+                .iter()
+                .map(|(id, entity)| (id.clone(), resolver.resolve(*entity)))
+                .collect::<Vec<_>>();
+            {
+                let mut held = state.lock().expect("the scene sync state is not poisoned");
+                held.applied = Some(scene);
+                held.entities = Arc::from(resolved_entities);
+                held.material_entities = resolved_materials;
+                held.despawn_generation = world.despawn_generation();
+                held.stale = false;
             }
-        }
-        self.applied = Some(snapshot);
-        self.entities = entities;
-        self.despawn_generation = world.despawn_generation();
-        self.stale = false;
-        publish(world, damaged, sky);
-        if scene_changed {
-            dome_animation::settle(world);
-            propagate(world);
-        } else {
-            propagate_step(world);
-        }
-    }
-
-    fn obsolete(&self, world: &World, generation: u64) -> bool {
-        generation != self.despawn_generation
-            && self.entities.iter().any(|entity| !world.is_alive(*entity))
+            let damaged = damaged_refs
+                .iter()
+                .map(|entity| resolver.resolve(*entity))
+                .collect::<Vec<_>>();
+            publish(world, damaged, sky);
+            if scene_changed {
+                dome_animation::settle(world);
+                propagate(world);
+            } else {
+                propagate_step(world);
+            }
+        });
     }
 }
 
@@ -304,10 +569,10 @@ fn publish(world: &mut World, nodes: Vec<Entity>, sky: bool) {
     if nodes.is_empty() && !sky {
         return;
     }
-    match world.resource_mut::<SceneDamage>() {
+    match world.resource_mut::<dome_render::SceneDamage>() {
         Some(held) => held.absorb(nodes, sky),
         None => {
-            world.insert_resource(SceneDamage::new(1, nodes, sky));
+            world.insert_resource(dome_render::SceneDamage::new(1, nodes, sky));
         }
     }
 }
@@ -355,5 +620,103 @@ impl<'a> Visual<'a> {
                     .iter()
                     .any(|id| component.references(ReferenceKind::Material, id))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Registry;
+    use dome_ecs::{LocalTransform, StateHasher, WorldTransform};
+
+    struct EmptyAssets;
+
+    impl Assets for EmptyAssets {
+        fn mesh(&self, id: &str) -> dome_render::Mesh {
+            panic!("the scene holds no mesh {id}")
+        }
+
+        fn material(&self, id: &str) -> dome_render::Material {
+            panic!("the scene holds no material {id}")
+        }
+
+        fn skin(&self, id: &str, node: &str) -> dome_scene::SkinData {
+            panic!("the scene holds no skin {id} for {node}")
+        }
+
+        fn animation(
+            &self,
+            id: &str,
+            _targets: &[dome_scene::NodeId],
+        ) -> Arc<dome_animation::Clip> {
+            panic!("the scene holds no animation {id}")
+        }
+    }
+
+    fn scene(height: f32) -> Arc<Scene> {
+        let text = format!(
+            "format = \"dome_scene\"\nmodels = []\nmeshes = []\nmaterials = []\nimages = []\nsounds = []\nenvironments = []\nanimations = []\ngraphs = []\n[[nodes]]\nid = \"root\"\ntransform = {{ translation = [0.0, {height}, 0.0] }}\n[[nodes]]\nid = \"child\"\nparent = \"root\"\ntransform = {{ translation = [1.0, 0.0, 0.0] }}\n[[nodes]]\nid = \"main\"\ncamera = {{ vertical_fov = 60.0, near = 0.1, far = 100.0 }}\n"
+        );
+        Arc::new(
+            Scene::parse(&text, ".", "the sync scene", Arc::new(Registry::default()))
+                .expect("the scene parses"),
+        )
+    }
+
+    fn digest(world: &World) -> u64 {
+        let mut state = StateHasher::new();
+        world.feed_state(&mut state);
+        state.finish()
+    }
+
+    #[test]
+    fn sync_builds_the_scene_and_reuses_entities_across_edits() {
+        let registry = Arc::new(Registry::default());
+        let mut sync = SceneSync::new(Arc::clone(&registry));
+        let mut world = World::new();
+        sync.sync(&scene(0.0), &mut world, &EmptyAssets, &Changed::none());
+        let root = sync.id("root").expect("the root nodes");
+        let child = sync.id("child").expect("the child nodes");
+        assert_ne!(root, child);
+        assert!(sync.applied().is_some());
+        assert_eq!(
+            world
+                .get::<LocalTransform>(root)
+                .map(|held| held.0.translation.y),
+            Some(0.0),
+        );
+        assert_eq!(
+            world
+                .get::<WorldTransform>(child)
+                .map(|held| held.0.translation().y),
+            Some(0.0),
+        );
+        assert_eq!(dome_ecs::children(&world, root), [child]);
+        let before = digest(&world);
+        sync.sync(&scene(2.0), &mut world, &EmptyAssets, &Changed::none());
+        assert_eq!(sync.id("root"), Some(root));
+        assert_eq!(sync.id("child"), Some(child));
+        assert_ne!(digest(&world), before);
+        assert_eq!(
+            world
+                .get::<WorldTransform>(child)
+                .map(|held| held.0.translation().y),
+            Some(2.0),
+        );
+    }
+
+    #[test]
+    fn shared_view_sync_matches_the_direct_path() {
+        let scene = scene(1.0);
+        let mut direct = World::new();
+        let mut direct_sync = SceneSync::new(Arc::new(Registry::default()));
+        direct_sync.sync(&scene, &mut direct, &EmptyAssets, &Changed::none());
+        let mut shared = World::new();
+        let shared_sync = SceneSync::new(Arc::new(Registry::default()));
+        shared.with_view(shared_sync.access(), |view| {
+            shared_sync.sync_view(&scene, view, &EmptyAssets, &Changed::none());
+        });
+        assert_eq!(digest(&direct), digest(&shared));
+        assert_eq!(shared_sync.id("child"), direct_sync.id("child"));
     }
 }

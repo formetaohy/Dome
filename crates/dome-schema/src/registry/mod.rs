@@ -405,17 +405,11 @@ impl Registry {
         if scene.is_prefab() {
             return Ok(());
         }
-        let mut cameras = 0;
-        let mut lights = 0;
-        let mut globals = 0;
         let mut listeners = 0;
         let mut spatial_sources = 0;
         for (index, node) in scene.nodes().iter().enumerate() {
             if effectively_hidden(scene, index) {
                 continue;
-            }
-            if node.component::<Camera>().is_some() {
-                cameras += 1;
             }
             if node.component::<AudioListenerRef>().is_some() {
                 listeners += 1;
@@ -426,29 +420,6 @@ impl Registry {
             {
                 spatial_sources += 1;
             }
-            if node.component::<DirectionalLight>().is_some() {
-                lights += 1;
-            }
-            if let Some(environment) = node.component::<crate::environment::EnvironmentRef>()
-                && !environment.local
-            {
-                globals += 1;
-            }
-        }
-        if cameras > 1 {
-            return Err(format!(
-                "the scene holds {cameras} visible cameras, so only one of them can render",
-            ));
-        }
-        if lights > 1 {
-            return Err(format!(
-                "the scene holds {lights} directional lights, so only one of them can light",
-            ));
-        }
-        if globals > 1 {
-            return Err(format!(
-                "the scene holds {globals} global environments, so only one of them can light",
-            ));
         }
         if listeners > 1 {
             return Err(format!(
@@ -616,6 +587,15 @@ mod tests {
             "{HEADER}[[nodes]]\nid = \"main\"\n{CAMERA}[[nodes]]\nid = \"speaker\"\n{FLAT}"
         );
         parse(&text).expect("a flat source plays without a listener");
+    }
+
+    #[test]
+    fn multiple_views_lights_and_environments_validate() {
+        let light = "directional_light = { color = [1.0, 1.0, 1.0], intensity = 1.0, shadow_distance = 100.0 }\n";
+        let text = format!(
+            "{HEADER}[[nodes]]\nid = \"left\"\n{CAMERA}{light}[[nodes]]\nid = \"right\"\ntransform = {{ translation = [1.0, 0.0, 0.0] }}\n{CAMERA}{light}"
+        );
+        parse(&text).expect("multiple views select their own camera and light");
     }
 
     #[test]

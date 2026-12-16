@@ -4,6 +4,7 @@ mod plan;
 mod prepare;
 mod residency;
 mod stage;
+mod stream;
 mod work;
 
 use crate::cache::CookStore;
@@ -12,7 +13,7 @@ use crate::digest::Digest;
 use crate::source::Sources;
 use dome_animation::{Clip, Interpolation, Property, Track};
 use dome_audio::Source;
-use dome_image::DecodeLimit;
+use dome_image::{DecodeLimit, Spaces};
 use dome_math::{Mat4, Vec3};
 use dome_physics::TriangleMesh;
 use dome_render::{
@@ -27,22 +28,29 @@ use dome_scene::SkinData;
 use dome_schema::Assets;
 use residency::ResidentTextures;
 use stage::Staging;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
-use work::Counters;
-use work::Event;
-use work::Job;
-use work::Ledger;
-use work::Window;
-use work::Worker;
+use stream::Selection;
+use work::{Asset, Counters, Event, ImageWork, Job, JobMode, Ledger, Outcome, Window, Worker};
 
 const WAIT_SLICE: Duration = Duration::from_millis(50);
 const STALL_SLICE: Duration = Duration::from_millis(1);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BatchKind {
+    Refresh,
+    Stream,
+}
+
+struct PendingBatch {
+    kind: BatchKind,
+    staging: Staging,
+}
 
 pub struct Library {
     meshes: HashMap<String, MeshRecord>,
@@ -55,11 +63,14 @@ pub struct Library {
     cache: Option<Arc<CookStore>>,
     textures: HashMap<TextureKey, Texture>,
     resident: ResidentTextures,
+    demand: BTreeSet<TextureKey>,
+    prefetch: BTreeSet<TextureKey>,
+    footprints: HashMap<TextureKey, (u64, u64)>,
     descriptors: HashMap<String, SamplerDesc>,
     samplers: HashMap<SamplerDesc, Sampler>,
     sources: Sources,
     worker: Worker,
-    batch: Option<Staging>,
+    batch: Option<PendingBatch>,
     generation: u64,
     fallback: Option<Fallback>,
     retired: Vec<Retired>,
@@ -139,6 +150,7 @@ pub fn validate_assets(scene: Arc<Scene>) -> Result<(), String> {
         },
         cache: None,
         counters: Arc::new(Counters::default()),
+        mode: work::JobMode::Scan,
     };
     plan::stream(generation, job, &latest, &window, &sender);
     drop(sender);
@@ -173,6 +185,7 @@ pub(crate) fn cook(scene: Arc<Scene>, store: Arc<CookStore>) -> Result<CookRepor
         },
         cache: Some(store),
         counters: Arc::clone(&counters),
+        mode: work::JobMode::Scan,
     };
     plan::stream(generation, job, &latest, &window, &sender);
     drop(sender);
@@ -220,15 +233,12 @@ struct Fallback {
 }
 
 fn texture_footprint(texture: &Texture) -> (u64, u64) {
-    let mut texels = 0u64;
-    let mut bytes = 0u64;
-    for level in 0..texture.mip_count() {
-        let width = u64::from((texture.width() >> level).max(1));
-        let height = u64::from((texture.height() >> level).max(1));
-        texels += width * height;
-        bytes += texture.level_byte_size(level);
-    }
-    (texels, bytes)
+    stream::footprint(
+        texture.width(),
+        texture.height(),
+        texture.mip_count(),
+        texture.format(),
+    )
 }
 
 impl Library {
@@ -267,6 +277,9 @@ impl Library {
             cache,
             textures: HashMap::new(),
             resident: ResidentTextures::new(limit.resident_texels() as u64),
+            demand: BTreeSet::new(),
+            prefetch: BTreeSet::new(),
+            footprints: HashMap::new(),
             descriptors: HashMap::new(),
             samplers: HashMap::new(),
             sources: Sources::new(),
@@ -291,8 +304,13 @@ impl Library {
 
     pub fn request(&mut self, scene: Arc<Scene>, dirty: &[PathBuf]) -> bool {
         self.drain();
-        if self.batch.is_some() {
-            return false;
+        if let Some(pending) = &self.batch {
+            if pending.kind == BatchKind::Refresh {
+                return false;
+            }
+            self.batch = None;
+            self.worker.forget();
+            self.drain();
         }
         self.sources.invalidate(dirty);
         self.worker.start(Job {
@@ -304,10 +322,138 @@ impl Library {
             compression: self.compression,
             cache: self.cache.clone(),
             counters: Arc::new(Counters::default()),
+            mode: JobMode::Scan,
         });
         self.generation = self.worker.generation();
-        self.batch = Some(Staging::new(self));
+        self.batch = Some(PendingBatch {
+            kind: BatchKind::Refresh,
+            staging: Staging::new(self),
+        });
         true
+    }
+
+    pub fn stream(
+        &mut self,
+        scene: Arc<Scene>,
+        renderer: &mut Renderer,
+        budget: u64,
+    ) -> Option<Refresh> {
+        if self.loading() {
+            return None;
+        }
+        self.capture_demand(renderer);
+        if self.batch.is_none() {
+            let resident: HashSet<TextureKey> = self.textures.keys().cloned().collect();
+            let failed: HashSet<TextureKey> = self
+                .demand
+                .iter()
+                .chain(&self.prefetch)
+                .filter(|key| {
+                    self.ledger
+                        .get(Asset::Image, &key.0)
+                        .is_some_and(|held| held.outcome == Outcome::Failed)
+                })
+                .cloned()
+                .collect();
+            let Selection { load, .. } = stream::select(
+                self.demand.clone(),
+                self.prefetch.clone(),
+                &resident,
+                &failed,
+                &self.footprints,
+                self.resident.cap(),
+            );
+            if !load.is_empty() {
+                let mut requests: BTreeMap<String, Spaces> = BTreeMap::new();
+                for (id, color) in &load {
+                    requests
+                        .entry(id.clone())
+                        .and_modify(|held| *held = held.with(*color))
+                        .or_insert(Spaces::of(*color));
+                }
+                let works: Vec<ImageWork> = requests
+                    .into_iter()
+                    .filter_map(|(id, spaces)| {
+                        let entry = self.ledger.get(Asset::Image, &id)?;
+                        (entry.outcome == Outcome::Built).then_some(ImageWork {
+                            id,
+                            fingerprint: entry.fingerprint,
+                            spaces,
+                        })
+                    })
+                    .collect();
+                if !works.is_empty() {
+                    self.worker.start(Job {
+                        scene,
+                        ledger: self.ledger.clone(),
+                        textures: resident,
+                        sources: self.sources.clone(),
+                        limit: self.limit,
+                        compression: self.compression,
+                        cache: self.cache.clone(),
+                        counters: Arc::new(Counters::default()),
+                        mode: JobMode::Images(works),
+                    });
+                    self.generation = self.worker.generation();
+                    self.batch = Some(PendingBatch {
+                        kind: BatchKind::Stream,
+                        staging: Staging::stream(self),
+                    });
+                }
+            }
+        }
+        if self
+            .batch
+            .as_ref()
+            .is_some_and(|pending| pending.kind == BatchKind::Stream)
+        {
+            self.advance(renderer, budget, BatchKind::Stream)
+        } else {
+            None
+        }
+    }
+
+    fn capture_demand(&mut self, renderer: &Renderer) {
+        let demand = renderer.material_demand();
+        let required = self.demand_keys(demand.visible());
+        let prefetch = self
+            .demand_keys(demand.prefetch())
+            .into_iter()
+            .filter(|key| !required.contains(key))
+            .collect();
+        for key in &required {
+            self.resident.touch(key);
+        }
+        self.demand = required;
+        self.prefetch = prefetch;
+    }
+
+    fn demand_keys(&self, handles: &[Material]) -> BTreeSet<TextureKey> {
+        let handles: HashSet<Material> = handles.iter().copied().collect();
+        let mut keys = BTreeSet::new();
+        for record in self.materials.values() {
+            if !handles.contains(&record.handle) {
+                continue;
+            }
+            for (image, color) in work::image_modes(&record.entry) {
+                if let Some(image) = image {
+                    keys.insert(work::texture_key(image, color));
+                }
+            }
+        }
+        keys
+    }
+
+    fn live_textures(&self) -> HashSet<TextureKey> {
+        let mut live = HashSet::new();
+        for record in self.materials.values() {
+            for (image, color) in work::image_modes(&record.entry) {
+                if let Some(image) = image {
+                    live.insert(work::texture_key(image, color));
+                }
+            }
+        }
+        live
     }
 
     pub fn residency(&self) -> Residency {
@@ -324,29 +470,40 @@ impl Library {
     }
 
     pub fn poll(&mut self, renderer: &mut Renderer, budget: u64) -> Option<Refresh> {
-        self.advance(renderer, budget)
+        if !self.loading() {
+            return None;
+        }
+        self.advance(renderer, budget, BatchKind::Refresh)
     }
 
-    fn advance(&mut self, renderer: &mut Renderer, budget: u64) -> Option<Refresh> {
+    fn advance(
+        &mut self,
+        renderer: &mut Renderer,
+        budget: u64,
+        kind: BatchKind,
+    ) -> Option<Refresh> {
         self.drain();
         self.ensure_fallback(renderer);
-        let mut staging = self.batch.take()?;
-        renderer.progress_mesh_uploads(budget);
-        staging.run(self, renderer, budget);
-        if staging.finished(renderer) {
-            return Some(staging.commit(self, renderer));
+        let mut pending = self.batch.take()?;
+        if pending.kind != kind {
+            self.batch = Some(pending);
+            return None;
         }
-        self.batch = Some(staging);
+        renderer.progress_mesh_uploads(budget);
+        pending.staging.run(self, renderer, budget);
+        if pending.staging.finished(renderer) {
+            return Some(pending.staging.commit(self, renderer));
+        }
+        self.batch = Some(pending);
         None
     }
 
     fn drain(&mut self) {
         while let Some((generation, event)) = self.worker.outcome() {
-            if self.batch.is_some()
-                && generation == self.generation
-                && let Some(batch) = self.batch.as_mut()
+            if generation == self.generation
+                && let Some(pending) = self.batch.as_mut()
             {
-                batch.apply(event);
+                pending.staging.apply(event);
             }
         }
     }
@@ -376,7 +533,7 @@ impl Library {
     ) -> WaitOutcome {
         assert!(self.loading(), "a library waits for the scene it loads");
         loop {
-            if let Some(refresh) = self.advance(renderer, budget) {
+            if let Some(refresh) = self.advance(renderer, budget, BatchKind::Refresh) {
                 return WaitOutcome::Ready(refresh);
             }
             if cancelled() {
@@ -389,11 +546,10 @@ impl Library {
                 return WaitOutcome::Timeout;
             }
             if let Some((generation, event)) = self.worker.wait(remaining.min(WAIT_SLICE)) {
-                if self.batch.is_some()
-                    && generation == self.generation
-                    && let Some(batch) = self.batch.as_mut()
+                if generation == self.generation
+                    && let Some(pending) = self.batch.as_mut()
                 {
-                    batch.apply(event);
+                    pending.staging.apply(event);
                 }
             } else {
                 thread::sleep(remaining.min(STALL_SLICE));
@@ -402,12 +558,14 @@ impl Library {
     }
 
     pub fn loading(&self) -> bool {
-        self.batch.is_some()
+        self.batch
+            .as_ref()
+            .is_some_and(|pending| pending.kind == BatchKind::Refresh)
     }
 
     pub fn cancel(&mut self, renderer: &mut Renderer) {
-        if let Some(staging) = self.batch.take() {
-            staging.abort(renderer);
+        if let Some(pending) = self.batch.take() {
+            pending.staging.abort(renderer);
         }
         self.worker.forget();
         self.drain();

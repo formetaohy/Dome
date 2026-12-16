@@ -48,7 +48,7 @@ fn transform_record(transform: TextureTransform) -> (Fvec4, Fvec4) {
     )
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Material {
     index: u32,
     generation: u64,
@@ -981,6 +981,16 @@ impl MaterialLibrary {
 
     pub(crate) fn mode(&self, material: Material) -> AlphaMode {
         self.held(material).effective.alpha_mode
+    }
+
+    pub(crate) fn handle(&self, index: u32) -> Option<Material> {
+        let slot = self.slots.get(index as usize)?;
+        slot.held.as_ref()?;
+        Some(Material {
+            index,
+            generation: slot.generation,
+            fingerprint: slot.fingerprint,
+        })
     }
 
     pub(crate) fn double_sided(&self, material: Material) -> bool {

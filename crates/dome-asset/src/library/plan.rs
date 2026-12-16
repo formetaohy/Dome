@@ -9,10 +9,10 @@ use super::prepare::{
     mesh_fingerprint, skin_data, skin_fingerprint, sound_data, sound_fingerprint,
 };
 use super::work::{
-    Asset, Counters, Entry, EnvironmentData, Event, ImageWork, Item, Job, Ledger, Manifest,
-    Outcome, PreparedAnimation, PreparedEnvironment, PreparedMaterial, PreparedMesh, PreparedSkin,
-    PreparedSound, PreparedTexture, Removed, Window, Work, image_modes, measure, texture_format,
-    texture_key,
+    Asset, Counters, Entry, EnvironmentData, Event, ImageWork, Item, Job, JobMode, Ledger,
+    Manifest, Outcome, PreparedAnimation, PreparedEnvironment, PreparedMaterial, PreparedMesh,
+    PreparedSkin, PreparedSound, PreparedTexture, Removed, Window, Work, image_modes, measure,
+    texture_format, texture_key,
 };
 use crate::cache::CookStore;
 use crate::digest::Digest;
@@ -34,16 +34,29 @@ pub(super) fn stream(
     window: &Arc<Window>,
     events: &Sender<(u64, Event)>,
 ) {
-    let (manifest, work, sources, files) = scan(&job);
-    if !alive(generation, latest) {
-        return;
-    }
-    if events
-        .send((generation, Event::Manifest(Box::new(manifest))))
-        .is_err()
-    {
-        return;
-    }
+    let (work, sources, files) = match job.mode.clone() {
+        JobMode::Scan => {
+            let (manifest, work, sources, files) = scan(&job);
+            if !alive(generation, latest) {
+                return;
+            }
+            if events
+                .send((generation, Event::Manifest(Box::new(manifest))))
+                .is_err()
+            {
+                return;
+            }
+            (work, sources, files)
+        }
+        JobMode::Images(images) => {
+            let files = job.sources.paths().into_iter().collect::<BTreeSet<_>>();
+            (
+                images.into_iter().map(Work::Image).collect::<Vec<_>>(),
+                job.sources.clone(),
+                files,
+            )
+        }
+    };
     let session = Session {
         scene: job.scene.as_ref(),
         sources,
