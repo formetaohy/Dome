@@ -261,6 +261,7 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                     fields: FIELDS,
                     runtime_fields: RUNTIME_FIELDS,
                     observed_fields: OBSERVED_FIELDS,
+                    observed_conditions: &[],
                     reach: #reach,
                 }
             };

@@ -23,6 +23,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     fields: &["mesh", "material", "tint", "morph_weights", "instances"],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
+    observed_conditions: &[],
     reach: Reach::Node,
 };
 

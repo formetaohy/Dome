@@ -23,6 +23,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     fields: &["parent", "send", "gain_db", "mute", "send_db"],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
+    observed_conditions: &[],
     reach: Reach::None,
 };
 

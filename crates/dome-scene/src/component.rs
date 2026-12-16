@@ -120,12 +120,25 @@ impl RuntimeField {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ObservedBranch {
+    pub value: &'static str,
+    pub fields: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ObservedCondition {
+    pub field: &'static str,
+    pub branches: &'static [ObservedBranch],
+}
+
 pub struct ComponentSpec {
     pub name: &'static str,
     pub required: bool,
     pub fields: &'static [&'static str],
     pub runtime_fields: &'static [RuntimeField],
     pub observed_fields: &'static [&'static str],
+    pub observed_conditions: &'static [ObservedCondition],
     pub reach: Reach,
 }
 

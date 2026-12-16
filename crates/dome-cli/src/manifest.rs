@@ -1,6 +1,23 @@
+use dome_schema::SchemaFragment;
 use dome_toml::{Fields, Toml};
 
 pub(crate) const FORMAT: &str = "dome_project";
+const FIELDS: &[&str] = &["format", "name"];
+
+fn strings(values: &[&str]) -> Toml {
+    Toml::array(values.iter().map(|value| Toml::string(*value)).collect())
+}
+
+pub(crate) fn schema() -> SchemaFragment {
+    let format = Toml::object([
+        ("format", Toml::string(FORMAT)),
+        ("fields", strings(FIELDS)),
+        ("required_fields", strings(FIELDS)),
+        ("defaults", Toml::object(std::iter::empty::<(&str, Toml)>())),
+        ("objects", Toml::array(Vec::new())),
+    ]);
+    SchemaFragment::new("project", format, Vec::new())
+}
 
 pub(crate) struct Manifest {
     pub(crate) name: String,

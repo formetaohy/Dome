@@ -20,6 +20,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     fields: &["skin"],
     runtime_fields: &[],
     observed_fields: OBSERVED_FIELDS,
+    observed_conditions: &[],
     reach: Reach::Node,
 };
 

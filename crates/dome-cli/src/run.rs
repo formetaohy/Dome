@@ -1,10 +1,12 @@
 use crate::command::{Command, parse};
 use crate::failure::Failure;
 use crate::headless;
+use crate::manifest;
 use crate::play;
 use crate::project::Project;
 use crate::validate;
 use dome_schema::Registry;
+use dome_toml::Toml;
 use std::process::ExitCode;
 
 pub fn run(items: impl IntoIterator<Item = String>) -> ExitCode {
@@ -21,13 +23,17 @@ pub fn run(items: impl IntoIterator<Item = String>) -> ExitCode {
     }
 }
 
+fn schema_document() -> Toml {
+    Registry::default().schema_with([dome_app::journal_schema(), manifest::schema()])
+}
+
 fn execute(parsed: Result<Command, Failure>) -> Result<(), Failure> {
     match parsed? {
         Command::New { root, name } => {
             let project = Project::create(&root, &name).map_err(Failure::Run)?;
             println!("{}", project.root().display());
         }
-        Command::Schema => print!("{}", Registry::default().schema().write()),
+        Command::Schema => print!("{}", schema_document().write()),
         Command::Play(flags) => play::run(flags)?,
         Command::Headless(command) => headless::run(command)?,
         Command::Validate { folder, sort } => {
@@ -36,4 +42,111 @@ fn execute(parsed: Result<Command, Failure>) -> Result<(), Failure> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn object_fields(value: Toml) -> Vec<(String, Toml)> {
+        value.object_fields("the schema").unwrap()
+    }
+
+    fn field(fields: &[(String, Toml)], name: &str) -> Toml {
+        fields
+            .iter()
+            .find(|(key, _)| key == name)
+            .unwrap_or_else(|| panic!("the schema holds {name}"))
+            .1
+            .clone()
+    }
+
+    fn list(value: Toml) -> Vec<String> {
+        value
+            .array_items("a list")
+            .unwrap()
+            .into_iter()
+            .map(|item| item.string_value("a list item").unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn schema_document_describes_journal_and_project_formats() {
+        let document = schema_document();
+        let text = document.clone().write();
+        let reparsed = Toml::parse(&text, "the schema").expect("the schema writes valid TOML");
+        let fields = object_fields(reparsed);
+        let journal = field(&fields, "journal")
+            .object_fields("the journal section")
+            .unwrap();
+        assert_eq!(
+            field(&journal, "format").string_value("format").unwrap(),
+            "dome_journal"
+        );
+        assert_eq!(
+            list(field(&journal, "fields")),
+            ["format", "fixed_nanos", "steps"]
+        );
+        assert_eq!(
+            list(field(&journal, "required_fields")),
+            ["format", "fixed_nanos", "steps"]
+        );
+        assert!(
+            field(&journal, "defaults")
+                .object_fields("journal defaults")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            list(field(&journal, "objects")),
+            ["journal.step", "journal.touch", "journal.gesture"]
+        );
+        let project = field(&fields, "project")
+            .object_fields("the project section")
+            .unwrap();
+        assert_eq!(
+            field(&project, "format").string_value("format").unwrap(),
+            "dome_project"
+        );
+        assert_eq!(list(field(&project, "fields")), ["format", "name"]);
+        assert_eq!(list(field(&project, "required_fields")), ["format", "name"]);
+        assert!(
+            field(&project, "defaults")
+                .object_fields("project defaults")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            field(&project, "objects")
+                .array_items("project objects")
+                .unwrap()
+                .is_empty()
+        );
+        let prefab = field(&fields, "prefab")
+            .object_fields("the prefab section")
+            .unwrap();
+        assert_eq!(
+            field(&prefab, "format").string_value("format").unwrap(),
+            "dome_prefab"
+        );
+        let objects = field(&fields, "objects")
+            .array_items("the objects")
+            .unwrap()
+            .into_iter()
+            .map(|object| {
+                let held = object.object_fields("an object").unwrap();
+                field(&held, "name").string_value("name").unwrap()
+            })
+            .collect::<Vec<_>>();
+        for name in [
+            "scene.node",
+            "scene.transform",
+            "scene.override",
+            "journal.step",
+            "journal.touch",
+            "journal.gesture",
+        ] {
+            assert!(objects.iter().any(|held| held == name), "{name}");
+        }
+    }
 }

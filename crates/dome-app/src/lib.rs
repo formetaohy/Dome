@@ -8,5 +8,5 @@ pub use dome_window::{
     Event, Flow, FrameEdges, Gesture, GestureKind, Handler, Ime, Input, InputState, KeyCode,
     ModifiersState, MouseButton, Pointer, PointerSource, Preedit, TouchPhase, Window, WindowConfig,
 };
-pub use journal::{Journal, JournalStep, state_digest};
+pub use journal::{Journal, JournalStep, journal_schema, state_digest};
 pub use time::Time;

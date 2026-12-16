@@ -15,6 +15,32 @@ fn empty_object() -> Toml {
     Toml::object(std::iter::empty::<(&str, Toml)>())
 }
 
+pub struct SchemaFragment {
+    pub name: &'static str,
+    pub value: Toml,
+    pub objects: Vec<Toml>,
+}
+
+impl SchemaFragment {
+    pub fn new(name: &'static str, value: Toml, objects: Vec<Toml>) -> Self {
+        Self {
+            name,
+            value,
+            objects,
+        }
+    }
+}
+
+fn observed_conditions(spec: &dome_scene::ComponentSpec) -> Toml {
+    Toml::object(spec.observed_conditions.iter().map(|condition| {
+        let branches = condition
+            .branches
+            .iter()
+            .map(|branch| (branch.value, strings(branch.fields)));
+        (condition.field, Toml::object(branches))
+    }))
+}
+
 fn object_entry(
     name: &str,
     fields: &[&str],
@@ -134,6 +160,10 @@ fn observe_schema() -> Toml {
 
 impl Registry {
     pub fn schema(&self) -> Toml {
+        self.schema_with(Vec::new())
+    }
+
+    pub fn schema_with(&self, fragments: impl IntoIterator<Item = SchemaFragment>) -> Toml {
         let mut components = self
             .registrations()
             .iter()
@@ -146,38 +176,48 @@ impl Registry {
                     .collect::<Vec<_>>();
                 let writable = spec.runtime_names(RuntimeAccess::Writable);
                 let read_only = spec.runtime_names(RuntimeAccess::ReadOnly);
-                (
-                    spec.name,
-                    Toml::object([
-                        ("name", Toml::string(spec.name)),
-                        ("required", Toml::boolean(spec.required)),
-                        ("reach", Toml::string(spec.reach.name())),
-                        ("fields", strings(spec.fields)),
-                        ("runtime_fields", strings(&runtime)),
-                        ("runtime_writable_fields", strings(&writable)),
-                        ("runtime_readonly_fields", strings(&read_only)),
-                        ("observed_fields", strings(spec.observed_fields)),
-                    ]),
-                )
+                let mut fields = vec![
+                    ("name", Toml::string(spec.name)),
+                    ("required", Toml::boolean(spec.required)),
+                    ("reach", Toml::string(spec.reach.name())),
+                    ("fields", strings(spec.fields)),
+                    ("runtime_fields", strings(&runtime)),
+                    ("runtime_writable_fields", strings(&writable)),
+                    ("runtime_readonly_fields", strings(&read_only)),
+                    ("observed_fields", strings(spec.observed_fields)),
+                ];
+                if !spec.observed_conditions.is_empty() {
+                    fields.push(("observed_conditions", observed_conditions(spec)));
+                }
+                (spec.name, Toml::object(fields))
             })
             .collect::<Vec<_>>();
         components.sort_by_key(|(name, _)| *name);
         let mut objects = dome_scene::object_schema()
             .array_items("the objects")
             .expect("the scene schema lists objects");
+        objects.extend(dome_scene::scene_objects());
         objects.extend(runtime_objects(self));
-        Toml::object([
+        let mut fields = vec![
             ("format", Toml::string("dome_schema")),
             ("scene", dome_scene::scene_schema()),
+            ("prefab", dome_scene::prefab_schema()),
             ("assets", dome_scene::asset_schema()),
-            ("objects", Toml::array(objects)),
-            ("writes", writes_schema(self)),
-            ("observe", observe_schema()),
-            (
-                "components",
-                Toml::array(components.into_iter().map(|(_, value)| value).collect()),
-            ),
-        ])
+        ];
+        let mut extra = Vec::new();
+        for fragment in fragments {
+            objects.extend(fragment.objects);
+            extra.push((fragment.name, fragment.value));
+        }
+        fields.push(("objects", Toml::array(objects)));
+        fields.push(("writes", writes_schema(self)));
+        fields.push(("observe", observe_schema()));
+        fields.extend(extra);
+        fields.push((
+            "components",
+            Toml::array(components.into_iter().map(|(_, value)| value).collect()),
+        ));
+        Toml::object(fields)
     }
 }
 
@@ -559,6 +599,176 @@ mod tests {
         );
         let reparsed = dome_toml::Toml::parse(&document.write(), "the schema").expect("valid TOML");
         assert!(reparsed.object_fields("the schema").is_ok());
+    }
+
+    #[test]
+    fn schema_declares_collider_observed_conditions_and_required_fields() {
+        let registry = Registry::default();
+        let document = registry.schema();
+        let fields = document.object_fields("the schema").unwrap();
+        let components = fields
+            .into_iter()
+            .find(|(name, _)| name == "components")
+            .unwrap()
+            .1
+            .array_items("the components")
+            .unwrap()
+            .into_iter()
+            .map(|component| component.object_fields("a component").unwrap())
+            .collect::<Vec<_>>();
+        let collider = components
+            .iter()
+            .find(|component| field(component, "name").string_value("name").unwrap() == "collider")
+            .expect("the schema lists the collider");
+        assert_eq!(
+            list(field(collider, "observed_fields")),
+            [
+                "shape",
+                "center",
+                "friction",
+                "rolling_friction",
+                "restitution",
+                "sensor",
+                "layer",
+                "mask",
+            ]
+        );
+        let conditions = field(collider, "observed_conditions")
+            .object_fields("observed conditions")
+            .unwrap();
+        assert_eq!(conditions.len(), 1);
+        let shape = field(&conditions, "shape")
+            .object_fields("the shape branch table")
+            .unwrap();
+        let branch = |name: &str| list(field(&shape, name));
+        assert_eq!(branch("sphere"), ["radius"]);
+        assert_eq!(branch("cuboid"), ["half_extents"]);
+        assert_eq!(branch("capsule"), ["radius", "half_height"]);
+        assert!(branch("mesh").is_empty());
+        for component in &components {
+            let name = field(component, "name").string_value("name").unwrap();
+            if name != "collider" {
+                assert!(
+                    component
+                        .iter()
+                        .all(|(key, _)| key != "observed_conditions"),
+                    "{name} declares no conditional observation field",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn schema_describes_prefab_and_format_defaults() {
+        let registry = Registry::default();
+        let document = registry.schema();
+        let fields = document.object_fields("the schema").unwrap();
+        let find = |name: &str| field(&fields, name).object_fields(name).unwrap();
+        let scene = find("scene");
+        let prefab = find("prefab");
+        assert_eq!(
+            field(&prefab, "format").string_value("format").unwrap(),
+            "dome_prefab"
+        );
+        assert_eq!(
+            list(field(&prefab, "fields")),
+            [
+                "format",
+                "models",
+                "images",
+                "sounds",
+                "environments",
+                "meshes",
+                "materials",
+                "animations",
+                "graphs",
+                "nodes",
+            ]
+        );
+        for key in [
+            "fields",
+            "required_fields",
+            "optional_fields",
+            "defaults",
+            "objects",
+        ] {
+            assert_eq!(
+                field(&prefab, key),
+                field(&scene, key),
+                "the scene and prefab agree on {key}",
+            );
+        }
+        let defaults = field(&prefab, "defaults")
+            .object_fields("defaults")
+            .unwrap();
+        assert_eq!(defaults.len(), 5);
+        for (_, value) in defaults {
+            assert!(value.array_items("a default section").unwrap().is_empty());
+        }
+        let objects = field(&fields, "objects").array_items("objects").unwrap();
+        let names = objects
+            .iter()
+            .map(|object| {
+                let held = object.clone().object_fields("an object").unwrap();
+                field(&held, "name").string_value("name").unwrap()
+            })
+            .collect::<Vec<_>>();
+        for name in ["scene.node", "scene.transform", "scene.override"] {
+            assert!(names.iter().any(|held| held == name), "{name}");
+        }
+    }
+
+    #[test]
+    fn schema_with_appends_format_sections_and_objects() {
+        let registry = Registry::default();
+        let object = Toml::object([
+            ("name", Toml::string("sample.object")),
+            ("fields", strings(&["value"])),
+            ("required_fields", strings(&["value"])),
+            ("defaults", empty_object()),
+            ("one_of", Toml::array(Vec::new())),
+        ]);
+        let section = Toml::object([
+            ("format", Toml::string("dome_sample")),
+            ("fields", strings(&["format"])),
+            ("required_fields", strings(&["format"])),
+            ("defaults", empty_object()),
+            ("objects", strings(&["sample.object"])),
+        ]);
+        let document = registry.schema_with([SchemaFragment::new("sample", section, vec![object])]);
+        let fields = document.object_fields("the schema").unwrap();
+        let keys = fields
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            [
+                "format",
+                "scene",
+                "prefab",
+                "assets",
+                "objects",
+                "writes",
+                "observe",
+                "sample",
+                "components",
+            ]
+        );
+        let sample = field(&fields, "sample").object_fields("sample").unwrap();
+        assert_eq!(
+            field(&sample, "format").string_value("format").unwrap(),
+            "dome_sample"
+        );
+        let objects = field(&fields, "objects").array_items("objects").unwrap();
+        assert!(objects.iter().any(|object| {
+            object.clone().object_fields("an object").is_ok_and(|held| {
+                held.iter().any(|(name, value)| {
+                    name == "name"
+                        && value.clone().string_value("name").unwrap_or_default() == "sample.object"
+                })
+            })
+        }));
     }
 
     #[test]

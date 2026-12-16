@@ -36,6 +36,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     fields: &["vertical_fov", "near", "far"],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
+    observed_conditions: &[],
     reach: Reach::None,
 };
 

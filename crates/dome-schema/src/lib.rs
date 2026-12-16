@@ -37,4 +37,5 @@ pub use runtime::{
     WriteScript, observe_document, observe_materials, observe_runtime, read_runtime_property,
     set_runtime_property,
 };
+pub use schema::SchemaFragment;
 pub use sync::SceneSync;

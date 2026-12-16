@@ -1,4 +1,5 @@
 use dome_ecs::{StateHasher, World};
+use dome_schema::SchemaFragment;
 use dome_toml::{Fields, Toml, floats};
 use dome_window::{
     FrameEdges, Gesture, GestureKind, InputState, KeyCode, MouseButton, Pointer, PointerSource,
@@ -7,6 +8,67 @@ use dome_window::{
 use std::path::Path;
 
 const FORMAT: &str = "dome_journal";
+const ROOT_FIELDS: &[&str] = &["format", "fixed_nanos", "steps"];
+const STEP_FIELDS: &[&str] = &[
+    "keys",
+    "buttons",
+    "cursor",
+    "pointer",
+    "pointer_pressed",
+    "touches",
+    "modifiers",
+    "focused",
+    "preedit",
+    "preedit_cursor",
+    "pressed",
+    "released",
+    "buttons_pressed",
+    "buttons_released",
+    "text",
+    "cursor_delta",
+    "scroll",
+    "scroll_phase",
+    "gestures",
+    "digest",
+];
+const TOUCH_FIELDS: &[&str] = &["id", "x", "y"];
+const GESTURE_FIELDS: &[&str] = &["kind", "delta", "phase"];
+
+fn strings(values: &[&str]) -> Toml {
+    Toml::array(values.iter().map(|value| Toml::string(*value)).collect())
+}
+
+fn object(name: &str, fields: &[&str]) -> Toml {
+    Toml::object([
+        ("name", Toml::string(name)),
+        ("fields", strings(fields)),
+        ("required_fields", strings(fields)),
+        ("defaults", Toml::object(std::iter::empty::<(&str, Toml)>())),
+        ("one_of", Toml::array(Vec::new())),
+    ])
+}
+
+pub fn journal_schema() -> SchemaFragment {
+    let format = Toml::object([
+        ("format", Toml::string(FORMAT)),
+        ("fields", strings(ROOT_FIELDS)),
+        ("required_fields", strings(ROOT_FIELDS)),
+        ("defaults", Toml::object(std::iter::empty::<(&str, Toml)>())),
+        (
+            "objects",
+            strings(&["journal.step", "journal.touch", "journal.gesture"]),
+        ),
+    ]);
+    SchemaFragment::new(
+        "journal",
+        format,
+        vec![
+            object("journal.step", STEP_FIELDS),
+            object("journal.touch", TOUCH_FIELDS),
+            object("journal.gesture", GESTURE_FIELDS),
+        ],
+    )
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct JournalStep {
@@ -95,7 +157,7 @@ impl Journal {
 fn step_fields(step: &JournalStep) -> Vec<(&'static str, Toml)> {
     let input = &step.input;
     let edges = &step.edges;
-    vec![
+    let fields = vec![
         ("keys", keys_of(&input.keys)),
         ("buttons", buttons_of(&input.buttons)),
         ("cursor", cursor_of(input.cursor)),
@@ -130,7 +192,12 @@ fn step_fields(step: &JournalStep) -> Vec<(&'static str, Toml)> {
         ),
         ("gestures", gestures_of(&edges.gestures)),
         ("digest", Toml::string(format!("{:016x}", step.digest))),
-    ]
+    ];
+    debug_assert_eq!(
+        fields.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+        STEP_FIELDS,
+    );
+    fields
 }
 
 fn step_of(value: Toml, what: &str) -> Result<JournalStep, String> {
@@ -445,4 +512,122 @@ pub fn state_digest(world: &World) -> u64 {
     dome_physics::feed_state(world, &mut state);
     dome_animation::feed_state(world, &mut state);
     state.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list(value: Toml) -> Vec<String> {
+        value
+            .array_items("a list")
+            .unwrap()
+            .into_iter()
+            .map(|item| item.string_value("a list item").unwrap())
+            .collect()
+    }
+
+    fn object_fields(object: Toml) -> Vec<(String, Toml)> {
+        object.object_fields("an object").unwrap()
+    }
+
+    fn field(fields: &[(String, Toml)], name: &str) -> Toml {
+        fields
+            .iter()
+            .find(|(key, _)| key == name)
+            .unwrap_or_else(|| panic!("the object holds {name}"))
+            .1
+            .clone()
+    }
+
+    #[test]
+    fn journal_schema_matches_the_written_document_fields() {
+        let step = JournalStep {
+            input: InputState {
+                touches: vec![(7, [1.5, 2.5])],
+                ..InputState::default()
+            },
+            edges: FrameEdges {
+                gestures: vec![Gesture {
+                    kind: GestureKind::Pinch,
+                    delta: [0.25, 0.0],
+                    phase: TouchPhase::Moved,
+                }],
+                ..FrameEdges::default()
+            },
+            digest: 42,
+        };
+        let written = object_fields(Toml::object(step_fields(&step)));
+        assert_eq!(
+            written
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            STEP_FIELDS
+        );
+        let touches = field(&written, "touches").array_items("touches").unwrap();
+        let touch = object_fields(touches[0].clone());
+        assert_eq!(
+            touch
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            TOUCH_FIELDS
+        );
+        let gestures = field(&written, "gestures").array_items("gestures").unwrap();
+        let gesture = object_fields(gestures[0].clone());
+        assert_eq!(
+            gesture
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            GESTURE_FIELDS
+        );
+        let document = Toml::object([
+            ("format", Toml::string(FORMAT)),
+            ("fixed_nanos", Toml::whole(16)),
+            ("steps", Toml::array(Vec::new())),
+        ]);
+        let root = object_fields(document);
+        assert_eq!(
+            root.iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            ROOT_FIELDS
+        );
+        let fragment = journal_schema();
+        assert_eq!(fragment.name, "journal");
+        let schema = object_fields(fragment.value);
+        assert_eq!(
+            field(&schema, "format").string_value("format").unwrap(),
+            FORMAT
+        );
+        assert_eq!(list(field(&schema, "fields")), ROOT_FIELDS);
+        assert_eq!(list(field(&schema, "required_fields")), ROOT_FIELDS);
+        assert!(
+            field(&schema, "defaults")
+                .object_fields("defaults")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            list(field(&schema, "objects")),
+            ["journal.step", "journal.touch", "journal.gesture"]
+        );
+        let objects = fragment
+            .objects
+            .into_iter()
+            .map(|object| {
+                let held = object_fields(object);
+                (field(&held, "name").string_value("name").unwrap(), held)
+            })
+            .collect::<Vec<_>>();
+        let step_object = &objects
+            .iter()
+            .find(|(name, _)| name == "journal.step")
+            .expect("the schema describes a journal step")
+            .1;
+        assert_eq!(list(field(step_object, "fields")), STEP_FIELDS);
+        assert_eq!(list(field(step_object, "required_fields")), STEP_FIELDS);
+    }
 }

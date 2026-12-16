@@ -10,7 +10,7 @@ use dome_scene::MeshId;
 use dome_scene::Scene;
 use dome_scene::field::{Axis, finite, no_axis, number, positive, vector_toml, whole, with_axis};
 use dome_scene::valid_id;
-use dome_scene::{ComponentSpec, Reach, ReferenceKind};
+use dome_scene::{ComponentSpec, ObservedBranch, ObservedCondition, Reach, ReferenceKind};
 use dome_scene::{Effect, Value};
 use dome_toml::{Fields, Toml, floats};
 
@@ -23,10 +23,29 @@ static OBSERVED_FIELDS: &[&str] = &[
     "sensor",
     "layer",
     "mask",
-    "radius",
-    "half_extents",
-    "half_height",
 ];
+static OBSERVED_BRANCHES: &[ObservedBranch] = &[
+    ObservedBranch {
+        value: "sphere",
+        fields: &["radius"],
+    },
+    ObservedBranch {
+        value: "cuboid",
+        fields: &["half_extents"],
+    },
+    ObservedBranch {
+        value: "capsule",
+        fields: &["radius", "half_height"],
+    },
+    ObservedBranch {
+        value: "mesh",
+        fields: &[],
+    },
+];
+static OBSERVED_CONDITIONS: &[ObservedCondition] = &[ObservedCondition {
+    field: "shape",
+    branches: OBSERVED_BRANCHES,
+}];
 
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "collider",
@@ -47,6 +66,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     ],
     runtime_fields: &[],
     observed_fields: OBSERVED_FIELDS,
+    observed_conditions: OBSERVED_CONDITIONS,
     reach: Reach::None,
 };
 
@@ -434,5 +454,64 @@ impl SceneComponent for ColliderRef {
 
     fn references(&self, kind: ReferenceKind, id: &str) -> bool {
         kind == ReferenceKind::Mesh && self.mesh.as_ref().is_some_and(|mesh| mesh.as_str() == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn observed_branches_match_the_runtime_fields_of_every_shape() {
+        for shape in [
+            ShapeKind::Sphere,
+            ShapeKind::Cuboid,
+            ShapeKind::Capsule,
+            ShapeKind::Mesh,
+        ] {
+            let mut held = ColliderRef::new();
+            held.shape = shape;
+            let mut observed = SceneComponent::runtime(&held)
+                .object_fields("the collider runtime")
+                .unwrap()
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>();
+            let condition = SPEC
+                .observed_conditions
+                .iter()
+                .find(|condition| condition.field == "shape")
+                .expect("the collider observes its branches through its shape");
+            let branch = condition
+                .branches
+                .iter()
+                .find(|branch| branch.value == shape.name())
+                .expect("every shape declares its observed branch");
+            let mut expected = SPEC
+                .observed_fields
+                .iter()
+                .map(|name| String::from(*name))
+                .collect::<Vec<_>>();
+            expected.extend(branch.fields.iter().map(|name| String::from(*name)));
+            assert_eq!(observed, expected, "shape {}", shape.name());
+            for other in condition
+                .branches
+                .iter()
+                .filter(|other| other.value != shape.name())
+            {
+                for field in other.fields {
+                    if !branch.fields.contains(field) {
+                        assert!(
+                            !observed.iter().any(|name| name == field),
+                            "shape {} omits branch field {field}",
+                            shape.name(),
+                        );
+                    }
+                }
+            }
+            observed.sort();
+            observed.dedup();
+            assert_eq!(observed.len(), expected.len(), "shape {}", shape.name());
+        }
     }
 }
