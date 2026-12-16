@@ -1,3 +1,7 @@
+use crate::component::ReferenceKind;
+use crate::field_schema::{
+    FieldMetadata, FieldRange, FieldType, LengthRange, VectorSize, field_maps,
+};
 use crate::folder::Folder;
 use crate::scene::FORMAT;
 use dome_toml::Toml;
@@ -22,16 +26,6 @@ const FORMAT_FIELDS: [&str; 10] = [
 ];
 const REQUIRED: [&str; 5] = ["format", "images", "meshes", "materials", "nodes"];
 const OPTIONAL: [&str; 5] = ["models", "sounds", "environments", "animations", "graphs"];
-const NODE_FIELDS: [&str; 8] = [
-    "id",
-    "parent",
-    "transform",
-    "prefab",
-    "model",
-    "overrides",
-    "additions",
-    "removals",
-];
 const NODE_REQUIRED: [&str; 1] = ["id"];
 const TRANSFORM_FIELDS: [&str; 3] = ["translation", "rotation", "scale"];
 const OVERRIDE_FIELDS: [&str; 3] = ["node", "path", "value"];
@@ -61,25 +55,57 @@ fn transform_defaults() -> Toml {
     ])
 }
 
-fn object(name: &str, fields: &[&str], required: &[&str], defaults: Toml) -> Toml {
-    Toml::object([
+pub fn described_object(
+    name: &str,
+    fields: &[FieldMetadata<'static>],
+    required: &[&str],
+    defaults: Toml,
+) -> Toml {
+    let names = fields.iter().map(|field| field.name).collect::<Vec<_>>();
+    let mut entries = vec![
         ("name", Toml::string(name)),
-        ("fields", strings(fields)),
+        ("fields", strings(&names)),
         ("required_fields", strings(required)),
         ("defaults", defaults),
         ("one_of", Toml::array(Vec::new())),
-    ])
+    ];
+    entries.extend(field_maps(fields.iter().copied()));
+    Toml::object(entries)
+}
+
+fn text(name: &'static str) -> FieldMetadata<'static> {
+    FieldMetadata {
+        name,
+        kind: FieldType::Text,
+        range: None,
+        domain: None,
+        references: &[],
+    }
+}
+
+fn format_fields() -> Vec<FieldMetadata<'static>> {
+    std::iter::once(text("format"))
+        .chain(FORMAT_FIELDS[1..].iter().map(|name| FieldMetadata {
+            name,
+            kind: FieldType::Objects(LengthRange::any()),
+            range: None,
+            domain: None,
+            references: &[],
+        }))
+        .collect()
 }
 
 fn format_schema(format: &str) -> Vec<(&'static str, Toml)> {
-    vec![
+    let mut fields = vec![
         ("format", Toml::string(format)),
         ("fields", strings(&FORMAT_FIELDS)),
         ("required_fields", strings(&REQUIRED)),
         ("optional_fields", strings(&OPTIONAL)),
         ("defaults", section_defaults()),
         ("objects", strings(&SCENE_OBJECTS)),
-    ]
+    ];
+    fields.extend(field_maps(format_fields()));
+    fields
 }
 
 pub fn scene_schema() -> Toml {
@@ -103,17 +129,94 @@ pub fn scene_objects() -> Vec<Toml> {
         ("additions", Toml::array(Vec::new())),
         ("removals", Toml::array(Vec::new())),
     ]);
+    let objects = FieldType::Objects(LengthRange::any());
+    let texts = FieldType::Texts(LengthRange::any());
+    let node = [
+        text("id"),
+        FieldMetadata {
+            name: "parent",
+            kind: FieldType::Text,
+            range: None,
+            domain: None,
+            references: ReferenceKind::Node.slice(),
+        },
+        FieldMetadata {
+            name: "transform",
+            kind: FieldType::Object,
+            range: None,
+            domain: None,
+            references: &[],
+        },
+        text("prefab"),
+        FieldMetadata {
+            name: "model",
+            kind: FieldType::Text,
+            range: None,
+            domain: None,
+            references: ReferenceKind::Model.slice(),
+        },
+        FieldMetadata {
+            name: "overrides",
+            kind: objects,
+            range: None,
+            domain: None,
+            references: &[],
+        },
+        FieldMetadata {
+            name: "additions",
+            kind: objects,
+            range: None,
+            domain: None,
+            references: &[],
+        },
+        FieldMetadata {
+            name: "removals",
+            kind: texts,
+            range: None,
+            domain: None,
+            references: &[],
+        },
+    ];
+    let vector = |name, size| FieldMetadata {
+        name,
+        kind: FieldType::Vector(size),
+        range: Some(FieldRange::finite()),
+        domain: None,
+        references: &[],
+    };
+    let transform = [
+        vector("translation", VectorSize::Three),
+        vector("rotation", VectorSize::Four),
+        vector("scale", VectorSize::Three),
+    ];
+    let override_fields = [
+        FieldMetadata {
+            name: "node",
+            kind: FieldType::Text,
+            range: None,
+            domain: None,
+            references: ReferenceKind::Node.slice(),
+        },
+        text("path"),
+        FieldMetadata {
+            name: "value",
+            kind: FieldType::Value,
+            range: None,
+            domain: None,
+            references: &[],
+        },
+    ];
     vec![
-        object("scene.node", &NODE_FIELDS, &NODE_REQUIRED, node_defaults),
-        object(
+        described_object("scene.node", &node, &NODE_REQUIRED, node_defaults),
+        described_object(
             "scene.transform",
-            &TRANSFORM_FIELDS,
+            &transform,
             &TRANSFORM_FIELDS,
             empty_object(),
         ),
-        object(
+        described_object(
             "scene.override",
-            &OVERRIDE_FIELDS,
+            &override_fields,
             &OVERRIDE_FIELDS,
             empty_object(),
         ),
@@ -198,7 +301,19 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(names, SCENE_OBJECTS);
         let node = fields(objects[0].clone());
-        assert_eq!(list(field(&node, "fields")), NODE_FIELDS);
+        assert_eq!(
+            list(field(&node, "fields")),
+            [
+                "id",
+                "parent",
+                "transform",
+                "prefab",
+                "model",
+                "overrides",
+                "additions",
+                "removals"
+            ]
+        );
         assert_eq!(list(field(&node, "required_fields")), NODE_REQUIRED);
         let defaults = field(&node, "defaults")
             .object_fields("node defaults")
@@ -218,5 +333,78 @@ mod tests {
         }
         let transform = fields(objects[1].clone());
         assert_eq!(list(field(&transform, "required_fields")), TRANSFORM_FIELDS);
+    }
+
+    #[test]
+    fn scene_objects_declare_their_metadata() {
+        let objects = scene_objects();
+        let node = fields(objects[0].clone());
+        let types = field(&node, "types").object_fields("node types").unwrap();
+        let kind = |fields: &[(String, Toml)], name: &str| {
+            fields
+                .iter()
+                .find(|(key, _)| key == name)
+                .unwrap()
+                .1
+                .clone()
+                .string_value("type")
+                .unwrap()
+        };
+        assert_eq!(kind(&types, "id"), "text");
+        assert_eq!(kind(&types, "transform"), "object");
+        assert_eq!(kind(&types, "overrides"), "objects");
+        assert_eq!(kind(&types, "removals"), "texts");
+        let references = field(&node, "references")
+            .object_fields("node references")
+            .unwrap();
+        let kinds = |fields: &[(String, Toml)], name: &str| {
+            fields
+                .iter()
+                .find(|(key, _)| key == name)
+                .unwrap()
+                .1
+                .clone()
+                .array_items("reference kinds")
+                .unwrap()
+                .into_iter()
+                .map(|kind| kind.string_value("kind").unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(&references, "parent"), ["node"]);
+        assert_eq!(kinds(&references, "model"), ["model"]);
+        let transform = fields(objects[1].clone());
+        let dimensions = field(&transform, "dimensions")
+            .object_fields("transform dimensions")
+            .unwrap();
+        let dimension = |fields: &[(String, Toml)], name: &str| {
+            fields
+                .iter()
+                .find(|(key, _)| key == name)
+                .unwrap()
+                .1
+                .clone()
+                .u64_value("dimension")
+                .unwrap()
+        };
+        assert_eq!(dimension(&dimensions, "translation"), 3);
+        assert_eq!(dimension(&dimensions, "rotation"), 4);
+        assert_eq!(dimension(&dimensions, "scale"), 3);
+        let ranges = field(&transform, "ranges")
+            .object_fields("transform ranges")
+            .unwrap();
+        assert_eq!(ranges.len(), 3);
+        let override_fields = fields(objects[2].clone());
+        let types = field(&override_fields, "types")
+            .object_fields("override types")
+            .unwrap();
+        assert_eq!(kind(&types, "value"), "value");
+        let references = field(&override_fields, "references")
+            .object_fields("override references")
+            .unwrap();
+        assert_eq!(kinds(&references, "node"), ["node"]);
+        let scene = fields(scene_schema());
+        let types = field(&scene, "types").object_fields("scene types").unwrap();
+        assert_eq!(kind(&types, "format"), "text");
+        assert_eq!(kind(&types, "nodes"), "objects");
     }
 }

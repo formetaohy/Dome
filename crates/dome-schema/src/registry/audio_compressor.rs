@@ -10,12 +10,12 @@ use dome_scene::{Effect, Value};
 use dome_toml::Toml;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[
-    RuntimeField::writable("enabled"),
-    RuntimeField::writable("threshold_db"),
-    RuntimeField::writable("ratio"),
-    RuntimeField::writable("attack_ms"),
-    RuntimeField::writable("release_ms"),
-    RuntimeField::writable("makeup_db"),
+    RuntimeField::writable_boolean("enabled"),
+    RuntimeField::writable_number("threshold_db", FieldRange::between(-60.0, 0.0)),
+    RuntimeField::writable_number("ratio", FieldRange::between(1.0, 20.0)),
+    RuntimeField::writable_number("attack_ms", FieldRange::between(0.1, 1_000.0)),
+    RuntimeField::writable_number("release_ms", FieldRange::between(1.0, 5_000.0)),
+    RuntimeField::writable_number("makeup_db", FieldRange::between(0.0, 24.0)),
 ];
 static OBSERVED_FIELDS: &[&str] = &[
     "enabled",

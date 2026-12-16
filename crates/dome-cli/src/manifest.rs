@@ -1,3 +1,4 @@
+use dome_scene::{FieldMetadata, FieldType, field_maps};
 use dome_schema::SchemaFragment;
 use dome_toml::{Fields, Toml};
 
@@ -9,14 +10,22 @@ fn strings(values: &[&str]) -> Toml {
 }
 
 pub(crate) fn schema() -> SchemaFragment {
-    let format = Toml::object([
+    let fields = FIELDS.iter().copied().map(|name| FieldMetadata {
+        name,
+        kind: FieldType::Text,
+        range: None,
+        domain: None,
+        references: &[],
+    });
+    let mut format = vec![
         ("format", Toml::string(FORMAT)),
         ("fields", strings(FIELDS)),
         ("required_fields", strings(FIELDS)),
         ("defaults", Toml::object(std::iter::empty::<(&str, Toml)>())),
         ("objects", Toml::array(Vec::new())),
-    ]);
-    SchemaFragment::new("project", format, Vec::new())
+    ];
+    format.extend(field_maps(fields));
+    SchemaFragment::new("project", Toml::object(format), Vec::new())
 }
 
 pub(crate) struct Manifest {

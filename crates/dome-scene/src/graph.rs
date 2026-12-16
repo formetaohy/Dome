@@ -109,7 +109,7 @@ impl GraphAsset {
         &self.transitions
     }
 
-    pub fn validate(&self, holds_animation: impl Fn(&str) -> bool) -> Result<(), String> {
+    pub fn validate(&self, scene: &crate::scene::Scene) -> Result<(), String> {
         if self.state(&self.entry).is_none() {
             return Err(format!(
                 "the animation graph enters {}, which it does not hold",
@@ -150,12 +150,14 @@ impl GraphAsset {
                 ));
             }
             states.push(state.id.as_str());
-            if !holds_animation(state.clip.as_str()) {
-                return Err(format!(
-                    "the animation state {} plays the animation {}, which the scene does not hold",
-                    state.id, state.clip,
-                ));
-            }
+            let fields =
+                dome_toml::Toml::object([("clip", dome_toml::Toml::string(state.clip.as_str()))]);
+            crate::asset_schema::check_references(
+                scene,
+                "graph.state",
+                &fields,
+                &format!("the animation state {}", state.id),
+            )?;
         }
         for transition in &self.transitions {
             if !states.contains(&transition.from.as_str()) {

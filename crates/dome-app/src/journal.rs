@@ -1,4 +1,7 @@
 use dome_ecs::{StateHasher, World};
+use dome_scene::{
+    FieldMetadata, FieldRange, FieldType, LengthRange, VectorSize, described_object, field_maps,
+};
 use dome_schema::SchemaFragment;
 use dome_toml::{Fields, Toml, floats};
 use dome_window::{
@@ -57,29 +60,46 @@ static JOURNAL_ENUMS: &[dome_scene::EnumDomain] = &[
     },
 ];
 
-fn object(name: &str, fields: &[&str], enums: &[(&str, &str)]) -> Toml {
-    let mut held = vec![
-        ("name", Toml::string(name)),
-        ("fields", strings(fields)),
-        ("required_fields", strings(fields)),
-        ("defaults", Toml::object(std::iter::empty::<(&str, Toml)>())),
-        ("one_of", Toml::array(Vec::new())),
-    ];
-    if !enums.is_empty() {
-        held.push((
-            "enums",
-            Toml::object(
-                enums
-                    .iter()
-                    .map(|(field, domain)| (*field, Toml::string(*domain))),
-            ),
-        ));
+fn field(
+    name: &'static str,
+    kind: FieldType,
+    range: Option<FieldRange>,
+    domain: Option<&'static str>,
+) -> FieldMetadata<'static> {
+    FieldMetadata {
+        name,
+        kind,
+        range,
+        domain,
+        references: &[],
     }
-    Toml::object(held)
+}
+
+fn text(name: &'static str) -> FieldMetadata<'static> {
+    field(name, FieldType::Text, None, None)
+}
+
+fn domain_text(name: &'static str, domain: &'static str) -> FieldMetadata<'static> {
+    field(name, FieldType::Text, None, Some(domain))
+}
+
+fn number(name: &'static str) -> FieldMetadata<'static> {
+    field(name, FieldType::Number, Some(FieldRange::finite()), None)
 }
 
 pub fn journal_schema() -> SchemaFragment {
-    let format = Toml::object([
+    let objects = FieldType::Objects(LengthRange::any());
+    let root = [
+        text("format"),
+        field(
+            "fixed_nanos",
+            FieldType::Whole,
+            Some(FieldRange::positive()),
+            None,
+        ),
+        field("steps", objects, None, None),
+    ];
+    let mut format_entries = vec![
         ("format", Toml::string(FORMAT)),
         ("fields", strings(ROOT_FIELDS)),
         ("required_fields", strings(ROOT_FIELDS)),
@@ -88,29 +108,78 @@ pub fn journal_schema() -> SchemaFragment {
             "objects",
             strings(&["journal.step", "journal.touch", "journal.gesture"]),
         ),
-    ]);
+    ];
+    format_entries.extend(field_maps(root));
+    let format = Toml::object(format_entries);
+    let texts = |name, domain| field(name, FieldType::Texts(LengthRange::any()), None, domain);
+    let vector = |name| {
+        field(
+            name,
+            FieldType::Vector(VectorSize::Two),
+            Some(FieldRange::finite()),
+            None,
+        )
+    };
+    let pair = FieldType::Numbers(LengthRange::at_most(2).multiple_of(2));
+    let step = [
+        texts("keys", Some("key")),
+        texts("buttons", Some("mouse_button")),
+        field("cursor", pair, Some(FieldRange::finite()), None),
+        text("pointer"),
+        field("pointer_pressed", FieldType::Bool, None, None),
+        field("touches", objects, None, None),
+        field(
+            "modifiers",
+            FieldType::Whole,
+            Some(FieldRange::non_negative()),
+            None,
+        ),
+        field("focused", FieldType::Bool, None, None),
+        text("preedit"),
+        field(
+            "preedit_cursor",
+            FieldType::Numbers(LengthRange::at_most(2).multiple_of(2)),
+            Some(FieldRange::non_negative()),
+            None,
+        ),
+        texts("pressed", Some("key")),
+        texts("released", Some("key")),
+        texts("buttons_pressed", Some("mouse_button")),
+        texts("buttons_released", Some("mouse_button")),
+        text("text"),
+        vector("cursor_delta"),
+        vector("scroll"),
+        domain_text("scroll_phase", "touch_phase"),
+        field("gestures", objects, None, None),
+        text("digest"),
+    ];
+    let touch = [
+        field(
+            "id",
+            FieldType::Whole,
+            Some(FieldRange::non_negative()),
+            None,
+        ),
+        number("x"),
+        number("y"),
+    ];
+    let gesture = [
+        domain_text("kind", "gesture_kind"),
+        vector("delta"),
+        domain_text("phase", "touch_phase"),
+    ];
+    let empty_defaults = || Toml::object(std::iter::empty::<(&str, Toml)>());
     SchemaFragment::new(
         "journal",
         format,
         vec![
-            object(
-                "journal.step",
-                STEP_FIELDS,
-                &[
-                    ("keys", "key"),
-                    ("pressed", "key"),
-                    ("released", "key"),
-                    ("buttons", "mouse_button"),
-                    ("buttons_pressed", "mouse_button"),
-                    ("buttons_released", "mouse_button"),
-                    ("scroll_phase", "touch_phase"),
-                ],
-            ),
-            object("journal.touch", TOUCH_FIELDS, &[]),
-            object(
+            described_object("journal.step", &step, STEP_FIELDS, empty_defaults()),
+            described_object("journal.touch", &touch, TOUCH_FIELDS, empty_defaults()),
+            described_object(
                 "journal.gesture",
+                &gesture,
                 GESTURE_FIELDS,
-                &[("kind", "gesture_kind"), ("phase", "touch_phase")],
+                empty_defaults(),
             ),
         ],
     )
@@ -759,5 +828,137 @@ mod tests {
             .1;
         assert_eq!(list(field(step_object, "fields")), STEP_FIELDS);
         assert_eq!(list(field(step_object, "required_fields")), STEP_FIELDS);
+    }
+
+    #[test]
+    fn journal_schema_declares_typed_objects() {
+        let fragment = journal_schema();
+        let root = object_fields(fragment.value);
+        let types = field(&root, "types").object_fields("root types").unwrap();
+        let kind = |fields: &[(String, Toml)], name: &str| {
+            fields
+                .iter()
+                .find(|(key, _)| key == name)
+                .unwrap()
+                .1
+                .clone()
+                .string_value("type")
+                .unwrap()
+        };
+        assert_eq!(kind(&types, "format"), "text");
+        assert_eq!(kind(&types, "fixed_nanos"), "whole");
+        assert_eq!(kind(&types, "steps"), "objects");
+        let ranges = field(&root, "ranges").object_fields("root ranges").unwrap();
+        let fixed = ranges
+            .iter()
+            .find(|(key, _)| key == "fixed_nanos")
+            .unwrap()
+            .1
+            .clone()
+            .object_fields("range")
+            .unwrap();
+        assert_eq!(
+            fixed
+                .iter()
+                .find(|(key, _)| key == "min")
+                .unwrap()
+                .1
+                .clone()
+                .f32_value("min")
+                .unwrap(),
+            0.0
+        );
+        let objects = fragment
+            .objects
+            .into_iter()
+            .map(|object| {
+                let held = object_fields(object);
+                (field(&held, "name").string_value("name").unwrap(), held)
+            })
+            .collect::<Vec<_>>();
+        let object = |name: &str| {
+            objects
+                .iter()
+                .find(|(held, _)| held == name)
+                .unwrap_or_else(|| panic!("the schema describes {name}"))
+                .1
+                .clone()
+        };
+        let step = object("journal.step");
+        let step_types = field(&step, "types").object_fields("step types").unwrap();
+        assert_eq!(kind(&step_types, "cursor"), "numbers");
+        assert_eq!(kind(&step_types, "cursor_delta"), "vector");
+        assert_eq!(kind(&step_types, "touches"), "objects");
+        let dimensions = field(&step, "dimensions")
+            .object_fields("step dimensions")
+            .unwrap();
+        let dimension = |fields: &[(String, Toml)], name: &str| {
+            fields
+                .iter()
+                .find(|(key, _)| key == name)
+                .unwrap()
+                .1
+                .clone()
+                .u64_value("dimension")
+                .unwrap()
+        };
+        assert_eq!(dimension(&dimensions, "cursor_delta"), 2);
+        assert_eq!(dimension(&dimensions, "scroll"), 2);
+        let lengths = field(&step, "lengths")
+            .object_fields("step lengths")
+            .unwrap();
+        let cursor = lengths
+            .iter()
+            .find(|(key, _)| key == "cursor")
+            .unwrap()
+            .1
+            .clone()
+            .object_fields("bounds")
+            .unwrap();
+        assert_eq!(
+            cursor
+                .iter()
+                .find(|(key, _)| key == "max")
+                .unwrap()
+                .1
+                .clone()
+                .u64_value("max")
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            cursor
+                .iter()
+                .find(|(key, _)| key == "multiple_of")
+                .unwrap()
+                .1
+                .clone()
+                .u64_value("multiple")
+                .unwrap(),
+            2
+        );
+        let touch = object("journal.touch");
+        let touch_types = field(&touch, "types").object_fields("touch types").unwrap();
+        assert_eq!(kind(&touch_types, "id"), "whole");
+        assert_eq!(kind(&touch_types, "x"), "number");
+        let gesture = object("journal.gesture");
+        let gesture_dimensions = field(&gesture, "dimensions")
+            .object_fields("gesture dimensions")
+            .unwrap();
+        assert_eq!(dimension(&gesture_dimensions, "delta"), 2);
+        let gesture_enums = field(&gesture, "enums")
+            .object_fields("gesture enums")
+            .unwrap();
+        assert_eq!(
+            gesture_enums
+                .iter()
+                .find(|(key, _)| key == "phase")
+                .unwrap()
+                .1
+                .clone()
+                .string_value("phase")
+                .unwrap(),
+            "touch_phase"
+        );
     }
 }

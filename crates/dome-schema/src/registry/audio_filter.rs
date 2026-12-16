@@ -10,11 +10,11 @@ use dome_scene::{Effect, Value};
 use dome_toml::Toml;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[
-    RuntimeField::writable("enabled"),
-    RuntimeField::writable("kind"),
-    RuntimeField::writable("frequency"),
-    RuntimeField::writable("q"),
-    RuntimeField::writable("gain_db"),
+    RuntimeField::writable_boolean("enabled"),
+    RuntimeField::writable_text("kind").domain("audio_filter_kind"),
+    RuntimeField::writable_number("frequency", FieldRange::between(20.0, 20_000.0)),
+    RuntimeField::writable_number("q", FieldRange::between(0.1, 10.0)),
+    RuntimeField::writable_number("gain_db", FieldRange::between(-24.0, 24.0)),
 ];
 static OBSERVED_FIELDS: &[&str] = &["enabled", "kind", "frequency", "q", "gain_db"];
 

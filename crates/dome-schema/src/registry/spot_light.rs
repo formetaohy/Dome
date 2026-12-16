@@ -5,17 +5,19 @@ use dome_math::Vec3;
 use dome_render::{SpotLight, effective_radiance, effective_range, effective_spot_cone};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, vector_toml, with_axis};
-use dome_scene::{ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField};
+use dome_scene::{
+    ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField, VectorSize,
+};
 use dome_scene::{Effect, Value};
 use dome_toml::{Toml, floats};
 use std::f32::consts::FRAC_PI_2;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[
-    RuntimeField::writable("color"),
-    RuntimeField::writable("intensity"),
-    RuntimeField::writable("range"),
-    RuntimeField::writable("inner"),
-    RuntimeField::writable("outer"),
+    RuntimeField::writable_vector("color", FieldRange::unit(), VectorSize::Three),
+    RuntimeField::writable_number("intensity", FieldRange::positive()),
+    RuntimeField::writable_number("range", FieldRange::positive()),
+    RuntimeField::writable_number("inner", FieldRange::between(0.0, FRAC_PI_2)),
+    RuntimeField::writable_number("outer", FieldRange::positive().with_max(FRAC_PI_2)),
 ];
 static OBSERVED_FIELDS: &[&str] = &["color", "intensity", "range", "inner", "outer"];
 
@@ -42,7 +44,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "spot_light",
     required: false,
     fields: &[
-        ComponentField::required("color").vector(FieldRange::unit()),
+        ComponentField::required("color").vector(FieldRange::unit(), VectorSize::Three),
         ComponentField::required("intensity").number(FieldRange::positive()),
         ComponentField::required("range").number(FieldRange::positive()),
         ComponentField::required("inner").number(FieldRange::between(0.0, FRAC_PI_2)),

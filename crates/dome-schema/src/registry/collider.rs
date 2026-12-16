@@ -12,7 +12,7 @@ use dome_scene::field::{Axis, no_axis, number, vector_toml, with_axis};
 use dome_scene::valid_id;
 use dome_scene::{
     ComponentField, ComponentFields, ComponentSpec, FieldDefault, FieldRange, ObservedBranch,
-    ObservedCondition, Reach, ReferenceKind,
+    ObservedCondition, Reach, ReferenceKind, VectorSize,
 };
 use dome_scene::{Effect, Value};
 use dome_toml::{Toml, floats};
@@ -61,9 +61,9 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
             .text()
             .reference(ReferenceKind::Mesh),
         ComponentField::required("radius").number(FieldRange::positive()),
-        ComponentField::required("half_extents").vector(FieldRange::positive()),
+        ComponentField::required("half_extents").vector(FieldRange::positive(), VectorSize::Three),
         ComponentField::required("half_height").number(FieldRange::non_negative()),
-        ComponentField::required("center").vector(FieldRange::finite()),
+        ComponentField::required("center").vector(FieldRange::finite(), VectorSize::Three),
         ComponentField::required("friction").number(FieldRange::unit()),
         ComponentField::default(
             "rolling_friction",

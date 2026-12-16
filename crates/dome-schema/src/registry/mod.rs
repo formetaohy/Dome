@@ -545,6 +545,31 @@ nodes = [
     }
 
     #[test]
+    fn dangling_asset_references_fail_validation() {
+        let material = "[[materials]]\nid = \"grey\"\nbase_color = [1.0, 1.0, 1.0]\nalpha = 1.0\nalpha_mode = \"opaque\"\nalpha_cutoff = 0.5\nmetallic = 0.0\nroughness = 0.6\nnormal_scale = 1.0\nocclusion_strength = 1.0\nemissive = [0.0, 0.0, 0.0]\n";
+        let text = "format = \"dome_scene\"\nmodels = []\nimages = [{ id = \"img\", model = \"missing\", image = 0, min_filter = \"linear\", mag_filter = \"linear\", mip_filter = \"linear\", wrap_u = \"repeat\", wrap_v = \"repeat\" }]\nmeshes = []\nmaterials = []\nnodes = []\n";
+        let error = parse(text).expect_err("the image model dangles");
+        assert!(error.contains("missing"), "{error}");
+        let text = "format = \"dome_scene\"\nmodels = []\nimages = []\nmeshes = [{ id = \"m\", model = \"missing\", mesh = 0, primitive = 0 }]\nmaterials = []\nnodes = []\n";
+        let error = parse(text).expect_err("the mesh model dangles");
+        assert!(error.contains("missing"), "{error}");
+        let text = "format = \"dome_scene\"\nmodels = [{ id = \"m\", path = \"assets/m.glb\" }]\nimages = []\nmeshes = []\nmaterials = []\nanimations = [{ id = \"walk\", model = \"missing\", animation = 0, targets = [\"node\"] }]\nnodes = []\n";
+        let error = parse(text).expect_err("the animation model dangles");
+        assert!(error.contains("missing"), "{error}");
+        let text = "format = \"dome_scene\"\nmodels = [{ id = \"m\", path = \"assets/m.glb\" }]\nimages = []\nmeshes = []\nmaterials = []\nanimations = [{ id = \"walk\", model = \"m\", animation = 0, targets = [\"ghost\"] }]\nnodes = []\n";
+        let error = parse(text).expect_err("the animation target dangles");
+        assert!(error.contains("ghost"), "{error}");
+        let text = format!(
+            "format = \"dome_scene\"\nmodels = []\nimages = []\nmeshes = []\nnodes = []\n{material}base_color_image = \"ghost\"\n"
+        );
+        let error = parse(&text).expect_err("the material image dangles");
+        assert!(error.contains("ghost"), "{error}");
+        let text = "format = \"dome_scene\"\nmodels = []\nimages = []\nmeshes = []\nmaterials = []\ngraphs = [{ id = \"g\", entry = \"idle\", states = [{ id = \"idle\", clip = \"ghost\", speed = 1.0, looped = true }] }]\nnodes = []\n";
+        let error = parse(text).expect_err("the graph clip dangles");
+        assert!(error.contains("ghost"), "{error}");
+    }
+
+    #[test]
     fn authored_instances_expand_to_child_nodes() {
         let text = format!(
             "format = \"dome_scene\"\nmodels = []\nimages = []\nsounds = []\nenvironments = []\nanimations = []\ngraphs = []\n\

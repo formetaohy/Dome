@@ -32,7 +32,7 @@ mod validation;
 mod value;
 
 pub use animation::{AnimationAsset, AnimationEntry};
-pub use asset_schema::{asset_schema, enum_domains, object_schema};
+pub use asset_schema::{asset_schema, entry_fields, enum_domains, object_schema};
 pub use change::Changed;
 pub use component::{
     Component, ComponentField, ComponentFields, ComponentSpec, FieldDefault, ObservedBranch,
@@ -42,7 +42,7 @@ pub use diff::diff;
 pub use dome_render::environment::Atmosphere;
 pub use environment::{EnvironmentEntry, EnvironmentSource};
 pub use field::Axis;
-pub use field_schema::{FieldRange, FieldType};
+pub use field_schema::{FieldMetadata, FieldRange, FieldType, LengthRange, VectorSize, field_maps};
 pub use folder::{Folder, relative_path};
 pub use graph::{
     GraphAsset, GraphCondition, GraphEntry, GraphParameter, GraphState, GraphTransition,
@@ -59,7 +59,7 @@ pub use reference::{
 };
 pub use scene::Scene;
 pub use scene_value::SceneValue;
-pub use schema::{EnumDomain, prefab_schema, scene_objects, scene_schema};
+pub use schema::{EnumDomain, described_object, prefab_schema, scene_objects, scene_schema};
 pub use shape::Shape;
 pub use skin::{SkinAsset, SkinData, SkinEntry, SkinJoint};
 pub use sound::SoundEntry;
@@ -68,9 +68,9 @@ pub use value::{Effect, Value};
 #[doc(hidden)]
 pub mod __private {
     pub use crate::{
-        Axis, ComponentField, ComponentFields, ComponentSpec, Effect, FieldDefault, FieldRange,
-        FieldType, ObservedBranch, ObservedCondition, Reach, RuntimeAccess, RuntimeField, Scene,
-        SceneValue, Value,
+        Axis, ComponentField, ComponentFields, ComponentSpec, Effect, FieldDefault, FieldMetadata,
+        FieldRange, FieldType, LengthRange, ObservedBranch, ObservedCondition, Reach,
+        RuntimeAccess, RuntimeField, Scene, SceneValue, Value, VectorSize, field_maps,
     };
     pub use dome_toml::{Fields, Toml, floats};
 }

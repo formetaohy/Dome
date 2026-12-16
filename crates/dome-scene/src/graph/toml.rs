@@ -1,7 +1,6 @@
 use super::{GraphAsset, GraphCondition, GraphEntry, GraphParameter, GraphState, GraphTransition};
 use crate::reference::AnimationId;
 use crate::reference::valid_id;
-use crate::scene_value::SceneValue;
 use dome_animation::{Comparison, Parameter};
 use dome_toml::{Fields, Toml};
 
@@ -43,9 +42,6 @@ pub(crate) fn parse(value: Toml, what: &str) -> Result<GraphEntry, String> {
     if !valid_id(&id) {
         return Err(format!("the graph id {id} holds no letter, digit, _ or -"));
     }
-    if states.is_empty() {
-        return Err(String::from("an animation graph holds no state"));
-    }
     Ok(GraphEntry::new(
         id,
         GraphAsset::new(entry, parameters, states, transitions),
@@ -77,7 +73,12 @@ fn state_of(value: Toml, what: &str) -> Result<GraphState, String> {
     let id = fields
         .need("id")?
         .string_value(&format!("the id of {what}"))?;
-    let clip = AnimationId::parse(fields.need("clip")?, &format!("the clip of {what}"))?;
+    let clip = AnimationId::new(crate::asset_schema::parse_reference(
+        "graph.state",
+        "clip",
+        fields.need("clip")?,
+        &format!("the clip of {what}"),
+    )?);
     let speed = fields
         .need("speed")?
         .f32_value(&format!("the speed of {what}"))?;
@@ -122,11 +123,13 @@ fn condition_of(value: Toml, what: &str) -> Result<GraphCondition, String> {
     let parameter = fields
         .need("parameter")?
         .string_value(&format!("the parameter of {what}"))?;
-    let name = fields
-        .need("comparison")?
-        .string_value(&format!("the comparison of {what}"))?;
-    let comparison =
-        Comparison::of(&name).ok_or_else(|| format!("{what} holds the comparison {name}"))?;
+    let comparison = crate::asset_schema::parse_enum(
+        "graph.condition",
+        "comparison",
+        fields.need("comparison")?,
+        &format!("the comparison of {what}"),
+        Comparison::of,
+    )?;
     let value = parameter_value(&mut fields, what)?;
     fields.done()?;
     Ok(GraphCondition::new(&parameter, comparison, value))

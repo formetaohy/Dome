@@ -167,6 +167,29 @@ impl MaterialAsset {
             &self.specular_color_image,
         ]
     }
+
+    pub fn texture_of(&self, slot: &str) -> Option<&MaterialTexture> {
+        match slot {
+            "base_color" => self.base_color_image.as_ref(),
+            "metallic_roughness" => self.metallic_roughness_image.as_ref(),
+            "normal" => self.normal_image.as_ref(),
+            "occlusion" => self.occlusion_image.as_ref(),
+            "emissive" => self.emissive_image.as_ref(),
+            "specular" => self.specular_image.as_ref(),
+            "specular_color" => self.specular_color_image.as_ref(),
+            "clearcoat" => self.clearcoat_image.as_ref(),
+            "clearcoat_roughness" => self.clearcoat_roughness_image.as_ref(),
+            "clearcoat_normal" => self.clearcoat_normal_image.as_ref(),
+            "sheen_color" => self.sheen_color_image.as_ref(),
+            "sheen_roughness" => self.sheen_roughness_image.as_ref(),
+            "anisotropy" => self.anisotropy_image.as_ref(),
+            "transmission" => self.transmission_image.as_ref(),
+            "thickness" => self.thickness_image.as_ref(),
+            "iridescence" => self.iridescence_image.as_ref(),
+            "iridescence_thickness" => self.iridescence_thickness_image.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

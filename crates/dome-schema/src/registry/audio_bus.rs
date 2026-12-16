@@ -14,9 +14,9 @@ use dome_scene::{Effect, Value};
 use dome_toml::Toml;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[
-    RuntimeField::writable("gain_db"),
-    RuntimeField::writable("mute"),
-    RuntimeField::writable("send_db"),
+    RuntimeField::writable_number("gain_db", FieldRange::between(-60.0, 12.0)),
+    RuntimeField::writable_boolean("mute"),
+    RuntimeField::writable_number("send_db", FieldRange::between(-60.0, 0.0)),
 ];
 static OBSERVED_FIELDS: &[&str] = &["parent", "send", "gain_db", "mute", "send_db"];
 

@@ -1,5 +1,7 @@
 use crate::component::ReferenceKind;
-use crate::field_schema::{FieldRange, FieldType};
+use crate::field_schema::{
+    FieldMetadata, FieldRange, FieldType, LengthRange, VectorSize, field_maps,
+};
 use crate::schema::EnumDomain;
 use dome_toml::Toml;
 use std::sync::LazyLock;
@@ -99,22 +101,22 @@ impl Entry {
         self.push(AssetField::new(name, FieldType::Bool))
     }
 
-    fn vector(self, name: &str, range: FieldRange) -> Self {
-        let mut field = AssetField::new(name, FieldType::Vector);
+    fn vector(self, name: &str, range: FieldRange, size: VectorSize) -> Self {
+        let mut field = AssetField::new(name, FieldType::Vector(size));
         field.range = Some(range);
         self.push(field)
     }
 
-    fn texts(self, name: &str) -> Self {
-        self.push(AssetField::new(name, FieldType::Texts))
+    fn texts(self, name: &str, length: LengthRange) -> Self {
+        self.push(AssetField::new(name, FieldType::Texts(length)))
     }
 
     fn object(self, name: &str) -> Self {
         self.push(AssetField::new(name, FieldType::Object))
     }
 
-    fn object_list(self, name: &str) -> Self {
-        self.push(AssetField::new(name, FieldType::Objects))
+    fn object_list(self, name: &str, length: LengthRange) -> Self {
+        self.push(AssetField::new(name, FieldType::Objects(length)))
     }
 
     fn references(mut self, name: &str, references: &'static [ReferenceKind]) -> Self {
@@ -158,31 +160,6 @@ impl Entry {
             .iter()
             .map(|field| field.name.clone())
             .collect::<Vec<_>>();
-        let types = self
-            .fields
-            .iter()
-            .map(|field| (field.name.as_str(), Toml::string(field.kind.name())));
-        let ranges = self
-            .fields
-            .iter()
-            .filter_map(|field| field.range.map(|range| (field.name.as_str(), range.toml())));
-        let enums = self.fields.iter().filter_map(|field| {
-            field
-                .domain
-                .map(|domain| (field.name.as_str(), Toml::string(domain)))
-        });
-        let references = self.fields.iter().map(|field| {
-            (
-                field.name.as_str(),
-                Toml::array(
-                    field
-                        .references
-                        .iter()
-                        .map(|kind| Toml::string(kind.name()))
-                        .collect(),
-                ),
-            )
-        });
         let one_of = self.one_of.iter().map(|group| strings(group)).collect();
         let mut fields = vec![("name", Toml::string(self.name))];
         if let Some(required) = self.required {
@@ -192,10 +169,13 @@ impl Entry {
         fields.push(("required_fields", strings(&self.required_fields)));
         fields.push(("defaults", Toml::object(self.defaults.clone())));
         fields.push(("one_of", Toml::array(one_of)));
-        fields.push(("types", Toml::object(types)));
-        fields.push(("ranges", Toml::object(ranges)));
-        fields.push(("enums", Toml::object(enums)));
-        fields.push(("references", Toml::object(references)));
+        fields.extend(field_maps(self.fields.iter().map(|field| FieldMetadata {
+            name: field.name.as_str(),
+            kind: field.kind,
+            range: field.range,
+            domain: field.domain,
+            references: field.references,
+        })));
         if self.required.is_some() {
             fields.push(("objects", strings(&self.objects)));
         }
@@ -247,7 +227,7 @@ const TEXTURE_SLOTS: [&str; 17] = [
 fn material_entry() -> Entry {
     let mut entry = Entry::asset("materials", true)
         .text("id")
-        .vector("base_color", FieldRange::unit())
+        .vector("base_color", FieldRange::unit(), VectorSize::Three)
         .number("alpha", FieldRange::unit())
         .enum_text("alpha_mode", "alpha_mode")
         .number("alpha_cutoff", FieldRange::unit())
@@ -256,7 +236,7 @@ fn material_entry() -> Entry {
         .number("roughness", FieldRange::unit())
         .number("normal_scale", FieldRange::finite())
         .number("occlusion_strength", FieldRange::unit())
-        .vector("emissive", FieldRange::unit())
+        .vector("emissive", FieldRange::unit(), VectorSize::Three)
         .number("emissive_strength", FieldRange::non_negative())
         .number("dielectric", FieldRange::unit())
         .boolean("unlit")
@@ -264,15 +244,19 @@ fn material_entry() -> Entry {
         .number("clearcoat_roughness", FieldRange::unit())
         .number("clearcoat_normal_scale", FieldRange::finite())
         .number("specular", FieldRange::unit())
-        .vector("specular_color", FieldRange::non_negative())
-        .vector("sheen_color", FieldRange::unit())
+        .vector(
+            "specular_color",
+            FieldRange::non_negative(),
+            VectorSize::Three,
+        )
+        .vector("sheen_color", FieldRange::unit(), VectorSize::Three)
         .number("sheen_roughness", FieldRange::unit())
         .number("anisotropy", FieldRange::unit())
         .number("anisotropy_rotation", FieldRange::finite())
         .number("ior", FieldRange::at_least(1.0))
         .number("transmission", FieldRange::unit())
         .number("thickness", FieldRange::non_negative())
-        .vector("attenuation_color", FieldRange::unit())
+        .vector("attenuation_color", FieldRange::unit(), VectorSize::Three)
         .number(
             "attenuation_distance",
             FieldRange::positive().infinite_allowed(),
@@ -375,7 +359,7 @@ fn entries() -> Vec<Entry> {
         Entry::asset("meshes", true)
             .text("id")
             .enum_text("shape", "mesh_shape")
-            .object_list("vertices")
+            .object_list("vertices", LengthRange::at_least(3).multiple_of(3))
             .reference_text("model", MODEL_REF)
             .whole("mesh")
             .whole("primitive")
@@ -387,15 +371,15 @@ fn entries() -> Vec<Entry> {
             .text("id")
             .reference_text("model", MODEL_REF)
             .whole("animation")
-            .texts("targets")
+            .texts("targets", LengthRange::at_least(1))
             .references("targets", ANIMATION_TARGET_REFS)
             .required_fields(&["id", "model", "animation", "targets"]),
         Entry::asset("graphs", false)
             .text("id")
             .text("entry")
-            .object_list("parameters")
-            .object_list("states")
-            .object_list("transitions")
+            .object_list("parameters", LengthRange::any())
+            .object_list("states", LengthRange::at_least(1))
+            .object_list("transitions", LengthRange::any())
             .required_fields(&["id", "entry", "states"])
             .default("parameters", Toml::array(Vec::new()))
             .default("transitions", Toml::array(Vec::new()))
@@ -411,20 +395,20 @@ fn entries() -> Vec<Entry> {
 fn objects() -> Vec<Entry> {
     vec![
         Entry::schema_object("mesh.vertex")
-            .vector("position", FieldRange::finite())
-            .vector("normal", FieldRange::finite())
-            .vector("uv", FieldRange::finite())
-            .vector("uv1", FieldRange::finite())
-            .vector("color", FieldRange::finite())
-            .vector("tangent", FieldRange::finite())
+            .vector("position", FieldRange::finite(), VectorSize::Three)
+            .vector("normal", FieldRange::finite(), VectorSize::Three)
+            .vector("uv", FieldRange::finite(), VectorSize::Two)
+            .vector("uv1", FieldRange::finite(), VectorSize::Two)
+            .vector("color", FieldRange::finite(), VectorSize::Four)
+            .vector("tangent", FieldRange::finite(), VectorSize::Four)
             .required_fields(&["position", "normal", "uv"])
             .default("uv1", numbers(&[0.0, 0.0]))
             .default("color", numbers(&[1.0, 1.0, 1.0, 1.0]))
             .default("tangent", numbers(&[0.0, 0.0, 0.0, 0.0])),
         Entry::schema_object("material.texture_transform")
-            .vector("offset", FieldRange::finite())
+            .vector("offset", FieldRange::finite(), VectorSize::Two)
             .number("rotation", FieldRange::finite())
-            .vector("scale", FieldRange::finite())
+            .vector("scale", FieldRange::finite(), VectorSize::Two)
             .default("offset", numbers(&[0.0, 0.0]))
             .default("rotation", Toml::from(0.0))
             .default("scale", numbers(&[1.0, 1.0])),
@@ -436,7 +420,7 @@ fn objects() -> Vec<Entry> {
             .number("mie", FieldRange::non_negative())
             .number("mie_anisotropy", FieldRange::exclusive_between(-1.0, 1.0))
             .number("ozone", FieldRange::non_negative())
-            .vector("ground_albedo", FieldRange::unit())
+            .vector("ground_albedo", FieldRange::unit(), VectorSize::Three)
             .number(
                 "altitude",
                 FieldRange::at_least(0.0)
@@ -470,7 +454,7 @@ fn objects() -> Vec<Entry> {
             .text("to")
             .number("fade", FieldRange::non_negative())
             .number("exit", FieldRange::unit())
-            .object_list("conditions")
+            .object_list("conditions", LengthRange::any())
             .required_fields(&["from", "to", "fade", "exit"])
             .default("conditions", Toml::array(Vec::new())),
         Entry::schema_object("graph.condition")
@@ -494,17 +478,181 @@ fn entry_of(name: &str) -> &'static Entry {
         .unwrap_or_else(|| panic!("the schema holds no entry {name}"))
 }
 
+pub fn entry_fields(name: &str) -> Vec<FieldMetadata<'static>> {
+    entry_of(name)
+        .fields
+        .iter()
+        .map(|field| FieldMetadata {
+            name: field.name.as_str(),
+            kind: field.kind,
+            range: field.range,
+            domain: field.domain,
+            references: field.references,
+        })
+        .collect()
+}
+
+fn field_of(entry: &str, field: &str) -> &'static AssetField {
+    entry_of(entry)
+        .fields
+        .iter()
+        .find(|held| held.name == field)
+        .unwrap_or_else(|| panic!("the schema entry {entry} holds no field {field}"))
+}
+
+fn enum_values(domain: &str) -> &'static [&'static str] {
+    ENUM_DOMAINS
+        .iter()
+        .find(|held| held.name == domain)
+        .map(|held| held.values)
+        .unwrap_or_else(|| panic!("the schema declares no enum domain {domain}"))
+}
+
+fn check_domain_value(domain: &str, value: &str, what: &str) -> Result<(), String> {
+    if enum_values(domain).contains(&value) {
+        Ok(())
+    } else {
+        Err(format!("{what} holds {value}, which is no {domain}"))
+    }
+}
+
+fn check_field_domain(field: &AssetField, value: &Toml, what: &str) -> Result<(), String> {
+    let Some(domain) = field.domain else {
+        return Ok(());
+    };
+    match field.kind {
+        FieldType::Text => {
+            let name = value.clone().string_value(what)?;
+            check_domain_value(domain, &name, what)
+        }
+        FieldType::Texts(_) => {
+            for item in value.clone().array_items(what)? {
+                let name = item.string_value(what)?;
+                check_domain_value(domain, &name, what)?;
+            }
+            Ok(())
+        }
+        _ => panic!(
+            "the schema field {} bounds the enum domain {domain} on no text field",
+            field.name
+        ),
+    }
+}
+
 pub(crate) fn check_entry(name: &str, value: &Toml, what: &str) -> Result<(), String> {
     let entry = entry_of(name);
     for (key, held) in value.clone().object_fields(what)? {
         let Some(field) = entry.fields.iter().find(|field| field.name == key) else {
             continue;
         };
-        field
-            .kind
-            .check_value(&held, field.range, &format!("the {key} of {what}"))?;
+        let field_what = format!("the {key} of {what}");
+        field.kind.check_value(&held, field.range, &field_what)?;
+        check_field_domain(field, &held, &field_what)?;
     }
     Ok(())
+}
+
+pub(crate) fn parse_enum<T>(
+    entry: &str,
+    field: &str,
+    value: Toml,
+    what: &str,
+    convert: impl Fn(&str) -> Option<T>,
+) -> Result<T, String> {
+    let held = field_of(entry, field);
+    let domain = held
+        .domain
+        .unwrap_or_else(|| panic!("the schema field {entry}.{field} declares no enum domain"));
+    let name = value.string_value(what)?;
+    check_domain_value(domain, &name, what)?;
+    match convert(&name) {
+        Some(value) => Ok(value),
+        None => panic!("the schema domain {domain} lists {name} which its parser rejects"),
+    }
+}
+
+pub(crate) fn parse_reference(
+    entry: &str,
+    field: &str,
+    value: Toml,
+    what: &str,
+) -> Result<String, String> {
+    let held = field_of(entry, field);
+    assert!(
+        !held.references.is_empty(),
+        "the schema field {entry}.{field} declares no references"
+    );
+    let id = value.string_value(what)?;
+    if !crate::valid_id(&id) {
+        let names = held
+            .references
+            .iter()
+            .map(|kind| kind.name())
+            .collect::<Vec<_>>()
+            .join(" or ");
+        return Err(format!("{what} holds the {names} id {id}"));
+    }
+    Ok(id)
+}
+
+pub(crate) fn check_references(
+    scene: &crate::scene::Scene,
+    entry: &str,
+    value: &Toml,
+    what: &str,
+) -> Result<(), String> {
+    for (key, held) in value.clone().object_fields(what)? {
+        let Some(field) = entry_of(entry)
+            .fields
+            .iter()
+            .find(|field| field.name == key)
+        else {
+            continue;
+        };
+        if field.references.is_empty() {
+            continue;
+        }
+        let field_what = format!("the {key} of {what}");
+        let ids = match field.kind {
+            FieldType::Text => vec![held.string_value(&field_what)?],
+            FieldType::Texts(_) => held
+                .array_items(&field_what)?
+                .into_iter()
+                .map(|item| item.string_value(&field_what))
+                .collect::<Result<Vec<_>, String>>()?,
+            _ => panic!("the schema field {entry}.{key} declares references on no text field"),
+        };
+        for id in ids {
+            if !crate::valid_id(&id) {
+                return Err(format!("{field_what} holds the id {id}"));
+            }
+            if !field
+                .references
+                .iter()
+                .any(|kind| scene.holds_reference(*kind, &id))
+            {
+                let names = field
+                    .references
+                    .iter()
+                    .map(|kind| kind.name())
+                    .collect::<Vec<_>>()
+                    .join(" or ");
+                return Err(format!(
+                    "{field_what} names the {names} {id}, which the scene does not hold"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn reference_fields(entry: &str) -> Vec<&'static str> {
+    entry_of(entry)
+        .fields
+        .iter()
+        .filter(|field| !field.references.is_empty())
+        .map(|field| field.name.as_str())
+        .collect()
 }
 
 pub fn asset_schema() -> Toml {
@@ -1097,7 +1245,7 @@ mod tests {
                 &Toml::object([("states", Toml::array(Vec::new()))]),
                 "g",
             )
-            .is_ok()
+            .is_err()
         );
         assert!(
             check_entry(
@@ -1107,5 +1255,180 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn vector_dimensions_and_length_bounds_are_declared_and_enforced() {
+        let value = |fields: &[(String, Toml)], key: &str| {
+            entry_field(fields, key)
+                .unwrap_or_else(|| panic!("the entry holds {key}"))
+                .clone()
+        };
+        let entries = by_name(asset_schema());
+        let entry = |name: &str| {
+            entries
+                .iter()
+                .find(|(held, _)| held == name)
+                .unwrap()
+                .1
+                .clone()
+        };
+        let objects = by_name(object_schema());
+        let object = |name: &str| {
+            objects
+                .iter()
+                .find(|(held, _)| held == name)
+                .unwrap()
+                .1
+                .clone()
+        };
+        let map = |fields: &[(String, Toml)], key: &str| {
+            entry_field(fields, key)
+                .unwrap_or_else(|| panic!("the entry holds {key}"))
+                .clone()
+                .object_fields(key)
+                .unwrap()
+        };
+        let dimensions = map(&entry("materials"), "dimensions");
+        assert_eq!(
+            value(&dimensions, "base_color")
+                .u64_value("dimension")
+                .unwrap(),
+            3
+        );
+        let vertex = map(&object("mesh.vertex"), "dimensions");
+        let dimension = |name: &str| value(&vertex, name).u64_value("dimension").unwrap();
+        assert_eq!(dimension("position"), 3);
+        assert_eq!(dimension("normal"), 3);
+        assert_eq!(dimension("uv"), 2);
+        assert_eq!(dimension("uv1"), 2);
+        assert_eq!(dimension("color"), 4);
+        assert_eq!(dimension("tangent"), 4);
+        let transform = map(&object("material.texture_transform"), "dimensions");
+        assert_eq!(
+            value(&transform, "offset").u64_value("dimension").unwrap(),
+            2
+        );
+        assert_eq!(
+            value(&transform, "scale").u64_value("dimension").unwrap(),
+            2
+        );
+        let mesh_lengths = map(&entry("meshes"), "lengths");
+        let vertices = value(&mesh_lengths, "vertices")
+            .object_fields("vertices bounds")
+            .unwrap();
+        assert_eq!(value(&vertices, "min").u64_value("minimum").unwrap(), 3);
+        assert_eq!(
+            value(&vertices, "multiple_of")
+                .u64_value("multiple")
+                .unwrap(),
+            3
+        );
+        let graph_lengths = map(&entry("graphs"), "lengths");
+        let states = value(&graph_lengths, "states")
+            .object_fields("states bounds")
+            .unwrap();
+        assert_eq!(value(&states, "min").u64_value("minimum").unwrap(), 1);
+        let animation_lengths = map(&entry("animations"), "lengths");
+        let targets = value(&animation_lengths, "targets")
+            .object_fields("targets bounds")
+            .unwrap();
+        assert_eq!(value(&targets, "min").u64_value("minimum").unwrap(), 1);
+
+        assert!(
+            check_entry(
+                "mesh.vertex",
+                &Toml::object([("position", numbers(&[1.0, 2.0]))]),
+                "v",
+            )
+            .is_err()
+        );
+        assert!(
+            check_entry(
+                "mesh.vertex",
+                &Toml::object([("position", numbers(&[1.0, 2.0, 3.0]))]),
+                "v",
+            )
+            .is_ok()
+        );
+        let vertex = Toml::object([("position", numbers(&[1.0, 2.0, 3.0]))]);
+        assert!(
+            check_entry(
+                "meshes",
+                &Toml::object([(
+                    "vertices",
+                    Toml::array(vec![vertex.clone(), vertex.clone()])
+                )]),
+                "m",
+            )
+            .is_err()
+        );
+        assert!(
+            check_entry(
+                "meshes",
+                &Toml::object([(
+                    "vertices",
+                    Toml::array(vec![vertex.clone(), vertex.clone(), vertex])
+                )]),
+                "m",
+            )
+            .is_ok()
+        );
+        assert!(
+            check_entry(
+                "animations",
+                &Toml::object([("targets", Toml::array(Vec::new()))]),
+                "a",
+            )
+            .is_err()
+        );
+        assert!(
+            check_entry(
+                "animations",
+                &Toml::object([("targets", Toml::array(vec![Toml::string("node")]))]),
+                "a",
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn enum_domains_and_references_drive_asset_parsing() {
+        for (entry, field, value) in [
+            ("materials", "alpha_mode", "opaque"),
+            ("materials", "base_color_coordinate", "first"),
+            ("images", "min_filter", "linear"),
+            ("images", "mip_filter", "nearest"),
+            ("images", "wrap_u", "clamp"),
+            ("meshes", "shape", "cube"),
+            ("graph.condition", "comparison", "equal"),
+        ] {
+            let valid = Toml::object([(field, Toml::string(value))]);
+            assert!(check_entry(entry, &valid, entry).is_ok(), "{entry}.{field}");
+            let invalid = Toml::object([(field, Toml::string("outside"))]);
+            let error = check_entry(entry, &invalid, entry)
+                .expect_err("an enum field rejects a value outside its domain");
+            assert!(error.contains(field), "{error}");
+        }
+        assert_eq!(
+            parse_reference(
+                "animations",
+                "targets",
+                Toml::string("target"),
+                "the target",
+            )
+            .unwrap(),
+            "target"
+        );
+        assert!(
+            parse_reference(
+                "animations",
+                "targets",
+                Toml::string("bad id"),
+                "the target",
+            )
+            .is_err()
+        );
+        assert_eq!(reference_fields("materials").len(), TEXTURE_SLOTS.len());
     }
 }

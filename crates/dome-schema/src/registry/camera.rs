@@ -9,9 +9,15 @@ use dome_scene::{Effect, Value};
 use dome_toml::Toml;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[
-    RuntimeField::writable("vertical_fov"),
-    RuntimeField::writable("near"),
-    RuntimeField::writable("far"),
+    RuntimeField::writable_number("vertical_fov", FieldRange::between(1.0, 179.0)),
+    RuntimeField::writable_number(
+        "near",
+        FieldRange::at_least(dome_render::abi::MIN_NEAR_PLANE),
+    ),
+    RuntimeField::writable_number(
+        "far",
+        FieldRange::greater_than(dome_render::abi::MIN_NEAR_PLANE),
+    ),
 ];
 static OBSERVED_FIELDS: &[&str] = &["vertical_fov", "near", "far"];
 

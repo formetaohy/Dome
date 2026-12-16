@@ -6,14 +6,16 @@ use dome_math::Vec3;
 use dome_physics::{BodyKind, RigidBody};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, number, vector_toml, with_axis};
-use dome_scene::{ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField};
+use dome_scene::{
+    ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField, VectorSize,
+};
 use dome_scene::{Effect, Value};
 use dome_toml::{Toml, floats};
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[
-    RuntimeField::writable("linear_velocity"),
-    RuntimeField::writable("angular_velocity"),
-    RuntimeField::writable("sleeping"),
+    RuntimeField::writable_vector("linear_velocity", FieldRange::finite(), VectorSize::Three),
+    RuntimeField::writable_vector("angular_velocity", FieldRange::finite(), VectorSize::Three),
+    RuntimeField::writable_boolean("sleeping"),
 ];
 static OBSERVED_FIELDS: &[&str] = &["linear_velocity", "angular_velocity", "sleeping"];
 
@@ -26,8 +28,9 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
         ComponentField::required("gravity_scale").number(FieldRange::finite()),
         ComponentField::required("linear_damping").number(FieldRange::non_negative()),
         ComponentField::required("angular_damping").number(FieldRange::non_negative()),
-        ComponentField::required("linear_velocity").vector(FieldRange::finite()),
-        ComponentField::required("angular_velocity").vector(FieldRange::finite()),
+        ComponentField::required("linear_velocity").vector(FieldRange::finite(), VectorSize::Three),
+        ComponentField::required("angular_velocity")
+            .vector(FieldRange::finite(), VectorSize::Three),
         ComponentField::required("can_sleep").boolean(),
     ],
     runtime_fields: RUNTIME_FIELDS,

@@ -126,6 +126,19 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        let project_types = field(&project, "types")
+            .object_fields("project types")
+            .unwrap();
+        assert_eq!(
+            field(&project_types, "format")
+                .string_value("type")
+                .unwrap(),
+            "text"
+        );
+        assert_eq!(
+            field(&project_types, "name").string_value("type").unwrap(),
+            "text"
+        );
         let prefab = field(&fields, "prefab")
             .object_fields("the prefab section")
             .unwrap();
@@ -149,6 +162,12 @@ mod tests {
             "journal.step",
             "journal.touch",
             "journal.gesture",
+            "command",
+            "command.positional",
+            "command.flag",
+            "command.requirement",
+            "command.conflict",
+            "command.choice",
         ] {
             assert!(objects.iter().any(|held| held == name), "{name}");
         }
@@ -175,6 +194,7 @@ mod tests {
             "body_kind",
             "joint_kind",
             "audio_filter_kind",
+            "command_value_kind",
         ] {
             assert!(
                 enums.iter().any(|(held, _)| held == name),

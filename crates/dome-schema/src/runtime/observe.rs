@@ -6,7 +6,6 @@ use dome_toml::Toml;
 
 pub(crate) const FORMAT: &str = "dome_observe";
 pub(crate) const DOCUMENT_FIELDS: &[&str] = &["format", "frames", "digest", "nodes", "materials"];
-pub(crate) const NODE_FIELDS: &[&str] = &["id", "entity", "transform", "world_transform"];
 pub(crate) const NODE_REQUIRED_FIELDS: &[&str] = &["id", "entity"];
 
 pub fn observe_document(world: &World, registry: &Registry, frames: u64, digest: u64) -> Toml {

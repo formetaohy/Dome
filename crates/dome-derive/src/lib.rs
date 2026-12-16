@@ -126,7 +126,7 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         }
         if options.runtime {
             runtime.push(quote! {
-                ::dome_scene::__private::RuntimeField::writable(#field_name)
+                ::dome_scene::__private::RuntimeField::writable_value(#field_name)
             });
             observed_fields.push(quote! {
                 #field_name

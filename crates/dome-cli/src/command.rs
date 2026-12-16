@@ -1,5 +1,8 @@
 use crate::failure::Failure;
 use crate::validate::DetailSort;
+use dome_scene::{
+    EnumDomain, FieldMetadata, FieldRange, FieldType, LengthRange, described_object, field_maps,
+};
 use dome_schema::SchemaFragment;
 use dome_toml::Toml;
 use std::collections::BTreeMap;
@@ -20,6 +23,9 @@ pub(crate) enum ValueKind {
 }
 
 impl ValueKind {
+    const NAMES: &'static [&'static str] =
+        &["switch", "text", "folder", "file", "u8", "u32", "u64"];
+
     const fn name(self) -> &'static str {
         match self {
             Self::Switch => "switch",
@@ -220,6 +226,50 @@ fn command_usage(spec: &CommandSpec) -> String {
     parts.join(" ")
 }
 
+static COMMAND_ENUMS: &[EnumDomain] = &[EnumDomain {
+    name: "command_value_kind",
+    values: ValueKind::NAMES,
+}];
+
+fn empty_object() -> Toml {
+    Toml::object(std::iter::empty::<(&str, Toml)>())
+}
+
+fn text_field(name: &'static str) -> FieldMetadata<'static> {
+    FieldMetadata {
+        name,
+        kind: FieldType::Text,
+        range: None,
+        domain: None,
+        references: &[],
+    }
+}
+
+fn command_fields() -> Vec<FieldMetadata<'static>> {
+    let objects = FieldType::Objects(LengthRange::any());
+    ["name", "usage"]
+        .into_iter()
+        .chain([
+            "positionals",
+            "flags",
+            "required_unless",
+            "conflicts",
+            "choices",
+        ])
+        .map(|name| FieldMetadata {
+            name,
+            kind: if name == "name" || name == "usage" {
+                FieldType::Text
+            } else {
+                objects
+            },
+            range: None,
+            domain: None,
+            references: &[],
+        })
+        .collect()
+}
+
 pub(crate) fn schema() -> SchemaFragment {
     let commands = COMMANDS
         .iter()
@@ -262,7 +312,10 @@ pub(crate) fn schema() -> SchemaFragment {
                 .conflicts
                 .iter()
                 .map(|(first, second)| {
-                    Toml::array(vec![Toml::string(*first), Toml::string(*second)])
+                    Toml::object([
+                        ("first", Toml::string(*first)),
+                        ("second", Toml::string(*second)),
+                    ])
                 })
                 .collect::<Vec<_>>();
             let choices = spec
@@ -288,7 +341,7 @@ pub(crate) fn schema() -> SchemaFragment {
                     Toml::object(fields)
                 })
                 .collect::<Vec<_>>();
-            Toml::object([
+            let mut entries = vec![
                 ("name", Toml::string(spec.name)),
                 (
                     "usage",
@@ -299,10 +352,93 @@ pub(crate) fn schema() -> SchemaFragment {
                 ("required_unless", Toml::array(required_unless)),
                 ("conflicts", Toml::array(conflicts)),
                 ("choices", Toml::array(choices)),
-            ])
+            ];
+            entries.extend(field_maps(command_fields()));
+            Toml::object(entries)
         })
         .collect::<Vec<_>>();
-    SchemaFragment::new("commands", Toml::array(commands), Vec::new())
+    let positional = [
+        text_field("name"),
+        FieldMetadata {
+            name: "kind",
+            kind: FieldType::Text,
+            range: None,
+            domain: Some("command_value_kind"),
+            references: &[],
+        },
+    ];
+    let flag = [
+        text_field("name"),
+        FieldMetadata {
+            name: "kind",
+            kind: FieldType::Text,
+            range: None,
+            domain: Some("command_value_kind"),
+            references: &[],
+        },
+        FieldMetadata {
+            name: "default",
+            kind: FieldType::Whole,
+            range: Some(FieldRange::non_negative()),
+            domain: None,
+            references: &[],
+        },
+    ];
+    let requirement = [text_field("flag"), text_field("unless")];
+    let conflict = [text_field("first"), text_field("second")];
+    let choice = [
+        text_field("name"),
+        FieldMetadata {
+            name: "flags",
+            kind: FieldType::Texts(LengthRange::any()),
+            range: None,
+            domain: None,
+            references: &[],
+        },
+        text_field("default"),
+    ];
+    let objects = vec![
+        described_object(
+            "command.positional",
+            &positional,
+            &["name", "kind"],
+            empty_object(),
+        ),
+        described_object("command.flag", &flag, &["name", "kind"], empty_object()),
+        described_object(
+            "command.requirement",
+            &requirement,
+            &["flag", "unless"],
+            empty_object(),
+        ),
+        described_object(
+            "command.conflict",
+            &conflict,
+            &["first", "second"],
+            empty_object(),
+        ),
+        described_object(
+            "command.choice",
+            &choice,
+            &["name", "flags"],
+            empty_object(),
+        ),
+        described_object(
+            "command",
+            &command_fields(),
+            &[
+                "name",
+                "usage",
+                "positionals",
+                "flags",
+                "required_unless",
+                "conflicts",
+                "choices",
+            ],
+            empty_object(),
+        ),
+    ];
+    SchemaFragment::new("commands", Toml::array(commands), objects).with_enums(COMMAND_ENUMS)
 }
 
 pub(crate) enum Command {
@@ -585,15 +721,6 @@ mod tests {
             .clone()
     }
 
-    fn list(value: Toml) -> Vec<String> {
-        value
-            .array_items("a list")
-            .unwrap()
-            .into_iter()
-            .map(|item| item.string_value("a list item").unwrap())
-            .collect()
-    }
-
     fn flags(items: impl Iterator<Item = String>) -> Result<PlayFlags, Failure> {
         let command = parse(args(&["play"]).chain(items))?;
         let Command::Play(held) = command else {
@@ -806,11 +933,15 @@ mod tests {
                 .array_items("conflicts")
                 .unwrap()
                 .into_iter()
-                .map(list)
+                .map(|entry| entry.object_fields("a conflict").unwrap())
                 .collect::<Vec<_>>();
             assert_eq!(conflicts.len(), spec.conflicts.len());
-            for (pair, (first, second)) in conflicts.iter().zip(spec.conflicts) {
-                assert_eq!(pair, &vec![String::from(*first), String::from(*second)]);
+            for (entry, (first, second)) in conflicts.iter().zip(spec.conflicts) {
+                assert_eq!(field(entry, "first").string_value("first").unwrap(), *first);
+                assert_eq!(
+                    field(entry, "second").string_value("second").unwrap(),
+                    *second
+                );
             }
             let required_unless = field(&fields, "required_unless")
                 .array_items("required_unless")
@@ -837,6 +968,101 @@ mod tests {
         assert!(usage.contains("--record"));
         assert!(usage.contains("--observe"));
         assert!(usage.contains("--by-path"));
+    }
+
+    #[test]
+    fn schema_describes_command_objects_with_metadata() {
+        let fragment = schema();
+        assert_eq!(fragment.enums.len(), 1);
+        assert_eq!(fragment.enums[0].name, "command_value_kind");
+        assert_eq!(fragment.enums[0].values, ValueKind::NAMES);
+        for spec in COMMANDS {
+            for positional in spec.positionals {
+                assert!(ValueKind::NAMES.contains(&positional.kind.name()));
+            }
+            for flag in spec.flags {
+                assert!(ValueKind::NAMES.contains(&flag.kind.name()));
+            }
+        }
+        let objects = fragment
+            .objects
+            .into_iter()
+            .map(|object| {
+                let fields = object.object_fields("an object").unwrap();
+                (field(&fields, "name").string_value("name").unwrap(), fields)
+            })
+            .collect::<Vec<_>>();
+        let names = objects
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>();
+        for expected in [
+            "command.positional",
+            "command.flag",
+            "command.requirement",
+            "command.conflict",
+            "command.choice",
+            "command",
+        ] {
+            assert!(names.contains(&expected), "{expected}");
+        }
+        let object = |name: &str| {
+            objects
+                .iter()
+                .find(|(held, _)| held == name)
+                .unwrap()
+                .1
+                .clone()
+        };
+        let map =
+            |fields: &[(String, Toml)], key: &str| field(fields, key).object_fields(key).unwrap();
+        let flag = object("command.flag");
+        let types = map(&flag, "types");
+        assert_eq!(field(&types, "kind").string_value("type").unwrap(), "text");
+        assert_eq!(
+            field(&types, "default").string_value("type").unwrap(),
+            "whole"
+        );
+        let enums = map(&flag, "enums");
+        assert_eq!(
+            field(&enums, "kind").string_value("kind").unwrap(),
+            "command_value_kind"
+        );
+        let ranges = map(&flag, "ranges");
+        assert!(ranges.iter().any(|(key, _)| key == "default"));
+        let choice = object("command.choice");
+        let types = map(&choice, "types");
+        assert_eq!(
+            field(&types, "flags").string_value("type").unwrap(),
+            "texts"
+        );
+        let conflict = object("command.conflict");
+        assert_eq!(list_fields(&conflict), ["first", "second"]);
+        let command = object("command");
+        assert_eq!(
+            map(&command, "types")
+                .iter()
+                .map(|(key, _)| key.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "name",
+                "usage",
+                "positionals",
+                "flags",
+                "required_unless",
+                "conflicts",
+                "choices"
+            ]
+        );
+    }
+
+    fn list_fields(object: &[(String, Toml)]) -> Vec<String> {
+        field(object, "fields")
+            .array_items("fields")
+            .unwrap()
+            .into_iter()
+            .map(|item| item.string_value("field").unwrap())
+            .collect()
     }
 
     #[test]

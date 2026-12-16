@@ -6,14 +6,16 @@ use dome_math::Vec3;
 use dome_physics::{Character, Collider};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, finite, no_axis, number, vector_toml, with_axis};
-use dome_scene::{ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField};
+use dome_scene::{
+    ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField, VectorSize,
+};
 use dome_scene::{Effect, Value};
 use dome_toml::Toml;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[
-    RuntimeField::writable("velocity"),
-    RuntimeField::read_only("grounded"),
-    RuntimeField::read_only("ground_normal"),
+    RuntimeField::writable_vector("velocity", FieldRange::finite(), VectorSize::Three),
+    RuntimeField::read_only_boolean("grounded"),
+    RuntimeField::read_only_vector("ground_normal", FieldRange::finite(), VectorSize::Three),
 ];
 static OBSERVED_FIELDS: &[&str] = &["velocity", "grounded", "ground_normal"];
 

@@ -8,14 +8,18 @@ use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::field::{Axis, vector_toml, with_axis};
 use dome_scene::{
-    ComponentField, ComponentFields, ComponentSpec, FieldDefault, FieldRange, Reach, ReferenceKind,
-    RuntimeField,
+    ComponentField, ComponentFields, ComponentSpec, FieldDefault, FieldRange, LengthRange, Reach,
+    ReferenceKind, RuntimeField, VectorSize,
 };
 use dome_scene::{Effect, Value};
 use dome_scene::{MaterialId, MeshId};
 use dome_toml::{Fields, Toml, floats};
 
-static RUNTIME_FIELDS: &[RuntimeField] = &[RuntimeField::writable("tint")];
+static RUNTIME_FIELDS: &[RuntimeField] = &[RuntimeField::writable_vector(
+    "tint",
+    FieldRange::non_negative(),
+    VectorSize::Three,
+)];
 static OBSERVED_FIELDS: &[&str] = &["tint"];
 
 const MAX_INSTANCES: usize = 4096;
@@ -30,10 +34,11 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
         ComponentField::required("material")
             .text()
             .reference(ReferenceKind::Material),
-        ComponentField::required("tint").vector(FieldRange::non_negative()),
+        ComponentField::required("tint").vector(FieldRange::non_negative(), VectorSize::Three),
         ComponentField::default("morph_weights", FieldDefault::Numbers(&[]))
-            .numbers(FieldRange::finite()),
-        ComponentField::default("instances", FieldDefault::Numbers(&[])).objects(),
+            .numbers(FieldRange::finite(), LengthRange::at_most(4)),
+        ComponentField::default("instances", FieldDefault::Numbers(&[]))
+            .objects(LengthRange::at_most(MAX_INSTANCES)),
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
@@ -236,11 +241,6 @@ impl SceneComponent for MeshRef {
                 .array_items(&format!("the morph weights of {what}"))?;
             if items.is_empty() {
                 None
-            } else if items.len() > 4 {
-                return Err(format!(
-                    "the mesh of {what} holds {} morph weights where one to four stand",
-                    items.len()
-                ));
             } else {
                 let mut held = [0.0f32; 4];
                 for (at, item) in items.into_iter().enumerate() {
@@ -253,12 +253,6 @@ impl SceneComponent for MeshRef {
             let items = fields
                 .take("instances")?
                 .array_items(&format!("the instances of {what}"))?;
-            if items.len() > MAX_INSTANCES {
-                return Err(format!(
-                    "the mesh of {what} holds {} instances where at most {MAX_INSTANCES} stand",
-                    items.len(),
-                ));
-            }
             let mut held = Vec::with_capacity(items.len());
             for (at, item) in items.into_iter().enumerate() {
                 let iwhat = format!("instance {at} of {what}");

@@ -15,13 +15,16 @@ use dome_scene::field::{Axis, no_axis, number, vector_toml, with_axis};
 use dome_scene::valid_id;
 use dome_scene::{
     ComponentField, ComponentFields, ComponentSpec, FieldDefault, FieldRange, Reach, ReferenceKind,
-    RuntimeField,
+    RuntimeField, VectorSize,
 };
 use dome_scene::{Effect, Value};
 use dome_toml::{Toml, floats};
 use std::f32::consts::PI;
 
-static RUNTIME_FIELDS: &[RuntimeField] = &[RuntimeField::writable("motor_speed")];
+static RUNTIME_FIELDS: &[RuntimeField] = &[RuntimeField::writable_number(
+    "motor_speed",
+    FieldRange::finite(),
+)];
 static OBSERVED_FIELDS: &[&str] = &[
     "other",
     "kind",
@@ -49,9 +52,9 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
             .text()
             .reference(ReferenceKind::Node),
         ComponentField::required("kind").text().domain("joint_kind"),
-        ComponentField::required("anchor").vector(FieldRange::finite()),
-        ComponentField::required("other_anchor").vector(FieldRange::finite()),
-        ComponentField::required("axis").vector(FieldRange::finite()),
+        ComponentField::required("anchor").vector(FieldRange::finite(), VectorSize::Three),
+        ComponentField::required("other_anchor").vector(FieldRange::finite(), VectorSize::Three),
+        ComponentField::required("axis").vector(FieldRange::finite(), VectorSize::Three),
         ComponentField::required("rest_length").number(FieldRange::non_negative()),
         ComponentField::required("collide").boolean(),
         ComponentField::required("limit").boolean(),

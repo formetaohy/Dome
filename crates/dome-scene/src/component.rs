@@ -1,5 +1,5 @@
 use crate::field::Axis;
-use crate::field_schema::{FieldRange, FieldType};
+use crate::field_schema::{FieldRange, FieldType, LengthRange, VectorSize};
 use crate::model::ModelEntry;
 use crate::node::Node;
 use crate::scene::Scene;
@@ -53,6 +53,22 @@ impl ReferenceKind {
             Self::Environment => "environment",
         }
     }
+
+    pub const fn slice(self) -> &'static [Self] {
+        match self {
+            Self::Node => &[Self::Node],
+            Self::Mesh => &[Self::Mesh],
+            Self::Material => &[Self::Material],
+            Self::Image => &[Self::Image],
+            Self::Model => &[Self::Model],
+            Self::Skin => &[Self::Skin],
+            Self::Animation => &[Self::Animation],
+            Self::Sound => &[Self::Sound],
+            Self::Graph => &[Self::Graph],
+            Self::AudioBus => &[Self::AudioBus],
+            Self::Environment => &[Self::Environment],
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,25 +107,152 @@ impl RuntimeAccess {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RuntimeField {
     pub pattern: &'static str,
     pub access: RuntimeAccess,
+    pub kind: FieldType,
+    pub range: Option<FieldRange>,
+    pub domain: Option<&'static str>,
+    pub references: &'static [ReferenceKind],
 }
 
 impl RuntimeField {
-    pub const fn writable(pattern: &'static str) -> Self {
+    const fn number(pattern: &'static str, access: RuntimeAccess, range: FieldRange) -> Self {
         Self {
             pattern,
-            access: RuntimeAccess::Writable,
+            access,
+            kind: FieldType::Number,
+            range: Some(range),
+            domain: None,
+            references: &[],
         }
     }
 
-    pub const fn read_only(pattern: &'static str) -> Self {
+    const fn whole(pattern: &'static str, access: RuntimeAccess, range: FieldRange) -> Self {
         Self {
             pattern,
-            access: RuntimeAccess::ReadOnly,
+            access,
+            kind: FieldType::Whole,
+            range: Some(range),
+            domain: None,
+            references: &[],
         }
+    }
+
+    const fn boolean(pattern: &'static str, access: RuntimeAccess) -> Self {
+        Self {
+            pattern,
+            access,
+            kind: FieldType::Bool,
+            range: None,
+            domain: None,
+            references: &[],
+        }
+    }
+
+    const fn text(pattern: &'static str, access: RuntimeAccess) -> Self {
+        Self {
+            pattern,
+            access,
+            kind: FieldType::Text,
+            range: None,
+            domain: None,
+            references: &[],
+        }
+    }
+
+    const fn vector(
+        pattern: &'static str,
+        access: RuntimeAccess,
+        range: FieldRange,
+        size: VectorSize,
+    ) -> Self {
+        Self {
+            pattern,
+            access,
+            kind: FieldType::Vector(size),
+            range: Some(range),
+            domain: None,
+            references: &[],
+        }
+    }
+
+    const fn value(pattern: &'static str, access: RuntimeAccess) -> Self {
+        Self {
+            pattern,
+            access,
+            kind: FieldType::Value,
+            range: None,
+            domain: None,
+            references: &[],
+        }
+    }
+
+    pub const fn writable_number(pattern: &'static str, range: FieldRange) -> Self {
+        Self::number(pattern, RuntimeAccess::Writable, range)
+    }
+
+    pub const fn read_only_number(pattern: &'static str, range: FieldRange) -> Self {
+        Self::number(pattern, RuntimeAccess::ReadOnly, range)
+    }
+
+    pub const fn writable_whole(pattern: &'static str, range: FieldRange) -> Self {
+        Self::whole(pattern, RuntimeAccess::Writable, range)
+    }
+
+    pub const fn read_only_whole(pattern: &'static str, range: FieldRange) -> Self {
+        Self::whole(pattern, RuntimeAccess::ReadOnly, range)
+    }
+
+    pub const fn writable_boolean(pattern: &'static str) -> Self {
+        Self::boolean(pattern, RuntimeAccess::Writable)
+    }
+
+    pub const fn read_only_boolean(pattern: &'static str) -> Self {
+        Self::boolean(pattern, RuntimeAccess::ReadOnly)
+    }
+
+    pub const fn writable_text(pattern: &'static str) -> Self {
+        Self::text(pattern, RuntimeAccess::Writable)
+    }
+
+    pub const fn read_only_text(pattern: &'static str) -> Self {
+        Self::text(pattern, RuntimeAccess::ReadOnly)
+    }
+
+    pub const fn writable_vector(
+        pattern: &'static str,
+        range: FieldRange,
+        size: VectorSize,
+    ) -> Self {
+        Self::vector(pattern, RuntimeAccess::Writable, range, size)
+    }
+
+    pub const fn read_only_vector(
+        pattern: &'static str,
+        range: FieldRange,
+        size: VectorSize,
+    ) -> Self {
+        Self::vector(pattern, RuntimeAccess::ReadOnly, range, size)
+    }
+
+    pub const fn writable_value(pattern: &'static str) -> Self {
+        Self::value(pattern, RuntimeAccess::Writable)
+    }
+
+    pub const fn read_only_value(pattern: &'static str) -> Self {
+        Self::value(pattern, RuntimeAccess::ReadOnly)
+    }
+
+    pub const fn domain(mut self, domain: &'static str) -> Self {
+        self.domain = Some(domain);
+        self
+    }
+
+    pub const fn reference(mut self, kind: ReferenceKind) -> Self {
+        self.references = kind.slice();
+        self
     }
 
     pub fn matches(&self, field: &str) -> bool {
@@ -164,7 +307,7 @@ pub struct ComponentField {
     pub domain: Option<&'static str>,
     pub kind: FieldType,
     pub range: Option<FieldRange>,
-    pub reference: Option<ReferenceKind>,
+    pub references: &'static [ReferenceKind],
 }
 
 impl ComponentField {
@@ -175,7 +318,7 @@ impl ComponentField {
             domain: None,
             kind: FieldType::Text,
             range: None,
-            reference: None,
+            references: &[],
         }
     }
 
@@ -185,7 +328,7 @@ impl ComponentField {
             FieldDefault::Whole(_) => FieldType::Whole,
             FieldDefault::Number(_) => FieldType::Number,
             FieldDefault::Text(_) => FieldType::Text,
-            FieldDefault::Numbers(_) => FieldType::Numbers,
+            FieldDefault::Numbers(_) => FieldType::Numbers(LengthRange::any()),
         };
         Self {
             name,
@@ -193,7 +336,7 @@ impl ComponentField {
             domain: None,
             kind,
             range: None,
-            reference: None,
+            references: &[],
         }
     }
 
@@ -221,20 +364,32 @@ impl ComponentField {
         self
     }
 
-    pub const fn vector(mut self, range: FieldRange) -> Self {
-        self.kind = FieldType::Vector;
+    pub const fn vector(mut self, range: FieldRange, size: VectorSize) -> Self {
+        self.kind = FieldType::Vector(size);
         self.range = Some(range);
         self
     }
 
-    pub const fn numbers(mut self, range: FieldRange) -> Self {
-        self.kind = FieldType::Numbers;
+    pub const fn numbers(mut self, range: FieldRange, length: LengthRange) -> Self {
+        self.kind = FieldType::Numbers(length);
         self.range = Some(range);
         self
     }
 
-    pub const fn objects(mut self) -> Self {
-        self.kind = FieldType::Objects;
+    pub const fn texts(mut self, length: LengthRange) -> Self {
+        self.kind = FieldType::Texts(length);
+        self.range = None;
+        self
+    }
+
+    pub const fn objects(mut self, length: LengthRange) -> Self {
+        self.kind = FieldType::Objects(length);
+        self.range = None;
+        self
+    }
+
+    pub const fn value(mut self) -> Self {
+        self.kind = FieldType::Value;
         self.range = None;
         self
     }
@@ -246,12 +401,12 @@ impl ComponentField {
             domain: Some(domain),
             kind: self.kind,
             range: self.range,
-            reference: self.reference,
+            references: self.references,
         }
     }
 
     pub const fn reference(mut self, kind: ReferenceKind) -> Self {
-        self.reference = Some(kind);
+        self.references = kind.slice();
         self
     }
 
@@ -347,9 +502,8 @@ impl ComponentSpec {
         let held = self
             .field(field)
             .unwrap_or_else(|| panic!("the {} component spec holds no field {field}", self.name));
-        assert_eq!(
-            held.kind,
-            kind,
+        assert!(
+            held.kind.same_kind(kind),
             "the {} field {field} is no {}",
             self.name,
             kind.name(),
@@ -370,7 +524,13 @@ impl ComponentSpec {
     }
 
     pub fn check_vector(&self, field: &str, value: Vec3, what: &str) -> Result<(), String> {
-        let held = self.held(field, FieldType::Vector);
+        let held = self.held(field, FieldType::Vector(VectorSize::Three));
+        assert_eq!(
+            held.kind.dimension(),
+            Some(3),
+            "the {} field {field} holds three numbers",
+            self.name,
+        );
         let range = held
             .range
             .unwrap_or_else(|| panic!("the {} field {field} declares no range", self.name));
@@ -383,7 +543,17 @@ impl ComponentSpec {
     }
 
     pub fn check_numbers(&self, field: &str, values: &[f32], what: &str) -> Result<(), String> {
-        let held = self.held(field, FieldType::Numbers);
+        let held = self.held(field, FieldType::Numbers(LengthRange::any()));
+        let length = held
+            .kind
+            .length()
+            .unwrap_or_else(|| panic!("the {} field {field} bounds no length", self.name));
+        if !length.contains(values.len()) {
+            return Err(format!(
+                "{what} holds {} {field} values outside its bounds",
+                values.len(),
+            ));
+        }
         let range = held
             .range
             .unwrap_or_else(|| panic!("the {} field {field} declares no range", self.name));
@@ -427,28 +597,27 @@ impl ComponentSpec {
             field
                 .kind
                 .check_value(value, field.range, &format!("the {} of {what}", field.name))?;
-            let Some(kind) = field.reference else {
-                continue;
-            };
-            let id = value
-                .clone()
-                .string_value(&format!("the {} of {what}", field.name))?;
-            if id.is_empty() {
-                continue;
-            }
-            if !crate::valid_id(&id) {
-                return Err(format!(
-                    "the {} of {what} holds the {} id {id}",
-                    field.name,
-                    kind.name(),
-                ));
-            }
-            if !scene.holds_reference(kind, &id) {
-                return Err(format!(
-                    "the {} of {what} names the {} {id}, which the scene does not hold",
-                    field.name,
-                    kind.name(),
-                ));
+            for kind in field.references {
+                let id = value
+                    .clone()
+                    .string_value(&format!("the {} of {what}", field.name))?;
+                if id.is_empty() {
+                    continue;
+                }
+                if !crate::valid_id(&id) {
+                    return Err(format!(
+                        "the {} of {what} holds the {} id {id}",
+                        field.name,
+                        kind.name(),
+                    ));
+                }
+                if !scene.holds_reference(*kind, &id) {
+                    return Err(format!(
+                        "the {} of {what} names the {} {id}, which the scene does not hold",
+                        field.name,
+                        kind.name(),
+                    ));
+                }
             }
         }
         Ok(())

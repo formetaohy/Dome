@@ -22,7 +22,7 @@ impl Scene {
         for graph in self.graphs.iter() {
             graph
                 .asset
-                .validate(|clip| self.animation_index(clip).is_some())
+                .validate(self)
                 .map_err(|error| format!("{what}: {error}"))?;
         }
         unique(self.nodes.iter(), what, "node")?;
@@ -308,12 +308,9 @@ fn image_rule(scene: &Scene, image: &ImageEntry, what: &str) -> Result<(), Strin
             }
         }
         ImageSource::Model { model, .. } => {
-            if scene.model_index(model.as_str()).is_none() {
-                return Err(format!(
-                    "{what} holds the image {} from the model {model}, which it does not hold",
-                    image.id,
-                ));
-            }
+            let fields =
+                dome_toml::Toml::object([("model", dome_toml::Toml::string(model.as_str()))]);
+            crate::asset_schema::check_references(scene, "images", &fields, what)?;
         }
     }
     Ok(())
@@ -374,59 +371,52 @@ fn skin_rule(scene: &Scene, skin: &SkinEntry, what: &str) -> Result<(), String> 
 }
 
 fn animation_rule(scene: &Scene, animation: &AnimationEntry, what: &str) -> Result<(), String> {
-    if scene
-        .model_index(animation.asset.model_of().as_str())
-        .is_none()
-    {
-        return Err(format!(
-            "{what} holds the animation {} from the model {}, which it does not hold",
-            animation.id,
-            animation.asset.model_of(),
-        ));
-    }
-    for target in animation.asset.targets() {
-        if scene.node_index(target.as_str()).is_none()
-            && scene.material_index(target.as_str()).is_none()
-        {
-            return Err(format!(
-                "{what} holds the animation {} of target {target}, which it does not hold",
-                animation.id,
-            ));
-        }
-    }
-    Ok(())
+    let fields = dome_toml::Toml::object([
+        (
+            "model",
+            dome_toml::Toml::string(animation.asset.model_of().as_str()),
+        ),
+        (
+            "targets",
+            dome_toml::Toml::array(
+                animation
+                    .asset
+                    .targets()
+                    .iter()
+                    .map(|target| dome_toml::Toml::string(target.as_str()))
+                    .collect(),
+            ),
+        ),
+    ]);
+    crate::asset_schema::check_references(
+        scene,
+        "animations",
+        &fields,
+        &format!("the animation {} of {what}", animation.id),
+    )
 }
 
 fn mesh_rule(scene: &Scene, mesh: &MeshEntry, what: &str) -> Result<(), String> {
     if mesh.asset.is_empty() {
         return Err(format!("{what} holds the mesh {} of no vertex", mesh.id));
     }
-    if let Some((model, ..)) = mesh.asset.model_of()
-        && scene.model_index(model.as_str()).is_none()
-    {
-        return Err(format!(
-            "{what} holds the mesh {} from the model {model}, which it does not hold",
-            mesh.id,
-        ));
+    if let Some((model, ..)) = mesh.asset.model_of() {
+        let fields = dome_toml::Toml::object([("model", dome_toml::Toml::string(model.as_str()))]);
+        crate::asset_schema::check_references(
+            scene,
+            "meshes",
+            &fields,
+            &format!("the mesh {} of {what}", mesh.id),
+        )?;
     }
     Ok(())
 }
 
 fn material_rule(scene: &Scene, material: &MaterialEntry, what: &str) -> Result<(), String> {
-    crate::asset_schema::check_entry(
-        "materials",
-        &material_fields(&material.asset),
-        &format!("the material {} of {what}", material.id),
-    )?;
-    for held in material.asset.textures().into_iter().flatten() {
-        if scene.image_index(held.image.as_str()).is_none() {
-            return Err(format!(
-                "{what} samples the image {}, which it does not hold",
-                held.image,
-            ));
-        }
-    }
-    Ok(())
+    let fields = material_fields(&material.asset);
+    let what = format!("the material {} of {what}", material.id);
+    crate::asset_schema::check_entry("materials", &fields, &what)?;
+    crate::asset_schema::check_references(scene, "materials", &fields, &what)
 }
 
 fn material_fields(asset: &crate::material::MaterialAsset) -> dome_toml::Toml {
@@ -436,7 +426,7 @@ fn material_fields(asset: &crate::material::MaterialAsset) -> dome_toml::Toml {
     } else {
         dome_toml::Toml::infinite()
     };
-    dome_toml::Toml::object([
+    let mut fields = vec![
         ("base_color", vector(asset.base_color)),
         ("alpha", dome_toml::Toml::from(asset.alpha)),
         ("alpha_cutoff", dome_toml::Toml::from(asset.alpha_cutoff)),
@@ -495,7 +485,16 @@ fn material_fields(asset: &crate::material::MaterialAsset) -> dome_toml::Toml {
             dome_toml::Toml::from(asset.iridescence_thickness_maximum),
         ),
         ("dispersion", dome_toml::Toml::from(asset.dispersion)),
-    ])
+    ];
+    for name in crate::asset_schema::reference_fields("materials") {
+        let slot = name
+            .strip_suffix("_image")
+            .expect("the material schema references the image slots");
+        if let Some(texture) = asset.texture_of(slot) {
+            fields.push((name, dome_toml::Toml::string(texture.image.as_str())));
+        }
+    }
+    dome_toml::Toml::object(fields)
 }
 
 fn unique<'a, T: Identified + 'a>(

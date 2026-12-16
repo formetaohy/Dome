@@ -2,9 +2,14 @@ use crate::registry::Registry;
 use crate::runtime::{material, observe as runtime_observe, transform, writes};
 use dome_audio::FilterKind;
 use dome_physics::{BodyKind, JointKind};
-use dome_scene::{EnumDomain, RuntimeAccess};
+use dome_scene::{
+    EnumDomain, FieldMetadata, FieldRange, FieldType, LengthRange, ReferenceKind, RuntimeAccess,
+    VectorSize, field_maps,
+};
 use dome_toml::Toml;
 use std::collections::BTreeMap;
+
+const NODE_REFERENCE: &[ReferenceKind] = &[ReferenceKind::Node];
 
 fn strings(values: &[&str]) -> Toml {
     Toml::array(values.iter().map(|value| Toml::string(*value)).collect())
@@ -70,19 +75,54 @@ fn observed_conditions(spec: &dome_scene::ComponentSpec) -> Toml {
     }))
 }
 
+fn field(
+    name: &'static str,
+    kind: FieldType,
+    range: Option<FieldRange>,
+    domain: Option<&'static str>,
+    references: &'static [ReferenceKind],
+) -> FieldMetadata<'static> {
+    FieldMetadata {
+        name,
+        kind,
+        range,
+        domain,
+        references,
+    }
+}
+
+fn text_field(name: &'static str) -> FieldMetadata<'static> {
+    field(name, FieldType::Text, None, None, &[])
+}
+
+fn whole_field(name: &'static str, range: FieldRange) -> FieldMetadata<'static> {
+    field(name, FieldType::Whole, Some(range), None, &[])
+}
+
+fn object_field(name: &'static str) -> FieldMetadata<'static> {
+    field(name, FieldType::Object, None, None, &[])
+}
+
+fn array_field(name: &'static str, kind: fn(LengthRange) -> FieldType) -> FieldMetadata<'static> {
+    field(name, kind(LengthRange::any()), None, None, &[])
+}
+
 fn object_entry(
     name: &str,
-    fields: &[&str],
+    fields: &[FieldMetadata<'static>],
     required: &[&str],
     defaults: Vec<(&str, Toml)>,
 ) -> Toml {
-    Toml::object([
+    let names = fields.iter().map(|held| held.name).collect::<Vec<_>>();
+    let mut entries = vec![
         ("name", Toml::string(name)),
-        ("fields", strings(fields)),
+        ("fields", strings(&names)),
         ("required_fields", strings(required)),
         ("defaults", Toml::object(defaults)),
         ("one_of", Toml::array(Vec::new())),
-    ])
+    ];
+    entries.extend(field_maps(fields.iter().copied()));
+    Toml::object(entries)
 }
 
 fn runtime_objects(registry: &Registry) -> Vec<Toml> {
@@ -92,28 +132,74 @@ fn runtime_objects(registry: &Registry) -> Vec<Toml> {
         .map(|spec| spec.name)
         .collect::<Vec<_>>();
     components.sort();
-    let node = Toml::object([
-        ("name", Toml::string("observe.node")),
-        ("fields", strings(runtime_observe::NODE_FIELDS)),
-        (
-            "required_fields",
-            strings(runtime_observe::NODE_REQUIRED_FIELDS),
+    let write_fields = [
+        whole_field("frame", FieldRange::non_negative()),
+        field("node", FieldType::Text, None, None, NODE_REFERENCE),
+        text_field("path"),
+        field("value", FieldType::Value, None, None, &[]),
+    ];
+    let node_fields = [
+        text_field("id"),
+        whole_field("entity", FieldRange::non_negative()),
+        object_field("transform"),
+        object_field("world_transform"),
+    ];
+    let node = object_entry(
+        "observe.node",
+        &node_fields,
+        runtime_observe::NODE_REQUIRED_FIELDS,
+        Vec::new(),
+    );
+    let mut node_entries = node.object_fields("the observe node").unwrap();
+    node_entries.push((String::from("component_fields"), strings(&components)));
+    let node = Toml::object(node_entries);
+    let transform_fields = [
+        field(
+            "translation",
+            FieldType::Vector(VectorSize::Three),
+            Some(FieldRange::finite()),
+            None,
+            &[],
         ),
-        ("defaults", empty_object()),
-        ("one_of", Toml::array(Vec::new())),
-        ("component_fields", strings(&components)),
-    ]);
+        field(
+            "rotation",
+            FieldType::Vector(VectorSize::Three),
+            Some(FieldRange::finite()),
+            None,
+            &[],
+        ),
+        field(
+            "scale",
+            FieldType::Vector(VectorSize::Three),
+            Some(FieldRange::finite()),
+            None,
+            &[],
+        ),
+    ];
+    let world_fields = ["x", "y", "z", "w"].map(|name| {
+        field(
+            name,
+            FieldType::Vector(VectorSize::Four),
+            Some(FieldRange::finite()),
+            None,
+            &[],
+        )
+    });
+    let mut material_fields = vec![text_field("id")];
+    let schema = dome_scene::entry_fields("materials");
+    for name in &material::FIELDS[1..] {
+        let held = schema
+            .iter()
+            .find(|held| held.name == *name)
+            .unwrap_or_else(|| panic!("the material schema holds no field {name}"));
+        material_fields.push(*held);
+    }
     vec![
-        object_entry(
-            "write",
-            writes::WRITE_FIELDS,
-            writes::WRITE_FIELDS,
-            Vec::new(),
-        ),
+        object_entry("write", &write_fields, writes::WRITE_FIELDS, Vec::new()),
         node,
         object_entry(
             "observe.transform",
-            transform::FIELDS,
+            &transform_fields,
             transform::FIELDS,
             vec![
                 ("translation", numbers(&[0.0, 0.0, 0.0])),
@@ -123,7 +209,7 @@ fn runtime_objects(registry: &Registry) -> Vec<Toml> {
         ),
         object_entry(
             "observe.world_transform",
-            transform::WORLD_FIELDS,
+            &world_fields,
             transform::WORLD_FIELDS,
             vec![
                 ("x", numbers(&[1.0, 0.0, 0.0, 0.0])),
@@ -134,7 +220,7 @@ fn runtime_objects(registry: &Registry) -> Vec<Toml> {
         ),
         object_entry(
             "observe.material",
-            material::FIELDS,
+            &material_fields,
             material::FIELDS,
             Vec::new(),
         ),
@@ -149,21 +235,34 @@ fn writes_schema(registry: &Registry) -> Toml {
             .map(|field| format!("transform.{field}")),
     );
     paths.sort();
-    Toml::object([
+    let fields = [
+        text_field("format"),
+        array_field("writes", FieldType::Objects),
+    ];
+    let mut entries = vec![
         ("format", Toml::string(writes::FORMAT)),
         ("fields", strings(writes::ROOT_FIELDS)),
         ("required_fields", strings(writes::ROOT_FIELDS)),
         ("defaults", empty_object()),
         ("objects", strings(&["write"])),
-        (
-            "paths",
-            Toml::array(paths.into_iter().map(Toml::string).collect()),
-        ),
-    ])
+    ];
+    entries.extend(field_maps(fields));
+    entries.push((
+        "paths",
+        Toml::array(paths.into_iter().map(Toml::string).collect()),
+    ));
+    Toml::object(entries)
 }
 
 fn observe_schema() -> Toml {
-    Toml::object([
+    let fields = [
+        text_field("format"),
+        whole_field("frames", FieldRange::non_negative()),
+        text_field("digest"),
+        array_field("nodes", FieldType::Objects),
+        array_field("materials", FieldType::Objects),
+    ];
+    let mut entries = vec![
         ("format", Toml::string(runtime_observe::FORMAT)),
         ("fields", strings(runtime_observe::DOCUMENT_FIELDS)),
         ("required_fields", strings(runtime_observe::DOCUMENT_FIELDS)),
@@ -184,7 +283,9 @@ fn observe_schema() -> Toml {
                 "observe.material",
             ]),
         ),
-    ])
+    ];
+    entries.extend(field_maps(fields));
+    Toml::object(entries)
 }
 
 impl Registry {
@@ -211,28 +312,6 @@ impl Registry {
                     let defaults = Toml::object(spec.fields.iter().filter_map(|field| {
                         field.default.map(|default| (field.name, default.toml()))
                     }));
-                    let domains = spec
-                        .fields
-                        .iter()
-                        .filter_map(|field| {
-                            field
-                                .domain
-                                .map(|domain| (field.name, Toml::string(domain)))
-                        })
-                        .collect::<Vec<_>>();
-                    let types = spec
-                        .fields
-                        .iter()
-                        .map(|field| (field.name, Toml::string(field.kind.name())));
-                    let ranges = spec
-                        .fields
-                        .iter()
-                        .filter_map(|field| field.range.map(|range| (field.name, range.toml())));
-                    let references = spec.fields.iter().filter_map(|field| {
-                        field
-                            .reference
-                            .map(|kind| (field.name, Toml::array(vec![Toml::string(kind.name())])))
-                    });
                     let mut fields = vec![
                         ("name", Toml::string(spec.name)),
                         ("required", Toml::boolean(spec.required)),
@@ -240,17 +319,40 @@ impl Registry {
                         ("fields", strings(&field_names)),
                         ("required_fields", strings(&required_fields)),
                         ("defaults", defaults),
-                        ("types", Toml::object(types)),
-                        ("ranges", Toml::object(ranges)),
-                        ("references", Toml::object(references)),
+                    ];
+                    fields.extend(field_maps(spec.fields.iter().map(|field| FieldMetadata {
+                        name: field.name,
+                        kind: field.kind,
+                        range: field.range,
+                        domain: field.domain,
+                        references: field.references,
+                    })));
+                    fields.extend([
                         ("runtime_fields", strings(&runtime)),
                         ("runtime_writable_fields", strings(&writable)),
                         ("runtime_readonly_fields", strings(&read_only)),
-                        ("observed_fields", strings(spec.observed_fields)),
-                    ];
-                    if !domains.is_empty() {
-                        fields.push(("enums", Toml::object(domains)));
+                    ]);
+                    for (suffix, value) in
+                        field_maps(spec.runtime_fields.iter().map(|field| FieldMetadata {
+                            name: field.pattern,
+                            kind: field.kind,
+                            range: field.range,
+                            domain: field.domain,
+                            references: field.references,
+                        }))
+                    {
+                        let key = match suffix {
+                            "types" => "runtime_types",
+                            "ranges" => "runtime_ranges",
+                            "dimensions" => "runtime_dimensions",
+                            "lengths" => "runtime_lengths",
+                            "enums" => "runtime_enums",
+                            "references" => "runtime_references",
+                            other => unreachable!("the field schema holds the map {other}"),
+                        };
+                        fields.push((key, value));
                     }
+                    fields.push(("observed_fields", strings(spec.observed_fields)));
                     if !spec.observed_conditions.is_empty() {
                         fields.push(("observed_conditions", observed_conditions(spec)));
                     }
@@ -1454,5 +1556,300 @@ mod tests {
         let reparsed =
             dome_toml::Toml::parse(&text, "the schema").expect("the written schema parses back");
         assert!(reparsed.object_fields("the schema").unwrap().len() >= 5);
+    }
+
+    fn component_sections(components: &[Toml]) -> Vec<(String, Vec<(String, Toml)>)> {
+        components
+            .iter()
+            .map(|component| {
+                let fields = component.clone().object_fields("a component").unwrap();
+                let name = field(&fields, "name").string_value("name").unwrap();
+                (name, fields)
+            })
+            .collect()
+    }
+
+    fn metadata_map(fields: &[(String, Toml)], key: &str) -> Vec<(String, Toml)> {
+        field(fields, key).object_fields(key).unwrap()
+    }
+
+    #[test]
+    fn schema_declares_vector_dimensions_and_array_bounds() {
+        let registry = Registry::default();
+        let document = registry.schema();
+        let fields = document.object_fields("the schema").unwrap();
+        let components = field(&fields, "components")
+            .array_items("the components")
+            .unwrap();
+        let components = component_sections(&components);
+        let find = |name: &str| {
+            components
+                .iter()
+                .find(|(held, _)| held == name)
+                .unwrap_or_else(|| panic!("the schema lists {name}"))
+                .1
+                .clone()
+        };
+        for (name, component) in &components {
+            let names = list(field(component, "fields"));
+            let types = metadata_map(component, "types");
+            assert_eq!(
+                types
+                    .iter()
+                    .map(|(key, _)| key.as_str())
+                    .collect::<Vec<_>>(),
+                names.iter().map(String::as_str).collect::<Vec<_>>(),
+                "{name} types every field",
+            );
+            let dimensions = metadata_map(component, "dimensions");
+            let lengths = metadata_map(component, "lengths");
+            for (key, kind) in &types {
+                let kind = kind.clone().string_value("type").unwrap();
+                if kind == "vector" {
+                    let dimension = dimensions
+                        .iter()
+                        .find(|(held, _)| held == key)
+                        .unwrap_or_else(|| panic!("{name}.{key} declares its dimension"))
+                        .1
+                        .clone()
+                        .u64_value("dimension")
+                        .unwrap();
+                    assert!((2..=4).contains(&dimension), "{name}.{key}");
+                }
+                if ["numbers", "texts", "objects"].contains(&kind.as_str()) {
+                    assert!(
+                        lengths.iter().any(|(held, _)| held == key),
+                        "{name}.{key} declares its length bounds",
+                    );
+                }
+            }
+        }
+        let collider = find("collider");
+        let dimensions = metadata_map(&collider, "dimensions");
+        let dimension = |fields: &[(String, Toml)], key: &str| {
+            fields
+                .iter()
+                .find(|(held, _)| held == key)
+                .unwrap_or_else(|| panic!("dimensions hold {key}"))
+                .1
+                .clone()
+                .u64_value("dimension")
+                .unwrap()
+        };
+        assert_eq!(dimension(&dimensions, "center"), 3);
+        assert_eq!(dimension(&dimensions, "half_extents"), 3);
+        let mesh = find("mesh");
+        let lengths = metadata_map(&mesh, "lengths");
+        let bounds = |fields: &[(String, Toml)], key: &str| {
+            fields
+                .iter()
+                .find(|(held, _)| held == key)
+                .unwrap_or_else(|| panic!("lengths hold {key}"))
+                .1
+                .clone()
+                .object_fields("bounds")
+                .unwrap()
+        };
+        let weights = bounds(&lengths, "morph_weights");
+        assert_eq!(field(&weights, "max").u64_value("maximum").unwrap(), 4);
+        let instances = bounds(&lengths, "instances");
+        assert_eq!(field(&instances, "max").u64_value("maximum").unwrap(), 4096);
+        use dome_scene::Schema;
+        let parse = |name: &str, text: &str| {
+            registry.parse(
+                name,
+                Toml::parse(text, "the component").unwrap(),
+                "the component",
+            )
+        };
+        assert!(
+            parse(
+                "mesh",
+                "mesh = \"cube\"\nmaterial = \"grey\"\ntint = [1.0, 1.0]\n"
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                "mesh",
+                "mesh = \"cube\"\nmaterial = \"grey\"\ntint = [1.0, 1.0, 1.0]\nmorph_weights = [0.0, 0.0, 0.0, 0.0, 0.0]\n"
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                "mesh",
+                "mesh = \"cube\"\nmaterial = \"grey\"\ntint = [1.0, 1.0, 1.0]\nmorph_weights = [0.0, 0.0, 0.0, 0.0]\n"
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn schema_declares_runtime_field_metadata() {
+        let registry = Registry::default();
+        for spec in registry.components() {
+            for runtime in spec.runtime_fields {
+                if let Some(authored) = spec.field(runtime.pattern) {
+                    assert_eq!(
+                        runtime.kind, authored.kind,
+                        "{}.{}",
+                        spec.name, runtime.pattern
+                    );
+                    assert_eq!(
+                        runtime.range, authored.range,
+                        "{}.{}",
+                        spec.name, runtime.pattern
+                    );
+                    assert_eq!(
+                        runtime.domain, authored.domain,
+                        "{}.{}",
+                        spec.name, runtime.pattern
+                    );
+                    assert_eq!(
+                        runtime.references, authored.references,
+                        "{}.{}",
+                        spec.name, runtime.pattern,
+                    );
+                }
+            }
+        }
+        let document = registry.schema();
+        let fields = document.object_fields("the schema").unwrap();
+        let components = field(&fields, "components")
+            .array_items("the components")
+            .unwrap();
+        let components = component_sections(&components);
+        for (name, component) in &components {
+            let runtime = list(field(component, "runtime_fields"));
+            let types = metadata_map(component, "runtime_types");
+            assert_eq!(
+                types
+                    .iter()
+                    .map(|(key, _)| key.as_str())
+                    .collect::<Vec<_>>(),
+                runtime.iter().map(String::as_str).collect::<Vec<_>>(),
+                "{name} types every runtime field",
+            );
+            let ranges = metadata_map(component, "runtime_ranges");
+            let dimensions = metadata_map(component, "runtime_dimensions");
+            for (key, kind) in &types {
+                let kind = kind.clone().string_value("type").unwrap();
+                if ["number", "vector", "numbers"].contains(&kind.as_str()) {
+                    assert!(
+                        ranges.iter().any(|(held, _)| held == key),
+                        "{name}.{key} ranges its runtime field",
+                    );
+                }
+                if kind == "vector" {
+                    assert!(
+                        dimensions.iter().any(|(held, _)| held == key),
+                        "{name}.{key} dimensions its runtime vector",
+                    );
+                }
+            }
+        }
+        let find = |name: &str| {
+            components
+                .iter()
+                .find(|(held, _)| held == name)
+                .unwrap_or_else(|| panic!("the schema lists {name}"))
+                .1
+                .clone()
+        };
+        let camera = find("camera");
+        let ranges = metadata_map(&camera, "runtime_ranges");
+        let fov = ranges
+            .iter()
+            .find(|(held, _)| held == "vertical_fov")
+            .unwrap()
+            .1
+            .clone()
+            .object_fields("range")
+            .unwrap();
+        assert_eq!(field(&fov, "min").f32_value("min").unwrap(), 1.0);
+        assert_eq!(field(&fov, "max").f32_value("max").unwrap(), 179.0);
+        let character = find("character");
+        let dimensions = metadata_map(&character, "runtime_dimensions");
+        assert_eq!(
+            field(&dimensions, "ground_normal")
+                .u64_value("dimension")
+                .unwrap(),
+            3
+        );
+        let animation = find("animation");
+        let types = metadata_map(&animation, "runtime_types");
+        assert_eq!(
+            field(&types, "parameter.*").string_value("type").unwrap(),
+            "value"
+        );
+        let filter = find("audio_filter");
+        let enums = metadata_map(&filter, "runtime_enums");
+        assert_eq!(
+            field(&enums, "kind").string_value("kind").unwrap(),
+            "audio_filter_kind"
+        );
+    }
+
+    #[test]
+    fn schema_declares_observation_and_write_field_metadata() {
+        let registry = Registry::default();
+        let document = registry.schema();
+        let fields = document.object_fields("the schema").unwrap();
+        let objects = field(&fields, "objects").array_items("objects").unwrap();
+        let types = |object: &[(String, Toml)]| metadata_map(object, "types");
+        let kind = |map: &[(String, Toml)], key: &str| {
+            map.iter()
+                .find(|(held, _)| held == key)
+                .unwrap_or_else(|| panic!("types hold {key}"))
+                .1
+                .clone()
+                .string_value("type")
+                .unwrap()
+        };
+        let write = find_object(&objects, "write");
+        let write_types = types(&write);
+        assert_eq!(kind(&write_types, "frame"), "whole");
+        assert_eq!(kind(&write_types, "node"), "text");
+        assert_eq!(kind(&write_types, "value"), "value");
+        let references = metadata_map(&write, "references");
+        assert_eq!(list(field(&references, "node")), ["node"]);
+        let node = find_object(&objects, "observe.node");
+        let node_types = types(&node);
+        assert_eq!(kind(&node_types, "entity"), "whole");
+        assert_eq!(kind(&node_types, "transform"), "object");
+        let transform = find_object(&objects, "observe.transform");
+        let dimensions = metadata_map(&transform, "dimensions");
+        assert_eq!(list(field(&transform, "fields")).len(), 3);
+        assert!(
+            dimensions
+                .iter()
+                .all(|(_, value)| value.clone().u64_value("dimension").unwrap() == 3)
+        );
+        let world = find_object(&objects, "observe.world_transform");
+        let dimensions = metadata_map(&world, "dimensions");
+        assert!(
+            dimensions
+                .iter()
+                .all(|(_, value)| value.clone().u64_value("dimension").unwrap() == 4)
+        );
+        let material = find_object(&objects, "observe.material");
+        let material_types = types(&material);
+        assert_eq!(kind(&material_types, "id"), "text");
+        assert_eq!(kind(&material_types, "base_color"), "vector");
+        let writes = field(&fields, "writes").object_fields("writes").unwrap();
+        assert_eq!(
+            field(&metadata_map(&writes, "types"), "writes")
+                .string_value("type")
+                .unwrap(),
+            "objects"
+        );
+        let observe = field(&fields, "observe").object_fields("observe").unwrap();
+        assert_eq!(
+            field(&metadata_map(&observe, "types"), "frames")
+                .string_value("type")
+                .unwrap(),
+            "whole"
+        );
     }
 }

@@ -16,10 +16,10 @@ use dome_scene::{Effect, Value};
 use dome_toml::Toml;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[
-    RuntimeField::writable("state"),
-    RuntimeField::writable("time"),
-    RuntimeField::writable("playing"),
-    RuntimeField::writable("parameter.*"),
+    RuntimeField::writable_text("state"),
+    RuntimeField::writable_number("time", FieldRange::non_negative()),
+    RuntimeField::writable_boolean("playing"),
+    RuntimeField::writable_value("parameter.*"),
 ];
 static OBSERVED_FIELDS: &[&str] = &["state", "time", "playing", "parameters"];
 

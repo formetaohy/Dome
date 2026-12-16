@@ -9,21 +9,21 @@ use dome_scene::SceneValue;
 use dome_scene::field::{Axis, no_axis, number, vector_toml, with_axis};
 use dome_scene::{
     ComponentField, ComponentFields, ComponentSpec, FieldDefault, FieldRange, Reach, ReferenceKind,
-    RuntimeField,
+    RuntimeField, VectorSize,
 };
 use dome_scene::{Effect, Value};
 use dome_toml::Toml;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[
-    RuntimeField::writable("intensity"),
-    RuntimeField::writable("sky"),
-    RuntimeField::writable("local"),
-    RuntimeField::writable("blend"),
-    RuntimeField::writable("fog_density"),
-    RuntimeField::writable("fog_height"),
-    RuntimeField::writable("fog_scale"),
-    RuntimeField::writable("fog_color"),
-    RuntimeField::writable("fog_volume"),
+    RuntimeField::writable_number("intensity", FieldRange::positive()),
+    RuntimeField::writable_boolean("sky"),
+    RuntimeField::writable_boolean("local"),
+    RuntimeField::writable_number("blend", FieldRange::positive()),
+    RuntimeField::writable_number("fog_density", FieldRange::non_negative()),
+    RuntimeField::writable_number("fog_height", FieldRange::finite()),
+    RuntimeField::writable_number("fog_scale", FieldRange::positive()),
+    RuntimeField::writable_vector("fog_color", FieldRange::non_negative(), VectorSize::Three),
+    RuntimeField::writable_number("fog_volume", FieldRange::non_negative()),
 ];
 static OBSERVED_FIELDS: &[&str] = &[
     "environment",
@@ -56,7 +56,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
         ComponentField::default("fog_scale", FieldDefault::Number(4.0))
             .number(FieldRange::positive()),
         ComponentField::default("fog_color", FieldDefault::Numbers(&[0.45, 0.5, 0.55]))
-            .vector(FieldRange::non_negative()),
+            .vector(FieldRange::non_negative(), VectorSize::Three),
         ComponentField::default("fog_volume", FieldDefault::Number(0.0))
             .number(FieldRange::non_negative()),
     ],

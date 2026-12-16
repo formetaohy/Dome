@@ -14,8 +14,8 @@ use dome_scene::{Effect, Value};
 use dome_toml::Toml;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[
-    RuntimeField::writable("playing"),
-    RuntimeField::writable("gain"),
+    RuntimeField::writable_boolean("playing"),
+    RuntimeField::writable_number("gain", FieldRange::non_negative()),
 ];
 static OBSERVED_FIELDS: &[&str] = &["sound", "bus", "playing", "gain"];
 

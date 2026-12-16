@@ -1,4 +1,119 @@
+use crate::component::ReferenceKind;
 use dome_toml::Toml;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VectorSize {
+    Two,
+    Three,
+    Four,
+}
+
+impl VectorSize {
+    pub const fn count(self) -> usize {
+        match self {
+            Self::Two => 2,
+            Self::Three => 3,
+            Self::Four => 4,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LengthRange {
+    min: Option<usize>,
+    max: Option<usize>,
+    multiple: Option<usize>,
+}
+
+impl LengthRange {
+    pub const fn any() -> Self {
+        Self {
+            min: None,
+            max: None,
+            multiple: None,
+        }
+    }
+
+    pub const fn at_least(min: usize) -> Self {
+        Self {
+            min: Some(min),
+            max: None,
+            multiple: None,
+        }
+    }
+
+    pub const fn at_most(max: usize) -> Self {
+        Self {
+            min: None,
+            max: Some(max),
+            multiple: None,
+        }
+    }
+
+    pub const fn between(min: usize, max: usize) -> Self {
+        assert!(min <= max, "a length range holds ordered bounds");
+        Self {
+            min: Some(min),
+            max: Some(max),
+            multiple: None,
+        }
+    }
+
+    pub const fn multiple_of(mut self, step: usize) -> Self {
+        assert!(step > 0, "a length range holds a positive multiple");
+        self.multiple = Some(step);
+        self
+    }
+
+    pub const fn min(self) -> Option<usize> {
+        self.min
+    }
+
+    pub const fn max(self) -> Option<usize> {
+        self.max
+    }
+
+    pub const fn multiple(self) -> Option<usize> {
+        self.multiple
+    }
+
+    pub fn contains(self, length: usize) -> bool {
+        if self.min.is_some_and(|min| length < min) {
+            return false;
+        }
+        if self.max.is_some_and(|max| length > max) {
+            return false;
+        }
+        if self
+            .multiple
+            .is_some_and(|step| !length.is_multiple_of(step))
+        {
+            return false;
+        }
+        true
+    }
+
+    fn check(self, length: usize, what: &str) -> Result<(), String> {
+        if !self.contains(length) {
+            return Err(format!("{what} holds {length} items outside its bounds"));
+        }
+        Ok(())
+    }
+
+    pub fn toml(self) -> Toml {
+        let mut fields = Vec::new();
+        if let Some(min) = self.min {
+            fields.push(("min", Toml::from(min)));
+        }
+        if let Some(max) = self.max {
+            fields.push(("max", Toml::from(max)));
+        }
+        if let Some(multiple) = self.multiple {
+            fields.push(("multiple_of", Toml::from(multiple)));
+        }
+        Toml::object(fields)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FieldType {
@@ -6,11 +121,12 @@ pub enum FieldType {
     Whole,
     Bool,
     Text,
-    Vector,
-    Numbers,
-    Texts,
+    Vector(VectorSize),
+    Numbers(LengthRange),
+    Texts(LengthRange),
     Object,
-    Objects,
+    Objects(LengthRange),
+    Value,
 }
 
 impl FieldType {
@@ -20,12 +136,31 @@ impl FieldType {
             Self::Whole => "whole",
             Self::Bool => "boolean",
             Self::Text => "text",
-            Self::Vector => "vector",
-            Self::Numbers => "numbers",
-            Self::Texts => "texts",
+            Self::Vector(_) => "vector",
+            Self::Numbers(_) => "numbers",
+            Self::Texts(_) => "texts",
             Self::Object => "object",
-            Self::Objects => "objects",
+            Self::Objects(_) => "objects",
+            Self::Value => "value",
         }
+    }
+
+    pub const fn dimension(self) -> Option<usize> {
+        match self {
+            Self::Vector(size) => Some(size.count()),
+            _ => None,
+        }
+    }
+
+    pub const fn length(self) -> Option<LengthRange> {
+        match self {
+            Self::Numbers(length) | Self::Texts(length) | Self::Objects(length) => Some(length),
+            _ => None,
+        }
+    }
+
+    pub fn same_kind(self, other: Self) -> bool {
+        std::mem::discriminant(&self) == std::mem::discriminant(&other)
     }
 
     pub fn check_value(
@@ -56,12 +191,13 @@ impl FieldType {
                 value.clone().string_value(what)?;
                 Ok(())
             }
-            Self::Vector => {
+            Self::Vector(size) => {
                 let items = value.clone().array_items(what)?;
-                if !(2..=4).contains(&items.len()) {
+                if items.len() != size.count() {
                     return Err(format!(
-                        "{what} holds {} numbers where a vector stands",
-                        items.len()
+                        "{what} holds {} numbers where a vector of {} stands",
+                        items.len(),
+                        size.count(),
                     ));
                 }
                 for item in items {
@@ -70,15 +206,19 @@ impl FieldType {
                 }
                 Ok(())
             }
-            Self::Numbers => {
-                for item in value.clone().array_items(what)? {
+            Self::Numbers(length) => {
+                let items = value.clone().array_items(what)?;
+                length.check(items.len(), what)?;
+                for item in items {
                     let number = read_number(&item, range, what)?;
                     check_range(range, number, what)?;
                 }
                 Ok(())
             }
-            Self::Texts => {
-                for item in value.clone().array_items(what)? {
+            Self::Texts(length) => {
+                let items = value.clone().array_items(what)?;
+                length.check(items.len(), what)?;
+                for item in items {
                     item.string_value(what)?;
                 }
                 Ok(())
@@ -87,10 +227,16 @@ impl FieldType {
                 value.clone().object_fields(what)?;
                 Ok(())
             }
-            Self::Objects => {
-                for item in value.clone().array_items(what)? {
+            Self::Objects(length) => {
+                let items = value.clone().array_items(what)?;
+                length.check(items.len(), what)?;
+                for item in items {
                     item.object_fields(what)?;
                 }
+                Ok(())
+            }
+            Self::Value => {
+                crate::value::Value::parse(value.clone(), what)?;
                 Ok(())
             }
         }
@@ -111,6 +257,63 @@ fn check_range(range: Option<FieldRange>, value: f32, what: &str) -> Result<(), 
         }
         _ => Ok(()),
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FieldMetadata<'a> {
+    pub name: &'a str,
+    pub kind: FieldType,
+    pub range: Option<FieldRange>,
+    pub domain: Option<&'a str>,
+    pub references: &'a [ReferenceKind],
+}
+
+pub fn field_maps<'a>(
+    fields: impl IntoIterator<Item = FieldMetadata<'a>>,
+) -> Vec<(&'static str, Toml)> {
+    let fields = fields.into_iter().collect::<Vec<_>>();
+    let types = fields
+        .iter()
+        .map(|field| (field.name, Toml::string(field.kind.name())));
+    let ranges = fields
+        .iter()
+        .filter_map(|field| field.range.map(|range| (field.name, range.toml())));
+    let dimensions = fields.iter().filter_map(|field| {
+        field
+            .kind
+            .dimension()
+            .map(|dimension| (field.name, Toml::from(dimension)))
+    });
+    let lengths = fields.iter().filter_map(|field| {
+        field
+            .kind
+            .length()
+            .map(|length| (field.name, length.toml()))
+    });
+    let enums = fields.iter().filter_map(|field| {
+        field
+            .domain
+            .map(|domain| (field.name, Toml::string(domain)))
+    });
+    let references = fields
+        .iter()
+        .filter(|field| !field.references.is_empty())
+        .map(|field| {
+            let kinds = field
+                .references
+                .iter()
+                .map(|kind| Toml::string(kind.name()))
+                .collect();
+            (field.name, Toml::array(kinds))
+        });
+    vec![
+        ("types", Toml::object(types)),
+        ("ranges", Toml::object(ranges)),
+        ("dimensions", Toml::object(dimensions)),
+        ("lengths", Toml::object(lengths)),
+        ("enums", Toml::object(enums)),
+        ("references", Toml::object(references)),
+    ]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -295,16 +498,40 @@ mod tests {
     }
 
     #[test]
-    fn field_types_check_the_authored_values() {
-        let range = Some(FieldRange::unit());
+    fn length_ranges_bound_and_step_array_lengths() {
+        assert!(LengthRange::any().contains(0));
+        assert!(LengthRange::at_least(1).contains(3));
+        assert!(!LengthRange::at_least(1).contains(0));
+        assert!(LengthRange::at_most(4).contains(4));
+        assert!(!LengthRange::at_most(4).contains(5));
+        let triangles = LengthRange::at_least(3).multiple_of(3);
+        assert!(triangles.contains(3));
+        assert!(triangles.contains(6));
+        assert!(!triangles.contains(4));
+        assert!(!triangles.contains(0));
+        let bounded = LengthRange::between(2, 4);
+        assert!(bounded.contains(2));
+        assert!(bounded.contains(4));
+        assert!(!bounded.contains(1));
+        assert!(!bounded.contains(5));
+        let toml = triangles.toml();
+        let fields = toml.object_fields("length").unwrap();
+        assert_eq!(fields.len(), 2);
+        assert_eq!(fields[0].1.clone().u64_value("min").unwrap(), 3);
+        assert_eq!(fields[1].1.clone().u64_value("multiple_of").unwrap(), 3);
+    }
+
+    #[test]
+    fn field_types_check_shapes_and_arity() {
+        let unit = Some(FieldRange::unit());
         assert!(
             FieldType::Number
-                .check_value(&Toml::from(0.5), range, "x")
+                .check_value(&Toml::from(0.5), unit, "x")
                 .is_ok()
         );
         assert!(
             FieldType::Number
-                .check_value(&Toml::from(2.0), range, "x")
+                .check_value(&Toml::from(2.0), unit, "x")
                 .is_err()
         );
         assert!(
@@ -328,14 +555,43 @@ mod tests {
                 .is_ok()
         );
         let vector = Toml::array(vec![Toml::from(0.0), Toml::from(0.5), Toml::from(1.0)]);
-        assert!(FieldType::Vector.check_value(&vector, range, "x").is_ok());
+        let kind = FieldType::Vector(VectorSize::Three);
+        assert!(kind.check_value(&vector, unit, "x").is_ok());
         let outside = Toml::array(vec![Toml::from(0.0), Toml::from(0.5), Toml::from(2.0)]);
-        assert!(FieldType::Vector.check_value(&outside, range, "x").is_err());
+        assert!(kind.check_value(&outside, unit, "x").is_err());
+        let pair = Toml::array(vec![Toml::from(0.0), Toml::from(0.5)]);
+        assert!(kind.check_value(&pair, unit, "x").is_err());
+        let pair_kind = FieldType::Vector(VectorSize::Two);
+        assert!(pair_kind.check_value(&pair, unit, "x").is_ok());
+        assert!(pair_kind.check_value(&vector, unit, "x").is_err());
+        let numbers_kind = FieldType::Numbers(LengthRange::at_most(2));
+        let three = Toml::array(vec![Toml::from(0.0), Toml::from(0.5), Toml::from(1.0)]);
+        assert!(numbers_kind.check_value(&three, unit, "x").is_err());
+        assert!(
+            FieldType::Numbers(LengthRange::any())
+                .check_value(&three, unit, "x")
+                .is_ok()
+        );
         let texts = Toml::array(vec![Toml::string("a"), Toml::string("b")]);
-        assert!(FieldType::Texts.check_value(&texts, None, "x").is_ok());
+        assert!(
+            FieldType::Texts(LengthRange::at_least(1))
+                .check_value(&texts, None, "x")
+                .is_ok()
+        );
+        assert!(
+            FieldType::Texts(LengthRange::at_least(3))
+                .check_value(&texts, None, "x")
+                .is_err()
+        );
         let object = Toml::object([("name", Toml::string("value"))]);
         assert!(FieldType::Object.check_value(&object, None, "x").is_ok());
-        let objects = Toml::array(vec![object]);
-        assert!(FieldType::Objects.check_value(&objects, None, "x").is_ok());
+        let objects = Toml::array(vec![object.clone(), object]);
+        let objects_kind = FieldType::Objects(LengthRange::between(1, 4));
+        assert!(objects_kind.check_value(&objects, None, "x").is_ok());
+        assert!(
+            FieldType::Objects(LengthRange::at_most(1))
+                .check_value(&objects, None, "x")
+                .is_err()
+        );
     }
 }
