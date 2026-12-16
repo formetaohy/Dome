@@ -17,6 +17,8 @@ static OBSERVED_FIELDS: &[&str] = &["skin"];
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "skin",
     required: false,
+    objects: &[],
+    domains: &[],
     fields: &[ComponentField::required("skin")
         .text()
         .reference(ReferenceKind::Skin)],

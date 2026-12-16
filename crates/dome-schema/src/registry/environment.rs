@@ -41,6 +41,8 @@ static OBSERVED_FIELDS: &[&str] = &[
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "environment",
     required: false,
+    objects: &[],
+    domains: &[],
     fields: &[
         ComponentField::required("environment")
             .text()

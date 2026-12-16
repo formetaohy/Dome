@@ -33,6 +33,8 @@ pub const CAMERA: &str = "camera";
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "camera",
     required: false,
+    objects: &[],
+    domains: &[],
     fields: &[
         ComponentField::required("vertical_fov").number(FieldRange::between(1.0, 179.0)),
         ComponentField::required("near")
@@ -146,6 +148,7 @@ mod tests {
         assert!(
             crate::validate::check_field(
                 &near.metadata(),
+                SPEC.domains,
                 &Value::Number(minimum),
                 None,
                 "the camera near",
@@ -155,6 +158,7 @@ mod tests {
         assert!(
             crate::validate::check_field(
                 &near.metadata(),
+                SPEC.domains,
                 &Value::Number(minimum * 0.5),
                 None,
                 "the camera near",

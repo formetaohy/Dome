@@ -14,8 +14,8 @@ use dome_scene::SceneValue;
 use dome_scene::field::{Axis, no_axis, number, with_axis};
 use dome_scene::valid_id;
 use dome_scene::{
-    ComponentField, ComponentFields, ComponentSpec, FieldDefault, FieldMetadata, FieldRange,
-    FieldType, Reach, ReferenceKind, RuntimeField, VectorSize,
+    ComponentField, ComponentFields, ComponentSpec, EnumDomain, FieldDefault, FieldMetadata,
+    FieldRange, FieldType, Reach, ReferenceKind, RuntimeField, VectorSize,
 };
 use dome_scene::{Effect, Value};
 use dome_toml::{Toml, floats};
@@ -65,6 +65,11 @@ static OBSERVED_DERIVED: &[FieldMetadata<'static>] = &[
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "joint",
     required: false,
+    objects: &[],
+    domains: &[EnumDomain {
+        name: "joint_kind",
+        values: JointKind::NAMES,
+    }],
     fields: &[
         ComponentField::default("other", FieldDefault::Text(""))
             .text()

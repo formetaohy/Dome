@@ -624,7 +624,7 @@ mod tests {
 
     #[test]
     fn image_modes_align_with_asset_textures() {
-        let mut asset = MaterialAsset::grey();
+        let mut asset = MaterialAsset::default();
         for (at, held) in dome_material::TextureSlot::ALL.into_iter().enumerate() {
             asset.textures[held.index()] =
                 Some(MaterialTexture::new(ImageId::new(format!("slot{at}"))));

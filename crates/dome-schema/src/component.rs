@@ -250,6 +250,7 @@ impl<T: SceneComponent> Component for Erased<T> {
         if let Some(held) = T::SPEC.field(field) {
             crate::validate::check_field(
                 &held.metadata(),
+                T::SPEC.domains,
                 value,
                 axis,
                 &format!("the {field} of the {} component", T::SPEC.name),

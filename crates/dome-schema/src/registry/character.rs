@@ -22,6 +22,8 @@ static OBSERVED_FIELDS: &[&str] = &["velocity", "grounded", "ground_normal"];
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "character",
     required: false,
+    objects: &[],
+    domains: &[],
     fields: &[
         ComponentField::required("radius").number(FieldRange::positive()),
         ComponentField::required("half_height").number(FieldRange::non_negative()),

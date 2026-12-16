@@ -1,4 +1,4 @@
-use dome_scene::{FieldMetadata, FieldType, ObjectFields, ObjectSpec, field_maps};
+use dome_scene::{FieldMetadata, FieldType, ObjectFields, ObjectSpec};
 use dome_schema::SchemaFragment;
 use dome_toml::Toml;
 
@@ -27,23 +27,17 @@ static SPEC: ObjectSpec = ObjectSpec {
     required: &REQUIRED,
     defaults: no_defaults,
     domains: &[],
+    format: Some(FORMAT),
 };
 
-fn strings(values: &[&str]) -> Toml {
-    Toml::array(values.iter().map(|value| Toml::string(*value)).collect())
-}
-
 pub(crate) fn schema() -> SchemaFragment {
-    let names = FIELDS.iter().map(|field| field.name).collect::<Vec<_>>();
-    let mut format = vec![
-        ("format", Toml::string(FORMAT)),
-        ("fields", strings(&names)),
-        ("required_fields", strings(&REQUIRED)),
-        ("defaults", no_defaults()),
-        ("objects", Toml::array(Vec::new())),
-    ];
-    format.extend(field_maps(FIELDS.iter().copied()));
-    SchemaFragment::new("project", Toml::object(format), Vec::new())
+    let value = dome_scene::format_object(
+        SPEC.format
+            .expect("the project root spec declares its format"),
+        &SPEC,
+        &[],
+    );
+    SchemaFragment::new("project", value, Vec::new())
 }
 
 #[derive(Debug)]
@@ -57,7 +51,10 @@ impl Manifest {
         let format = fields
             .take("format")?
             .string_value(&format!("the format of {what}"))?;
-        if format != FORMAT {
+        let expected = SPEC
+            .format
+            .expect("the project root spec declares its format");
+        if format != expected {
             return Err(format!("{what} holds the format {format}"));
         }
         let name = fields

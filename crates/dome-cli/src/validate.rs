@@ -16,6 +16,17 @@ pub(crate) enum DetailSort {
     Kind,
 }
 
+impl DetailSort {
+    pub(crate) fn of(name: &str) -> Option<Self> {
+        match name {
+            "size" => Some(Self::Size),
+            "path" => Some(Self::Path),
+            "kind" => Some(Self::Kind),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) fn validate(root: &Path, sort: DetailSort) -> Result<String, String> {
     let root = std::path::absolute(root)
         .map_err(|error| format!("the folder {} resolves: {error}", root.display()))?;

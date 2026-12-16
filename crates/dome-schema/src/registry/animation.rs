@@ -36,6 +36,8 @@ static OBSERVED_DERIVED: &[FieldMetadata<'static>] = &[FieldMetadata {
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "animation",
     required: false,
+    objects: &[],
+    domains: &[],
     fields: &[
         ComponentField::required("graph")
             .text()

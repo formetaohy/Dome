@@ -7,7 +7,8 @@ use dome_physics::{BodyKind, RigidBody};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, number, with_axis};
 use dome_scene::{
-    ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField, VectorSize,
+    ComponentField, ComponentFields, ComponentSpec, EnumDomain, FieldRange, Reach, RuntimeField,
+    VectorSize,
 };
 use dome_scene::{Effect, Value};
 use dome_toml::{Toml, floats};
@@ -22,6 +23,11 @@ static OBSERVED_FIELDS: &[&str] = &["linear_velocity", "angular_velocity", "slee
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "body",
     required: false,
+    objects: &[],
+    domains: &[EnumDomain {
+        name: "body_kind",
+        values: BodyKind::NAMES,
+    }],
     fields: &[
         ComponentField::required("kind").text().domain("body_kind"),
         ComponentField::required("mass").number(FieldRange::positive()),

@@ -11,8 +11,9 @@ const IMAGE_REF: &[ReferenceKind] = &[ReferenceKind::Image];
 const ANIMATION_REF: &[ReferenceKind] = &[ReferenceKind::Animation];
 const ANIMATION_TARGET_REFS: &[ReferenceKind] = &[ReferenceKind::Node, ReferenceKind::Material];
 
+#[derive(Clone, Copy)]
 struct AssetField {
-    name: String,
+    name: &'static str,
     kind: FieldType,
     range: Option<FieldRange>,
     domain: Option<&'static str>,
@@ -20,15 +21,30 @@ struct AssetField {
 }
 
 impl AssetField {
-    fn new(name: impl Into<String>, kind: FieldType) -> Self {
+    fn new(name: &'static str, kind: FieldType) -> Self {
         Self {
-            name: name.into(),
+            name,
             kind,
             range: None,
             domain: None,
             references: &[],
         }
     }
+
+    fn metadata(self) -> FieldMetadata<'static> {
+        FieldMetadata {
+            name: self.name,
+            kind: self.kind,
+            range: self.range,
+            domain: self.domain,
+            references: self.references,
+            allow_empty: false,
+        }
+    }
+}
+
+fn static_name(name: String) -> &'static str {
+    Box::leak(name.into_boxed_str())
 }
 
 struct Entry {
@@ -71,51 +87,51 @@ impl Entry {
         self
     }
 
-    fn text(self, name: &str) -> Self {
+    fn text(self, name: &'static str) -> Self {
         self.push(AssetField::new(name, FieldType::Text))
     }
 
-    fn enum_text(self, name: &str, domain: &'static str) -> Self {
+    fn enum_text(self, name: &'static str, domain: &'static str) -> Self {
         let mut field = AssetField::new(name, FieldType::Text);
         field.domain = Some(domain);
         self.push(field)
     }
 
-    fn reference_text(self, name: &str, references: &'static [ReferenceKind]) -> Self {
+    fn reference_text(self, name: &'static str, references: &'static [ReferenceKind]) -> Self {
         let mut field = AssetField::new(name, FieldType::Text);
         field.references = references;
         self.push(field)
     }
 
-    fn number(self, name: &str, range: FieldRange) -> Self {
+    fn number(self, name: &'static str, range: FieldRange) -> Self {
         let mut field = AssetField::new(name, FieldType::Number);
         field.range = Some(range);
         self.push(field)
     }
 
-    fn whole(self, name: &str) -> Self {
+    fn whole(self, name: &'static str) -> Self {
         self.push(AssetField::new(name, FieldType::Whole))
     }
 
-    fn boolean(self, name: &str) -> Self {
+    fn boolean(self, name: &'static str) -> Self {
         self.push(AssetField::new(name, FieldType::Bool))
     }
 
-    fn vector(self, name: &str, range: FieldRange, size: VectorSize) -> Self {
+    fn vector(self, name: &'static str, range: FieldRange, size: VectorSize) -> Self {
         let mut field = AssetField::new(name, FieldType::Vector(size));
         field.range = Some(range);
         self.push(field)
     }
 
-    fn texts(self, name: &str, length: LengthRange) -> Self {
+    fn texts(self, name: &'static str, length: LengthRange) -> Self {
         self.push(AssetField::new(name, FieldType::Texts(length)))
     }
 
-    fn object(self, name: &str) -> Self {
+    fn object(self, name: &'static str) -> Self {
         self.push(AssetField::new(name, FieldType::Object))
     }
 
-    fn object_list(self, name: &str, length: LengthRange) -> Self {
+    fn object_list(self, name: &'static str, length: LengthRange) -> Self {
         self.push(AssetField::new(name, FieldType::Objects(length)))
     }
 
@@ -125,10 +141,11 @@ impl Entry {
     }
 
     fn field_mut(&mut self, name: &str) -> &mut AssetField {
+        let self_name = self.name;
         self.fields
             .iter_mut()
             .find(|field| field.name == name)
-            .unwrap_or_else(|| panic!("the schema entry {} holds no field {name}", self.name))
+            .unwrap_or_else(|| panic!("the schema entry {self_name} holds no field {name}"))
     }
 
     fn required_fields(mut self, names: &[&str]) -> Self {
@@ -158,7 +175,7 @@ impl Entry {
         let names = self
             .fields
             .iter()
-            .map(|field| field.name.clone())
+            .map(|field| String::from(field.name))
             .collect::<Vec<_>>();
         let one_of = self.one_of.iter().map(|group| strings(group)).collect();
         let mut fields = vec![("name", Toml::string(self.name))];
@@ -169,14 +186,7 @@ impl Entry {
         fields.push(("required_fields", strings(&self.required_fields)));
         fields.push(("defaults", Toml::object(self.defaults.clone())));
         fields.push(("one_of", Toml::array(one_of)));
-        fields.extend(field_maps(self.fields.iter().map(|field| FieldMetadata {
-            name: field.name.as_str(),
-            kind: field.kind,
-            range: field.range,
-            domain: field.domain,
-            references: field.references,
-            allow_empty: false,
-        })));
+        fields.extend(field_maps(self.fields.iter().map(|field| field.metadata())));
         if self.required.is_some() {
             fields.push(("objects", strings(&self.objects)));
         }
@@ -198,14 +208,16 @@ fn numbers(values: &[f32]) -> Toml {
 }
 
 fn transform() -> Toml {
+    use dome_material::default as shared;
     Toml::object([
-        ("offset", numbers(&[0.0, 0.0])),
-        ("rotation", Toml::from(0.0)),
-        ("scale", numbers(&[1.0, 1.0])),
+        ("offset", numbers(&shared::TRANSFORM_OFFSET.to_array())),
+        ("rotation", Toml::from(shared::TRANSFORM_ROTATION)),
+        ("scale", numbers(&shared::TRANSFORM_SCALE.to_array())),
     ])
 }
 
 fn material_entry() -> Entry {
+    use dome_material::default as shared;
     let mut entry = Entry::asset("materials", true)
         .text("id")
         .vector("base_color", FieldRange::unit(), VectorSize::Three)
@@ -247,51 +259,70 @@ fn material_entry() -> Entry {
         .number("iridescence_thickness_minimum", FieldRange::non_negative())
         .number("iridescence_thickness_maximum", FieldRange::non_negative())
         .number("dispersion", FieldRange::non_negative())
-        .required_fields(&[
-            "id",
-            "base_color",
-            "alpha",
-            "alpha_mode",
-            "alpha_cutoff",
-            "metallic",
-            "roughness",
-            "normal_scale",
-            "occlusion_strength",
-            "emissive",
-        ])
-        .default("double_sided", Toml::boolean(false))
-        .default("emissive_strength", Toml::from(1.0))
-        .default("dielectric", Toml::from(0.04))
-        .default("unlit", Toml::boolean(false))
-        .default("clearcoat", Toml::from(0.0))
-        .default("clearcoat_roughness", Toml::from(0.0))
-        .default("clearcoat_normal_scale", Toml::from(1.0))
-        .default("specular", Toml::from(1.0))
-        .default("specular_color", numbers(&[1.0, 1.0, 1.0]))
-        .default("sheen_color", numbers(&[0.0, 0.0, 0.0]))
-        .default("sheen_roughness", Toml::from(0.0))
-        .default("anisotropy", Toml::from(0.0))
-        .default("anisotropy_rotation", Toml::from(0.0))
-        .default("ior", Toml::from(1.5))
-        .default("transmission", Toml::from(0.0))
-        .default("thickness", Toml::from(0.0))
-        .default("attenuation_color", numbers(&[1.0, 1.0, 1.0]))
+        .required_fields(&["id"])
+        .default("base_color", numbers(&shared::BASE_COLOR.to_array()))
+        .default("alpha", Toml::from(shared::ALPHA))
+        .default("alpha_mode", Toml::string(shared::ALPHA_MODE))
+        .default("alpha_cutoff", Toml::from(shared::ALPHA_CUTOFF))
+        .default("double_sided", Toml::boolean(shared::DOUBLE_SIDED))
+        .default("metallic", Toml::from(shared::METALLIC))
+        .default("roughness", Toml::from(shared::ROUGHNESS))
+        .default("normal_scale", Toml::from(shared::NORMAL_SCALE))
+        .default("occlusion_strength", Toml::from(shared::OCCLUSION_STRENGTH))
+        .default("emissive", numbers(&shared::EMISSIVE.to_array()))
+        .default("emissive_strength", Toml::from(shared::EMISSIVE_STRENGTH))
+        .default("dielectric", Toml::from(shared::DIELECTRIC))
+        .default("unlit", Toml::boolean(shared::UNLIT))
+        .default("clearcoat", Toml::from(shared::CLEARCOAT))
+        .default(
+            "clearcoat_roughness",
+            Toml::from(shared::CLEARCOAT_ROUGHNESS),
+        )
+        .default(
+            "clearcoat_normal_scale",
+            Toml::from(shared::CLEARCOAT_NORMAL_SCALE),
+        )
+        .default("specular", Toml::from(shared::SPECULAR))
+        .default(
+            "specular_color",
+            numbers(&shared::SPECULAR_COLOR.to_array()),
+        )
+        .default("sheen_color", numbers(&shared::SHEEN_COLOR.to_array()))
+        .default("sheen_roughness", Toml::from(shared::SHEEN_ROUGHNESS))
+        .default("anisotropy", Toml::from(shared::ANISOTROPY))
+        .default(
+            "anisotropy_rotation",
+            Toml::from(shared::ANISOTROPY_ROTATION),
+        )
+        .default("ior", Toml::from(shared::IOR))
+        .default("transmission", Toml::from(shared::TRANSMISSION))
+        .default("thickness", Toml::from(shared::THICKNESS))
+        .default(
+            "attenuation_color",
+            numbers(&shared::ATTENUATION_COLOR.to_array()),
+        )
         .default("attenuation_distance", Toml::infinite())
-        .default("iridescence", Toml::from(0.0))
-        .default("iridescence_ior", Toml::from(1.3))
-        .default("iridescence_thickness_minimum", Toml::from(100.0))
-        .default("iridescence_thickness_maximum", Toml::from(400.0))
-        .default("dispersion", Toml::from(0.0))
+        .default("iridescence", Toml::from(shared::IRIDESCENCE))
+        .default("iridescence_ior", Toml::from(shared::IRIDESCENCE_IOR))
+        .default(
+            "iridescence_thickness_minimum",
+            Toml::from(shared::IRIDESCENCE_THICKNESS_MINIMUM),
+        )
+        .default(
+            "iridescence_thickness_maximum",
+            Toml::from(shared::IRIDESCENCE_THICKNESS_MAXIMUM),
+        )
+        .default("dispersion", Toml::from(shared::DISPERSION))
         .nested_objects(&["material.texture_transform"]);
     for slot in crate::TEXTURE_SLOT_NAMES {
-        let image = format!("{slot}_image");
-        let coordinate = format!("{slot}_coordinate");
-        let held = format!("{slot}_transform");
+        let image = static_name(format!("{slot}_image"));
+        let coordinate = static_name(format!("{slot}_coordinate"));
+        let held = static_name(format!("{slot}_transform"));
         entry = entry
-            .reference_text(&image, IMAGE_REF)
-            .enum_text(&coordinate, "texture_coordinate")
-            .object(&held)
-            .default(coordinate, Toml::string("first"))
+            .reference_text(image, IMAGE_REF)
+            .enum_text(coordinate, "texture_coordinate")
+            .object(held)
+            .default(coordinate, Toml::string(shared::TEXTURE_COORDINATE))
             .default(held, transform());
     }
     entry
@@ -448,8 +479,44 @@ fn objects() -> Vec<Entry> {
     ]
 }
 
-static ENTRIES: LazyLock<Vec<Entry>> = LazyLock::new(entries);
-static OBJECTS: LazyLock<Vec<Entry>> = LazyLock::new(objects);
+static ENTRIES: LazyLock<Vec<Entry>> = LazyLock::new(|| {
+    let entries = entries();
+    validate_entries(&entries);
+    entries
+});
+static OBJECTS: LazyLock<Vec<Entry>> = LazyLock::new(|| {
+    let objects = objects();
+    validate_entries(&objects);
+    objects
+});
+
+fn validate_entries(entries: &[Entry]) {
+    for entry in entries {
+        for required in &entry.required_fields {
+            assert!(
+                entry.fields.iter().any(|field| field.name == required),
+                "the schema entry {} requires no field {required}",
+                entry.name,
+            );
+        }
+        for (name, value) in &entry.defaults {
+            let field = entry
+                .fields
+                .iter()
+                .find(|field| field.name == name)
+                .unwrap_or_else(|| {
+                    panic!("the schema entry {} defaults no field {name}", entry.name)
+                });
+            crate::check_field_value(
+                &field.metadata(),
+                value,
+                ENUM_DOMAINS,
+                &format!("the default {name} of the schema entry {}", entry.name),
+            )
+            .unwrap_or_else(|error| panic!("{error}"));
+        }
+    }
+}
 
 fn entry_of(name: &str) -> &'static Entry {
     ENTRIES
@@ -463,14 +530,7 @@ pub fn entry_fields(name: &str) -> Vec<FieldMetadata<'static>> {
     entry_of(name)
         .fields
         .iter()
-        .map(|field| FieldMetadata {
-            name: field.name.as_str(),
-            kind: field.kind,
-            range: field.range,
-            domain: field.domain,
-            references: field.references,
-            allow_empty: false,
-        })
+        .map(|field| field.metadata())
         .collect()
 }
 
@@ -480,45 +540,6 @@ fn field_of(entry: &str, field: &str) -> &'static AssetField {
         .iter()
         .find(|held| held.name == field)
         .unwrap_or_else(|| panic!("the schema entry {entry} holds no field {field}"))
-}
-
-fn enum_values(domain: &str) -> &'static [&'static str] {
-    ENUM_DOMAINS
-        .iter()
-        .find(|held| held.name == domain)
-        .map(|held| held.values)
-        .unwrap_or_else(|| panic!("the schema declares no enum domain {domain}"))
-}
-
-fn check_domain_value(domain: &str, value: &str, what: &str) -> Result<(), String> {
-    if enum_values(domain).contains(&value) {
-        Ok(())
-    } else {
-        Err(format!("{what} holds {value}, which is no {domain}"))
-    }
-}
-
-fn check_field_domain(field: &AssetField, value: &Toml, what: &str) -> Result<(), String> {
-    let Some(domain) = field.domain else {
-        return Ok(());
-    };
-    match field.kind {
-        FieldType::Text => {
-            let name = value.clone().string_value(what)?;
-            check_domain_value(domain, &name, what)
-        }
-        FieldType::Texts(_) => {
-            for item in value.clone().array_items(what)? {
-                let name = item.string_value(what)?;
-                check_domain_value(domain, &name, what)?;
-            }
-            Ok(())
-        }
-        _ => panic!(
-            "the schema field {} bounds the enum domain {domain} on no text field",
-            field.name
-        ),
-    }
 }
 
 pub(crate) fn default_value(entry: &str, field: &str) -> Option<Toml> {
@@ -615,8 +636,7 @@ pub(crate) fn check_entry(name: &str, value: &Toml, what: &str) -> Result<(), St
             continue;
         };
         let field_what = format!("the {key} of {what}");
-        field.kind.check_value(&held, field.range, &field_what)?;
-        check_field_domain(field, &held, &field_what)?;
+        crate::check_field_value(&field.metadata(), &held, ENUM_DOMAINS, &field_what)?;
     }
     Ok(())
 }
@@ -629,15 +649,16 @@ pub(crate) fn parse_enum<T>(
     convert: impl Fn(&str) -> Option<T>,
 ) -> Result<T, String> {
     let held = field_of(entry, field);
-    let domain = held
-        .domain
+    held.domain
         .unwrap_or_else(|| panic!("the schema field {entry}.{field} declares no enum domain"));
-    let name = value.string_value(what)?;
-    check_domain_value(domain, &name, what)?;
-    match convert(&name) {
-        Some(value) => Ok(value),
-        None => panic!("the schema domain {domain} lists {name} which its parser rejects"),
-    }
+    crate::parse_enum_field(
+        &[held.metadata()],
+        ENUM_DOMAINS,
+        field,
+        value,
+        what,
+        convert,
+    )
 }
 
 pub(crate) fn parse_reference(
@@ -651,17 +672,7 @@ pub(crate) fn parse_reference(
         !held.references.is_empty(),
         "the schema field {entry}.{field} declares no references"
     );
-    let id = value.string_value(what)?;
-    if !crate::valid_id(&id) {
-        let names = held
-            .references
-            .iter()
-            .map(|kind| kind.name())
-            .collect::<Vec<_>>()
-            .join(" or ");
-        return Err(format!("{what} holds the {names} id {id}"));
-    }
-    Ok(id)
+    crate::parse_reference_field(&[held.metadata()], field, value, what)
 }
 
 pub(crate) fn check_references(
@@ -682,35 +693,7 @@ pub(crate) fn check_references(
             continue;
         }
         let field_what = format!("the {key} of {what}");
-        let ids = match field.kind {
-            FieldType::Text => vec![held.string_value(&field_what)?],
-            FieldType::Texts(_) => held
-                .array_items(&field_what)?
-                .into_iter()
-                .map(|item| item.string_value(&field_what))
-                .collect::<Result<Vec<_>, String>>()?,
-            _ => panic!("the schema field {entry}.{key} declares references on no text field"),
-        };
-        for id in ids {
-            if !crate::valid_id(&id) {
-                return Err(format!("{field_what} holds the id {id}"));
-            }
-            if !field
-                .references
-                .iter()
-                .any(|kind| scene.holds_reference(*kind, &id))
-            {
-                let names = field
-                    .references
-                    .iter()
-                    .map(|kind| kind.name())
-                    .collect::<Vec<_>>()
-                    .join(" or ");
-                return Err(format!(
-                    "{field_what} names the {names} {id}, which the scene does not hold"
-                ));
-            }
-        }
+        crate::check_field_references(scene, &field.metadata(), &held, ENUM_DOMAINS, &field_what)?;
     }
     Ok(())
 }
@@ -721,7 +704,7 @@ pub(crate) fn reference_fields(entry: &str) -> Vec<&'static str> {
         .fields
         .iter()
         .filter(|field| !field.references.is_empty())
-        .map(|field| field.name.as_str())
+        .map(|field| field.name)
         .collect()
 }
 
@@ -850,21 +833,7 @@ mod tests {
             .into_iter()
             .map(|item| item.string_value("required field").unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(
-            required,
-            [
-                "id",
-                "base_color",
-                "alpha",
-                "alpha_mode",
-                "alpha_cutoff",
-                "metallic",
-                "roughness",
-                "normal_scale",
-                "occlusion_strength",
-                "emissive"
-            ]
-        );
+        assert_eq!(required, ["id"]);
         let defaults = field("defaults").object_fields("defaults").unwrap();
         let default = |key: &str| {
             defaults
@@ -1537,13 +1506,65 @@ mod tests {
     }
 
     #[test]
+    fn material_defaults_match_the_shared_table() {
+        use dome_material::default as shared;
+        let default = |name: &str| {
+            super::default_value("materials", name)
+                .unwrap_or_else(|| panic!("the materials schema defaults {name}"))
+        };
+        assert_eq!(
+            default("base_color")
+                .array_items("base color")
+                .unwrap()
+                .into_iter()
+                .map(|item| item.f32_value("base color").unwrap())
+                .collect::<Vec<_>>(),
+            shared::BASE_COLOR.to_array()
+        );
+        assert_eq!(
+            default("roughness").f32_value("roughness").unwrap(),
+            shared::ROUGHNESS
+        );
+        assert_eq!(
+            default("metallic").f32_value("metallic").unwrap(),
+            shared::METALLIC
+        );
+        assert_eq!(
+            default("alpha_mode").string_value("alpha_mode").unwrap(),
+            shared::ALPHA_MODE
+        );
+        assert_eq!(default("ior").f32_value("ior").unwrap(), shared::IOR);
+        assert!(default("attenuation_distance").is_infinite());
+        assert_eq!(
+            default("base_color_coordinate")
+                .string_value("coordinate")
+                .unwrap(),
+            shared::TEXTURE_COORDINATE
+        );
+        let transform = default("base_color_transform")
+            .object_fields("transform")
+            .unwrap();
+        let offset = transform
+            .iter()
+            .find(|(name, _)| name == "offset")
+            .unwrap()
+            .1
+            .clone()
+            .array_items("offset")
+            .unwrap()
+            .into_iter()
+            .map(|item| item.f32_value("offset").unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(offset, shared::TRANSFORM_OFFSET.to_array());
+    }
+
+    #[test]
     fn required_fields_and_one_of_drive_asset_parsing() {
-        let missing = Toml::object([
-            ("id", Toml::string("m")),
-            ("base_color", numbers(&[1.0, 1.0, 1.0])),
-        ]);
+        let missing = Toml::object([("base_color", numbers(&[1.0, 1.0, 1.0]))]);
         let error = check_entry_complete("materials", &missing, "m").unwrap_err();
-        assert!(error.contains("alpha"), "{error}");
+        assert!(error.contains("id"), "{error}");
+        let minimal = Toml::object([("id", Toml::string("m"))]);
+        check_entry_complete("materials", &minimal, "m").expect("a material names only its id");
         let sound = Toml::object([("id", Toml::string("s"))]);
         let error = check_entry_complete("sounds", &sound, "s").unwrap_err();
         assert!(error.contains("path"), "{error}");

@@ -1,5 +1,6 @@
 use crate::component::ReferenceKind;
 use crate::field_schema::{FieldMetadata, FieldType};
+use crate::scene::Scene;
 use crate::schema::EnumDomain;
 use dome_toml::{Fields, Toml};
 
@@ -41,7 +42,7 @@ pub fn check_reference_id(
 }
 
 fn check_text(
-    field: &FieldMetadata<'static>,
+    field: &FieldMetadata<'_>,
     value: &str,
     domains: &[EnumDomain],
     what: &str,
@@ -74,7 +75,7 @@ fn check_text(
 }
 
 pub fn check_field_value(
-    field: &FieldMetadata<'static>,
+    field: &FieldMetadata<'_>,
     value: &Toml,
     domains: &[EnumDomain],
     what: &str,
@@ -102,13 +103,65 @@ pub fn check_field_value(
                 "the schema field {} declares references on no text field",
                 field.name,
             );
+            assert!(
+                !field.allow_empty,
+                "the schema field {} allows empty text on no text field",
+                field.name,
+            );
+        }
+    }
+    Ok(())
+}
+
+pub fn check_field_references(
+    scene: &Scene,
+    field: &FieldMetadata<'_>,
+    value: &Toml,
+    domains: &[EnumDomain],
+    what: &str,
+) -> Result<(), String> {
+    check_field_value(field, value, domains, what)?;
+    if field.references.is_empty() {
+        return Ok(());
+    }
+    let ids = match field.kind {
+        FieldType::Text => vec![value.clone().string_value(what)?],
+        FieldType::Texts(_) => value
+            .clone()
+            .array_items(what)?
+            .into_iter()
+            .map(|item| item.string_value(what))
+            .collect::<Result<Vec<_>, String>>()?,
+        _ => panic!(
+            "the schema field {} declares references on no text field",
+            field.name
+        ),
+    };
+    for id in ids {
+        if id.is_empty() {
+            continue;
+        }
+        if !field
+            .references
+            .iter()
+            .any(|kind| scene.holds_reference(*kind, &id))
+        {
+            let names = field
+                .references
+                .iter()
+                .map(|kind| kind.name())
+                .collect::<Vec<_>>()
+                .join(" or ");
+            return Err(format!(
+                "{what} names the {names} {id}, which the scene does not hold"
+            ));
         }
     }
     Ok(())
 }
 
 pub fn check_object_fields(
-    fields: &[FieldMetadata<'static>],
+    fields: &[FieldMetadata<'_>],
     value: &Toml,
     domains: &[EnumDomain],
     what: &str,
@@ -128,6 +181,7 @@ pub struct ObjectSpec {
     pub required: &'static [&'static str],
     pub defaults: fn() -> Toml,
     pub domains: &'static [EnumDomain],
+    pub format: Option<&'static str>,
 }
 
 impl ObjectSpec {
@@ -155,6 +209,18 @@ impl ObjectFields {
     ) -> Result<Self, String> {
         let what = what.into();
         let defaults = (spec.defaults)().object_fields(what.as_str())?;
+        for required in spec.required {
+            spec.field(required);
+        }
+        for (name, default) in &defaults {
+            let field = spec.field(name);
+            crate::check_field_value(
+                field,
+                default,
+                spec.domains,
+                &format!("the default {name} of {}", what),
+            )?;
+        }
         let fields = Fields::of(value, what.as_str())?;
         Ok(Self {
             spec,
@@ -225,10 +291,21 @@ impl ObjectFields {
         }
         self.fields.done()
     }
+
+    pub fn canonical(mut self) -> Result<Toml, String> {
+        let mut entries = Vec::with_capacity(self.spec.fields.len());
+        for field in self.spec.fields {
+            if let Some(value) = self.take_optional(field.name)? {
+                entries.push((field.name, value));
+            }
+        }
+        self.done()?;
+        Ok(Toml::object(entries))
+    }
 }
 
 pub fn parse_enum_field<T>(
-    fields: &[FieldMetadata<'static>],
+    fields: &[FieldMetadata<'_>],
     domains: &[EnumDomain],
     field_name: &str,
     value: Toml,
@@ -250,7 +327,7 @@ pub fn parse_enum_field<T>(
 }
 
 pub fn parse_optional_enum_field<T>(
-    fields: &[FieldMetadata<'static>],
+    fields: &[FieldMetadata<'_>],
     domains: &[EnumDomain],
     field_name: &str,
     value: Toml,
@@ -276,7 +353,7 @@ pub fn parse_optional_enum_field<T>(
 }
 
 pub fn parse_reference_field(
-    fields: &[FieldMetadata<'static>],
+    fields: &[FieldMetadata<'_>],
     field_name: &str,
     value: Toml,
     what: &str,
@@ -345,6 +422,7 @@ mod tests {
         required: &REQUIRED,
         defaults: no_defaults,
         domains: &[],
+        format: None,
     };
 
     #[test]

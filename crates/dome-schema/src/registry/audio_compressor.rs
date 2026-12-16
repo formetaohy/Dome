@@ -29,6 +29,8 @@ static OBSERVED_FIELDS: &[&str] = &[
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "audio_compressor",
     required: false,
+    objects: &[],
+    domains: &[],
     fields: &[
         ComponentField::required("enabled").boolean(),
         ComponentField::required("threshold_db").number(FieldRange::between(-60.0, 0.0)),

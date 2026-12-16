@@ -127,7 +127,7 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
     if let Some(default_material) = &default_material {
         materials.push(MaterialEntry::new(
             default_material.as_str(),
-            MaterialAsset::grey(),
+            MaterialAsset::default(),
         ));
     }
     let meshes = used_primitives

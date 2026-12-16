@@ -8,6 +8,7 @@ use dome_gpu::{
     TableCapacity, Texture, TextureFormat, TextureRange, TextureTable, TextureUsages,
 };
 use dome_material::TextureSlot;
+use dome_material::default as shared;
 use dome_math::{Vec2, Vec3, Vec4};
 
 const UNWATCHED: u32 = u32::MAX;
@@ -234,38 +235,38 @@ impl MaterialDesc {
         );
         Self {
             base_color,
-            alpha: 1.0,
+            alpha: shared::ALPHA,
             alpha_mode: AlphaMode::Opaque,
-            alpha_cutoff: 0.5,
-            double_sided: false,
+            alpha_cutoff: shared::ALPHA_CUTOFF,
+            double_sided: shared::DOUBLE_SIDED,
             images: std::array::from_fn(|_| None),
-            metallic: 0.0,
-            roughness: 1.0,
-            normal_scale: 1.0,
-            occlusion_strength: 1.0,
-            emissive: Vec3::ZERO,
-            emissive_strength: 1.0,
-            dielectric: 0.04,
-            specular: 1.0,
-            specular_color: Vec3::ONE,
-            unlit: false,
-            clearcoat: 0.0,
-            clearcoat_roughness: 0.0,
-            clearcoat_normal_scale: 1.0,
-            sheen_color: Vec3::ZERO,
-            sheen_roughness: 0.0,
-            anisotropy: 0.0,
-            anisotropy_rotation: 0.0,
-            ior: 1.5,
-            transmission: 0.0,
-            thickness: 0.0,
-            attenuation_color: Vec3::ONE,
-            attenuation_distance: f32::INFINITY,
-            iridescence: 0.0,
-            iridescence_ior: 1.3,
-            iridescence_thickness_minimum: 100.0,
-            iridescence_thickness_maximum: 400.0,
-            dispersion: 0.0,
+            metallic: shared::METALLIC,
+            roughness: shared::ROUGHNESS,
+            normal_scale: shared::NORMAL_SCALE,
+            occlusion_strength: shared::OCCLUSION_STRENGTH,
+            emissive: shared::EMISSIVE,
+            emissive_strength: shared::EMISSIVE_STRENGTH,
+            dielectric: shared::DIELECTRIC,
+            specular: shared::SPECULAR,
+            specular_color: shared::SPECULAR_COLOR,
+            unlit: shared::UNLIT,
+            clearcoat: shared::CLEARCOAT,
+            clearcoat_roughness: shared::CLEARCOAT_ROUGHNESS,
+            clearcoat_normal_scale: shared::CLEARCOAT_NORMAL_SCALE,
+            sheen_color: shared::SHEEN_COLOR,
+            sheen_roughness: shared::SHEEN_ROUGHNESS,
+            anisotropy: shared::ANISOTROPY,
+            anisotropy_rotation: shared::ANISOTROPY_ROTATION,
+            ior: shared::IOR,
+            transmission: shared::TRANSMISSION,
+            thickness: shared::THICKNESS,
+            attenuation_color: shared::ATTENUATION_COLOR,
+            attenuation_distance: shared::ATTENUATION_DISTANCE,
+            iridescence: shared::IRIDESCENCE,
+            iridescence_ior: shared::IRIDESCENCE_IOR,
+            iridescence_thickness_minimum: shared::IRIDESCENCE_THICKNESS_MINIMUM,
+            iridescence_thickness_maximum: shared::IRIDESCENCE_THICKNESS_MAXIMUM,
+            dispersion: shared::DISPERSION,
         }
     }
 
@@ -1813,5 +1814,53 @@ mod tests {
     fn material_image_table_covers_every_texture_slot() {
         assert_eq!(IMAGE_SLOTS, TextureSlot::COUNT as u32);
         assert_eq!(IMAGE_SLOTS, 17);
+    }
+
+    #[test]
+    fn material_desc_defaults_follow_the_shared_table() {
+        let desc = MaterialDesc::new(shared::BASE_COLOR);
+        assert_eq!(desc.alpha, shared::ALPHA);
+        assert_eq!(desc.alpha_mode, AlphaMode::Opaque);
+        assert_eq!(desc.alpha_cutoff, shared::ALPHA_CUTOFF);
+        assert_eq!(desc.double_sided, shared::DOUBLE_SIDED);
+        assert_eq!(desc.metallic, shared::METALLIC);
+        assert_eq!(desc.roughness, shared::ROUGHNESS);
+        assert_eq!(desc.normal_scale, shared::NORMAL_SCALE);
+        assert_eq!(desc.occlusion_strength, shared::OCCLUSION_STRENGTH);
+        assert_eq!(desc.emissive, shared::EMISSIVE);
+        assert_eq!(desc.emissive_strength, shared::EMISSIVE_STRENGTH);
+        assert_eq!(desc.dielectric, shared::DIELECTRIC);
+        assert_eq!(desc.specular, shared::SPECULAR);
+        assert_eq!(desc.specular_color, shared::SPECULAR_COLOR);
+        assert_eq!(desc.unlit, shared::UNLIT);
+        assert_eq!(desc.clearcoat, shared::CLEARCOAT);
+        assert_eq!(desc.clearcoat_roughness, shared::CLEARCOAT_ROUGHNESS);
+        assert_eq!(desc.clearcoat_normal_scale, shared::CLEARCOAT_NORMAL_SCALE);
+        assert_eq!(desc.sheen_color, shared::SHEEN_COLOR);
+        assert_eq!(desc.sheen_roughness, shared::SHEEN_ROUGHNESS);
+        assert_eq!(desc.anisotropy, shared::ANISOTROPY);
+        assert_eq!(desc.anisotropy_rotation, shared::ANISOTROPY_ROTATION);
+        assert_eq!(desc.ior, shared::IOR);
+        assert_eq!(desc.transmission, shared::TRANSMISSION);
+        assert_eq!(desc.thickness, shared::THICKNESS);
+        assert_eq!(desc.attenuation_color, shared::ATTENUATION_COLOR);
+        assert_eq!(desc.attenuation_distance, shared::ATTENUATION_DISTANCE);
+        assert_eq!(desc.iridescence, shared::IRIDESCENCE);
+        assert_eq!(desc.iridescence_ior, shared::IRIDESCENCE_IOR);
+        assert_eq!(
+            desc.iridescence_thickness_minimum,
+            shared::IRIDESCENCE_THICKNESS_MINIMUM
+        );
+        assert_eq!(
+            desc.iridescence_thickness_maximum,
+            shared::IRIDESCENCE_THICKNESS_MAXIMUM
+        );
+        assert_eq!(desc.dispersion, shared::DISPERSION);
+        assert_eq!(TextureTransform::IDENTITY.offset, shared::TRANSFORM_OFFSET);
+        assert_eq!(
+            TextureTransform::IDENTITY.rotation,
+            shared::TRANSFORM_ROTATION
+        );
+        assert_eq!(TextureTransform::IDENTITY.scale, shared::TRANSFORM_SCALE);
     }
 }

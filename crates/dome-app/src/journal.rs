@@ -1,20 +1,18 @@
 use dome_ecs::{StateHasher, World};
 use dome_scene::{
-    FieldMetadata, FieldRange, FieldType, LengthRange, VectorSize, described_object, field_maps,
+    FieldMetadata, FieldRange, FieldType, LengthRange, ObjectFields, ObjectSpec, VectorSize,
+    described_object,
 };
 use dome_schema::SchemaFragment;
-use dome_toml::{Fields, Toml, floats};
+use dome_toml::{Toml, floats};
 use dome_window::{
     FrameEdges, Gesture, GestureKind, InputState, KeyCode, MouseButton, Pointer, PointerSource,
-    Preedit, button_code, button_name, key_code, key_name, touch_phase_name, touch_phase_of,
+    Preedit, button_code, button_name, key_code, key_name, modifiers_of, touch_phase_name,
+    touch_phase_of,
 };
 use std::path::Path;
 
 const FORMAT: &str = "dome_journal";
-
-fn strings(values: &[&str]) -> Toml {
-    Toml::array(values.iter().map(|value| Toml::string(*value)).collect())
-}
 
 static JOURNAL_ENUMS: &[dome_scene::EnumDomain] = &[
     dome_scene::EnumDomain {
@@ -177,22 +175,54 @@ const STEP_FIELDS: &[&str] = &names(&STEP_META);
 const TOUCH_FIELDS: &[&str] = &names(&TOUCH_META);
 const GESTURE_FIELDS: &[&str] = &names(&GESTURE_META);
 
+fn empty_object() -> Toml {
+    Toml::object(std::iter::empty::<(&str, Toml)>())
+}
+
+static ROOT_SPEC: ObjectSpec = ObjectSpec {
+    fields: &ROOT_META,
+    required: ROOT_FIELDS,
+    defaults: empty_object,
+    domains: JOURNAL_ENUMS,
+    format: Some(FORMAT),
+};
+
+static STEP_SPEC: ObjectSpec = ObjectSpec {
+    fields: &STEP_META,
+    required: STEP_FIELDS,
+    defaults: empty_object,
+    domains: JOURNAL_ENUMS,
+    format: None,
+};
+
+static TOUCH_SPEC: ObjectSpec = ObjectSpec {
+    fields: &TOUCH_META,
+    required: TOUCH_FIELDS,
+    defaults: empty_object,
+    domains: JOURNAL_ENUMS,
+    format: None,
+};
+
+static GESTURE_SPEC: ObjectSpec = ObjectSpec {
+    fields: &GESTURE_META,
+    required: GESTURE_FIELDS,
+    defaults: empty_object,
+    domains: JOURNAL_ENUMS,
+    format: None,
+};
+
 pub fn journal_schema() -> SchemaFragment {
-    let mut format_entries = vec![
-        ("format", Toml::string(FORMAT)),
-        ("fields", strings(ROOT_FIELDS)),
-        ("required_fields", strings(ROOT_FIELDS)),
-        ("defaults", Toml::object(std::iter::empty::<(&str, Toml)>())),
-        (
-            "objects",
-            strings(&["journal.step", "journal.touch", "journal.gesture"]),
-        ),
-    ];
-    format_entries.extend(field_maps(ROOT_META));
+    let value = dome_scene::format_object(
+        ROOT_SPEC
+            .format
+            .expect("the journal root spec declares its format"),
+        &ROOT_SPEC,
+        &["journal.step", "journal.touch", "journal.gesture"],
+    );
     let empty_defaults = || Toml::object(std::iter::empty::<(&str, Toml)>());
     SchemaFragment::new(
         "journal",
-        Toml::object(format_entries),
+        value,
         vec![
             described_object("journal.step", &STEP_META, STEP_FIELDS, empty_defaults()),
             described_object("journal.touch", &TOUCH_META, TOUCH_FIELDS, empty_defaults()),
@@ -264,22 +294,24 @@ impl Journal {
             .map_err(|error| format!("the journal {} reads no text: {error}", path.display()))?;
         let what = format!("the journal {}", path.display());
         let document = Toml::parse(&text, &what)?;
-        dome_scene::check_object_fields(&ROOT_META, &document, JOURNAL_ENUMS, &what)?;
-        let mut fields = Fields::of(document, what)?;
+        let mut fields = ObjectFields::of(&ROOT_SPEC, document, &what)?;
         let format = fields
-            .need("format")?
+            .take("format")?
             .string_value("the format of a journal")?;
-        if format != FORMAT {
+        let expected = ROOT_SPEC
+            .format
+            .expect("the journal root spec declares its format");
+        if format != expected {
             return Err(format!(
-                "the journal {} holds the format {format}, not {FORMAT}",
+                "the journal {} holds the format {format}, not {expected}",
                 path.display(),
             ));
         }
         let fixed_nanos = fields
-            .need("fixed_nanos")?
+            .take("fixed_nanos")?
             .u64_value("the fixed step of a journal")?;
         let steps = fields
-            .need("steps")?
+            .take("steps")?
             .array_items("the steps of a journal")?
             .into_iter()
             .enumerate()
@@ -340,21 +372,24 @@ fn step_fields(step: &JournalStep) -> Vec<(&'static str, Toml)> {
 }
 
 fn step_of(value: Toml, what: &str) -> Result<JournalStep, String> {
-    dome_scene::check_object_fields(&STEP_META, &value, JOURNAL_ENUMS, what)?;
-    let mut fields = Fields::of(value, what)?;
-    let keys = read_keys(fields.need("keys")?, what)?;
-    let buttons = read_buttons(fields.need("buttons")?, what)?;
-    let cursor = read_cursor(fields.need("cursor")?, what)?;
+    let mut fields = ObjectFields::of(&STEP_SPEC, value, what)?;
+    let keys = read_keys(fields.take("keys")?, what)?;
+    let buttons = read_buttons(fields.take("buttons")?, what)?;
+    let cursor = read_cursor(fields.take("cursor")?, what)?;
     let pointer = Pointer {
-        source: pointer_of(fields.need("pointer")?.string_value(what)?.as_str(), what)?,
-        pressed: fields.need("pointer_pressed")?.boolean_value(what)?,
+        source: pointer_of(fields.take("pointer")?.string_value(what)?.as_str(), what)?,
+        pressed: fields.take("pointer_pressed")?.boolean_value(what)?,
     };
-    let touches = read_touches(fields.need("touches")?, what)?;
-    let modifiers = u32::try_from(fields.need("modifiers")?.u64_value(what)?)
+    let touches = read_touches(fields.take("touches")?, what)?;
+    let raw_modifiers = fields.take("modifiers")?.u64_value(what)?;
+    let modifier_bits = u32::try_from(raw_modifiers)
         .map_err(|_| format!("{what} holds modifiers beyond a word"))?;
-    let focused = fields.need("focused")?.boolean_value(what)?;
-    let preedit_text = fields.need("preedit")?.string_value(what)?;
-    let preedit_cursor = read_span(fields.need("preedit_cursor")?, what)?;
+    let modifiers = modifiers_of(modifier_bits)
+        .ok_or_else(|| format!("{what} holds modifiers of unknown bits {modifier_bits}"))?
+        .bits();
+    let focused = fields.take("focused")?.boolean_value(what)?;
+    let preedit_text = fields.take("preedit")?.string_value(what)?;
+    let preedit_cursor = read_span(fields.take("preedit_cursor")?, what)?;
     let preedit = if preedit_text.is_empty() {
         if preedit_cursor.is_some() {
             return Err(format!(
@@ -363,28 +398,30 @@ fn step_of(value: Toml, what: &str) -> Result<JournalStep, String> {
         }
         None
     } else {
-        Some(Preedit {
+        let held = Preedit {
             text: preedit_text,
             cursor: preedit_cursor,
-        })
+        };
+        held.validate(what)?;
+        Some(held)
     };
-    let keys_pressed = read_keys(fields.need("pressed")?, what)?;
-    let keys_released = read_keys(fields.need("released")?, what)?;
-    let buttons_pressed = read_buttons(fields.need("buttons_pressed")?, what)?;
-    let buttons_released = read_buttons(fields.need("buttons_released")?, what)?;
-    let text = fields.need("text")?.string_value(what)?;
-    let cursor_delta = floats(fields.need("cursor_delta")?, what)?;
-    let scroll = floats(fields.need("scroll")?, what)?;
+    let keys_pressed = read_keys(fields.take("pressed")?, what)?;
+    let keys_released = read_keys(fields.take("released")?, what)?;
+    let buttons_pressed = read_buttons(fields.take("buttons_pressed")?, what)?;
+    let buttons_released = read_buttons(fields.take("buttons_released")?, what)?;
+    let text = fields.take("text")?.string_value(what)?;
+    let cursor_delta = floats(fields.take("cursor_delta")?, what)?;
+    let scroll = floats(fields.take("scroll")?, what)?;
     let scroll_phase = dome_scene::parse_optional_enum_field(
         &STEP_META,
         JOURNAL_ENUMS,
         "scroll_phase",
-        fields.need("scroll_phase")?,
+        fields.take("scroll_phase")?,
         what,
         touch_phase_of,
     )?;
-    let gestures = read_gestures(fields.need("gestures")?, what)?;
-    let digest = u64::from_str_radix(fields.need("digest")?.string_value(what)?.as_str(), 16)
+    let gestures = read_gestures(fields.take("gestures")?, what)?;
+    let digest = u64::from_str_radix(fields.take("digest")?.string_value(what)?.as_str(), 16)
         .map_err(|_| format!("{what} holds no hexadecimal digest"))?;
     fields.done()?;
     Ok(JournalStep {
@@ -548,12 +585,13 @@ fn read_touches(value: Toml, what: &str) -> Result<Vec<(u64, [f32; 2])>, String>
     value
         .array_items(what)?
         .into_iter()
-        .map(|touch| {
-            dome_scene::check_object_fields(&TOUCH_META, &touch, JOURNAL_ENUMS, what)?;
-            let mut fields = Fields::of(touch, what)?;
-            let id = fields.need("id")?.u64_value(what)?;
-            let x = fields.need("x")?.f32_value(what)?;
-            let y = fields.need("y")?.f32_value(what)?;
+        .enumerate()
+        .map(|(at, touch)| {
+            let what = format!("touch {at} of {what}");
+            let mut fields = ObjectFields::of(&TOUCH_SPEC, touch, &what)?;
+            let id = fields.take("id")?.u64_value(&what)?;
+            let x = fields.take("x")?.f32_value(&what)?;
+            let y = fields.take("y")?.f32_value(&what)?;
             fields.done()?;
             Ok((id, [x, y]))
         })
@@ -564,24 +602,25 @@ fn read_gestures(value: Toml, what: &str) -> Result<Vec<Gesture>, String> {
     value
         .array_items(what)?
         .into_iter()
-        .map(|gesture| {
-            dome_scene::check_object_fields(&GESTURE_META, &gesture, JOURNAL_ENUMS, what)?;
-            let mut fields = Fields::of(gesture, what)?;
+        .enumerate()
+        .map(|(at, gesture)| {
+            let what = format!("gesture {at} of {what}");
+            let mut fields = ObjectFields::of(&GESTURE_SPEC, gesture, &what)?;
             let kind = dome_scene::parse_enum_field(
                 &GESTURE_META,
                 JOURNAL_ENUMS,
                 "kind",
-                fields.need("kind")?,
-                what,
+                fields.take("kind")?,
+                &what,
                 GestureKind::of,
             )?;
-            let delta = read_pair(fields.need("delta")?.array_items(what)?, what)?;
+            let delta = read_pair(fields.take("delta")?.array_items(&what)?, &what)?;
             let phase = dome_scene::parse_enum_field(
                 &GESTURE_META,
                 JOURNAL_ENUMS,
                 "phase",
-                fields.need("phase")?,
-                what,
+                fields.take("phase")?,
+                &what,
                 touch_phase_of,
             )?;
             fields.done()?;
@@ -1070,6 +1109,69 @@ mod tests {
         );
         for (_, held) in &allow_empty {
             assert!(held.clone().boolean_value("allow empty").unwrap());
+        }
+    }
+
+    fn preedit_step(preedit: Option<Preedit>, modifiers: u32) -> JournalStep {
+        JournalStep {
+            input: InputState {
+                modifiers,
+                preedit,
+                ..InputState::default()
+            },
+            edges: FrameEdges::default(),
+            digest: 0,
+        }
+    }
+
+    #[test]
+    fn journal_roundtrips_utf8_preedit_and_modifier_bits() {
+        let modifiers =
+            dome_window::ModifiersState::SHIFT.bits() | dome_window::ModifiersState::CONTROL.bits();
+        let step = preedit_step(
+            Some(Preedit {
+                text: String::from("héllo"),
+                cursor: Some((1, 3)),
+            }),
+            modifiers,
+        );
+        let written = Toml::object(step_fields(&step));
+        let parsed = step_of(written, "the step").expect("the valid preedit parses");
+        assert_eq!(parsed, step);
+    }
+
+    #[test]
+    fn journal_rejects_unknown_modifiers() {
+        for modifiers in [dome_window::ModifiersState::all().bits() | 1, u32::MAX] {
+            let step = preedit_step(None, modifiers);
+            let error = step_of(Toml::object(step_fields(&step)), "the step")
+                .expect_err("unknown modifier bits fail");
+            assert!(error.contains("modifiers"), "{error}");
+        }
+        let mut fields = step_fields(&preedit_step(None, 0));
+        for (name, value) in &mut fields {
+            if *name == "modifiers" {
+                *value = Toml::whole(u64::from(u32::MAX) + 1);
+            }
+        }
+        let error =
+            step_of(Toml::object(fields), "the step").expect_err("modifiers beyond a word fail");
+        assert!(error.contains("modifiers"), "{error}");
+    }
+
+    #[test]
+    fn journal_rejects_invalid_preedit_spans() {
+        for cursor in [(3, 3), (1, 1), (2, 1)] {
+            let step = preedit_step(
+                Some(Preedit {
+                    text: String::from("é"),
+                    cursor: Some(cursor),
+                }),
+                0,
+            );
+            let error = step_of(Toml::object(step_fields(&step)), "the step")
+                .expect_err("an out-of-range or split preedit cursor fails");
+            assert!(error.contains("preedit"), "{error}");
         }
     }
 }

@@ -21,6 +21,8 @@ static OBSERVED_FIELDS: &[&str] = &["color", "intensity", "range"];
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "point_light",
     required: false,
+    objects: &[],
+    domains: &[],
     fields: &[
         ComponentField::required("color").vector(FieldRange::unit(), VectorSize::Three),
         ComponentField::required("intensity").number(FieldRange::positive()),

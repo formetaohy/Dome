@@ -31,6 +31,8 @@ fn check(inner: f32, outer: f32, what: &str) -> Result<(), String> {
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "spot_light",
     required: false,
+    objects: &[],
+    domains: &[],
     fields: &[
         ComponentField::required("color").vector(FieldRange::unit(), VectorSize::Three),
         ComponentField::required("intensity").number(FieldRange::positive()),

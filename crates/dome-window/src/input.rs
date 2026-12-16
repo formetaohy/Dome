@@ -20,6 +20,30 @@ pub struct Preedit {
     pub cursor: Option<(usize, usize)>,
 }
 
+impl Preedit {
+    pub fn validate(&self, what: &str) -> Result<(), String> {
+        let Some((start, end)) = self.cursor else {
+            return Ok(());
+        };
+        if start > end || end > self.text.len() {
+            return Err(format!(
+                "{what} holds the preedit cursor {start}..{end} of {} bytes",
+                self.text.len()
+            ));
+        }
+        if !self.text.is_char_boundary(start) || !self.text.is_char_boundary(end) {
+            return Err(format!(
+                "{what} holds the preedit cursor {start}..{end} inside a character"
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub fn modifiers_of(bits: u32) -> Option<ModifiersState> {
+    ModifiersState::from_bits(bits)
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FrameEdges {
     pub keys_pressed: Vec<KeyCode>,
@@ -66,7 +90,12 @@ impl Input {
             cursor: state.cursor,
             pointer: state.pointer,
             touches: state.touches.into_iter().collect(),
-            modifiers: ModifiersState::from_bits_truncate(state.modifiers),
+            modifiers: ModifiersState::from_bits(state.modifiers).unwrap_or_else(|| {
+                panic!(
+                    "an input state holds the unknown modifier bits {}",
+                    state.modifiers
+                )
+            }),
             focused: state.focused,
             preedit: state.preedit,
             edges: FrameEdges::default(),

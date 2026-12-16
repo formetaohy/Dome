@@ -79,6 +79,35 @@ impl Registry {
             "the registry holds the component {} twice",
             spec.name,
         );
+        for field in spec.fields {
+            if let Some(domain) = field.domain {
+                assert!(
+                    spec.domains.iter().any(|held| held.name == domain),
+                    "the {} component declares no domain {domain} for its field {}",
+                    spec.name,
+                    field.name,
+                );
+            }
+            if let Some(default) = field.default {
+                dome_scene::check_field_value(
+                    &field.metadata(),
+                    &default.toml(),
+                    spec.domains,
+                    &format!("the default {} of the {} component", field.name, spec.name),
+                )
+                .unwrap_or_else(|error| panic!("{error}"));
+            }
+        }
+        for field in spec.runtime_fields {
+            if let Some(domain) = field.domain {
+                assert!(
+                    spec.domains.iter().any(|held| held.name == domain),
+                    "the {} component declares no domain {domain} for its runtime field {}",
+                    spec.name,
+                    field.pattern,
+                );
+            }
+        }
         self.specs.push(spec);
         self.registrations.push(ComponentRegistration {
             spec,
@@ -178,6 +207,7 @@ impl Registry {
         };
         crate::validate::check_field(
             &runtime.metadata(),
+            registration.spec.domains,
             value,
             axis,
             &format!("the runtime property {property}"),

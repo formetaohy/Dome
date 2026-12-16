@@ -569,7 +569,7 @@ mod tests {
     use dome_render::{TextureCoordinate, TextureTransform};
 
     fn full_material() -> MaterialEntry {
-        let mut asset = crate::material::MaterialAsset::grey();
+        let mut asset = crate::material::MaterialAsset::default();
         for slot in dome_material::TextureSlot::ALL {
             asset.textures[slot.index()] = Some(
                 MaterialTexture::new(ImageId::new("img"))

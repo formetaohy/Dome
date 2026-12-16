@@ -22,6 +22,8 @@ static OBSERVED_FIELDS: &[&str] = &["sound", "bus", "playing", "gain"];
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "audio_source",
     required: false,
+    objects: &[],
+    domains: &[],
     fields: &[
         ComponentField::required("sound")
             .text()

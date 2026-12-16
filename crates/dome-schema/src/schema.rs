@@ -1,7 +1,5 @@
 use crate::registry::Registry;
 use crate::runtime::{material, observe as runtime_observe, transform, writes};
-use dome_audio::FilterKind;
-use dome_physics::{BodyKind, JointKind};
 use dome_scene::{
     EnumDomain, FieldMetadata, FieldRange, FieldType, LengthRange, ReferenceKind, RuntimeAccess,
     VectorSize, field_maps,
@@ -17,6 +15,7 @@ fn numbers(values: &[f32]) -> Toml {
     Toml::array(values.iter().map(|value| Toml::from(*value)).collect())
 }
 
+#[cfg(test)]
 fn empty_object() -> Toml {
     Toml::object(std::iter::empty::<(&str, Toml)>())
 }
@@ -42,34 +41,6 @@ impl SchemaFragment {
         self.enums = enums;
         self
     }
-}
-
-static COMPONENT_ENUMS: &[EnumDomain] = &[
-    EnumDomain {
-        name: "audio_filter_kind",
-        values: FilterKind::NAMES,
-    },
-    EnumDomain {
-        name: "body_kind",
-        values: BodyKind::NAMES,
-    },
-    EnumDomain {
-        name: "collider_shape",
-        values: crate::collider::ShapeKind::NAMES,
-    },
-    EnumDomain {
-        name: "joint_kind",
-        values: JointKind::NAMES,
-    },
-];
-
-pub(crate) fn domain_values(domain: &str) -> &'static [&'static str] {
-    dome_scene::enum_domains()
-        .iter()
-        .chain(COMPONENT_ENUMS)
-        .find(|held| held.name == domain)
-        .map(|held| held.values)
-        .unwrap_or_else(|| panic!("the schema declares no enum domain {domain}"))
 }
 
 fn observed_conditions(spec: &dome_scene::ComponentSpec) -> Toml {
@@ -256,16 +227,14 @@ fn writes_schema(registry: &Registry) -> Toml {
             .map(|field| format!("transform.{field}")),
     );
     paths.sort();
-    let mut entries = vec![
-        ("format", Toml::string(writes::FORMAT)),
-        ("fields", strings(writes::ROOT_FIELDS)),
-        ("required_fields", strings(writes::ROOT_FIELDS)),
-        ("defaults", empty_object()),
-        ("objects", strings(&["write"])),
-    ];
-    entries.extend(field_maps(writes::ROOT_META));
+    let root = dome_scene::format_object(writes::root_format(), writes::root_spec(), &["write"]);
+    let mut entries = root
+        .object_fields("the writes schema")
+        .unwrap_or_else(|error| {
+            panic!("the writes format object holds fields: {error}");
+        });
     entries.push((
-        "paths",
+        String::from("paths"),
         Toml::array(paths.into_iter().map(Toml::string).collect()),
     ));
     Toml::object(entries)
@@ -336,6 +305,16 @@ impl Registry {
                         ("fields", strings(&field_names)),
                         ("required_fields", strings(&required_fields)),
                         ("defaults", defaults),
+                        (
+                            "objects",
+                            strings(
+                                &spec
+                                    .objects
+                                    .iter()
+                                    .map(|binding| binding.name)
+                                    .collect::<Vec<_>>(),
+                            ),
+                        ),
                     ];
                     fields.extend(field_maps(
                         spec.fields.iter().map(|field| spec.field_metadata(field)),
@@ -409,10 +388,53 @@ impl Registry {
             .expect("the scene schema lists objects");
         objects.extend(dome_scene::scene_objects());
         objects.extend(runtime_objects(self));
+        let mut nested_names = Vec::new();
+        for registration in self.registrations() {
+            for binding in registration.spec.objects {
+                if nested_names.contains(&binding.name) {
+                    assert!(
+                        !objects.iter().any(|object| {
+                            object
+                                .clone()
+                                .object_fields("an object")
+                                .is_ok_and(|fields| {
+                                    fields.iter().any(|(key, value)| {
+                                        key == "name"
+                                            && value.clone().string_value("name").ok().as_deref()
+                                                == Some(binding.name)
+                                    })
+                                })
+                        }),
+                        "the schema declares the object {} twice",
+                        binding.name,
+                    );
+                } else {
+                    nested_names.push(binding.name);
+                }
+                if !objects.iter().any(|object| {
+                    object
+                        .clone()
+                        .object_fields("an object")
+                        .is_ok_and(|fields| {
+                            fields.iter().any(|(key, value)| {
+                                key == "name"
+                                    && value.clone().string_value("name").ok().as_deref()
+                                        == Some(binding.name)
+                            })
+                        })
+                }) {
+                    objects.push(dome_scene::described_spec(binding.name, binding.spec));
+                }
+            }
+        }
         let mut enums = BTreeMap::new();
         for domain in dome_scene::enum_domains()
             .iter()
-            .chain(COMPONENT_ENUMS)
+            .chain(
+                self.components()
+                    .iter()
+                    .flat_map(|spec| spec.domains.iter()),
+            )
             .chain(fragments.iter().flat_map(|fragment| fragment.enums))
         {
             assert!(
@@ -2173,5 +2195,99 @@ mod tests {
             field(&observed, "parent").string_value("parent").unwrap(),
             "",
         );
+    }
+
+    #[test]
+    fn mesh_instances_bind_nested_object_metadata() {
+        use dome_scene::Schema;
+        let registry = Registry::default();
+        let document = registry.schema();
+        let fields = document.clone().object_fields("the schema").unwrap();
+        let components = field(&fields, "components")
+            .array_items("the components")
+            .unwrap()
+            .into_iter()
+            .map(|component| component.object_fields("a component").unwrap())
+            .collect::<Vec<_>>();
+        let mesh = components
+            .iter()
+            .find(|component| field(component, "name").string_value("name").unwrap() == "mesh")
+            .expect("the schema lists the mesh component");
+        assert_eq!(list(field(mesh, "objects")), ["mesh.instance"]);
+        let defaults = field(mesh, "defaults")
+            .object_fields("mesh defaults")
+            .unwrap();
+        assert!(
+            field(&defaults, "instances")
+                .array_items("instances")
+                .unwrap()
+                .is_empty()
+        );
+        let objects = field(&fields, "objects")
+            .array_items("the objects")
+            .unwrap();
+        let instance = find_object(&objects, "mesh.instance");
+        assert_eq!(list(field(&instance, "fields")), ["transform", "tint"]);
+        assert!(list(field(&instance, "required_fields")).is_empty());
+        let defaults = field(&instance, "defaults")
+            .object_fields("instance defaults")
+            .unwrap();
+        let transform = field(&defaults, "transform")
+            .object_fields("transform defaults")
+            .unwrap();
+        let vector = |name: &str| {
+            field(&transform, name)
+                .array_items(name)
+                .unwrap()
+                .into_iter()
+                .map(|item| item.f32_value(name).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(vector("translation"), [0.0, 0.0, 0.0]);
+        assert_eq!(vector("rotation"), [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(vector("scale"), [1.0, 1.0, 1.0]);
+        let types = metadata_map(&instance, "types");
+        assert_eq!(
+            field(&types, "transform").string_value("type").unwrap(),
+            "object"
+        );
+        assert_eq!(
+            field(&types, "tint").string_value("type").unwrap(),
+            "vector"
+        );
+        let dimensions = metadata_map(&instance, "dimensions");
+        assert_eq!(
+            field(&dimensions, "tint").u64_value("dimension").unwrap(),
+            3
+        );
+        let ranges = metadata_map(&instance, "ranges");
+        let tint = field(&ranges, "tint").object_fields("tint range").unwrap();
+        assert_eq!(field(&tint, "min").f32_value("min").unwrap(), 0.0);
+
+        let valid = Toml::parse(
+            "mesh = \"cube\"\nmaterial = \"grey\"\ntint = [1.0, 1.0, 1.0]\ninstances = [{ tint = [0.5, 0.5, 0.5] }]\n",
+            "the mesh",
+        )
+        .unwrap();
+        let component = registry.parse("mesh", valid, "the mesh").unwrap();
+        let held = component
+            .as_any()
+            .downcast_ref::<crate::MeshRef>()
+            .expect("the mesh parser builds a mesh component");
+        assert_eq!(held.instances.len(), 1);
+        assert_eq!(held.instances[0].transform, dome_math::Transform::IDENTITY);
+        assert_eq!(held.instances[0].tint, dome_math::Vec3::new(0.5, 0.5, 0.5));
+        let invalid = Toml::parse(
+            "mesh = \"cube\"\nmaterial = \"grey\"\ntint = [1.0, 1.0, 1.0]\ninstances = [{ unknown = 1 }]\n",
+            "the mesh",
+        )
+        .unwrap();
+        assert!(registry.parse("mesh", invalid, "the mesh").is_err());
+        let out_of_range = Toml::parse(
+            "mesh = \"cube\"\nmaterial = \"grey\"\ntint = [1.0, 1.0, 1.0]\ninstances = [{ tint = [-1.0, 1.0, 1.0] }]\n",
+            "the mesh",
+        )
+        .unwrap();
+        assert!(registry.parse("mesh", out_of_range, "the mesh").is_err());
     }
 }

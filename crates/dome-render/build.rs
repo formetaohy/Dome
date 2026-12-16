@@ -395,13 +395,6 @@ fn order(expressions: &[(String, String)]) -> Vec<String> {
     names
 }
 
-fn compared(left: Value, right: Value) -> (f64, f64, bool) {
-    match (left, right) {
-        (Value::Integer(left), Value::Integer(right)) => (left as f64, right as f64, true),
-        (left, right) => (left.real(), right.real(), false),
-    }
-}
-
 fn relation(
     source: &str,
     constants: &HashMap<String, String>,
@@ -418,15 +411,28 @@ fn relation(
     let right = Parser::new(source[at + separator.len()..].trim()).parse();
     let left = left.evaluate(source, constants, values, visiting);
     let right = right.evaluate(source, constants, values, visiting);
-    let (left, right, integers) = compared(left, right);
-    let holds = match separator {
-        "==" => left == right,
-        "<=" => left <= right,
-        "<" => left < right,
-        separator => panic!("the constraint {source} names no comparison of {separator}"),
-    };
-    let _ = integers;
-    assert!(holds, "the constraint {source} fails of {left} and {right}");
+    match (left, right) {
+        (Value::Integer(left), Value::Integer(right)) => {
+            let holds = match separator {
+                "==" => left == right,
+                "<=" => left <= right,
+                "<" => left < right,
+                separator => panic!("the constraint {source} names no comparison of {separator}"),
+            };
+            assert!(holds, "the constraint {source} fails of {left} and {right}");
+        }
+        (left, right) => {
+            let left = left.real();
+            let right = right.real();
+            let holds = match separator {
+                "==" => left == right,
+                "<=" => left <= right,
+                "<" => left < right,
+                separator => panic!("the constraint {source} names no comparison of {separator}"),
+            };
+            assert!(holds, "the constraint {source} fails of {left} and {right}");
+        }
+    }
 }
 
 fn main() {
@@ -557,10 +563,44 @@ fn assemble(out: &str) {
     }
 }
 
+fn replace_once(source: &str, placeholder: &str) -> (String, usize) {
+    let count = source.matches(placeholder).count();
+    assert_eq!(
+        count, 1,
+        "a shader names {placeholder} {count} times where once it stands"
+    );
+    let replaced = source.replace(placeholder, &TABLE_EXTENT.to_string());
+    assert_eq!(
+        replaced.matches(placeholder).count(),
+        0,
+        "the placeholder {placeholder} replaces every occurrence"
+    );
+    (replaced, count)
+}
+
 fn validate(name: &str, assembled: &str) {
-    let checked = assembled
-        .replace(TEXTURE_TABLE_EXTENT, &TABLE_EXTENT.to_string())
-        .replace(SAMPLER_TABLE_EXTENT, &TABLE_EXTENT.to_string());
+    let textures = assembled.matches(TEXTURE_TABLE_EXTENT).count();
+    let samplers = assembled.matches(SAMPLER_TABLE_EXTENT).count();
+    assert_eq!(
+        textures, samplers,
+        "the shader {name} names both table extent placeholders together"
+    );
+    assert!(
+        textures <= 1,
+        "the shader {name} names the table extent placeholder {textures} times"
+    );
+    let (checked, replaced) = if textures == 0 {
+        (String::from(assembled), 0)
+    } else {
+        let (checked, first) = replace_once(assembled, TEXTURE_TABLE_EXTENT);
+        let (checked, second) = replace_once(&checked, SAMPLER_TABLE_EXTENT);
+        (checked, first + second)
+    };
+    assert_eq!(
+        replaced,
+        textures * 2,
+        "the shader {name} replaces its every table extent placeholder"
+    );
     let module = naga::front::wgsl::parse_str(&checked).unwrap_or_else(|error| {
         panic!(
             "the shader {name} parses: {}",

@@ -11,6 +11,8 @@ use dome_toml::Toml;
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "audio_listener",
     required: false,
+    objects: &[],
+    domains: &[],
     fields: &[],
     runtime_fields: &[],
     observed_fields: &[],

@@ -36,8 +36,8 @@ pub use animation::{AnimationAsset, AnimationEntry};
 pub use asset_schema::{asset_schema, entry_fields, enum_domains, object_schema};
 pub use change::Changed;
 pub use component::{
-    Component, ComponentField, ComponentFields, ComponentSpec, FieldDefault, ObservedBranch,
-    ObservedCondition, Reach, ReferenceKind, RuntimeAccess, RuntimeField, Schema,
+    Component, ComponentField, ComponentFields, ComponentSpec, FieldDefault, ObjectBinding,
+    ObservedBranch, ObservedCondition, Reach, ReferenceKind, RuntimeAccess, RuntimeField, Schema,
 };
 pub use diff::diff;
 pub use dome_material::TextureSlot;
@@ -58,9 +58,9 @@ pub use model::{ModelEntry, ModelExpansion};
 pub use node::{InstanceOverride, Node};
 pub use nodes::Nodes;
 pub use object::{
-    ObjectFields, ObjectSpec, check_domain_value, check_field_value, check_object_fields,
-    check_reference_id, enum_values, parse_enum_field, parse_optional_enum_field,
-    parse_reference_field,
+    ObjectFields, ObjectSpec, check_domain_value, check_field_references, check_field_value,
+    check_object_fields, check_reference_id, enum_values, parse_enum_field,
+    parse_optional_enum_field, parse_reference_field,
 };
 pub use reference::{
     AnimationId, AudioBusId, EnvironmentId, GraphId, ImageId, MaterialId, MeshId, ModelId, NodeId,
@@ -68,7 +68,10 @@ pub use reference::{
 };
 pub use scene::Scene;
 pub use scene_value::SceneValue;
-pub use schema::{EnumDomain, described_object, prefab_schema, scene_objects, scene_schema};
+pub use schema::{
+    EnumDomain, described_object, described_spec, format_object, prefab_schema, scene_objects,
+    scene_schema,
+};
 pub use shape::Shape;
 pub use skin::{SkinAsset, SkinData, SkinEntry, SkinJoint};
 pub use sound::SoundEntry;

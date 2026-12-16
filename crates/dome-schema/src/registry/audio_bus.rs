@@ -23,6 +23,8 @@ static OBSERVED_FIELDS: &[&str] = &["parent", "send", "gain_db", "mute", "send_d
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "audio_bus",
     required: false,
+    objects: &[],
+    domains: &[],
     fields: &[
         ComponentField::default("parent", FieldDefault::Text(""))
             .text()

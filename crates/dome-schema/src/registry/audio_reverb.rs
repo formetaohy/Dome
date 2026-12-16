@@ -20,6 +20,8 @@ static OBSERVED_FIELDS: &[&str] = &["enabled", "room", "damping", "mix"];
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "audio_reverb",
     required: false,
+    objects: &[],
+    domains: &[],
     fields: &[
         ComponentField::required("enabled").boolean(),
         ComponentField::required("room").number(FieldRange::unit()),

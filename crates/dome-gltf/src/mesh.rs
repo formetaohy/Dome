@@ -6,6 +6,30 @@ use dome_math::Vec3;
 use std::collections::BTreeMap;
 
 const IMPACTS: usize = 4;
+const MORPH_TARGET_VERTEX_BYTES: usize =
+    std::mem::size_of::<[f32; 3]>() * 2 + std::mem::size_of::<[f32; 4]>();
+
+fn charge(count: usize, morph_targets: usize, triangle_indices: usize, skin: bool) -> u64 {
+    let count = count as u64;
+    count * (std::mem::size_of::<Vertex>() as u64 + 12)
+        + morph_targets as u64 * count * MORPH_TARGET_VERTEX_BYTES as u64
+        + triangle_indices as u64 * 4
+        + if skin {
+            count * std::mem::size_of::<SkinVertex>() as u64
+        } else {
+            0
+        }
+}
+
+fn spend(budget: &mut u64, charge: u64, what: &str) -> Result<(), String> {
+    if charge > *budget {
+        return Err(format!(
+            "{what} spans {charge} bytes where a decode holds at most {budget}"
+        ));
+    }
+    *budget -= charge;
+    Ok(())
+}
 
 pub(crate) struct Geometry {
     pub vertices: Vec<Vertex>,
@@ -132,20 +156,13 @@ pub(crate) fn build(
     } else {
         positions.count()
     };
-    let charge = (count as u64) * (std::mem::size_of::<Vertex>() as u64 + 12)
-        + (morphs.len() as u64) * (count as u64) * 24
-        + (triangle_indices.len() as u64) * 4
-        + if influences.is_empty() {
-            0
-        } else {
-            (count as u64) * std::mem::size_of::<SkinVertex>() as u64
-        };
-    if charge > *budget {
-        return Err(format!(
-            "{what} spans {charge} bytes where a decode holds at most {budget}"
-        ));
-    }
-    *budget -= charge;
+    let charge = charge(
+        count,
+        morphs.len(),
+        triangle_indices.len(),
+        !influences.is_empty(),
+    );
+    spend(budget, charge, what)?;
     let order: Vec<usize> = if expand {
         triangle_indices
             .iter()
@@ -508,5 +525,50 @@ fn normalized(vector: [f32; 3]) -> Option<[f32; 3]> {
         Some((held * (1.0 / length)).to_array())
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn morph_targets_charge_their_full_vertex_layout() {
+        assert_eq!(MORPH_TARGET_VERTEX_BYTES, 40);
+        let plain = charge(10, 0, 30, false);
+        let morphed = charge(10, 1, 30, false);
+        assert_eq!(morphed - plain, 10 * 40);
+        let double = charge(10, 2, 30, false);
+        assert_eq!(double - plain, 2 * 10 * 40);
+        let skinned = charge(10, 1, 30, true);
+        assert_eq!(
+            skinned - morphed,
+            10 * std::mem::size_of::<SkinVertex>() as u64
+        );
+        assert_eq!(
+            charge(0, 4, 0, true),
+            0,
+            "an empty geometry charges no budget"
+        );
+    }
+
+    #[test]
+    fn morph_budget_boundary_rejects_one_byte_short() {
+        let count = 1_000_000usize;
+        let needed = charge(count, 1, 3 * count, false);
+        let mut exact = needed;
+        spend(&mut exact, needed, "the mesh").expect("the budget holds the exact charge");
+        assert_eq!(exact, 0);
+        let mut short = needed - 1;
+        let error = spend(&mut short, needed, "the mesh").unwrap_err();
+        assert!(error.contains("spans"), "{error}");
+        assert_eq!(short, needed - 1);
+        let with_morphs = charge(count, 1, 0, false);
+        let without = charge(count, 0, 0, false);
+        assert_eq!(
+            with_morphs - without,
+            count as u64 * MORPH_TARGET_VERTEX_BYTES as u64
+        );
+        assert!(with_morphs - without > count as u64 * 24);
     }
 }

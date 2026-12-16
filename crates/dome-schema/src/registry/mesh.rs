@@ -2,14 +2,15 @@ use crate::assets::Assets;
 use crate::component::SceneComponent;
 use crate::node::{InstanceRef, MeshRef};
 use dome_ecs::{Entity, MorphWeights, World};
-use dome_math::{Transform, Vec3};
+use dome_math::Vec3;
 use dome_render::{MaterialBinding, MeshInstance};
 use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::field::{Axis, vector_toml, with_axis};
 use dome_scene::{
-    ComponentField, ComponentFields, ComponentSpec, FieldDefault, FieldRange, LengthRange, Reach,
-    ReferenceKind, RuntimeField, VectorSize,
+    ComponentField, ComponentFields, ComponentSpec, FieldDefault, FieldMetadata, FieldRange,
+    FieldType, LengthRange, ObjectBinding, ObjectFields, ObjectSpec, Reach, ReferenceKind,
+    RuntimeField, VectorSize,
 };
 use dome_scene::{Effect, Value};
 use dome_scene::{MaterialId, MeshId};
@@ -24,9 +25,48 @@ static OBSERVED_FIELDS: &[&str] = &["tint"];
 
 const MAX_INSTANCES: usize = 4096;
 
+static INSTANCE_FIELDS: [FieldMetadata<'static>; 2] = [
+    FieldMetadata {
+        name: "transform",
+        kind: FieldType::Object,
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+    FieldMetadata {
+        name: "tint",
+        kind: FieldType::Vector(VectorSize::Three),
+        range: Some(FieldRange::non_negative()),
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+];
+
+fn instance_defaults() -> Toml {
+    Toml::object([("transform", dome_scene::transform::defaults())])
+}
+
+static INSTANCE_SPEC: ObjectSpec = ObjectSpec {
+    fields: &INSTANCE_FIELDS,
+    required: &[],
+    defaults: instance_defaults,
+    domains: &[],
+    format: None,
+};
+
+static OBJECTS: &[ObjectBinding] = &[ObjectBinding {
+    field: "instances",
+    name: "mesh.instance",
+    spec: &INSTANCE_SPEC,
+}];
+
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "mesh",
     required: false,
+    objects: OBJECTS,
+    domains: &[],
     fields: &[
         ComponentField::required("mesh")
             .text()
@@ -37,7 +77,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
         ComponentField::required("tint").vector(FieldRange::non_negative(), VectorSize::Three),
         ComponentField::default("morph_weights", FieldDefault::Numbers(&[]))
             .numbers(FieldRange::finite(), LengthRange::at_most(4)),
-        ComponentField::default("instances", FieldDefault::Numbers(&[]))
+        ComponentField::default("instances", FieldDefault::Objects)
             .objects(LengthRange::at_most(MAX_INSTANCES)),
     ],
     runtime_fields: RUNTIME_FIELDS,
@@ -46,6 +86,31 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     observed_conditions: &[],
     reach: Reach::Node,
 };
+
+fn instance_toml(instance: &InstanceRef) -> Toml {
+    Toml::object([
+        (
+            "transform",
+            Toml::object([
+                (
+                    "translation",
+                    vector_toml(instance.transform.translation.to_array()),
+                ),
+                (
+                    "rotation",
+                    Toml::array(vec![
+                        Toml::from(instance.transform.rotation.x),
+                        Toml::from(instance.transform.rotation.y),
+                        Toml::from(instance.transform.rotation.z),
+                        Toml::from(instance.transform.rotation.w),
+                    ]),
+                ),
+                ("scale", vector_toml(instance.transform.scale.to_array())),
+            ]),
+        ),
+        ("tint", vector_toml(instance.tint.to_array())),
+    ])
+}
 
 impl SceneComponent for MeshRef {
     const SPEC: &'static ComponentSpec = &SPEC;
@@ -87,37 +152,8 @@ impl SceneComponent for MeshRef {
             "morph_weights" => self.morph_weights.map(|weights| {
                 Toml::array(weights.iter().map(|value| Toml::from(*value)).collect())
             }),
-            "instances" => (!self.instances.is_empty()).then(|| {
-                Toml::array(
-                    self.instances
-                        .iter()
-                        .map(|instance| {
-                            Toml::object([
-                                (
-                                    "transform",
-                                    Toml::object([
-                                        (
-                                            "translation",
-                                            vector_toml(instance.transform.translation.to_array()),
-                                        ),
-                                        (
-                                            "rotation",
-                                            Toml::array(vec![
-                                                Toml::from(instance.transform.rotation.x),
-                                                Toml::from(instance.transform.rotation.y),
-                                                Toml::from(instance.transform.rotation.z),
-                                                Toml::from(instance.transform.rotation.w),
-                                            ]),
-                                        ),
-                                        ("scale", vector_toml(instance.transform.scale.to_array())),
-                                    ]),
-                                ),
-                                ("tint", vector_toml(instance.tint.to_array())),
-                            ])
-                        })
-                        .collect(),
-                )
-            }),
+            "instances" => (!self.instances.is_empty())
+                .then(|| Toml::array(self.instances.iter().map(instance_toml).collect())),
             _ => None,
         }
     }
@@ -166,14 +202,10 @@ impl SceneComponent for MeshRef {
         self.mesh.validate(scene, &what)?;
         self.material.validate(scene, &what)?;
         for (at, instance) in self.instances.iter().enumerate() {
-            SPEC.check_vector(
-                "tint",
-                instance.tint,
-                &format!("the tint of instance {at} of node {node}"),
-            )?;
-            dome_scene::transform::validate(&instance.transform).map_err(|error| {
-                format!("the mesh of node {node} holds the instance {at} {error}")
-            })?;
+            let what = format!("the instance {at} of the mesh of node {node}");
+            ObjectFields::of(&INSTANCE_SPEC, instance_toml(instance), &what)?.canonical()?;
+            dome_scene::transform::validate(&instance.transform)
+                .map_err(|error| format!("{what} {error}"))?;
         }
         Ok(())
     }
@@ -235,12 +267,10 @@ impl SceneComponent for MeshRef {
             for (at, item) in items.into_iter().enumerate() {
                 let iwhat = format!("instance {at} of {what}");
                 let mut ifields = Fields::of(item, &iwhat)?;
-                let transform = match ifields.take("transform") {
-                    Some(value) => {
-                        dome_scene::transform::parse(value, &format!("the transform of {iwhat}"))?
-                    }
-                    None => Transform::IDENTITY,
-                };
+                let transform = dome_scene::transform::parse(
+                    ifields.need("transform")?,
+                    &format!("the transform of {iwhat}"),
+                )?;
                 let itint = match ifields.take("tint") {
                     Some(value) => {
                         Vec3::from_array(floats::<3>(value, &format!("the tint of {iwhat}"))?)

@@ -1,8 +1,11 @@
 use crate::registry::Registry;
 use crate::runtime::edit::set_runtime_property;
 use dome_ecs::World;
-use dome_scene::{FieldMetadata, FieldRange, FieldType, LengthRange, ReferenceKind, Value};
-use dome_toml::{Fields, Toml};
+use dome_scene::{
+    FieldMetadata, FieldRange, FieldType, LengthRange, ObjectFields, ObjectSpec, ReferenceKind,
+    Value,
+};
+use dome_toml::Toml;
 use std::path::Path;
 
 pub(crate) const FORMAT: &str = "dome_writes";
@@ -67,6 +70,36 @@ pub(crate) const WRITE_FIELDS: &[&str] = &[
     WRITE_META[3].name,
 ];
 
+fn empty_object() -> Toml {
+    Toml::object(std::iter::empty::<(&str, Toml)>())
+}
+
+static ROOT_SPEC: ObjectSpec = ObjectSpec {
+    fields: &ROOT_META,
+    required: ROOT_FIELDS,
+    defaults: empty_object,
+    domains: &[],
+    format: Some(FORMAT),
+};
+
+pub(crate) fn root_spec() -> &'static ObjectSpec {
+    &ROOT_SPEC
+}
+
+pub(crate) fn root_format() -> &'static str {
+    ROOT_SPEC
+        .format
+        .expect("the writes root spec declares its format")
+}
+
+static WRITE_SPEC: ObjectSpec = ObjectSpec {
+    fields: &WRITE_META,
+    required: WRITE_FIELDS,
+    defaults: empty_object,
+    domains: &[],
+    format: None,
+};
+
 struct Write {
     frame: u64,
     node: String,
@@ -84,38 +117,37 @@ impl WriteScript {
     pub fn parse(text: &str, what: impl Into<String>) -> Result<Self, String> {
         let what = what.into();
         let document = Toml::parse(text, &what)?;
-        dome_scene::check_object_fields(&ROOT_META, &document, &[], &what)?;
-        let mut document = Fields::of(document, what.as_str())?;
+        let mut document = ObjectFields::of(&ROOT_SPEC, document, &what)?;
         let format = document
-            .need("format")?
+            .take("format")?
             .string_value(&format!("the format of {what}"))?;
-        if format != FORMAT {
-            return Err(format!("{what} holds the format {format}, not {FORMAT}"));
+        let expected = root_format();
+        if format != expected {
+            return Err(format!("{what} holds the format {format}, not {expected}"));
         }
         let items = document
-            .need("writes")?
+            .take("writes")?
             .array_items(&format!("the writes of {what}"))?;
         let mut writes: Vec<Write> = Vec::with_capacity(items.len());
         for (index, item) in items.into_iter().enumerate() {
             let held = format!("write {index} of {what}");
-            dome_scene::check_object_fields(&WRITE_META, &item, &[], &held)?;
-            let mut fields = Fields::of(item, held.as_str())?;
+            let mut fields = ObjectFields::of(&WRITE_SPEC, item, &held)?;
             let frame = fields
-                .need("frame")?
+                .take("frame")?
                 .u64_value(&format!("the frame of {held}"))?;
             let node = dome_scene::parse_reference_field(
                 &WRITE_META,
                 "node",
-                fields.need("node")?,
+                fields.take("node")?,
                 &format!("the node of {held}"),
             )?;
             let path = fields
-                .need("path")?
+                .take("path")?
                 .string_value(&format!("the path of {held}"))?;
             if path.is_empty() {
                 return Err(format!("{held} names no path"));
             }
-            let value = Value::parse(fields.need("value")?, &format!("the value of {held}"))?;
+            let value = Value::parse(fields.take("value")?, &format!("the value of {held}"))?;
             fields.done()?;
             if let Some(previous) = writes.last()
                 && frame < previous.frame

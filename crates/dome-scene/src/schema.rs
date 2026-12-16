@@ -1,7 +1,5 @@
 use crate::component::ReferenceKind;
-use crate::field_schema::{
-    FieldMetadata, FieldRange, FieldType, LengthRange, VectorSize, field_maps,
-};
+use crate::field_schema::{FieldMetadata, FieldType, LengthRange, field_maps};
 use crate::folder::Folder;
 use crate::object::ObjectSpec;
 use crate::scene::FORMAT;
@@ -98,7 +96,6 @@ const ROOT_FIELDS: [FieldMetadata<'static>; 10] = [
 const REQUIRED: [&str; 5] = ["format", "images", "meshes", "materials", "nodes"];
 const OPTIONAL: [&str; 5] = ["models", "sounds", "environments", "animations", "graphs"];
 const NODE_REQUIRED: [&str; 1] = ["id"];
-const TRANSFORM_FIELDS: [&str; 3] = ["translation", "rotation", "scale"];
 const OVERRIDE_FIELDS: [&str; 3] = ["node", "path", "value"];
 const SCENE_OBJECTS: [&str; 3] = ["scene.node", "scene.transform", "scene.override"];
 
@@ -107,6 +104,7 @@ static ROOT_SPEC: ObjectSpec = ObjectSpec {
     required: &REQUIRED,
     defaults: section_defaults,
     domains: &[],
+    format: None,
 };
 
 pub(crate) fn root_spec() -> &'static ObjectSpec {
@@ -117,10 +115,6 @@ fn strings(values: &[&str]) -> Toml {
     Toml::array(values.iter().map(|value| Toml::string(*value)).collect())
 }
 
-fn numbers(values: &[f32]) -> Toml {
-    Toml::array(values.iter().map(|value| Toml::from(*value)).collect())
-}
-
 fn empty_object() -> Toml {
     Toml::object(std::iter::empty::<(&str, Toml)>())
 }
@@ -129,12 +123,25 @@ fn section_defaults() -> Toml {
     Toml::object(OPTIONAL.iter().map(|name| (*name, Toml::array(Vec::new()))))
 }
 
-fn transform_defaults() -> Toml {
-    Toml::object([
-        ("translation", numbers(&[0.0, 0.0, 0.0])),
-        ("rotation", numbers(&[0.0, 0.0, 0.0, 1.0])),
-        ("scale", numbers(&[1.0, 1.0, 1.0])),
-    ])
+pub fn described_spec(name: &str, spec: &ObjectSpec) -> Toml {
+    described_object(name, spec.fields, spec.required, (spec.defaults)())
+}
+
+pub fn format_object(format: &str, spec: &ObjectSpec, objects: &[&str]) -> Toml {
+    let names = spec
+        .fields
+        .iter()
+        .map(|field| field.name)
+        .collect::<Vec<_>>();
+    let mut fields = vec![
+        ("format", Toml::string(format)),
+        ("fields", strings(&names)),
+        ("required_fields", strings(spec.required)),
+        ("defaults", (spec.defaults)()),
+        ("objects", strings(objects)),
+    ];
+    fields.extend(field_maps(spec.fields.iter().copied()));
+    Toml::object(fields)
 }
 
 pub fn described_object(
@@ -160,17 +167,6 @@ const fn text(name: &'static str) -> FieldMetadata<'static> {
         name,
         kind: FieldType::Text,
         range: None,
-        domain: None,
-        references: &[],
-        allow_empty: false,
-    }
-}
-
-const fn vector(name: &'static str, size: VectorSize) -> FieldMetadata<'static> {
-    FieldMetadata {
-        name,
-        kind: FieldType::Vector(size),
-        range: Some(FieldRange::finite()),
         domain: None,
         references: &[],
         allow_empty: false,
@@ -229,11 +225,6 @@ static SCENE_NODE_FIELDS: [FieldMetadata<'static>; 8] = [
         allow_empty: false,
     },
 ];
-static SCENE_TRANSFORM_FIELDS: [FieldMetadata<'static>; 3] = [
-    vector("translation", VectorSize::Three),
-    vector("rotation", VectorSize::Four),
-    vector("scale", VectorSize::Three),
-];
 static SCENE_OVERRIDE_FIELDS: [FieldMetadata<'static>; 3] = [
     FieldMetadata {
         name: "node",
@@ -257,7 +248,7 @@ static SCENE_OVERRIDE_FIELDS: [FieldMetadata<'static>; 3] = [
 pub(crate) fn scene_object_fields(name: &str) -> &'static [FieldMetadata<'static>] {
     match name {
         "scene.node" => &SCENE_NODE_FIELDS,
-        "scene.transform" => &SCENE_TRANSFORM_FIELDS,
+        "scene.transform" => crate::transform::spec().fields,
         "scene.override" => &SCENE_OVERRIDE_FIELDS,
         _ => panic!("the scene schema holds no object {name}"),
     }
@@ -357,7 +348,7 @@ pub fn prefab_schema() -> Toml {
 
 pub fn scene_objects() -> Vec<Toml> {
     let node_defaults = Toml::object([
-        ("transform", transform_defaults()),
+        ("transform", crate::transform::defaults()),
         ("overrides", Toml::array(Vec::new())),
         ("additions", Toml::array(Vec::new())),
         ("removals", Toml::array(Vec::new())),
@@ -369,12 +360,7 @@ pub fn scene_objects() -> Vec<Toml> {
             &NODE_REQUIRED,
             node_defaults,
         ),
-        described_object(
-            "scene.transform",
-            &SCENE_TRANSFORM_FIELDS,
-            &TRANSFORM_FIELDS,
-            empty_object(),
-        ),
+        described_spec("scene.transform", crate::transform::spec()),
         described_object(
             "scene.override",
             &SCENE_OVERRIDE_FIELDS,
@@ -493,7 +479,14 @@ mod tests {
             assert!(field(&defaults, name).array_items(name).unwrap().is_empty());
         }
         let transform = fields(objects[1].clone());
-        assert_eq!(list(field(&transform, "required_fields")), TRANSFORM_FIELDS);
+        assert_eq!(
+            list(field(&transform, "required_fields")),
+            ["translation", "rotation", "scale"]
+        );
+        let defaults = field(&transform, "defaults")
+            .object_fields("transform defaults")
+            .unwrap();
+        assert_eq!(defaults.len(), 3);
     }
 
     #[test]

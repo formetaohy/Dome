@@ -1,5 +1,7 @@
 use dome_image::ColorSpace;
 
+pub mod default;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(usize)]
 pub enum TextureSlot {

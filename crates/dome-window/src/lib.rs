@@ -13,7 +13,7 @@ pub use event::{
 pub use host::{Flow, Handler, run};
 pub use input::{
     BUTTON_NAMES, FrameEdges, Input, InputState, Pointer, PointerSource, Preedit, button_code,
-    button_name,
+    button_name, modifiers_of,
 };
 pub use key::{KEY_NAMES, key_code, key_name};
 pub use wake::{Wake, Waker};

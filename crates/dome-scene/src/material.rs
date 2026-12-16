@@ -70,45 +70,48 @@ pub struct MaterialAsset {
     pub dispersion: f32,
 }
 
-impl MaterialAsset {
-    pub fn grey() -> Self {
+impl Default for MaterialAsset {
+    fn default() -> Self {
+        use dome_material::default as shared;
         Self {
-            base_color: Vec3::new(0.72, 0.72, 0.75),
-            alpha: 1.0,
+            base_color: shared::BASE_COLOR,
+            alpha: shared::ALPHA,
             alpha_mode: AlphaMode::Opaque,
-            alpha_cutoff: 0.5,
-            double_sided: false,
+            alpha_cutoff: shared::ALPHA_CUTOFF,
+            double_sided: shared::DOUBLE_SIDED,
             textures: std::array::from_fn(|_| None),
-            metallic: 0.0,
-            roughness: 0.6,
-            normal_scale: 1.0,
-            occlusion_strength: 1.0,
-            emissive: Vec3::ZERO,
-            emissive_strength: 1.0,
-            dielectric: 0.04,
-            specular: 1.0,
-            specular_color: Vec3::ONE,
-            unlit: false,
-            clearcoat: 0.0,
-            clearcoat_roughness: 0.0,
-            clearcoat_normal_scale: 1.0,
-            sheen_color: Vec3::ZERO,
-            sheen_roughness: 0.0,
-            anisotropy: 0.0,
-            anisotropy_rotation: 0.0,
-            ior: 1.5,
-            transmission: 0.0,
-            thickness: 0.0,
-            attenuation_color: Vec3::ONE,
-            attenuation_distance: f32::INFINITY,
-            iridescence: 0.0,
-            iridescence_ior: 1.3,
-            iridescence_thickness_minimum: 100.0,
-            iridescence_thickness_maximum: 400.0,
-            dispersion: 0.0,
+            metallic: shared::METALLIC,
+            roughness: shared::ROUGHNESS,
+            normal_scale: shared::NORMAL_SCALE,
+            occlusion_strength: shared::OCCLUSION_STRENGTH,
+            emissive: shared::EMISSIVE,
+            emissive_strength: shared::EMISSIVE_STRENGTH,
+            dielectric: shared::DIELECTRIC,
+            specular: shared::SPECULAR,
+            specular_color: shared::SPECULAR_COLOR,
+            unlit: shared::UNLIT,
+            clearcoat: shared::CLEARCOAT,
+            clearcoat_roughness: shared::CLEARCOAT_ROUGHNESS,
+            clearcoat_normal_scale: shared::CLEARCOAT_NORMAL_SCALE,
+            sheen_color: shared::SHEEN_COLOR,
+            sheen_roughness: shared::SHEEN_ROUGHNESS,
+            anisotropy: shared::ANISOTROPY,
+            anisotropy_rotation: shared::ANISOTROPY_ROTATION,
+            ior: shared::IOR,
+            transmission: shared::TRANSMISSION,
+            thickness: shared::THICKNESS,
+            attenuation_color: shared::ATTENUATION_COLOR,
+            attenuation_distance: shared::ATTENUATION_DISTANCE,
+            iridescence: shared::IRIDESCENCE,
+            iridescence_ior: shared::IRIDESCENCE_IOR,
+            iridescence_thickness_minimum: shared::IRIDESCENCE_THICKNESS_MINIMUM,
+            iridescence_thickness_maximum: shared::IRIDESCENCE_THICKNESS_MAXIMUM,
+            dispersion: shared::DISPERSION,
         }
     }
+}
 
+impl MaterialAsset {
     pub fn references_image(&self, id: &str) -> bool {
         self.textures()
             .into_iter()
@@ -157,7 +160,7 @@ mod tests {
     #[test]
     fn texture_slots_follow_the_declared_names() {
         let slot = |at: usize| Some(MaterialTexture::new(ImageId::new(format!("slot{at}"))));
-        let mut asset = MaterialAsset::grey();
+        let mut asset = MaterialAsset::default();
         for held in TextureSlot::ALL {
             asset.textures[held.index()] = slot(held.index());
         }
@@ -183,5 +186,20 @@ mod tests {
             );
         }
         assert_eq!(TEXTURE_SLOT_NAMES, TextureSlot::NAMES);
+    }
+
+    #[test]
+    fn default_material_follows_the_shared_table() {
+        use dome_material::default as shared;
+        let asset = MaterialAsset::default();
+        assert_eq!(asset.base_color, shared::BASE_COLOR);
+        assert_eq!(asset.alpha, shared::ALPHA);
+        assert_eq!(asset.alpha_mode, AlphaMode::Opaque);
+        assert_eq!(asset.alpha_cutoff, shared::ALPHA_CUTOFF);
+        assert_eq!(asset.metallic, shared::METALLIC);
+        assert_eq!(asset.roughness, shared::ROUGHNESS);
+        assert_eq!(asset.emissive, shared::EMISSIVE);
+        assert_eq!(asset.ior, shared::IOR);
+        assert_eq!(asset.attenuation_distance, shared::ATTENUATION_DISTANCE);
     }
 }

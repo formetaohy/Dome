@@ -86,6 +86,8 @@ mod tests {
     static PROBE_SPEC: ComponentSpec = ComponentSpec {
         name: "probe",
         required: false,
+        domains: &[],
+        objects: &[],
         fields: &[ComponentField::required("target")
             .text()
             .reference(ReferenceKind::Node)],

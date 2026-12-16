@@ -2,7 +2,7 @@
 name = "dome-material"
 version.workspace = true
 edition.workspace = true
-description = "The texture slots every material layer shares and the colour space each slot samples through"
+description = "The material defaults, texture slots every material layer shares and the colour space each slot samples through"
 license.workspace = true
 repository.workspace = true
 
@@ -11,3 +11,4 @@ workspace = true
 
 [dependencies]
 dome-image = { workspace = true }
+dome-math = { workspace = true }

@@ -3,6 +3,7 @@ use crate::document::{
 };
 use crate::texture::Texture;
 use dome_material::TextureSlot as Slot;
+use dome_material::default as shared;
 use dome_math::{Vec2, Vec3};
 
 const TEXTURE_TRANSFORM: &str = "KHR_texture_transform";
@@ -150,9 +151,9 @@ pub struct TextureTransform {
 
 impl TextureTransform {
     pub const IDENTITY: Self = Self {
-        offset: Vec2::ZERO,
-        rotation: 0.0,
-        scale: Vec2::ONE,
+        offset: shared::TRANSFORM_OFFSET,
+        rotation: shared::TRANSFORM_ROTATION,
+        scale: shared::TRANSFORM_SCALE,
     };
 }
 
@@ -235,13 +236,16 @@ pub(crate) fn build(
                 Some(mode) => return Err(format!("{held} holds the alpha mode {mode}")),
             };
             let pbr = material.pbr_metallic_roughness.as_ref();
-            let base_color = pbr
-                .and_then(|pbr| pbr.base_color_factor)
-                .unwrap_or([1.0; 4]);
+            let base_color = pbr.and_then(|pbr| pbr.base_color_factor).unwrap_or([
+                shared::BASE_COLOR.x,
+                shared::BASE_COLOR.y,
+                shared::BASE_COLOR.z,
+                shared::ALPHA,
+            ]);
             if !base_color.iter().all(|value| (0.0..=1.0).contains(value)) {
                 return Err(format!("{held} holds the base color {base_color:?}"));
             }
-            let alpha_cutoff = material.alpha_cutoff.unwrap_or(0.5);
+            let alpha_cutoff = material.alpha_cutoff.unwrap_or(shared::ALPHA_CUTOFF);
             if !alpha_cutoff.is_finite() || alpha_cutoff < 0.0 {
                 return Err(format!("{held} holds the alpha cutoff {alpha_cutoff}"));
             }
@@ -254,8 +258,12 @@ pub(crate) fn build(
                 .and_then(|pbr| pbr.metallic_roughness_texture.as_ref())
                 .map(|info| slot(info, sources, &held))
                 .transpose()?;
-            let metallic = pbr.and_then(|pbr| pbr.metallic_factor).unwrap_or(1.0);
-            let roughness = pbr.and_then(|pbr| pbr.roughness_factor).unwrap_or(1.0);
+            let metallic = pbr
+                .and_then(|pbr| pbr.metallic_factor)
+                .unwrap_or(shared::METALLIC);
+            let roughness = pbr
+                .and_then(|pbr| pbr.roughness_factor)
+                .unwrap_or(shared::ROUGHNESS);
             if !(0.0..=1.0).contains(&metallic) {
                 return Err(format!("{held} holds metallic {metallic}"));
             }
@@ -271,7 +279,7 @@ pub(crate) fn build(
                 .normal_texture
                 .as_ref()
                 .and_then(|info| info.scale)
-                .unwrap_or(1.0);
+                .unwrap_or(shared::NORMAL_SCALE);
             if !normal_scale.is_finite() {
                 return Err(format!("{held} holds normal scale {normal_scale}"));
             }
@@ -284,13 +292,15 @@ pub(crate) fn build(
                 .occlusion_texture
                 .as_ref()
                 .and_then(|info| info.strength)
-                .unwrap_or(1.0);
+                .unwrap_or(shared::OCCLUSION_STRENGTH);
             if !(0.0..=1.0).contains(&occlusion_strength) {
                 return Err(format!(
                     "{held} holds occlusion strength {occlusion_strength}"
                 ));
             }
-            let emissive = material.emissive_factor.unwrap_or([0.0; 3]);
+            let emissive = material
+                .emissive_factor
+                .unwrap_or(shared::EMISSIVE.to_array());
             if !emissive.iter().all(|value| (0.0..=1.0).contains(value)) {
                 return Err(format!("{held} emits the light {emissive:?}"));
             }
@@ -305,7 +315,7 @@ pub(crate) fn build(
                 alpha: base_color[3],
                 alpha_mode,
                 alpha_cutoff,
-                double_sided: material.double_sided.unwrap_or(false),
+                double_sided: material.double_sided.unwrap_or(shared::DOUBLE_SIDED),
                 textures: slots,
                 metallic,
                 roughness,
@@ -367,28 +377,28 @@ struct Resolved {
 impl Default for Resolved {
     fn default() -> Self {
         Self {
-            strength: 1.0,
-            dielectric: 0.04,
-            specular: 1.0,
-            specular_color: Vec3::ONE,
-            unlit: false,
-            clearcoat: 0.0,
-            clearcoat_roughness: 0.0,
-            clearcoat_normal_scale: 1.0,
-            sheen_color: Vec3::ZERO,
-            sheen_roughness: 0.0,
-            anisotropy: 0.0,
-            anisotropy_rotation: 0.0,
-            ior: 1.5,
-            transmission: 0.0,
-            thickness: 0.0,
-            attenuation_color: Vec3::ONE,
-            attenuation_distance: f32::INFINITY,
-            iridescence: 0.0,
-            iridescence_ior: 1.3,
-            iridescence_thickness_minimum: 100.0,
-            iridescence_thickness_maximum: 400.0,
-            dispersion: 0.0,
+            strength: shared::EMISSIVE_STRENGTH,
+            dielectric: shared::DIELECTRIC,
+            specular: shared::SPECULAR,
+            specular_color: shared::SPECULAR_COLOR,
+            unlit: shared::UNLIT,
+            clearcoat: shared::CLEARCOAT,
+            clearcoat_roughness: shared::CLEARCOAT_ROUGHNESS,
+            clearcoat_normal_scale: shared::CLEARCOAT_NORMAL_SCALE,
+            sheen_color: shared::SHEEN_COLOR,
+            sheen_roughness: shared::SHEEN_ROUGHNESS,
+            anisotropy: shared::ANISOTROPY,
+            anisotropy_rotation: shared::ANISOTROPY_ROTATION,
+            ior: shared::IOR,
+            transmission: shared::TRANSMISSION,
+            thickness: shared::THICKNESS,
+            attenuation_color: shared::ATTENUATION_COLOR,
+            attenuation_distance: shared::ATTENUATION_DISTANCE,
+            iridescence: shared::IRIDESCENCE,
+            iridescence_ior: shared::IRIDESCENCE_IOR,
+            iridescence_thickness_minimum: shared::IRIDESCENCE_THICKNESS_MINIMUM,
+            iridescence_thickness_maximum: shared::IRIDESCENCE_THICKNESS_MAXIMUM,
+            dispersion: shared::DISPERSION,
         }
     }
 }
@@ -420,7 +430,7 @@ fn extensions(
         .parse::<EmissiveStrength>(EMISSIVE_STRENGTH)
         .map_err(|error| format!("{what} holds the emissive strength {error}"))?
         .and_then(|item| item.emissive_strength)
-        .unwrap_or(1.0);
+        .unwrap_or(shared::EMISSIVE_STRENGTH);
     if !held.strength.is_finite() || held.strength < 0.0 {
         return Err(format!(
             "{what} holds the emissive strength {}",
@@ -431,7 +441,7 @@ fn extensions(
         .parse::<Ior>(IOR)
         .map_err(|error| format!("{what} holds the index of refraction {error}"))?
         .and_then(|item| item.ior)
-        .unwrap_or(1.5);
+        .unwrap_or(shared::IOR);
     if !ior.is_finite() || ior < 1.0 {
         return Err(format!("{what} holds the index of refraction {ior}"));
     }
@@ -442,7 +452,11 @@ fn extensions(
         .parse::<Specular>(SPECULAR)
         .map_err(|error| format!("{what} holds the specular extension {error}"))?
     {
-        held.specular = unit(specular.specular_factor.unwrap_or(1.0), what, "specular")?;
+        held.specular = unit(
+            specular.specular_factor.unwrap_or(shared::SPECULAR),
+            what,
+            "specular",
+        )?;
         if let Some(color) = specular.specular_color_factor {
             if !color.iter().all(|value| value.is_finite() && *value >= 0.0) {
                 return Err(format!("{what} holds the specular color {color:?}"));
@@ -470,9 +484,15 @@ fn extensions(
         .parse::<Clearcoat>(CLEARCOAT)
         .map_err(|error| format!("{what} holds the clearcoat extension {error}"))?
     {
-        held.clearcoat = unit(clearcoat.clearcoat_factor.unwrap_or(0.0), what, "clearcoat")?;
+        held.clearcoat = unit(
+            clearcoat.clearcoat_factor.unwrap_or(shared::CLEARCOAT),
+            what,
+            "clearcoat",
+        )?;
         held.clearcoat_roughness = unit(
-            clearcoat.clearcoat_roughness_factor.unwrap_or(0.0),
+            clearcoat
+                .clearcoat_roughness_factor
+                .unwrap_or(shared::CLEARCOAT_ROUGHNESS),
             what,
             "clearcoat roughness",
         )?;
@@ -480,7 +500,7 @@ fn extensions(
             .clearcoat_normal_texture
             .as_ref()
             .and_then(|info| info.scale)
-            .unwrap_or(1.0);
+            .unwrap_or(shared::CLEARCOAT_NORMAL_SCALE);
         if !held.clearcoat_normal_scale.is_finite() {
             return Err(format!(
                 "{what} holds the clearcoat normal scale {}",
@@ -507,13 +527,17 @@ fn extensions(
         .parse::<Sheen>(SHEEN)
         .map_err(|error| format!("{what} holds the sheen extension {error}"))?
     {
-        let color = sheen.sheen_color_factor.unwrap_or([0.0; 3]);
+        let color = sheen
+            .sheen_color_factor
+            .unwrap_or(shared::SHEEN_COLOR.to_array());
         if !color.iter().all(|value| (0.0..=1.0).contains(value)) {
             return Err(format!("{what} holds the sheen color {color:?}"));
         }
         held.sheen_color = Vec3::new(color[0], color[1], color[2]);
         held.sheen_roughness = unit(
-            sheen.sheen_roughness_factor.unwrap_or(0.0),
+            sheen
+                .sheen_roughness_factor
+                .unwrap_or(shared::SHEEN_ROUGHNESS),
             what,
             "sheen roughness",
         )?;
@@ -533,11 +557,13 @@ fn extensions(
         .map_err(|error| format!("{what} holds the anisotropy extension {error}"))?
     {
         held.anisotropy = unit(
-            anisotropy.anisotropy_strength.unwrap_or(0.0),
+            anisotropy.anisotropy_strength.unwrap_or(shared::ANISOTROPY),
             what,
             "anisotropy strength",
         )?;
-        held.anisotropy_rotation = anisotropy.anisotropy_rotation.unwrap_or(0.0);
+        held.anisotropy_rotation = anisotropy
+            .anisotropy_rotation
+            .unwrap_or(shared::ANISOTROPY_ROTATION);
         if !held.anisotropy_rotation.is_finite() {
             return Err(format!(
                 "{what} holds the anisotropy rotation {}",
@@ -555,7 +581,9 @@ fn extensions(
         .map_err(|error| format!("{what} holds the transmission extension {error}"))?
     {
         held.transmission = unit(
-            transmission.transmission_factor.unwrap_or(0.0),
+            transmission
+                .transmission_factor
+                .unwrap_or(shared::TRANSMISSION),
             what,
             "transmission",
         )?;
@@ -569,21 +597,25 @@ fn extensions(
         .parse::<Volume>(VOLUME)
         .map_err(|error| format!("{what} holds the volume extension {error}"))?
     {
-        held.thickness = volume.thickness_factor.unwrap_or(0.0);
+        held.thickness = volume.thickness_factor.unwrap_or(shared::THICKNESS);
         if !held.thickness.is_finite() || held.thickness < 0.0 {
             return Err(format!(
                 "{what} holds the thickness factor {}",
                 held.thickness
             ));
         }
-        held.attenuation_distance = volume.attenuation_distance.unwrap_or(f32::INFINITY);
+        held.attenuation_distance = volume
+            .attenuation_distance
+            .unwrap_or(shared::ATTENUATION_DISTANCE);
         if held.attenuation_distance.is_nan() || held.attenuation_distance <= 0.0 {
             return Err(format!(
                 "{what} holds the attenuation distance {}",
                 held.attenuation_distance
             ));
         }
-        let color = volume.attenuation_color.unwrap_or([1.0; 3]);
+        let color = volume
+            .attenuation_color
+            .unwrap_or(shared::ATTENUATION_COLOR.to_array());
         if !color.iter().all(|value| (0.0..=1.0).contains(value)) {
             return Err(format!("{what} holds the attenuation color {color:?}"));
         }
@@ -599,21 +631,27 @@ fn extensions(
         .map_err(|error| format!("{what} holds the iridescence extension {error}"))?
     {
         held.iridescence = unit(
-            iridescence.iridescence_factor.unwrap_or(0.0),
+            iridescence
+                .iridescence_factor
+                .unwrap_or(shared::IRIDESCENCE),
             what,
             "iridescence",
         )?;
-        held.iridescence_ior = iridescence.iridescence_ior.unwrap_or(1.3);
+        held.iridescence_ior = iridescence
+            .iridescence_ior
+            .unwrap_or(shared::IRIDESCENCE_IOR);
         if !held.iridescence_ior.is_finite() || held.iridescence_ior < 1.0 {
             return Err(format!(
                 "{what} holds the iridescence index of refraction {}",
                 held.iridescence_ior
             ));
         }
-        held.iridescence_thickness_minimum =
-            iridescence.iridescence_thickness_minimum.unwrap_or(100.0);
-        held.iridescence_thickness_maximum =
-            iridescence.iridescence_thickness_maximum.unwrap_or(400.0);
+        held.iridescence_thickness_minimum = iridescence
+            .iridescence_thickness_minimum
+            .unwrap_or(shared::IRIDESCENCE_THICKNESS_MINIMUM);
+        held.iridescence_thickness_maximum = iridescence
+            .iridescence_thickness_maximum
+            .unwrap_or(shared::IRIDESCENCE_THICKNESS_MAXIMUM);
         for (value, name) in [
             (
                 held.iridescence_thickness_minimum,
@@ -643,7 +681,7 @@ fn extensions(
         .parse::<Dispersion>(DISPERSION)
         .map_err(|error| format!("{what} holds the dispersion extension {error}"))?
     {
-        held.dispersion = dispersion.dispersion.unwrap_or(0.0);
+        held.dispersion = dispersion.dispersion.unwrap_or(shared::DISPERSION);
         if !held.dispersion.is_finite() || held.dispersion < 0.0 {
             return Err(format!("{what} holds the dispersion {}", held.dispersion));
         }
@@ -686,9 +724,17 @@ fn placement(
             TextureCoordinate::of(coordinate.unwrap_or(0), what)?,
         ));
     };
-    let offset = Vec2::from_array(transform.offset.unwrap_or([0.0; 2]));
-    let scale = Vec2::from_array(transform.scale.unwrap_or([1.0; 2]));
-    let rotation = transform.rotation.unwrap_or(0.0);
+    let offset = Vec2::from_array(
+        transform
+            .offset
+            .unwrap_or(shared::TRANSFORM_OFFSET.to_array()),
+    );
+    let scale = Vec2::from_array(
+        transform
+            .scale
+            .unwrap_or(shared::TRANSFORM_SCALE.to_array()),
+    );
+    let rotation = transform.rotation.unwrap_or(shared::TRANSFORM_ROTATION);
     if !offset.x.is_finite()
         || !offset.y.is_finite()
         || !scale.x.is_finite()
@@ -706,4 +752,48 @@ fn placement(
     };
     let coordinate = transform.tex_coord.or(coordinate).unwrap_or(0);
     Ok((held, TextureCoordinate::of(coordinate, what)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolved_defaults_follow_the_shared_table() {
+        let held = Resolved::default();
+        assert_eq!(held.strength, shared::EMISSIVE_STRENGTH);
+        assert_eq!(held.dielectric, shared::DIELECTRIC);
+        assert_eq!(held.specular, shared::SPECULAR);
+        assert_eq!(held.specular_color, shared::SPECULAR_COLOR);
+        assert_eq!(held.unlit, shared::UNLIT);
+        assert_eq!(held.clearcoat, shared::CLEARCOAT);
+        assert_eq!(held.clearcoat_roughness, shared::CLEARCOAT_ROUGHNESS);
+        assert_eq!(held.clearcoat_normal_scale, shared::CLEARCOAT_NORMAL_SCALE);
+        assert_eq!(held.sheen_color, shared::SHEEN_COLOR);
+        assert_eq!(held.sheen_roughness, shared::SHEEN_ROUGHNESS);
+        assert_eq!(held.anisotropy, shared::ANISOTROPY);
+        assert_eq!(held.anisotropy_rotation, shared::ANISOTROPY_ROTATION);
+        assert_eq!(held.ior, shared::IOR);
+        assert_eq!(held.transmission, shared::TRANSMISSION);
+        assert_eq!(held.thickness, shared::THICKNESS);
+        assert_eq!(held.attenuation_color, shared::ATTENUATION_COLOR);
+        assert_eq!(held.attenuation_distance, shared::ATTENUATION_DISTANCE);
+        assert_eq!(held.iridescence, shared::IRIDESCENCE);
+        assert_eq!(held.iridescence_ior, shared::IRIDESCENCE_IOR);
+        assert_eq!(
+            held.iridescence_thickness_minimum,
+            shared::IRIDESCENCE_THICKNESS_MINIMUM
+        );
+        assert_eq!(
+            held.iridescence_thickness_maximum,
+            shared::IRIDESCENCE_THICKNESS_MAXIMUM
+        );
+        assert_eq!(held.dispersion, shared::DISPERSION);
+        assert_eq!(TextureTransform::IDENTITY.offset, shared::TRANSFORM_OFFSET);
+        assert_eq!(
+            TextureTransform::IDENTITY.rotation,
+            shared::TRANSFORM_ROTATION
+        );
+        assert_eq!(TextureTransform::IDENTITY.scale, shared::TRANSFORM_SCALE);
+    }
 }

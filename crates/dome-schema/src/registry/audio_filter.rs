@@ -5,7 +5,9 @@ use dome_audio::{AudioFilter as Held, FilterKind};
 use dome_ecs::{Entity, World};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, number};
-use dome_scene::{ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField};
+use dome_scene::{
+    ComponentField, ComponentFields, ComponentSpec, EnumDomain, FieldRange, Reach, RuntimeField,
+};
 use dome_scene::{Effect, Value};
 use dome_toml::Toml;
 
@@ -21,6 +23,11 @@ static OBSERVED_FIELDS: &[&str] = &["enabled", "kind", "frequency", "q", "gain_d
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "audio_filter",
     required: false,
+    objects: &[],
+    domains: &[EnumDomain {
+        name: "audio_filter_kind",
+        values: dome_audio::FilterKind::NAMES,
+    }],
     fields: &[
         ComponentField::required("enabled").boolean(),
         ComponentField::required("kind")

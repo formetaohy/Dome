@@ -1,7 +1,8 @@
 use crate::failure::Failure;
 use crate::validate::DetailSort;
 use dome_scene::{
-    EnumDomain, FieldMetadata, FieldRange, FieldType, LengthRange, described_object, field_maps,
+    EnumDomain, FieldMetadata, FieldRange, FieldType, LengthRange, ObjectSpec, described_spec,
+    field_maps,
 };
 use dome_schema::SchemaFragment;
 use dome_toml::Toml;
@@ -254,7 +255,7 @@ fn empty_object() -> Toml {
     Toml::object(std::iter::empty::<(&str, Toml)>())
 }
 
-fn text_field(name: &'static str) -> FieldMetadata<'static> {
+const fn text_field(name: &'static str) -> FieldMetadata<'static> {
     FieldMetadata {
         name,
         kind: FieldType::Text,
@@ -265,31 +266,126 @@ fn text_field(name: &'static str) -> FieldMetadata<'static> {
     }
 }
 
-fn command_fields() -> Vec<FieldMetadata<'static>> {
-    let objects = FieldType::Objects(LengthRange::any());
-    ["name", "usage"]
-        .into_iter()
-        .chain([
-            "positionals",
-            "flags",
-            "required_unless",
-            "conflicts",
-            "choices",
-        ])
-        .map(|name| FieldMetadata {
-            name,
-            kind: if name == "name" || name == "usage" {
-                FieldType::Text
-            } else {
-                objects
-            },
-            range: None,
-            domain: None,
-            references: &[],
-            allow_empty: false,
-        })
-        .collect()
+const fn objects_field(name: &'static str) -> FieldMetadata<'static> {
+    FieldMetadata {
+        name,
+        kind: FieldType::Objects(LengthRange::any()),
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    }
 }
+
+const fn kind_field() -> FieldMetadata<'static> {
+    FieldMetadata {
+        name: "kind",
+        kind: FieldType::Text,
+        range: None,
+        domain: Some("command_value_kind"),
+        references: &[],
+        allow_empty: false,
+    }
+}
+
+static POSITIONAL_META: [FieldMetadata<'static>; 2] = [text_field("name"), kind_field()];
+static POSITIONAL_REQUIRED: [&str; 2] = ["name", "kind"];
+static FLAG_META: [FieldMetadata<'static>; 3] = [
+    text_field("name"),
+    kind_field(),
+    FieldMetadata {
+        name: "default",
+        kind: FieldType::Whole,
+        range: Some(FieldRange::non_negative()),
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+];
+static FLAG_REQUIRED: [&str; 2] = ["name", "kind"];
+static REQUIREMENT_META: [FieldMetadata<'static>; 2] = [text_field("flag"), text_field("unless")];
+static REQUIREMENT_REQUIRED: [&str; 2] = ["flag", "unless"];
+static CONFLICT_META: [FieldMetadata<'static>; 2] = [text_field("first"), text_field("second")];
+static CONFLICT_REQUIRED: [&str; 2] = ["first", "second"];
+static CHOICE_META: [FieldMetadata<'static>; 3] = [
+    text_field("name"),
+    FieldMetadata {
+        name: "flags",
+        kind: FieldType::Texts(LengthRange::any()),
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+    text_field("default"),
+];
+static CHOICE_REQUIRED: [&str; 2] = ["name", "flags"];
+static COMMAND_META: [FieldMetadata<'static>; 7] = [
+    text_field("name"),
+    text_field("usage"),
+    objects_field("positionals"),
+    objects_field("flags"),
+    objects_field("required_unless"),
+    objects_field("conflicts"),
+    objects_field("choices"),
+];
+static COMMAND_REQUIRED: [&str; 7] = [
+    "name",
+    "usage",
+    "positionals",
+    "flags",
+    "required_unless",
+    "conflicts",
+    "choices",
+];
+
+static POSITIONAL_SPEC: ObjectSpec = ObjectSpec {
+    fields: &POSITIONAL_META,
+    required: &POSITIONAL_REQUIRED,
+    defaults: empty_object,
+    domains: COMMAND_ENUMS,
+    format: None,
+};
+
+static FLAG_SPEC: ObjectSpec = ObjectSpec {
+    fields: &FLAG_META,
+    required: &FLAG_REQUIRED,
+    defaults: empty_object,
+    domains: COMMAND_ENUMS,
+    format: None,
+};
+
+static REQUIREMENT_SPEC: ObjectSpec = ObjectSpec {
+    fields: &REQUIREMENT_META,
+    required: &REQUIREMENT_REQUIRED,
+    defaults: empty_object,
+    domains: &[],
+    format: None,
+};
+
+static CONFLICT_SPEC: ObjectSpec = ObjectSpec {
+    fields: &CONFLICT_META,
+    required: &CONFLICT_REQUIRED,
+    defaults: empty_object,
+    domains: &[],
+    format: None,
+};
+
+static CHOICE_SPEC: ObjectSpec = ObjectSpec {
+    fields: &CHOICE_META,
+    required: &CHOICE_REQUIRED,
+    defaults: empty_object,
+    domains: &[],
+    format: None,
+};
+
+static COMMAND_SPEC: ObjectSpec = ObjectSpec {
+    fields: &COMMAND_META,
+    required: &COMMAND_REQUIRED,
+    defaults: empty_object,
+    domains: &[],
+    format: None,
+};
 
 pub(crate) fn schema() -> SchemaFragment {
     let commands = COMMANDS
@@ -374,94 +470,17 @@ pub(crate) fn schema() -> SchemaFragment {
                 ("conflicts", Toml::array(conflicts)),
                 ("choices", Toml::array(choices)),
             ];
-            entries.extend(field_maps(command_fields()));
+            entries.extend(field_maps(COMMAND_META));
             Toml::object(entries)
         })
         .collect::<Vec<_>>();
-    let positional = [
-        text_field("name"),
-        FieldMetadata {
-            name: "kind",
-            kind: FieldType::Text,
-            range: None,
-            domain: Some("command_value_kind"),
-            references: &[],
-            allow_empty: false,
-        },
-    ];
-    let flag = [
-        text_field("name"),
-        FieldMetadata {
-            name: "kind",
-            kind: FieldType::Text,
-            range: None,
-            domain: Some("command_value_kind"),
-            references: &[],
-            allow_empty: false,
-        },
-        FieldMetadata {
-            name: "default",
-            kind: FieldType::Whole,
-            range: Some(FieldRange::non_negative()),
-            domain: None,
-            references: &[],
-            allow_empty: false,
-        },
-    ];
-    let requirement = [text_field("flag"), text_field("unless")];
-    let conflict = [text_field("first"), text_field("second")];
-    let choice = [
-        text_field("name"),
-        FieldMetadata {
-            name: "flags",
-            kind: FieldType::Texts(LengthRange::any()),
-            range: None,
-            domain: None,
-            references: &[],
-            allow_empty: false,
-        },
-        text_field("default"),
-    ];
     let objects = vec![
-        described_object(
-            "command.positional",
-            &positional,
-            &["name", "kind"],
-            empty_object(),
-        ),
-        described_object("command.flag", &flag, &["name", "kind"], empty_object()),
-        described_object(
-            "command.requirement",
-            &requirement,
-            &["flag", "unless"],
-            empty_object(),
-        ),
-        described_object(
-            "command.conflict",
-            &conflict,
-            &["first", "second"],
-            empty_object(),
-        ),
-        described_object(
-            "command.choice",
-            &choice,
-            &["name", "flags"],
-            empty_object(),
-        ),
-        described_object(
-            "command",
-            &command_fields(),
-            &[
-                "name",
-                "usage",
-                "positionals",
-                "flags",
-                "required_unless",
-                "conflicts",
-                "choices",
-            ],
-            empty_object(),
-        ),
+        described_spec("command.positional", &POSITIONAL_SPEC),
+        described_spec("command.flag", &FLAG_SPEC),
+        described_spec("command.requirement", &REQUIREMENT_SPEC),
+        described_spec("command.conflict", &CONFLICT_SPEC),
+        described_spec("command.choice", &CHOICE_SPEC),
+        described_spec("command", &COMMAND_SPEC),
     ];
     SchemaFragment::new("commands", Toml::array(commands), objects).with_enums(COMMAND_ENUMS)
 }
@@ -571,16 +590,25 @@ pub(crate) fn parse(mut items: impl Iterator<Item = String>) -> Result<Command, 
         "schema" => Ok(Command::Schema),
         "play" => Ok(Command::Play(play_flags(&parsed))),
         "headless" => Ok(Command::Headless(headless_command(&parsed)?)),
-        "validate" => Ok(Command::Validate {
-            folder: PathBuf::from(&parsed.positionals[0]),
-            sort: if parsed.has("--by-path") {
-                DetailSort::Path
+        "validate" => {
+            let choice = spec
+                .choices
+                .iter()
+                .find(|choice| choice.name == "sort")
+                .expect("the validate command names its sort choice");
+            let name = if parsed.has("--by-path") {
+                "path"
             } else if parsed.has("--by-kind") {
-                DetailSort::Kind
+                "kind"
             } else {
-                DetailSort::Size
-            },
-        }),
+                choice.default.expect("the sort choice names its default")
+            };
+            Ok(Command::Validate {
+                folder: PathBuf::from(&parsed.positionals[0]),
+                sort: DetailSort::of(name)
+                    .unwrap_or_else(|| panic!("the sort choice names no sort {name}")),
+            })
+        }
         other => unreachable!("the command table holds the command {other}"),
     }
 }
@@ -611,8 +639,12 @@ fn headless_command(parsed: &Parsed) -> Result<HeadlessCommand, Failure> {
             screenshot: parsed.text("--screenshot").map(PathBuf::from),
             frames,
             realtime: parsed.has("--realtime"),
-            width: parsed.u32("--width").unwrap_or(DEFAULT_WIDTH),
-            height: parsed.u32("--height").unwrap_or(DEFAULT_HEIGHT),
+            width: parsed
+                .u32("--width")
+                .expect("the headless spec defaults the width"),
+            height: parsed
+                .u32("--height")
+                .expect("the headless spec defaults the height"),
             stats: parsed.has("--stats"),
             shadow_grace: parsed.u8("--shadow-grace"),
             cascade_grace: parsed.u8("--cascade-grace"),
@@ -695,6 +727,31 @@ fn parse_spec(
             "{} holds no argument {extra}",
             spec.name,
         )));
+    }
+    for flag in spec.flags {
+        if !flags.contains_key(flag.name)
+            && let Some(default) = flag.default
+        {
+            let value = match flag.kind {
+                ValueKind::Switch => {
+                    panic!("the switch flag {} holds no default", flag.name)
+                }
+                ValueKind::Text | ValueKind::Folder | ValueKind::File => {
+                    panic!(
+                        "the flag {} of a text kind holds no numeric default",
+                        flag.name
+                    )
+                }
+                ValueKind::U8 => FlagValue::U8(u8::try_from(default).unwrap_or_else(|_| {
+                    panic!("the flag {} defaults {default} past a u8", flag.name)
+                })),
+                ValueKind::U32 => FlagValue::U32(u32::try_from(default).unwrap_or_else(|_| {
+                    panic!("the flag {} defaults {default} past a u32", flag.name)
+                })),
+                ValueKind::U64 => FlagValue::U64(default),
+            };
+            flags.insert(flag.name, value);
+        }
     }
     let parsed = Parsed { positionals, flags };
     for (flag, unless) in spec.required_unless {

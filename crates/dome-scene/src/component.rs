@@ -3,6 +3,7 @@ use crate::field_schema::{FieldMetadata, FieldRange, FieldType, LengthRange, Vec
 use crate::model::ModelEntry;
 use crate::node::Node;
 use crate::scene::Scene;
+use crate::schema::EnumDomain;
 use crate::value::{Effect, Value};
 use dome_math::Vec3;
 use dome_toml::{Fields, Toml};
@@ -327,6 +328,7 @@ pub enum FieldDefault {
     Number(f32),
     Text(&'static str),
     Numbers(&'static [f32]),
+    Objects,
 }
 
 impl FieldDefault {
@@ -339,6 +341,7 @@ impl FieldDefault {
             Self::Numbers(values) => {
                 Toml::array(values.iter().map(|value| Toml::float(*value)).collect())
             }
+            Self::Objects => Toml::array(Vec::new()),
         }
     }
 }
@@ -374,6 +377,7 @@ impl ComponentField {
             FieldDefault::Number(_) => FieldType::Number,
             FieldDefault::Text(_) => FieldType::Text,
             FieldDefault::Numbers(_) => FieldType::Numbers(LengthRange::any()),
+            FieldDefault::Objects => FieldType::Objects(LengthRange::any()),
         };
         Self {
             name,
@@ -472,18 +476,6 @@ impl ComponentField {
             allow_empty: self.allow_empty,
         }
     }
-
-    pub fn check_value(&self, value: &Toml, what: &str) -> Result<(), String> {
-        let field_what = format!("the {} of {what}", self.name);
-        self.kind.check_value(value, self.range, &field_what)?;
-        if self.kind.same_kind(FieldType::Text) && !self.allow_empty {
-            let text = value.clone().string_value(&field_what)?;
-            if text.trim().is_empty() {
-                return Err(format!("{field_what} holds no text"));
-            }
-        }
-        Ok(())
-    }
 }
 
 pub struct ComponentFields {
@@ -522,19 +514,41 @@ impl ComponentFields {
             self.spec.name,
         );
         if let Some(value) = self.fields.take(name) {
-            field.check_value(&value, &self.what)?;
+            let value = self.validate_field(field, value)?;
             self.taken.push(field.name);
             return Ok(value);
         }
         match field.default {
             Some(default) => {
                 let value = default.toml();
-                field.check_value(&value, &self.what)?;
+                let value = self.validate_field(field, value)?;
                 self.taken.push(field.name);
                 Ok(value)
             }
             None => Err(format!("{} holds no `{name}`", self.what)),
         }
+    }
+
+    fn validate_field(&self, field: &ComponentField, value: Toml) -> Result<Toml, String> {
+        let field_what = format!("the {} of {}", field.name, self.what);
+        crate::check_field_value(&field.metadata(), &value, self.spec.domains, &field_what)?;
+        let Some(binding) = self.spec.object_binding(field.name) else {
+            return Ok(value);
+        };
+        assert!(
+            matches!(field.kind, FieldType::Objects(_)),
+            "the {} component binds an object schema to the {} field, which is no objects field",
+            self.spec.name,
+            field.name,
+        );
+        let items = value.array_items(&field_what)?;
+        let mut canonical = Vec::with_capacity(items.len());
+        for (at, item) in items.into_iter().enumerate() {
+            let item_what = format!("{} {at} of {}", field.name, self.what);
+            let fields = crate::ObjectFields::of(binding.spec, item, &item_what)?;
+            canonical.push(fields.canonical()?);
+        }
+        Ok(Toml::array(canonical))
     }
 
     pub fn done(self) -> Result<(), String> {
@@ -553,10 +567,18 @@ impl ComponentFields {
     }
 }
 
+pub struct ObjectBinding {
+    pub field: &'static str,
+    pub name: &'static str,
+    pub spec: &'static crate::object::ObjectSpec,
+}
+
 pub struct ComponentSpec {
     pub name: &'static str,
     pub required: bool,
     pub fields: &'static [ComponentField],
+    pub domains: &'static [EnumDomain],
+    pub objects: &'static [ObjectBinding],
     pub runtime_fields: &'static [RuntimeField],
     pub observed_fields: &'static [&'static str],
     pub observed_derived: &'static [FieldMetadata<'static>],
@@ -567,6 +589,10 @@ pub struct ComponentSpec {
 impl ComponentSpec {
     pub fn field(&self, field: &str) -> Option<&'static ComponentField> {
         self.fields.iter().find(|held| held.name == field)
+    }
+
+    pub fn object_binding(&self, field: &str) -> Option<&'static ObjectBinding> {
+        self.objects.iter().find(|binding| binding.field == field)
     }
 
     pub fn field_metadata(&self, field: &ComponentField) -> FieldMetadata<'static> {
@@ -669,38 +695,14 @@ impl ComponentSpec {
             let Some((_, value)) = fields.iter().find(|(name, _)| name == field.name) else {
                 continue;
             };
-            field
-                .kind
-                .check_value(value, field.range, &format!("the {} of {what}", field.name))?;
-            for kind in field.references {
-                let id = value
-                    .clone()
-                    .string_value(&format!("the {} of {what}", field.name))?;
-                if id.is_empty() {
-                    if field.allow_empty {
-                        continue;
-                    }
-                    return Err(format!(
-                        "the {} of {what} holds no {} id",
-                        field.name,
-                        kind.name(),
-                    ));
-                }
-                if !crate::valid_id(&id) {
-                    return Err(format!(
-                        "the {} of {what} holds the {} id {id}",
-                        field.name,
-                        kind.name(),
-                    ));
-                }
-                if !scene.holds_reference(*kind, &id) {
-                    return Err(format!(
-                        "the {} of {what} names the {} {id}, which the scene does not hold",
-                        field.name,
-                        kind.name(),
-                    ));
-                }
-            }
+            let field_what = format!("the {} of {what}", field.name);
+            crate::check_field_references(
+                scene,
+                &field.metadata(),
+                value,
+                self.domains,
+                &field_what,
+            )?;
         }
         Ok(())
     }

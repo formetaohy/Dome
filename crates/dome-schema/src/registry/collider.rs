@@ -11,8 +11,8 @@ use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, number, with_axis};
 use dome_scene::valid_id;
 use dome_scene::{
-    ComponentField, ComponentFields, ComponentSpec, FieldDefault, FieldRange, ObservedBranch,
-    ObservedCondition, Reach, ReferenceKind, VectorSize,
+    ComponentField, ComponentFields, ComponentSpec, EnumDomain, FieldDefault, FieldRange,
+    ObservedBranch, ObservedCondition, Reach, ReferenceKind, VectorSize,
 };
 use dome_scene::{Effect, Value};
 use dome_toml::{Toml, floats};
@@ -53,6 +53,11 @@ static OBSERVED_CONDITIONS: &[ObservedCondition] = &[ObservedCondition {
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "collider",
     required: false,
+    objects: &[],
+    domains: &[EnumDomain {
+        name: "collider_shape",
+        values: ShapeKind::NAMES,
+    }],
     fields: &[
         ComponentField::required("shape")
             .text()

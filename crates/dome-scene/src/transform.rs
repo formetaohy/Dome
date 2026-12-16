@@ -1,7 +1,57 @@
-use crate::field::{Axis, euler, finite, with_axis};
+use crate::field::{Axis, array_toml, euler, finite, with_axis};
+use crate::field_schema::{FieldMetadata, FieldRange, FieldType, VectorSize};
+use crate::object::{ObjectFields, ObjectSpec};
 use crate::value::Value;
 use dome_math::{Quat, Transform, Vec3};
-use dome_toml::{Fields, Toml, floats};
+use dome_toml::{Toml, floats};
+
+static FIELDS: [FieldMetadata<'static>; 3] = [
+    FieldMetadata {
+        name: "translation",
+        kind: FieldType::Vector(VectorSize::Three),
+        range: Some(FieldRange::finite()),
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+    FieldMetadata {
+        name: "rotation",
+        kind: FieldType::Vector(VectorSize::Four),
+        range: Some(FieldRange::finite()),
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+    FieldMetadata {
+        name: "scale",
+        kind: FieldType::Vector(VectorSize::Three),
+        range: Some(FieldRange::finite()),
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+];
+static REQUIRED: [&str; 3] = ["translation", "rotation", "scale"];
+
+pub fn defaults() -> Toml {
+    Toml::object([
+        ("translation", array_toml([0.0, 0.0, 0.0])),
+        ("rotation", array_toml([0.0, 0.0, 0.0, 1.0])),
+        ("scale", array_toml([1.0, 1.0, 1.0])),
+    ])
+}
+
+static SPEC: ObjectSpec = ObjectSpec {
+    fields: &FIELDS,
+    required: &REQUIRED,
+    defaults,
+    domains: &[],
+    format: None,
+};
+
+pub(crate) fn spec() -> &'static ObjectSpec {
+    &SPEC
+}
 
 pub fn write(
     transform: &mut Transform,
@@ -40,15 +90,14 @@ pub fn write(
 }
 
 pub fn parse(value: Toml, what: &str) -> Result<Transform, String> {
-    crate::schema::check_object("scene.transform", &value, what)?;
-    let mut fields = Fields::of(value, what)?;
+    let mut fields = ObjectFields::of(&SPEC, value, what)?;
     let translation = Vec3::from_array(floats::<3>(
-        fields.need("translation")?,
+        fields.take("translation")?,
         &format!("the translation of {what}"),
     )?);
-    let [x, y, z, w] = floats(fields.need("rotation")?, &format!("the rotation of {what}"))?;
+    let [x, y, z, w] = floats(fields.take("rotation")?, &format!("the rotation of {what}"))?;
     let scale = Vec3::from_array(floats::<3>(
-        fields.need("scale")?,
+        fields.take("scale")?,
         &format!("the scale of {what}"),
     )?);
     fields.done()?;
