@@ -2,6 +2,11 @@ use crate::access::Access;
 use crate::system::System;
 use crate::view::WorldView;
 use crate::world::World;
+use std::any::Any;
+use std::panic::{AssertUnwindSafe, resume_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 
 type SharedRun = Box<dyn FnMut(&mut WorldView) + Send>;
 
@@ -20,14 +25,164 @@ impl WorldPointer {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Job {
+    context: *const BatchContext,
+}
+
+unsafe impl Send for Job {}
+
+struct BatchContext {
+    entries: *mut Option<Entry>,
+    world: *mut World,
+    batch: *const usize,
+    len: usize,
+    next: AtomicUsize,
+    failures: Mutex<Vec<(usize, Box<dyn Any + Send>)>>,
+}
+
+unsafe impl Send for BatchContext {}
+unsafe impl Sync for BatchContext {}
+
+impl BatchContext {
+    fn run_next(&self) {
+        loop {
+            let at = self.next.fetch_add(1, Ordering::Relaxed);
+            if at >= self.len {
+                return;
+            }
+            let slot = unsafe { *self.batch.add(at) };
+            let result = std::panic::catch_unwind(AssertUnwindSafe(|| unsafe {
+                let entry = (*self.entries.add(slot))
+                    .as_mut()
+                    .expect("a planned shared batch holds a shared system");
+                let Entry::Shared { access, run } = entry else {
+                    unreachable!("a planned shared batch holds shared systems")
+                };
+                let mut view = WorldView::new(self.world, access.clone());
+                run(&mut view);
+            }));
+            if let Err(payload) = result {
+                self.failures.lock().unwrap().push((at, payload));
+            }
+        }
+    }
+}
+
+struct PoolState {
+    job: Option<Job>,
+    generation: u64,
+    acknowledged: usize,
+    workers: usize,
+    stop: bool,
+}
+
+struct WorkPool {
+    shared: Arc<WorkShared>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+struct WorkShared {
+    state: Mutex<PoolState>,
+    ready: Condvar,
+    finished: Condvar,
+}
+
+impl WorkPool {
+    fn new() -> Self {
+        let count = std::thread::available_parallelism()
+            .map(|held| held.get())
+            .unwrap_or(1)
+            .saturating_sub(1)
+            .max(1);
+        let shared = Arc::new(WorkShared {
+            state: Mutex::new(PoolState {
+                job: None,
+                generation: 0,
+                acknowledged: 0,
+                workers: count,
+                stop: false,
+            }),
+            ready: Condvar::new(),
+            finished: Condvar::new(),
+        });
+        let workers = (0..count)
+            .map(|at| {
+                let shared = Arc::clone(&shared);
+                std::thread::Builder::new()
+                    .name(format!("dome-worker-{at}"))
+                    .spawn(move || worker(&shared))
+                    .expect("a schedule spawns its worker pool")
+            })
+            .collect();
+        Self { shared, workers }
+    }
+
+    fn run(&self, context: &BatchContext) {
+        {
+            let mut state = self.shared.state.lock().unwrap();
+            state.generation = state.generation.wrapping_add(1);
+            state.job = Some(Job {
+                context: context as *const BatchContext,
+            });
+            state.acknowledged = 0;
+            self.shared.ready.notify_all();
+        }
+        context.run_next();
+        let mut state = self.shared.state.lock().unwrap();
+        while state.acknowledged < state.workers {
+            state = self.shared.finished.wait(state).unwrap();
+        }
+        state.job = None;
+    }
+}
+
+impl Drop for WorkPool {
+    fn drop(&mut self) {
+        {
+            let mut state = self.shared.state.lock().unwrap();
+            state.stop = true;
+            self.shared.ready.notify_all();
+        }
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn worker(shared: &WorkShared) {
+    let mut seen = 0;
+    loop {
+        let job = {
+            let mut state = shared.state.lock().unwrap();
+            while !state.stop && state.generation == seen {
+                state = shared.ready.wait(state).unwrap();
+            }
+            if state.stop {
+                return;
+            }
+            seen = state.generation;
+            state.job.expect("a dispatched batch holds its context")
+        };
+        unsafe { (*job.context).run_next() };
+        let mut state = shared.state.lock().unwrap();
+        state.acknowledged += 1;
+        if state.acknowledged == state.workers {
+            shared.finished.notify_all();
+        }
+    }
+}
+
 pub struct Schedule {
     systems: Vec<Option<Entry>>,
+    pool: Option<WorkPool>,
 }
 
 impl Schedule {
     pub fn new() -> Self {
         Self {
             systems: Vec::new(),
+            pool: None,
         }
     }
 
@@ -104,48 +259,39 @@ impl Schedule {
         match batch {
             [at] => self.run_one(*at, world),
             many => {
-                let pointer = WorldPointer(world as *mut World);
-                std::thread::scope(|scope| {
-                    let mut handles = Vec::with_capacity(many.len());
-                    for &at in many {
-                        let Some(Entry::Shared { access, run }) = self.systems[at].take() else {
-                            unreachable!("a planned shared batch holds shared systems")
-                        };
-                        handles.push((
-                            at,
-                            scope.spawn(move || {
-                                let mut view = WorldView::new(pointer.raw(), access.clone());
-                                let mut run = run;
-                                run(&mut view);
-                                (access, run)
-                            }),
-                        ));
-                    }
-                    for (at, handle) in handles {
-                        let (access, run) = handle
-                            .join()
-                            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
-                        self.systems[at] = Some(Entry::Shared { access, run });
-                    }
-                });
+                let entries = self.systems.as_mut_ptr();
+                let context = BatchContext {
+                    entries,
+                    world: world as *mut World,
+                    batch: many.as_ptr(),
+                    len: many.len(),
+                    next: AtomicUsize::new(0),
+                    failures: Mutex::new(Vec::new()),
+                };
+                let pool = self.pool.get_or_insert_with(WorkPool::new);
+                pool.run(&context);
+                let mut failures = context
+                    .failures
+                    .into_inner()
+                    .unwrap_or_else(|held| held.into_inner());
+                failures.sort_by_key(|(at, _)| *at);
+                if let Some((_, payload)) = failures.into_iter().next() {
+                    resume_unwind(payload);
+                }
             }
         }
     }
 
     fn run_one(&mut self, at: usize, world: &mut World) {
         let entry = self.systems[at]
-            .take()
+            .as_mut()
             .expect("a scheduled system occupies its slot");
         match entry {
-            Entry::Exclusive(mut system) => {
-                system.run(world);
-                self.systems[at] = Some(Entry::Exclusive(system));
-            }
-            Entry::Shared { access, mut run } => {
+            Entry::Exclusive(system) => system.run(world),
+            Entry::Shared { access, run } => {
                 let pointer = WorldPointer(world as *mut World);
                 let mut view = WorldView::new(pointer.raw(), access.clone());
                 run(&mut view);
-                self.systems[at] = Some(Entry::Shared { access, run });
             }
         }
     }
@@ -459,15 +605,14 @@ mod tests {
     }
 
     #[test]
-    fn world_and_sweep_accesses_conflict_with_writers() {
+    fn world_accesses_conflict_with_writers() {
         let world = Access::new().write_world();
         let plain = Access::new().write_component::<First>();
         let other_world = Access::new().write_world();
-        let sweep = Access::new().sweep_marks();
+        let other_plain = Access::new().write_component::<Second>();
         assert!(!world.conflicts(&plain));
+        assert!(!plain.conflicts(&other_plain));
         assert!(world.conflicts(&other_world));
-        assert!(sweep.conflicts(&Access::new()));
-        assert!(sweep.conflicts(&plain));
         assert!(!Access::new().conflicts(&plain));
     }
 
@@ -524,6 +669,81 @@ mod tests {
             view.insert(entity, First(2));
         });
         schedule.run(&mut world);
+    }
+
+    #[test]
+    fn schedule_reuses_its_worker_threads_across_runs() {
+        let mut world = World::new();
+        for at in 0..4u32 {
+            let entity = world.spawn();
+            world.insert(entity, First(at));
+            world.insert(entity, Second(at));
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let left = Arc::clone(&seen);
+        let right = Arc::clone(&seen);
+        let mut schedule = Schedule::new();
+        schedule.add_parallel(Access::new().write_component::<First>(), move |view| {
+            for (_, mut value) in view.iter_mut::<First>() {
+                value.0 += 1;
+            }
+            left.lock().unwrap().push(std::thread::current().id());
+        });
+        schedule.add_parallel(Access::new().write_component::<Second>(), move |view| {
+            for (_, mut value) in view.iter_mut::<Second>() {
+                value.0 += 1;
+            }
+            right.lock().unwrap().push(std::thread::current().id());
+        });
+        for _ in 0..16 {
+            schedule.run(&mut world);
+        }
+        let threads: std::collections::HashSet<_> = seen.lock().unwrap().iter().copied().collect();
+        let allowed = schedule
+            .pool
+            .as_ref()
+            .map_or(1, |pool| pool.workers.len() + 1);
+        assert!(
+            threads.len() <= allowed,
+            "a persistent pool reuses its {allowed} threads, saw {}",
+            threads.len()
+        );
+    }
+
+    #[test]
+    fn a_panicking_shared_system_keeps_the_schedule_intact() {
+        let mut world = World::new();
+        let entity = world.spawn();
+        world.insert(entity, First(0));
+        world.insert(entity, Second(0));
+        let armed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let trigger = Arc::clone(&armed);
+        let mut schedule = Schedule::new();
+        schedule.add_parallel(Access::new().write_component::<First>(), move |view| {
+            for (_, mut value) in view.iter_mut::<First>() {
+                value.0 += 1;
+            }
+            assert!(
+                !trigger.swap(false, Ordering::SeqCst),
+                "armed shared failure"
+            );
+        });
+        schedule.add_parallel(Access::new().write_component::<Second>(), move |view| {
+            for (_, mut value) in view.iter_mut::<Second>() {
+                value.0 += 1;
+            }
+        });
+        let failed = std::panic::catch_unwind(AssertUnwindSafe(|| schedule.run(&mut world)));
+        let payload = failed.expect_err("the armed shared system panics");
+        let message = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert_eq!(message, "armed shared failure");
+        schedule.run(&mut world);
+        assert_eq!(world.get::<First>(entity), Some(&First(2)));
+        assert_eq!(world.get::<Second>(entity), Some(&Second(2)));
     }
 
     #[test]

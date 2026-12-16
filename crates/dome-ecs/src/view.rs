@@ -1,5 +1,5 @@
 use crate::access::Access;
-use crate::column::{Added, Changed, Column, Mut};
+use crate::column::{Added, Changed, Column, Mut, Removed};
 use crate::component::Component;
 use crate::entity::Entity;
 use crate::query::{ChangeCursor, Marker};
@@ -56,10 +56,10 @@ impl WorldView {
         );
     }
 
-    fn require_sweep_marks(&self) {
+    fn require_propagate(&self) {
         assert!(
-            self.access.allows_sweep_marks(),
-            "a parallel system sweeps every component column without declaring sweep_marks",
+            self.access.allows_propagate(),
+            "a parallel system propagates the hierarchy without declaring the hierarchy writes and write_world",
         );
     }
 
@@ -85,6 +85,10 @@ impl WorldView {
 
     pub fn is_alive(&self, entity: Entity) -> bool {
         unsafe { (*self.world).entities.is_alive(entity) }
+    }
+
+    pub fn despawn_generation(&self) -> u64 {
+        unsafe { (*self.world).despawn_generation() }
     }
 
     pub fn contains<T: Component>(&self, entity: Entity) -> bool {
@@ -128,15 +132,22 @@ impl WorldView {
     pub fn for_each_pair<A: Component, B: Component>(&self, mut each: impl FnMut(Entity, &A, &B)) {
         self.require_read_component::<A>();
         self.require_read_component::<B>();
-        let first = self.column::<A>();
-        let second = self.column::<B>();
-        let (Some(first), Some(second)) = (first, second) else {
+        let slots = unsafe { (*self.world).pair_entities::<A, B>() };
+        let Some(slots) = slots else {
             return;
         };
-        for (entity, first) in first.iter() {
-            if let Some(second) = second.get(entity) {
-                each(entity, first, second);
-            }
+        let (Some(first), Some(second)) = (self.column::<A>(), self.column::<B>()) else {
+            return;
+        };
+        for &(a, b) in slots.iter() {
+            let (Some(entity), Some(first_value), Some(second_value)) = (
+                first.entity_at(a as usize),
+                first.value_at(a as usize),
+                second.value_at(b as usize),
+            ) else {
+                continue;
+            };
+            each(entity, first_value, second_value);
         }
     }
 
@@ -164,6 +175,10 @@ impl WorldView {
             TypeId::of::<B>(),
             "a parallel system borrows one component column twice",
         );
+        let slots = unsafe { (*self.world).pair_entities::<A, B>() };
+        let Some(slots) = slots else {
+            return;
+        };
         let first = self.column_ptr::<A>();
         let second = self.column_ptr::<B>();
         let (Some(first), Some(second)) = (first, second) else {
@@ -171,11 +186,16 @@ impl WorldView {
         };
         let first = unsafe { &mut *first };
         let second = unsafe { &mut *second };
-        for (entity, first) in first.iter_mut() {
-            let Some(second) = second.get_mut(entity) else {
+        for &(a, b) in slots.iter() {
+            let Some(entity) = first.entity_at(a as usize) else {
                 continue;
             };
-            each(entity, first, second);
+            let (Some(first_value), Some(second_value)) =
+                (first.get_mut_at(a as usize), second.get_mut_at(b as usize))
+            else {
+                continue;
+            };
+            each(entity, first_value, second_value);
         }
     }
 
@@ -187,16 +207,33 @@ impl WorldView {
         let Some(column) = self.column_ptr::<T>() else {
             return;
         };
-        let entities: Vec<Entity> = unsafe { (*column).entities().collect() };
-        for entity in entities {
+        let len = unsafe { (*column).len() };
+        let membership = unsafe { (*column).membership() };
+        for at in 0..len {
             let Some(column) = self.column_ptr::<T>() else {
                 break;
             };
-            let Some(value) = (unsafe { &mut *column }).get_mut(entity) else {
+            let column = unsafe { &mut *column };
+            assert_eq!(
+                column.membership(),
+                membership,
+                "for_each_mut visits a column whose membership stays fixed",
+            );
+            let Some(entity) = column.entity_at(at) else {
+                break;
+            };
+            let Some(value) = column.get_mut_at(at) else {
                 continue;
             };
-            let value = value.into_inner();
-            each(entity, value, self);
+            each(entity, value.into_inner(), self);
+            let after = self
+                .column_ptr::<T>()
+                .expect("a visited column stays attached to its world");
+            assert_eq!(
+                unsafe { (*after).membership() },
+                membership,
+                "for_each_mut visits a column whose membership stays fixed",
+            );
         }
     }
 
@@ -247,6 +284,14 @@ impl WorldView {
             .map_or_else(|| Added::empty(since), |column| column.added_since(since))
     }
 
+    pub fn removed<T: Component>(&self, cursor: &mut ChangeCursor) -> Removed<'_> {
+        self.require_read_component::<T>();
+        let current = self.generation::<T>();
+        let since = cursor.advance((TypeId::of::<T>(), Marker::Removed), current);
+        self.column::<T>()
+            .map_or_else(Removed::empty, |column| column.removed_since(since))
+    }
+
     pub fn changed_since<T: Component>(&self, since: u64) -> Changed<'_, T> {
         self.require_read_component::<T>();
         self.column::<T>().map_or_else(
@@ -261,31 +306,25 @@ impl WorldView {
             .map_or_else(|| Added::empty(since), |column| column.added_since(since))
     }
 
+    pub fn removed_since<T: Component>(&self, since: u64) -> Removed<'_> {
+        self.require_read_component::<T>();
+        self.column::<T>()
+            .map_or_else(Removed::empty, |column| column.removed_since(since))
+    }
+
     pub fn children(&self, entity: Entity) -> &[Entity] {
         unsafe { (*self.world).tree.children(entity) }
     }
 
     pub fn propagate_step(&mut self) {
-        self.require_sweep_marks();
+        self.require_propagate();
         let world = unsafe { &mut *self.world };
         crate::propagate_step(world);
     }
 
     pub fn propagate_from(&mut self, entity: Entity) {
-        self.require_sweep_marks();
+        self.require_propagate();
         let world = unsafe { &mut *self.world };
         crate::propagate_from(world, entity);
-    }
-
-    pub fn journal_reader(&mut self) -> usize {
-        self.require_sweep_marks();
-        let world = unsafe { &mut *self.world };
-        world.journal_reader()
-    }
-
-    pub fn mutations_since(&mut self, reader: usize, target: &mut Vec<Entity>) {
-        self.require_sweep_marks();
-        let world = unsafe { &mut *self.world };
-        world.mutations_since(reader, target);
     }
 }

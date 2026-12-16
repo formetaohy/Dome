@@ -1,9 +1,73 @@
 use crate::entity::Entity;
+use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::{ops, slice};
 
 const VACANT: u32 = u32::MAX;
 const WORD: usize = u64::BITS as usize;
+const HISTORY: usize = 1024;
+
+#[derive(Default)]
+struct Events {
+    entries: Vec<(u64, Entity)>,
+    head: usize,
+    evicted: u64,
+}
+
+impl Events {
+    fn push(&mut self, stamp: u64, entity: Entity) {
+        self.entries.push((stamp, entity));
+        if self.entries.len() - self.head > HISTORY {
+            self.evicted = self.entries[self.head].0;
+            self.head += 1;
+            if self.head >= HISTORY {
+                self.entries.drain(..self.head);
+                self.head = 0;
+            }
+        }
+    }
+
+    fn retained(&self, since: u64) -> Option<&[(u64, Entity)]> {
+        if newer(self.evicted, since) {
+            return None;
+        }
+        let entries = &self.entries[self.head..];
+        let start = entries.partition_point(|(stamp, _)| !newer(*stamp, since));
+        Some(&entries[start..])
+    }
+
+    fn tail(&self) -> &[(u64, Entity)] {
+        &self.entries[self.head..]
+    }
+}
+
+struct History {
+    events: UnsafeCell<Events>,
+}
+
+unsafe impl Sync for History {}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            events: UnsafeCell::new(Events::default()),
+        }
+    }
+}
+
+impl History {
+    fn push(&self, stamp: u64, entity: Entity) {
+        unsafe { (*self.events.get()).push(stamp, entity) };
+    }
+
+    fn retained(&self, since: u64) -> Option<&[(u64, Entity)]> {
+        unsafe { (*self.events.get()).retained(since) }
+    }
+
+    fn tail(&self) -> &[(u64, Entity)] {
+        unsafe { (*self.events.get()).tail() }
+    }
+}
 
 #[derive(Default)]
 struct Marks {
@@ -76,8 +140,12 @@ pub struct Column<T> {
     values: Vec<T>,
     marks: Marks,
     generation: AtomicU64,
+    membership: AtomicU64,
     changed: Vec<AtomicU64>,
     added: Vec<AtomicU64>,
+    changed_events: History,
+    added_events: History,
+    removed_events: History,
 }
 
 impl<T> Column<T> {
@@ -88,8 +156,12 @@ impl<T> Column<T> {
             values: Vec::new(),
             marks: Marks::default(),
             generation: AtomicU64::new(0),
+            membership: AtomicU64::new(0),
             changed: Vec::new(),
             added: Vec::new(),
+            changed_events: History::default(),
+            added_events: History::default(),
+            removed_events: History::default(),
         }
     }
 
@@ -99,6 +171,10 @@ impl<T> Column<T> {
 
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn membership(&self) -> u64 {
+        self.membership.load(Ordering::Acquire)
     }
 
     fn next_generation(&self) -> u64 {
@@ -134,13 +210,16 @@ impl<T> Column<T> {
             marks,
             generation,
             changed,
+            changed_events,
             ..
         } = self;
         Some(Mut {
             value: values.get_mut(dense)?,
+            entity,
             marks,
             generation,
             changed: changed.get(dense)?,
+            changed_events,
             dense,
         })
     }
@@ -149,6 +228,7 @@ impl<T> Column<T> {
         let stamp = self.next_generation();
         if let Some(index) = self.dense(entity) {
             self.changed[index].store(stamp, Ordering::Release);
+            self.changed_events.push(stamp, entity);
             return Some(std::mem::replace(&mut self.values[index], value));
         }
         let dense = self.entities.len();
@@ -161,13 +241,17 @@ impl<T> Column<T> {
         self.values.push(value);
         self.changed.push(AtomicU64::new(stamp));
         self.added.push(AtomicU64::new(stamp));
+        self.changed_events.push(stamp, entity);
+        self.added_events.push(stamp, entity);
         self.marks.fit(self.values.len());
+        self.membership.fetch_add(1, Ordering::AcqRel);
         None
     }
 
     pub fn remove(&mut self, entity: Entity) -> Option<T> {
         let dense = self.dense(entity)?;
-        self.next_generation();
+        let stamp = self.next_generation();
+        self.removed_events.push(stamp, entity);
         self.sparse[entity.index() as usize] = VACANT;
         self.entities.swap_remove(dense);
         let removed = self.values.swap_remove(dense);
@@ -178,11 +262,45 @@ impl<T> Column<T> {
             self.sparse[last.index() as usize] = dense as u32;
         }
         self.marks.swap_remove(dense, moved);
+        self.membership.fetch_add(1, Ordering::AcqRel);
         Some(removed)
     }
 
     pub fn entities(&self) -> impl Iterator<Item = Entity> + '_ {
         self.entities.iter().copied()
+    }
+
+    pub(crate) fn entity_at(&self, dense: usize) -> Option<Entity> {
+        self.entities.get(dense).copied()
+    }
+
+    pub(crate) fn value_at(&self, dense: usize) -> Option<&T> {
+        self.values.get(dense)
+    }
+
+    pub(crate) fn dense_index(&self, entity: Entity) -> Option<usize> {
+        self.dense(entity)
+    }
+
+    pub(crate) fn get_mut_at(&mut self, dense: usize) -> Option<Mut<'_, T>> {
+        let entity = *self.entities.get(dense)?;
+        let Self {
+            values,
+            marks,
+            generation,
+            changed,
+            changed_events,
+            ..
+        } = self;
+        Some(Mut {
+            value: values.get_mut(dense)?,
+            entity,
+            marks,
+            generation,
+            changed: changed.get(dense)?,
+            changed_events,
+            dense,
+        })
     }
 
     pub fn iter(&self) -> Iter<'_, T> {
@@ -199,6 +317,7 @@ impl<T> Column<T> {
             marks,
             generation,
             changed,
+            changed_events,
             ..
         } = self;
         IterMut {
@@ -207,27 +326,69 @@ impl<T> Column<T> {
             changed: changed.iter(),
             marks,
             generation,
+            changed_events,
             at: 0,
         }
     }
 
     pub fn changed_since(&self, since: u64) -> Changed<'_, T> {
-        Changed {
-            entities: &self.entities,
-            values: &self.values,
-            stamps: &self.changed,
-            since,
-            at: 0,
-        }
+        let source = match self.changed_events.retained(since) {
+            Some(events) => Source::Log {
+                entities: &self.entities,
+                values: &self.values,
+                stamps: &self.changed,
+                sparse: &self.sparse,
+                events,
+                since,
+                at: 0,
+            },
+            None => Source::Scan {
+                entities: &self.entities,
+                values: &self.values,
+                stamps: &self.changed,
+                since,
+                at: 0,
+            },
+        };
+        Changed { source }
     }
 
     pub fn added_since(&self, since: u64) -> Added<'_, T> {
-        Added {
-            entities: &self.entities,
-            values: &self.values,
-            stamps: &self.added,
-            since,
-            at: 0,
+        let source = match self.added_events.retained(since) {
+            Some(events) => Source::Log {
+                entities: &self.entities,
+                values: &self.values,
+                stamps: &self.added,
+                sparse: &self.sparse,
+                events,
+                since,
+                at: 0,
+            },
+            None => Source::Scan {
+                entities: &self.entities,
+                values: &self.values,
+                stamps: &self.added,
+                since,
+                at: 0,
+            },
+        };
+        Added { source }
+    }
+
+    pub fn removed_since(&self, since: u64) -> Removed<'_> {
+        match self.removed_events.retained(since) {
+            Some(events) => Removed {
+                events,
+                since,
+                at: 0,
+                truncated: false,
+            },
+            None => Removed {
+                events: self.removed_events.tail(),
+                since,
+                at: 0,
+                truncated: true,
+            },
         }
     }
 
@@ -273,9 +434,11 @@ impl<T> Default for Column<T> {
 
 pub struct Mut<'a, T> {
     value: &'a mut T,
+    entity: Entity,
     marks: &'a Marks,
     generation: &'a AtomicU64,
     changed: &'a AtomicU64,
+    changed_events: &'a History,
     dense: usize,
 }
 
@@ -297,6 +460,7 @@ impl<'a, T> Mut<'a, T> {
                 .wrapping_add(1);
         }
         self.changed.store(next, Ordering::Release);
+        self.changed_events.push(next, self.entity);
         self.marks.mark(self.dense);
     }
 }
@@ -349,6 +513,7 @@ pub struct IterMut<'a, T> {
     changed: slice::Iter<'a, AtomicU64>,
     marks: &'a Marks,
     generation: &'a AtomicU64,
+    changed_events: &'a History,
     at: usize,
 }
 
@@ -365,9 +530,11 @@ impl<'a, T> Iterator for IterMut<'a, T> {
             entity,
             Mut {
                 value,
+                entity,
                 marks: self.marks,
                 generation: self.generation,
                 changed,
+                changed_events: self.changed_events,
                 dense,
             },
         ))
@@ -380,22 +547,101 @@ impl<'a, T> Iterator for IterMut<'a, T> {
 
 impl<T> ExactSizeIterator for IterMut<'_, T> {}
 
+enum Source<'a, T> {
+    Scan {
+        entities: &'a [Entity],
+        values: &'a [T],
+        stamps: &'a [AtomicU64],
+        since: u64,
+        at: usize,
+    },
+    Log {
+        entities: &'a [Entity],
+        values: &'a [T],
+        stamps: &'a [AtomicU64],
+        sparse: &'a [u32],
+        events: &'a [(u64, Entity)],
+        since: u64,
+        at: usize,
+    },
+}
+
+impl<'a, T> Source<'a, T> {
+    fn next(&mut self) -> Option<(Entity, &'a T)> {
+        match self {
+            Self::Scan {
+                entities,
+                values,
+                stamps,
+                since,
+                at,
+            } => {
+                while *at < values.len() {
+                    let index = *at;
+                    *at += 1;
+                    if newer(stamps[index].load(Ordering::Acquire), *since) {
+                        return Some((entities[index], &values[index]));
+                    }
+                }
+                None
+            }
+            Self::Log {
+                entities,
+                values,
+                stamps,
+                sparse,
+                events,
+                since,
+                at,
+            } => {
+                while *at < events.len() {
+                    let (stamp, entity) = events[*at];
+                    *at += 1;
+                    if !newer(stamp, *since) {
+                        continue;
+                    }
+                    let Some(dense) = sparse.get(entity.index() as usize).copied() else {
+                        continue;
+                    };
+                    if dense == VACANT {
+                        continue;
+                    }
+                    let dense = dense as usize;
+                    if entities.get(dense) != Some(&entity) {
+                        continue;
+                    }
+                    if stamps[dense].load(Ordering::Acquire) != stamp {
+                        continue;
+                    }
+                    return Some((entity, &values[dense]));
+                }
+                None
+            }
+        }
+    }
+
+    fn upper(&self) -> usize {
+        match self {
+            Self::Scan { values, at, .. } => values.len() - *at,
+            Self::Log { events, at, .. } => events.len() - *at,
+        }
+    }
+}
+
 pub struct Changed<'a, T> {
-    entities: &'a [Entity],
-    values: &'a [T],
-    stamps: &'a [AtomicU64],
-    since: u64,
-    at: usize,
+    source: Source<'a, T>,
 }
 
 impl<'a, T> Changed<'a, T> {
     pub(crate) fn empty(since: u64) -> Self {
         Self {
-            entities: &[],
-            values: &[],
-            stamps: &[],
-            since,
-            at: 0,
+            source: Source::Scan {
+                entities: &[],
+                values: &[],
+                stamps: &[],
+                since,
+                at: 0,
+            },
         }
     }
 }
@@ -404,37 +650,28 @@ impl<'a, T> Iterator for Changed<'a, T> {
     type Item = (Entity, &'a T);
 
     fn next(&mut self) -> Option<Self::Item> {
-        while self.at < self.values.len() {
-            let at = self.at;
-            self.at += 1;
-            if newer(self.stamps[at].load(Ordering::Acquire), self.since) {
-                return Some((self.entities[at], &self.values[at]));
-            }
-        }
-        None
+        self.source.next()
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        (0, Some(self.values.len() - self.at))
+        (0, Some(self.source.upper()))
     }
 }
 
 pub struct Added<'a, T> {
-    entities: &'a [Entity],
-    values: &'a [T],
-    stamps: &'a [AtomicU64],
-    since: u64,
-    at: usize,
+    source: Source<'a, T>,
 }
 
 impl<'a, T> Added<'a, T> {
     pub(crate) fn empty(since: u64) -> Self {
         Self {
-            entities: &[],
-            values: &[],
-            stamps: &[],
-            since,
-            at: 0,
+            source: Source::Scan {
+                entities: &[],
+                values: &[],
+                stamps: &[],
+                since,
+                at: 0,
+            },
         }
     }
 }
@@ -443,18 +680,52 @@ impl<'a, T> Iterator for Added<'a, T> {
     type Item = (Entity, &'a T);
 
     fn next(&mut self) -> Option<Self::Item> {
-        while self.at < self.values.len() {
-            let at = self.at;
+        self.source.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, Some(self.source.upper()))
+    }
+}
+
+pub struct Removed<'a> {
+    events: &'a [(u64, Entity)],
+    since: u64,
+    at: usize,
+    truncated: bool,
+}
+
+impl Removed<'_> {
+    pub(crate) fn empty() -> Self {
+        Self {
+            events: &[],
+            since: 0,
+            at: 0,
+            truncated: false,
+        }
+    }
+
+    pub fn complete(&self) -> bool {
+        !self.truncated
+    }
+}
+
+impl<'a> Iterator for Removed<'a> {
+    type Item = Entity;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.at < self.events.len() {
+            let (stamp, entity) = self.events[self.at];
             self.at += 1;
-            if newer(self.stamps[at].load(Ordering::Acquire), self.since) {
-                return Some((self.entities[at], &self.values[at]));
+            if newer(stamp, self.since) {
+                return Some(entity);
             }
         }
         None
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        (0, Some(self.values.len() - self.at))
+        (0, Some(self.events.len() - self.at))
     }
 }
 

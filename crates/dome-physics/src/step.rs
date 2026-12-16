@@ -44,12 +44,14 @@ pub fn access() -> Access {
         .write_resource::<Collisions>()
         .write_resource::<Simulation>()
         .write_resource::<broad::Broad>()
-        .sweep_marks()
+        .write_world()
 }
 
 pub fn step(world: &mut World, step: dome_time::Step) {
     prepare(world);
+    dome_ecs::propagate_step(world);
     world.with_view(Access::exclusive(), |view| step_view(view, step));
+    dome_ecs::propagate_step(world);
 }
 
 pub fn step_view(world: &mut WorldView, step: dome_time::Step) {
@@ -61,7 +63,6 @@ pub fn step_view(world: &mut WorldView, step: dome_time::Step) {
             .expect("a prepared physics world holds its collisions");
         std::mem::take(&mut *held)
     };
-    world.propagate_step();
     let mut simulation = {
         let held = world
             .resource_mut::<Simulation>()
@@ -208,7 +209,6 @@ impl Simulation {
         collisions.settle(self.narrow.settled());
         self.solve.store(world);
         self.broad.store(world);
-        world.propagate_step();
         broad::give(world, tree);
     }
 
@@ -539,5 +539,139 @@ mod tests {
         world.insert(middle, Hidden);
         run(&mut world, 30);
         assert!((height(&world, root) - 3.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn unhiding_resumes_a_frozen_ball() {
+        let mut world = World::new();
+        ground(&mut world);
+        let anchor = placed(&mut world, 0.0);
+        let held = ball(&mut world, Some(anchor));
+        run(&mut world, 10);
+        world.insert(anchor, Hidden);
+        run(&mut world, 20);
+        let frozen = height(&world, held);
+        world.remove::<Hidden>(anchor);
+        run(&mut world, 30);
+        assert!(
+            height(&world, held) < frozen - 0.1,
+            "the ball resumes falling once visible",
+        );
+    }
+
+    #[test]
+    fn despawning_a_joint_endpoint_releases_the_holder() {
+        let mut world = World::new();
+        let anchor = placed(&mut world, 5.0);
+        world.insert(anchor, RigidBody::new(BodyKind::Static));
+        world.insert(anchor, Collider::new(Shape::sphere(0.5)));
+        let held = placed(&mut world, 2.0);
+        world.insert(held, RigidBody::new(BodyKind::Dynamic));
+        world.insert(held, Collider::new(Shape::sphere(0.5)));
+        world.insert(held, Joint::distance(anchor, Vec3::ZERO, Vec3::Y, 1.0));
+        run(&mut world, 5);
+        assert!(world.contains::<Joint>(held));
+        world.despawn(anchor);
+        run(&mut world, 5);
+        assert!(!world.contains::<Joint>(held));
+    }
+
+    #[test]
+    fn broad_tracks_column_removals_and_rebuilds_after_a_long_removal_burst() {
+        let mut world = World::new();
+        let mut colliders = Vec::new();
+        for at in 0..1100u32 {
+            let entity = placed(&mut world, at as f32 * 0.01);
+            world.insert(entity, Collider::new(Shape::sphere(0.5)));
+            colliders.push(entity);
+        }
+        let count = crate::broad::with_broad(&mut world, |broad| {
+            let mut found = Vec::new();
+            broad.overlap(
+                dome_math::Aabb::new(Vec3::splat(-1000.0), Vec3::splat(1000.0)),
+                &mut found,
+            );
+            found.len()
+        });
+        assert_eq!(count, 1100);
+        for entity in colliders.iter().take(1050).copied() {
+            world.remove::<Collider>(entity);
+        }
+        let remaining = crate::broad::with_broad(&mut world, |broad| {
+            let mut found = Vec::new();
+            broad.overlap(
+                dome_math::Aabb::new(Vec3::splat(-1000.0), Vec3::splat(1000.0)),
+                &mut found,
+            );
+            found.len()
+        });
+        assert_eq!(remaining, 50);
+        let tracked = colliders[1099];
+        assert!(crate::broad::with_broad(&mut world, |broad| broad.handle(tracked)).is_some());
+        world.remove::<Collider>(tracked);
+        assert!(crate::broad::with_broad(&mut world, |broad| broad.handle(tracked)).is_none());
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    struct Ticked(u32);
+
+    impl dome_ecs::State for Ticked {
+        fn feed_state(&self, state: &mut dome_ecs::StateHasher) {
+            state.feed_u32(self.0);
+        }
+    }
+
+    fn schedule_world() -> World {
+        let mut world = World::new();
+        crate::prepare(&mut world);
+        ground(&mut world);
+        ball(&mut world, None);
+        let marker = world.spawn();
+        world.insert(marker, Ticked(0));
+        world
+    }
+
+    fn digest(world: &World) -> u64 {
+        let mut state = dome_ecs::StateHasher::new();
+        world.feed_state(&mut state);
+        state.finish()
+    }
+
+    #[test]
+    fn physics_shares_a_parallel_batch_with_disjoint_systems_and_keeps_the_digest() {
+        let fixed = Step::from_hz(60.0);
+        let mut shared = schedule_world();
+        let mut exclusive = schedule_world();
+        assert!(!crate::access().conflicts(&dome_ecs::Access::new().write_component::<Ticked>()));
+        let mut schedule = dome_ecs::Schedule::new();
+        schedule.add_parallel(dome_ecs::propagation_access(), |view| {
+            view.propagate_step();
+        });
+        schedule.add_parallel(crate::access(), move |view| {
+            super::step_view(view, fixed);
+        });
+        schedule.add_parallel(
+            dome_ecs::Access::new().write_component::<Ticked>(),
+            |view| {
+                for (_, mut value) in view.iter_mut::<Ticked>() {
+                    value.0 += 1;
+                }
+            },
+        );
+        schedule.add_parallel(dome_ecs::propagation_access(), |view| {
+            view.propagate_step();
+        });
+        for _ in 0..60 {
+            schedule.run(&mut shared);
+            dome_ecs::propagate_step(&mut exclusive);
+            exclusive.with_view(dome_ecs::Access::exclusive(), |view| {
+                super::step_view(view, fixed);
+            });
+            for (_, mut value) in exclusive.iter_mut::<Ticked>() {
+                value.0 += 1;
+            }
+            dome_ecs::propagate_step(&mut exclusive);
+            assert_eq!(digest(&shared), digest(&exclusive));
+        }
     }
 }

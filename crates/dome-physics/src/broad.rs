@@ -1,8 +1,8 @@
 use crate::Collider;
 use crate::state::feed_aabb;
 use crate::tree::Tree;
-use dome_ecs::{Access, State, StateHasher, World, WorldView};
-use dome_ecs::{EffectiveHidden, Entity};
+use dome_ecs::{Access, Component, State, StateHasher, World, WorldView};
+use dome_ecs::{EffectiveHidden, Entity, Hidden, LocalTransform, WorldTransform};
 use dome_math::{Aabb, Vec3};
 
 const VACANT: u32 = u32::MAX;
@@ -32,7 +32,11 @@ pub(crate) struct Broad {
     hits: Vec<(u32, f32)>,
     stack: Vec<usize>,
     scanned: bool,
-    reader: Option<usize>,
+    collider_since: u64,
+    transform_since: u64,
+    local_since: u64,
+    hidden_since: u64,
+    effective_hidden_since: u64,
 }
 
 impl Default for Broad {
@@ -50,7 +54,11 @@ impl Default for Broad {
             hits: Vec::new(),
             stack: Vec::new(),
             scanned: false,
-            reader: None,
+            collider_since: 0,
+            transform_since: 0,
+            local_since: 0,
+            hidden_since: 0,
+            effective_hidden_since: 0,
         }
     }
 }
@@ -59,14 +67,41 @@ impl Broad {
     pub(crate) fn sync(&mut self, world: &mut WorldView) {
         let mut order = std::mem::take(&mut self.drained);
         order.clear();
-        let reader = *self.reader.get_or_insert_with(|| world.journal_reader());
-        world.mutations_since(reader, &mut order);
-        if !self.scanned {
-            self.scanned = true;
-            order.extend(world.iter::<Collider>().map(|(entity, _)| entity));
-            order.sort_unstable();
-            order.dedup();
+        let mut rebuild = !self.scanned;
+        if !rebuild {
+            if !collect::<Collider>(world, self.collider_since, &mut order) {
+                rebuild = true;
+            }
+            if !collect::<WorldTransform>(world, self.transform_since, &mut order) {
+                rebuild = true;
+            }
+            if !collect::<LocalTransform>(world, self.local_since, &mut order) {
+                rebuild = true;
+            }
+            if !collect::<Hidden>(world, self.hidden_since, &mut order) {
+                rebuild = true;
+            }
+            if !collect::<EffectiveHidden>(world, self.effective_hidden_since, &mut order) {
+                rebuild = true;
+            }
         }
+        if rebuild {
+            self.scanned = true;
+            self.leaves.clear();
+            self.free.clear();
+            self.slots.clear();
+            self.tree = Tree::new();
+            self.shared.clear();
+            self.stamps.clear();
+            order.extend(world.iter::<Collider>().map(|(entity, _)| entity));
+        }
+        self.collider_since = world.generation::<Collider>();
+        self.transform_since = world.generation::<WorldTransform>();
+        self.local_since = world.generation::<LocalTransform>();
+        self.hidden_since = world.generation::<Hidden>();
+        self.effective_hidden_since = world.generation::<EffectiveHidden>();
+        order.sort_unstable();
+        order.dedup();
         self.epoch = self.epoch.wrapping_add(1);
         for entity in order.iter().copied() {
             self.share(entity);
@@ -243,6 +278,16 @@ impl Broad {
     }
 }
 
+fn collect<T: Component>(world: &WorldView, since: u64, order: &mut Vec<Entity>) -> bool {
+    for (entity, _) in world.changed_since::<T>(since) {
+        order.push(entity);
+    }
+    let removed = world.removed_since::<T>(since);
+    let complete = removed.complete();
+    order.extend(removed);
+    complete
+}
+
 pub(crate) fn with_broad<T>(world: &mut World, run: impl FnOnce(&mut Broad) -> T) -> T {
     let mut broad = world.remove_resource::<Broad>().unwrap_or_default();
     let out = world.with_view(Access::exclusive(), |view| {
@@ -307,7 +352,11 @@ impl State for Broad {
         self.hits.feed_state(state);
         self.stack.as_slice().feed_state(state);
         state.feed_bool(self.scanned);
-        self.reader.feed_state(state);
+        state.feed_u64(self.collider_since);
+        state.feed_u64(self.transform_since);
+        state.feed_u64(self.local_since);
+        state.feed_u64(self.hidden_since);
+        state.feed_u64(self.effective_hidden_since);
     }
 }
 
@@ -369,11 +418,20 @@ mod tests {
         assert_effect("scanned", |broad| {
             broad.scanned = !broad.scanned;
         });
-        assert_effect("reader", |broad| {
-            broad.reader = match broad.reader {
-                Some(_) => None,
-                None => Some(0),
-            };
+        assert_effect("collider_since", |broad| {
+            broad.collider_since = broad.collider_since.wrapping_add(1);
+        });
+        assert_effect("transform_since", |broad| {
+            broad.transform_since = broad.transform_since.wrapping_add(1);
+        });
+        assert_effect("local_since", |broad| {
+            broad.local_since = broad.local_since.wrapping_add(1);
+        });
+        assert_effect("hidden_since", |broad| {
+            broad.hidden_since = broad.hidden_since.wrapping_add(1);
+        });
+        assert_effect("effective_hidden_since", |broad| {
+            broad.effective_hidden_since = broad.effective_hidden_since.wrapping_add(1);
         });
     }
 

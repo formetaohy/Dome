@@ -18,25 +18,38 @@ pub(crate) struct Propagation {
     changed: Vec<Entity>,
     changed_slots: Vec<Option<(Entity, u64)>>,
     changed_epoch: u64,
+    local_since: u64,
+    incoming: Vec<Entity>,
+    incoming_slots: Vec<Option<(Entity, u64)>>,
+    incoming_epoch: u64,
+}
+
+pub fn access() -> crate::Access {
+    crate::Access::new()
+        .read_component::<LocalTransform>()
+        .read_component::<Parent>()
+        .read_component::<Hidden>()
+        .write_component::<WorldTransform>()
+        .write_component::<EffectiveHidden>()
+        .write_component::<PreviousTransform>()
+        .write_world()
 }
 
 pub fn propagate(world: &mut World) {
-    world.flush_marks();
-    let mut held = std::mem::take(&mut world.propagation);
+    let mut held = open(world);
+    held.sync_local(world);
     held.snap = true;
     held.mark_all();
     held.run(world);
-    merge(&mut held, world);
-    world.propagation = held;
+    world.propagation = close(held, world);
 }
 
 pub fn propagate_step(world: &mut World) {
-    world.flush_marks();
-    let mut held = std::mem::take(&mut world.propagation);
+    let mut held = open(world);
+    held.sync_local(world);
     held.snap = false;
     held.run(world);
-    merge(&mut held, world);
-    world.propagation = held;
+    world.propagation = close(held, world);
 }
 
 pub fn propagate_from(world: &mut World, entity: Entity) {
@@ -44,30 +57,53 @@ pub fn propagate_from(world: &mut World, entity: Entity) {
         world.is_alive(entity),
         "a propagated entity is alive before its subtree moves",
     );
-    world.flush_marks();
-    let mut held = std::mem::take(&mut world.propagation);
+    let mut held = open(world);
+    held.sync_local(world);
     held.snap = false;
     held.mark(entity);
     held.run(world);
-    merge(&mut held, world);
-    world.propagation = held;
+    world.propagation = close(held, world);
 }
 
 pub fn capture(world: &mut World) {
-    let changed = world.propagation.take_changed();
-    world.publish_previous(&changed);
+    let mut held = std::mem::take(&mut world.propagation);
+    held.changed_epoch = held.changed_epoch.wrapping_add(1);
+    world.publish_previous(&held.changed);
+    held.changed.clear();
+    world.propagation = held;
 }
 
-fn merge(held: &mut Propagation, world: &mut World) {
+fn open(world: &mut World) -> Propagation {
+    let mut held = std::mem::take(&mut world.propagation);
+    let mut seed = Propagation::default();
+    std::mem::swap(&mut seed.changed, &mut held.incoming);
+    std::mem::swap(&mut seed.changed_slots, &mut held.incoming_slots);
+    seed.changed_epoch = held.incoming_epoch;
+    world.propagation = seed;
+    held
+}
+
+fn close(mut held: Propagation, world: &mut World) -> Propagation {
     let mut fresh = std::mem::take(&mut world.propagation);
     held.dirty.append(&mut fresh.dirty);
     held.all |= fresh.all;
     for entity in fresh.changed.drain(..) {
         held.note_changed(entity);
     }
+    held.incoming = fresh.changed;
+    held.incoming_slots = fresh.changed_slots;
+    held.incoming_epoch = fresh.changed_epoch.wrapping_add(1);
+    held
 }
 
 impl Propagation {
+    fn sync_local(&mut self, world: &World) {
+        for (entity, _) in world.changed_since::<LocalTransform>(self.local_since) {
+            self.dirty.push(entity);
+        }
+        self.local_since = world.generation::<LocalTransform>();
+    }
+
     pub(crate) fn mark(&mut self, entity: Entity) {
         self.dirty.push(entity);
     }
@@ -87,11 +123,6 @@ impl Propagation {
         }
         self.changed_slots[index] = stamp;
         self.changed.push(entity);
-    }
-
-    pub(crate) fn take_changed(&mut self) -> Vec<Entity> {
-        self.changed_epoch = self.changed_epoch.wrapping_add(1);
-        std::mem::take(&mut self.changed)
     }
 
     fn run(&mut self, world: &mut World) {
@@ -249,6 +280,7 @@ impl Propagation {
         }
         state.feed_bool(self.all);
         state.feed_bool(self.snap);
+        state.feed_u64(self.local_since);
     }
 
     fn marked(&self, entity: Entity, epoch: u64) -> bool {
@@ -428,6 +460,9 @@ mod tests {
         let (mut held, _, _) = sample();
         held.propagation.changed.clear();
         assert_ne!(rest, digest(&held), "changed");
+        let (mut held, _, _) = sample();
+        held.propagation.local_since += 1;
+        assert_ne!(rest, digest(&held), "local_since");
         let (mut held, _, _) = sample();
         held.propagation.epoch += 1;
         held.propagation.marked.push(Some((root, 0)));

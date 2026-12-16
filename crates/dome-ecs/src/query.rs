@@ -1,4 +1,4 @@
-use crate::column::{Added, Changed};
+use crate::column::{Added, Changed, Removed};
 use crate::component::Component;
 use crate::world::World;
 use std::any::TypeId;
@@ -8,6 +8,7 @@ use std::collections::HashMap;
 pub(crate) enum Marker {
     Changed,
     Added,
+    Removed,
 }
 
 #[derive(Default)]
@@ -44,6 +45,13 @@ impl World {
             .map_or_else(|| Added::empty(since), |held| held.added_since(since))
     }
 
+    pub fn removed<T: Component>(&self, cursor: &mut ChangeCursor) -> Removed<'_> {
+        let current = self.generation::<T>();
+        let since = cursor.advance((TypeId::of::<T>(), Marker::Removed), current);
+        self.column::<T>()
+            .map_or_else(Removed::empty, |held| held.removed_since(since))
+    }
+
     pub fn changed_since<T: Component>(&self, since: u64) -> Changed<'_, T> {
         self.column::<T>()
             .map_or_else(|| Changed::empty(since), |held| held.changed_since(since))
@@ -53,11 +61,17 @@ impl World {
         self.column::<T>()
             .map_or_else(|| Added::empty(since), |held| held.added_since(since))
     }
+
+    pub fn removed_since<T: Component>(&self, since: u64) -> Removed<'_> {
+        self.column::<T>()
+            .map_or_else(Removed::empty, |held| held.removed_since(since))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Entity;
     use crate::state::{State, StateHasher};
     use crate::world::World as HeldWorld;
 
@@ -184,6 +198,73 @@ mod tests {
         assert!(entities(&world, &mut cursor).is_empty());
         let _ = world.get_mut::<Value>(entity).unwrap().into_inner();
         assert_eq!(entities(&world, &mut cursor), [(0, 1)]);
+    }
+
+    #[test]
+    fn removed_tracks_removals_and_large_columns_query_through_their_index() {
+        let mut world = HeldWorld::new();
+        let mut entities = Vec::new();
+        for at in 0..2048u32 {
+            let entity = world.spawn();
+            world.insert(entity, Value(at));
+            entities.push(entity);
+        }
+        let mut cursor = ChangeCursor::new();
+        assert_eq!(entities_count(&world, &mut cursor, &entities), 2048);
+        let first = entities[17];
+        let second = entities[1500];
+        *world.get_mut::<Value>(first).unwrap() = Value(7);
+        *world.get_mut::<Value>(second).unwrap() = Value(8);
+        let changed = world
+            .changed::<Value>(&mut cursor)
+            .map(|(entity, value)| (entity, value.0))
+            .collect::<Vec<_>>();
+        assert_eq!(changed.len(), 2);
+        assert!(changed.contains(&(first, 7)));
+        assert!(changed.contains(&(second, 8)));
+        assert_eq!(world.removed::<Value>(&mut cursor).count(), 0);
+        world.remove::<Value>(first);
+        world.remove::<Value>(second);
+        let removed = world.removed::<Value>(&mut cursor);
+        assert!(removed.complete());
+        let mut seen = removed.collect::<Vec<_>>();
+        seen.sort_unstable();
+        let mut expected = vec![first, second];
+        expected.sort_unstable();
+        assert_eq!(seen, expected);
+        assert_eq!(world.removed::<Value>(&mut cursor).count(), 0);
+    }
+
+    fn entities_count(world: &HeldWorld, cursor: &mut ChangeCursor, all: &[Entity]) -> usize {
+        let changed = world.changed::<Value>(cursor).count();
+        let added = world.added::<Value>(cursor).count();
+        assert_eq!(changed, all.len());
+        assert_eq!(added, all.len());
+        assert_eq!(world.changed::<Value>(cursor).count(), 0);
+        assert_eq!(world.added::<Value>(cursor).count(), 0);
+        changed
+    }
+
+    #[test]
+    fn long_history_overflows_fall_back_to_an_exact_scan() {
+        let mut world = HeldWorld::new();
+        let mut entities = Vec::new();
+        for at in 0..3000u32 {
+            let entity = world.spawn();
+            world.insert(entity, Value(at));
+            entities.push(entity);
+        }
+        let before = world.generation::<Value>();
+        for entity in entities.iter().take(2500).copied() {
+            *world.get_mut::<Value>(entity).unwrap() = Value(9);
+        }
+        let changed = world.changed_since::<Value>(before).count();
+        assert_eq!(changed, 2500);
+        for entity in entities.iter().take(2500).copied() {
+            world.remove::<Value>(entity);
+        }
+        let removed = world.removed_since::<Value>(before);
+        assert!(!removed.complete());
     }
 
     #[test]

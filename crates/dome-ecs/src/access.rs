@@ -1,4 +1,7 @@
 use crate::component::Component;
+use crate::hierarchy::{
+    EffectiveHidden, Hidden, LocalTransform, Parent, PreviousTransform, WorldTransform,
+};
 use crate::resource::Resource;
 use crate::world::World;
 use std::any::TypeId;
@@ -17,7 +20,6 @@ pub struct Access {
     resource_writes: BTreeSet<TypeId>,
     factories: BTreeMap<TypeId, fn(&mut World)>,
     write_world: bool,
-    sweep_marks: bool,
 }
 
 impl PartialEq for Access {
@@ -28,7 +30,6 @@ impl PartialEq for Access {
             && self.resource_reads == other.resource_reads
             && self.resource_writes == other.resource_writes
             && self.write_world == other.write_world
-            && self.sweep_marks == other.sweep_marks
     }
 }
 
@@ -73,12 +74,6 @@ impl Access {
         self
     }
 
-    pub fn sweep_marks(mut self) -> Self {
-        self.write_world = true;
-        self.sweep_marks = true;
-        self
-    }
-
     pub fn is_exclusive(&self) -> bool {
         self.exclusive
     }
@@ -87,8 +82,14 @@ impl Access {
         self.exclusive || self.write_world
     }
 
-    pub(crate) fn allows_sweep_marks(&self) -> bool {
-        self.exclusive || self.sweep_marks
+    pub(crate) fn allows_propagate(&self) -> bool {
+        self.allows_write_world()
+            && self.allows_read_component(TypeId::of::<LocalTransform>())
+            && self.allows_read_component(TypeId::of::<Parent>())
+            && self.allows_read_component(TypeId::of::<Hidden>())
+            && self.allows_write_component(TypeId::of::<WorldTransform>())
+            && self.allows_write_component(TypeId::of::<EffectiveHidden>())
+            && self.allows_write_component(TypeId::of::<PreviousTransform>())
     }
 
     pub(crate) fn factories(&self) -> impl Iterator<Item = fn(&mut World)> + '_ {
@@ -114,7 +115,7 @@ impl Access {
     }
 
     pub fn conflicts(&self, other: &Self) -> bool {
-        if self.exclusive || other.exclusive || self.sweep_marks || other.sweep_marks {
+        if self.exclusive || other.exclusive {
             return true;
         }
         if self.write_world && other.write_world {

@@ -849,8 +849,14 @@ impl App {
         fixed.add_parallel(dome_animation::access(), move |world| {
             dome_animation::advance_view(world, fixed_step);
         });
+        fixed.add_parallel(dome_ecs::propagation_access(), |world| {
+            world.propagate_step();
+        });
         fixed.add_parallel(dome_physics::access(), move |world| {
             dome_physics::step_view(world, fixed_step);
+        });
+        fixed.add_parallel(dome_ecs::propagation_access(), |world| {
+            world.propagate_step();
         });
         let journal = Journal::new(fixed_step.duration());
         let replay = match config.replay.as_ref() {
@@ -1315,7 +1321,6 @@ impl App {
                 capture(&mut self.world);
             }
             self.fixed.run(&mut self.world);
-            propagate_step(&mut self.world);
             self.world
                 .resource_mut::<Time>()
                 .expect("an application keeps its time")
@@ -1998,8 +2003,14 @@ mod tests {
             held.add_parallel(dome_animation::access(), move |view| {
                 dome_animation::advance_view(view, step);
             });
+            held.add_parallel(dome_ecs::propagation_access(), |view| {
+                view.propagate_step();
+            });
             held.add_parallel(dome_physics::access(), move |view| {
                 dome_physics::step_view(view, step);
+            });
+            held.add_parallel(dome_ecs::propagation_access(), |view| {
+                view.propagate_step();
             });
             held
         }

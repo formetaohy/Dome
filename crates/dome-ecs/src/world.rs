@@ -13,6 +13,7 @@ use crate::state::StateHasher;
 use std::any::{Any, TypeId};
 use std::cell::UnsafeCell;
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 pub(crate) trait ErasedColumn: Send + Sync {
     fn remove_entity(&mut self, entity: Entity);
@@ -91,6 +92,59 @@ fn feed_resource<T: Resource>(value: &dyn Any, state: &mut StateHasher) {
         .feed_state(state);
 }
 
+struct PairEntry {
+    first: u64,
+    second: u64,
+    slots: Arc<Vec<(u32, u32)>>,
+}
+
+#[derive(Default)]
+pub(crate) struct QueryCache {
+    pairs: Mutex<HashMap<(TypeId, TypeId), PairEntry>>,
+}
+
+impl QueryCache {
+    fn clear(&self) {
+        self.pairs.lock().unwrap().clear();
+    }
+
+    pub(crate) fn pair<A: Component, B: Component>(
+        &self,
+        first: &Column<A>,
+        second: &Column<B>,
+    ) -> Arc<Vec<(u32, u32)>> {
+        let key = (TypeId::of::<A>(), TypeId::of::<B>());
+        let versions = (first.membership(), second.membership());
+        let mut pairs = self.pairs.lock().unwrap();
+        if let Some(entry) = pairs.get(&key)
+            && entry.first == versions.0
+            && entry.second == versions.1
+        {
+            return Arc::clone(&entry.slots);
+        }
+        let slots = Arc::new(
+            first
+                .iter()
+                .enumerate()
+                .filter_map(|(dense, (entity, _))| {
+                    second
+                        .dense_index(entity)
+                        .map(|other| (dense as u32, other as u32))
+                })
+                .collect::<Vec<_>>(),
+        );
+        pairs.insert(
+            key,
+            PairEntry {
+                first: versions.0,
+                second: versions.1,
+                slots: Arc::clone(&slots),
+            },
+        );
+        slots
+    }
+}
+
 #[derive(Default)]
 pub struct World {
     pub(crate) entities: EntityAllocator,
@@ -98,6 +152,7 @@ pub struct World {
     pub(crate) types: Vec<TypeId>,
     pub(crate) index: HashMap<TypeId, usize>,
     pub(crate) resources: HashMap<TypeId, ResidentCell>,
+    pub(crate) queries: QueryCache,
     dead: Vec<Entity>,
     despawn_generation: u64,
     pub(crate) propagation: Propagation,
@@ -107,7 +162,6 @@ pub struct World {
     journal_epoch: u64,
     journal_readers: Vec<usize>,
     written: Vec<Entity>,
-    written_transforms: Vec<Entity>,
 }
 
 pub trait Columns<'a> {
@@ -186,30 +240,26 @@ impl<'a, A: Component, B: Component, C: Component, D: Component, E: Component> C
     }
 }
 
-fn resolve_columns_mut<'a>(
+fn resolve_columns_mut<'a, const N: usize>(
     world: &'a mut World,
-    wanted: &[TypeId],
-) -> Vec<Option<&'a mut (dyn ErasedColumn + 'a)>> {
-    for (at, held) in wanted.iter().enumerate() {
+    wanted: [TypeId; N],
+) -> [Option<&'a mut (dyn ErasedColumn + 'a)>; N] {
+    for at in 0..N {
         assert!(
-            !wanted[..at].contains(held),
+            !wanted[..at].contains(&wanted[at]),
             "a system mutably borrows one component column twice"
         );
     }
-    let mut locate = vec![None; world.columns.len()];
-    for (at, held) in wanted.iter().enumerate() {
-        if let Some(col_at) = world.index.get(held).copied()
-            && col_at < locate.len()
-        {
-            locate[col_at] = Some(at);
-        }
-    }
-    let mut resolved: Vec<Option<&'a mut (dyn ErasedColumn + 'a)>> = Vec::new();
-    resolved.resize_with(wanted.len(), || None);
-    for (col_at, column) in world.columns.iter_mut().enumerate() {
-        if let Some(at) = locate[col_at] {
-            let erased: &'a mut dyn ErasedColumn = &mut **column.0.get_mut();
-            resolved[at] = Some(erased);
+    let mut resolved: [Option<&'a mut (dyn ErasedColumn + 'a)>; N] = std::array::from_fn(|_| None);
+    let World { columns, index, .. } = world;
+    let base = columns.as_mut_ptr();
+    for col_at in 0..columns.len() {
+        for at in 0..N {
+            if index.get(&wanted[at]) == Some(&col_at) {
+                let column = unsafe { &mut *base.add(col_at) };
+                let erased: &'a mut dyn ErasedColumn = &mut **column.0.get_mut();
+                resolved[at] = Some(erased);
+            }
         }
     }
     resolved
@@ -219,13 +269,7 @@ impl<'a, A: Component, B: Component> ColumnsMut<'a> for (A, B) {
     type Output = (Option<&'a mut Column<A>>, Option<&'a mut Column<B>>);
 
     fn resolve(world: &'a mut World) -> Self::Output {
-        let mut resolved = resolve_columns_mut(world, &[TypeId::of::<A>(), TypeId::of::<B>()]);
-        let second = resolved
-            .pop()
-            .expect("a resolved pair holds its second column slot");
-        let first = resolved
-            .pop()
-            .expect("a resolved pair holds its first column slot");
+        let [first, second] = resolve_columns_mut(world, [TypeId::of::<A>(), TypeId::of::<B>()]);
         (
             first.and_then(|column| column.as_any_mut().downcast_mut::<Column<A>>()),
             second.and_then(|column| column.as_any_mut().downcast_mut::<Column<B>>()),
@@ -241,19 +285,10 @@ impl<'a, A: Component, B: Component, C: Component> ColumnsMut<'a> for (A, B, C) 
     );
 
     fn resolve(world: &'a mut World) -> Self::Output {
-        let mut resolved = resolve_columns_mut(
+        let [first, second, third] = resolve_columns_mut(
             world,
-            &[TypeId::of::<A>(), TypeId::of::<B>(), TypeId::of::<C>()],
+            [TypeId::of::<A>(), TypeId::of::<B>(), TypeId::of::<C>()],
         );
-        let third = resolved
-            .pop()
-            .expect("a resolved triple holds its third column slot");
-        let second = resolved
-            .pop()
-            .expect("a resolved triple holds its second column slot");
-        let first = resolved
-            .pop()
-            .expect("a resolved triple holds its first column slot");
         (
             first.and_then(|column| column.as_any_mut().downcast_mut::<Column<A>>()),
             second.and_then(|column| column.as_any_mut().downcast_mut::<Column<B>>()),
@@ -339,23 +374,13 @@ impl World {
 
     pub(crate) fn flush_marks(&mut self) {
         let mut written = std::mem::take(&mut self.written);
-        let mut transformed = std::mem::take(&mut self.written_transforms);
-        for (at, column) in self.columns.iter_mut().enumerate() {
-            if self.types[at] == TypeId::of::<LocalTransform>() {
-                column.0.get_mut().drain_marks(&mut transformed);
-            } else {
-                column.0.get_mut().drain_marks(&mut written);
-            }
+        for column in &mut self.columns {
+            column.0.get_mut().drain_marks(&mut written);
         }
         for entity in written.drain(..) {
             self.note(entity);
         }
-        for entity in transformed.drain(..) {
-            self.propagation.mark(entity);
-            self.note(entity);
-        }
         self.written = written;
-        self.written_transforms = transformed;
     }
 
     fn note(&mut self, entity: Entity) {
@@ -508,6 +533,7 @@ impl World {
         if at < self.columns.len() {
             self.index.insert(self.types[at], at);
         }
+        self.queries.clear();
         Some(
             *column
                 .0
@@ -532,6 +558,7 @@ impl World {
         self.types.push(key);
         self.columns
             .push(ColumnCell(UnsafeCell::new(Box::new(column))));
+        self.queries.clear();
     }
 
     pub(crate) fn reposition(&mut self, entity: Entity) {
@@ -803,14 +830,29 @@ impl World {
             .flat_map(Column::iter_mut)
     }
 
+    pub(crate) fn pair_entities<A: Component, B: Component>(&self) -> Option<Arc<Vec<(u32, u32)>>> {
+        let (Some(first), Some(second)) = self.columns::<(A, B)>() else {
+            return None;
+        };
+        Some(self.queries.pair::<A, B>(first, second))
+    }
+
     pub fn for_each_pair<A: Component, B: Component>(&self, mut each: impl FnMut(Entity, &A, &B)) {
+        let Some(slots) = self.pair_entities::<A, B>() else {
+            return;
+        };
         let (Some(first), Some(second)) = self.columns::<(A, B)>() else {
             return;
         };
-        for (entity, first) in first.iter() {
-            if let Some(second) = second.get(entity) {
-                each(entity, first, second);
-            }
+        for &(a, b) in slots.iter() {
+            let (Some(entity), Some(first_value), Some(second_value)) = (
+                first.entity_at(a as usize),
+                first.value_at(a as usize),
+                second.value_at(b as usize),
+            ) else {
+                continue;
+            };
+            each(entity, first_value, second_value);
         }
     }
 
@@ -822,14 +864,27 @@ impl World {
             !Self::holds_parent::<A>() && !Self::holds_parent::<B>(),
             "a mutable pair holds no parent column",
         );
+        assert_ne!(
+            TypeId::of::<A>(),
+            TypeId::of::<B>(),
+            "a mutable pair borrows one component column twice",
+        );
+        let Some(slots) = self.pair_entities::<A, B>() else {
+            return;
+        };
         let (Some(first), Some(second)) = self.columns_mut::<(A, B)>() else {
             return;
         };
-        for (entity, first) in first.iter_mut() {
-            let Some(second) = second.get_mut(entity) else {
+        for &(a, b) in slots.iter() {
+            let Some(entity) = first.entity_at(a as usize) else {
                 continue;
             };
-            each(entity, first, second);
+            let (Some(first_value), Some(second_value)) =
+                (first.get_mut_at(a as usize), second.get_mut_at(b as usize))
+            else {
+                continue;
+            };
+            each(entity, first_value, second_value);
         }
     }
 
@@ -868,6 +923,7 @@ impl std::fmt::Debug for World {
 mod tests {
     use super::*;
     use crate::hierarchy::{LocalTransform, WorldTransform, set_parent};
+    use crate::state::State;
     use dome_math::{Mat4, Transform, Vec3};
 
     fn digest(world: &World) -> u64 {
@@ -1020,6 +1076,86 @@ mod tests {
         world.mutations_since(reader, &mut seen);
         assert_eq!(seen, vec![b]);
         assert_ne!(a, b);
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct PairTag(u32);
+
+    impl State for PairTag {
+        fn feed_state(&self, state: &mut StateHasher) {
+            state.feed_u32(self.0);
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct PairOther(u32);
+
+    impl State for PairOther {
+        fn feed_state(&self, state: &mut StateHasher) {
+            state.feed_u32(self.0);
+        }
+    }
+
+    #[test]
+    fn pair_queries_cache_their_intersection_until_membership_changes() {
+        let mut world = World::new();
+        let mut entities = Vec::new();
+        for at in 0..64u32 {
+            let entity = world.spawn();
+            world.insert(entity, PairTag(at));
+            if at % 2 == 0 {
+                world.insert(entity, PairOther(at));
+            }
+            entities.push(entity);
+        }
+        let mut seen = Vec::new();
+        world.for_each_pair::<PairTag, PairOther>(|entity, tag, other| {
+            assert_eq!(tag.0, other.0);
+            seen.push(entity);
+        });
+        assert_eq!(seen.len(), 32);
+        let key = (TypeId::of::<PairTag>(), TypeId::of::<PairOther>());
+        let cached = {
+            let pairs = world.queries.pairs.lock().unwrap();
+            Arc::as_ptr(&pairs[&key].slots)
+        };
+        *world.get_mut::<PairTag>(entities[0]).unwrap().into_inner() = PairTag(99);
+        seen.clear();
+        world.for_each_pair::<PairTag, PairOther>(|entity, tag, _| {
+            if entity == entities[0] {
+                assert_eq!(tag.0, 99);
+            }
+            seen.push(entity);
+        });
+        assert_eq!(seen.len(), 32);
+        let reused = {
+            let pairs = world.queries.pairs.lock().unwrap();
+            Arc::as_ptr(&pairs[&key].slots)
+        };
+        assert_eq!(cached, reused, "value edits keep the cached intersection");
+        world.remove::<PairOther>(entities[2]);
+        seen.clear();
+        world.for_each_pair::<PairTag, PairOther>(|entity, _, _| seen.push(entity));
+        assert_eq!(seen.len(), 31);
+        assert!(!seen.contains(&entities[2]));
+        let rebuilt = {
+            let pairs = world.queries.pairs.lock().unwrap();
+            Arc::as_ptr(&pairs[&key].slots)
+        };
+        assert_ne!(cached, rebuilt, "membership edits rebuild the cache");
+        world.for_each_pair_mut::<PairTag, PairOther>(|_, mut tag, mut other| {
+            tag.0 += 1;
+            other.0 += 2;
+        });
+        assert_eq!(world.get::<PairTag>(entities[0]).unwrap().0, 100);
+        assert_eq!(world.get::<PairOther>(entities[0]).unwrap().0, 2);
+        assert_eq!(world.get::<PairTag>(entities[2]).unwrap().0, 2);
+        assert!(world.get::<PairOther>(entities[2]).is_none());
+        let after_edit = {
+            let pairs = world.queries.pairs.lock().unwrap();
+            Arc::as_ptr(&pairs[&key].slots)
+        };
+        assert_eq!(rebuilt, after_edit);
     }
 
     #[test]

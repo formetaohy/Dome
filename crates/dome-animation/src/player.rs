@@ -176,6 +176,12 @@ impl AnimationPlayer {
             .resolve(world.column::<AuthoredTransform>(), &self.layers)
     }
 
+    pub(crate) fn resolve_view(&mut self, world: &WorldView) -> &Pose {
+        self.pose
+            .resolve(world.column::<AuthoredTransform>(), &self.layers);
+        &self.pose
+    }
+
     pub(crate) fn posed_weights(&self) -> &[(Entity, ([f32; 4], f32))] {
         self.pose.posed_weights()
     }

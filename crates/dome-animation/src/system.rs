@@ -4,7 +4,6 @@ use dome_ecs::{
     RangeOverride, SpotInnerOverride, SpotOuterOverride, World, WorldView,
 };
 use dome_material::MaterialOverride;
-use dome_math::{Transform, Vec3};
 
 pub fn access() -> Access {
     Access::new()
@@ -28,25 +27,11 @@ fn set<T: Component + PartialEq>(world: &mut WorldView, target: Entity, value: T
 }
 
 fn apply_view(world: &mut WorldView, machine: &mut AnimationMachine) {
-    let transforms: Vec<(Entity, Transform)> = machine.pose_view(world).to_vec();
-    let weights: Vec<(Entity, ([f32; 4], f32))> = machine.posed_weights().to_vec();
-    let cleared: Vec<Entity> = machine.cleared_weights().to_vec();
-    let intensities: Vec<(Entity, (f32, f32))> = machine.posed_intensities().to_vec();
-    let cleared_intensities: Vec<Entity> = machine.cleared_intensities().to_vec();
-    let colors: Vec<(Entity, (Vec3, f32))> = machine.posed_colors().to_vec();
-    let cleared_colors: Vec<Entity> = machine.cleared_colors().to_vec();
-    let ranges: Vec<(Entity, (f32, f32))> = machine.posed_ranges().to_vec();
-    let cleared_ranges: Vec<Entity> = machine.cleared_ranges().to_vec();
-    let spot_inners: Vec<(Entity, (f32, f32))> = machine.posed_spot_inners().to_vec();
-    let cleared_spot_inners: Vec<Entity> = machine.cleared_spot_inners().to_vec();
-    let spot_outers: Vec<(Entity, (f32, f32))> = machine.posed_spot_outers().to_vec();
-    let cleared_spot_outers: Vec<Entity> = machine.cleared_spot_outers().to_vec();
-    let material: Vec<(Entity, MaterialOverride)> = machine.posed_material().to_vec();
-    let cleared_material: Vec<Entity> = machine.cleared_material().to_vec();
-    for (target, transform) in transforms {
+    let pose = machine.resolve_view(world);
+    for &(target, transform) in pose.transforms() {
         set(world, target, LocalTransform(transform));
     }
-    for (target, (values, weight)) in weights {
+    for &(target, (values, weight)) in pose.posed_weights() {
         set(
             world,
             target,
@@ -56,43 +41,43 @@ fn apply_view(world: &mut WorldView, machine: &mut AnimationMachine) {
             },
         );
     }
-    for target in cleared {
+    for &target in pose.cleared_weights() {
         world.remove::<MorphWeights>(target);
     }
-    for (target, (value, weight)) in intensities {
+    for &(target, (value, weight)) in pose.posed_intensities() {
         set(world, target, IntensityOverride { value, weight });
     }
-    for target in cleared_intensities {
+    for &target in pose.cleared_intensities() {
         world.remove::<IntensityOverride>(target);
     }
-    for (target, (value, weight)) in colors {
+    for &(target, (value, weight)) in pose.posed_colors() {
         set(world, target, ColorOverride { value, weight });
     }
-    for target in cleared_colors {
+    for &target in pose.cleared_colors() {
         world.remove::<ColorOverride>(target);
     }
-    for (target, (value, weight)) in ranges {
+    for &(target, (value, weight)) in pose.posed_ranges() {
         set(world, target, RangeOverride { value, weight });
     }
-    for target in cleared_ranges {
+    for &target in pose.cleared_ranges() {
         world.remove::<RangeOverride>(target);
     }
-    for (target, (value, weight)) in spot_inners {
+    for &(target, (value, weight)) in pose.posed_spot_inners() {
         set(world, target, SpotInnerOverride { value, weight });
     }
-    for target in cleared_spot_inners {
+    for &target in pose.cleared_spot_inners() {
         world.remove::<SpotInnerOverride>(target);
     }
-    for (target, (value, weight)) in spot_outers {
+    for &(target, (value, weight)) in pose.posed_spot_outers() {
         set(world, target, SpotOuterOverride { value, weight });
     }
-    for target in cleared_spot_outers {
+    for &target in pose.cleared_spot_outers() {
         world.remove::<SpotOuterOverride>(target);
     }
-    for (target, held) in material {
+    for &(target, held) in pose.posed_material() {
         set(world, target, held);
     }
-    for target in cleared_material {
+    for &target in pose.cleared_material() {
         world.remove::<MaterialOverride>(target);
     }
 }
@@ -135,7 +120,81 @@ mod tests {
     use dome_ecs::{AuthoredTransform, World};
     use dome_material::{MaterialOverride, MaterialProperty};
     use dome_math::Transform;
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
     use std::sync::Arc;
+
+    thread_local! {
+        static TRACKED_ALLOCATIONS: Cell<Option<usize>> = const { Cell::new(None) };
+        static TRACKED_BUCKETS: Cell<[usize; 8]> = const { Cell::new([0; 8]) };
+    }
+
+    struct CountingAllocator;
+
+    fn note_allocation(size: usize) {
+        let _ = TRACKED_ALLOCATIONS.try_with(|count| {
+            if let Some(value) = count.get() {
+                count.set(Some(value + 1));
+                let bucket = if size <= 16 {
+                    0
+                } else if size <= 32 {
+                    1
+                } else if size <= 64 {
+                    2
+                } else if size <= 128 {
+                    3
+                } else if size <= 256 {
+                    4
+                } else if size <= 512 {
+                    5
+                } else if size <= 1024 {
+                    6
+                } else {
+                    7
+                };
+                let _ = TRACKED_BUCKETS.try_with(|buckets| {
+                    let mut held = buckets.get();
+                    held[bucket] += 1;
+                    buckets.set(held);
+                });
+            }
+        });
+    }
+
+    unsafe impl GlobalAlloc for CountingAllocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            note_allocation(layout.size());
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(pointer, layout) }
+        }
+
+        unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            note_allocation(size);
+            unsafe { System.realloc(pointer, layout, size) }
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+    fn count_allocations<R>(run: impl FnOnce() -> R) -> (R, usize) {
+        TRACKED_ALLOCATIONS.with(|count| count.set(Some(0)));
+        TRACKED_BUCKETS.with(|buckets| buckets.set([0; 8]));
+        let output = run();
+        let count = TRACKED_ALLOCATIONS.with(|count| {
+            count
+                .replace(None)
+                .expect("the tracked allocation count is armed")
+        });
+        (output, count)
+    }
+
+    fn allocation_buckets() -> [usize; 8] {
+        TRACKED_BUCKETS.with(Cell::get)
+    }
 
     fn property_value(property: MaterialProperty) -> [f32; 4] {
         match property {
@@ -225,5 +284,84 @@ mod tests {
             }
             assert_eq!(slot.weight, 1.0);
         }
+    }
+
+    #[test]
+    fn settled_animation_advance_does_not_allocate() {
+        use crate::{access, advance};
+        use dome_ecs::propagate_step;
+        use dome_math::Vec3;
+
+        let mut world = World::new();
+        let mut targets = Vec::new();
+        for at in 0..16u32 {
+            let target = world.spawn();
+            world.insert(
+                target,
+                AuthoredTransform(Transform::from_translation(Vec3::new(at as f32, 0.0, 0.0))),
+            );
+            targets.push(target);
+        }
+        let tracks = targets
+            .iter()
+            .map(|_| {
+                Track::new(
+                    "node",
+                    Property::Translation,
+                    Interpolation::Linear,
+                    vec![0.0, 1.0],
+                    vec![0.0, 0.0, 0.0, 4.0, 2.0, -1.0],
+                )
+                .expect("a translation track holds its samples")
+            })
+            .collect::<Vec<_>>();
+        let source = Arc::new(ClipSource::new(
+            "clip",
+            Arc::new(Clip::new(tracks)),
+            Arc::from(targets),
+        ));
+        let graph = Arc::new(AnimationGraph::new(
+            "graph",
+            Vec::new(),
+            vec![StateDesc {
+                id: String::from("idle"),
+                source,
+                speed: 1.0,
+                looped: true,
+            }],
+            Vec::new(),
+            0,
+        ));
+        let player = world.spawn();
+        world.insert(player, AnimationMachine::new(graph, true, 0.0));
+        let mut warm = |steps: usize| {
+            let fixed = dome_time::Step::from_hz(60.0);
+            for _ in 0..steps {
+                dome_ecs::capture(&mut world);
+                advance(&mut world, fixed);
+                propagate_step(&mut world);
+            }
+        };
+        warm(180);
+        let fixed = dome_time::Step::from_hz(60.0);
+        let stepped = 8;
+        let mut captures = 0;
+        let mut advances = 0;
+        let mut propagations = 0;
+        for _ in 0..stepped {
+            let (_, count) = count_allocations(|| dome_ecs::capture(&mut world));
+            captures += count;
+            let (_, count) = count_allocations(|| advance(&mut world, fixed));
+            advances += count;
+            let (_, count) = count_allocations(|| propagate_step(&mut world));
+            propagations += count;
+        }
+        assert_eq!(
+            (captures, advances, propagations),
+            (0, 0, 0),
+            "a settled animated world allocates nothing per step: {:?}",
+            allocation_buckets(),
+        );
+        assert!(!access().is_exclusive());
     }
 }

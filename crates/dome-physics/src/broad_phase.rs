@@ -15,7 +15,9 @@ pub(crate) struct BroadPhase {
     active: Vec<(Entity, Joint)>,
     joints: Vec<JointBodies>,
     jointed: Adjacency,
-    reader: Option<usize>,
+    joint_since: u64,
+    despawns: u64,
+    scanned: bool,
     stream: Vec<Entity>,
     changed_ends: Vec<Entity>,
 }
@@ -25,11 +27,17 @@ impl BroadPhase {
         tree.sync(world);
         let mut stream = std::mem::take(&mut self.stream);
         stream.clear();
-        if let Some(reader) = self.reader {
-            world.mutations_since(reader, &mut stream);
-            self.maintain(world, &stream);
-        } else {
-            self.reader = Some(world.journal_reader());
+        let removed = world.removed_since::<Joint>(self.joint_since);
+        let rebuild = !self.scanned || !removed.complete();
+        if !rebuild {
+            for (entity, _) in world.changed_since::<Joint>(self.joint_since) {
+                stream.push(entity);
+            }
+            stream.extend(removed);
+        }
+        let despawns = world.despawn_generation();
+        if rebuild {
+            self.scanned = true;
             self.held.clear();
             self.held.extend(
                 world
@@ -60,7 +68,17 @@ impl BroadPhase {
                     .iter()
                     .flat_map(|(entity, joint)| [*entity, joint.other()]),
             );
+            self.despawns = despawns;
+        } else {
+            stream.sort_unstable();
+            stream.dedup();
+            self.maintain(world, &stream);
+            if despawns != self.despawns {
+                self.forget_dead_ends(world);
+                self.despawns = despawns;
+            }
         }
+        self.joint_since = world.generation::<Joint>();
         let hidden = world.column::<EffectiveHidden>();
         self.active.clear();
         self.active.extend(
@@ -122,6 +140,25 @@ impl BroadPhase {
                     self.changed_ends.push(entity);
                 }
             }
+        }
+    }
+
+    fn forget_dead_ends(&mut self, world: &mut WorldView) {
+        let dead: Vec<(Entity, Entity)> = self
+            .held
+            .iter()
+            .filter_map(|(holder, joint)| {
+                let other = joint.other();
+                (!world.is_alive(*holder) || !world.is_alive(other)).then_some((*holder, other))
+            })
+            .collect();
+        for (holder, other) in dead {
+            self.held_remove(holder);
+            if world.contains::<Joint>(holder) {
+                world.remove::<Joint>(holder);
+            }
+            self.changed_ends.push(holder);
+            self.changed_ends.push(other);
         }
     }
 
@@ -269,7 +306,9 @@ impl State for BroadPhase {
         self.active.feed_state(state);
         self.joints.feed_state(state);
         self.jointed.feed_state(state);
-        self.reader.feed_state(state);
+        self.joint_since.feed_state(state);
+        self.despawns.feed_state(state);
+        self.scanned.feed_state(state);
         self.stream.feed_state(state);
         self.changed_ends.feed_state(state);
     }
@@ -345,14 +384,25 @@ mod tests {
         );
         let (_, mut simulation) = fixture();
         let held = broad_phase_of(&mut simulation);
-        held.reader = match held.reader {
-            Some(_) => None,
-            None => Some(0),
-        };
+        held.joint_since = held.joint_since.wrapping_add(1);
         assert_ne!(
             base,
             digest_state(broad_phase_of(&mut simulation)),
-            "reader"
+            "joint_since"
+        );
+        let (_, mut simulation) = fixture();
+        broad_phase_of(&mut simulation).despawns = 7;
+        assert_ne!(
+            base,
+            digest_state(broad_phase_of(&mut simulation)),
+            "despawns"
+        );
+        let (_, mut simulation) = fixture();
+        broad_phase_of(&mut simulation).scanned = !broad_phase_of(&mut simulation).scanned;
+        assert_ne!(
+            base,
+            digest_state(broad_phase_of(&mut simulation)),
+            "scanned"
         );
         let (_, mut simulation) = fixture();
         broad_phase_of(&mut simulation).stream.push(sample_entity());

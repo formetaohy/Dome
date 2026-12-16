@@ -29,6 +29,9 @@ pub(crate) struct Pose {
     cleared_material: Vec<Entity>,
     held_material: Vec<Entity>,
     posed: Vec<Entity>,
+    targets: Vec<Entity>,
+    restoring: Vec<(Entity, Transform)>,
+    entries: Vec<Entry>,
     stale: bool,
 }
 
@@ -183,6 +186,9 @@ impl Pose {
             cleared_material: Vec::new(),
             held_material: Vec::new(),
             posed: Vec::new(),
+            targets: Vec::new(),
+            restoring: Vec::new(),
+            entries: Vec::new(),
             stale: true,
         }
     }
@@ -197,6 +203,10 @@ impl Pose {
 
     pub(crate) fn posed(&self) -> &[Entity] {
         &self.posed
+    }
+
+    pub(crate) fn transforms(&self) -> &[(Entity, Transform)] {
+        &self.output
     }
 
     pub(crate) fn posed_weights(&self) -> &[(Entity, ([f32; 4], f32))] {
@@ -261,14 +271,17 @@ impl Pose {
         layers: &[AnimationLayer],
     ) -> &[(Entity, Transform)] {
         self.stale = false;
-        let mut targets = Vec::new();
+        let mut targets = std::mem::take(&mut self.targets);
+        targets.clear();
         for layer in layers.iter().filter(|layer| layer.active()) {
             targets.extend_from_slice(layer.source().targets());
         }
         targets.sort_unstable();
         targets.dedup();
-        let mut restoring = Vec::new();
-        for entity in &self.posed {
+        let previous = std::mem::take(&mut self.posed);
+        let mut restoring = std::mem::take(&mut self.restoring);
+        restoring.clear();
+        for entity in &previous {
             if targets.binary_search(entity).is_ok() {
                 continue;
             }
@@ -276,7 +289,9 @@ impl Pose {
                 restoring.push((*entity, held.0));
             }
         }
-        let mut entries = Vec::with_capacity(targets.len());
+        let mut entries = std::mem::take(&mut self.entries);
+        entries.clear();
+        entries.reserve(targets.len());
         for entity in &targets {
             let held = authored
                 .and_then(|column| column.get(*entity))
@@ -291,6 +306,9 @@ impl Pose {
         Self::sample(layers, &targets, &mut entries);
         self.compose(&entries, &restoring);
         self.posed = targets;
+        self.targets = previous;
+        self.restoring = restoring;
+        self.entries = entries;
         &self.output
     }
 

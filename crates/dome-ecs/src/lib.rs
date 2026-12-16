@@ -14,14 +14,14 @@ mod view;
 mod world;
 
 pub use access::Access;
-pub use column::{Added, Changed, Column, Iter, IterMut};
+pub use column::{Added, Changed, Column, Iter, IterMut, Removed};
 pub use component::Component;
 
 pub use entity::{Entity, EntityAllocator};
 pub use hierarchy::{
     AuthoredTransform, EffectiveHidden, Hidden, LocalTransform, Parent, PreviousTransform,
     WorldTransform, capture, children, clear_parent, pose, propagate, propagate_from,
-    propagate_step, set_parent,
+    propagate_step, propagation_access, set_parent,
 };
 pub use morph::MorphWeights;
 pub use overrides::{

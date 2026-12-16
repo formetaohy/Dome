@@ -22,7 +22,7 @@ pub(crate) const NONE: Skinning = Skinning {
     joints: 0,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct Stamp(u64);
 
 impl Stamp {
@@ -91,6 +91,7 @@ struct Alloc {
 pub(crate) struct Palettes {
     held: HashMap<Entity, u32>,
     allocs: std::collections::BTreeMap<u32, Alloc>,
+    index: HashMap<Stamp, Vec<u32>>,
     free: Vec<Range>,
     pool: Option<GpuBuffer>,
     transforms: Option<GpuBuffer>,
@@ -106,6 +107,7 @@ pub(crate) struct Palettes {
     runs: Vec<(u32, u32, u32)>,
     dirty: Vec<u32>,
     whole: Vec<u32>,
+    staged: Vec<u32>,
     changed: bool,
 }
 
@@ -114,6 +116,7 @@ impl Palettes {
         Self {
             held: HashMap::new(),
             allocs: std::collections::BTreeMap::new(),
+            index: HashMap::new(),
             free: Vec::new(),
             pool: None,
             transforms: None,
@@ -129,6 +132,7 @@ impl Palettes {
             runs: Vec::new(),
             dirty: Vec::new(),
             whole: Vec::new(),
+            staged: Vec::new(),
             changed: true,
         }
     }
@@ -212,22 +216,34 @@ impl Palettes {
     }
 
     fn find(&self, joints: &[(Mat4, Mat4)], center: Vec3, radius: f32) -> Option<u32> {
-        self.allocs
+        let stamp = pose_key(joints, center, radius);
+        let bucket = self.index.get(&stamp)?;
+        bucket
             .iter()
-            .find(|(_, alloc)| alloc.stamp.is_some() && same_pose(alloc, joints, center, radius))
-            .map(|(palette, _)| *palette)
+            .copied()
+            .filter(|palette| {
+                self.allocs.get(palette).is_some_and(|alloc| {
+                    alloc.stamp == Some(stamp) && same_pose(alloc, joints, center, radius)
+                })
+            })
+            .min()
     }
 
     fn detach(&mut self, entity: Entity) {
         let Some(palette) = self.held.remove(&entity) else {
             return;
         };
-        let alloc = self
-            .allocs
-            .get_mut(&palette)
-            .expect("a held entity holds its range");
-        alloc.refs -= 1;
-        if alloc.refs == 0 {
+        let released = {
+            let alloc = self
+                .allocs
+                .get_mut(&palette)
+                .expect("a held entity holds its range");
+            alloc.refs -= 1;
+            alloc.refs == 0
+        };
+        if released {
+            let stamp = self.allocs.get(&palette).and_then(|alloc| alloc.stamp);
+            self.unindex(palette, stamp);
             let released = self
                 .allocs
                 .remove(&palette)
@@ -238,6 +254,8 @@ impl Palettes {
     }
 
     fn fill(&mut self, palette: u32, joints: &[(Mat4, Mat4)], center: Vec3, radius: f32) -> Posed {
+        let previous = self.allocs.get(&palette).and_then(|alloc| alloc.stamp);
+        self.unindex(palette, previous);
         let alloc = self
             .allocs
             .get_mut(&palette)
@@ -263,7 +281,30 @@ impl Palettes {
         alloc.bounds = bounds;
         let stamp = pose_stamp(alloc.bind_base, &alloc.worlds);
         alloc.stamp = Some(stamp);
-        posed_of(alloc, stamp)
+        let posed = posed_of(alloc, stamp);
+        self.index(palette, Some(stamp));
+        posed
+    }
+
+    fn index(&mut self, palette: u32, stamp: Option<Stamp>) {
+        if let Some(stamp) = stamp {
+            self.index.entry(stamp).or_default().push(palette);
+        }
+    }
+
+    fn unindex(&mut self, palette: u32, stamp: Option<Stamp>) {
+        let Some(stamp) = stamp else {
+            return;
+        };
+        let Some(bucket) = self.index.get_mut(&stamp) else {
+            return;
+        };
+        if let Some(at) = bucket.iter().position(|held| *held == palette) {
+            bucket.swap_remove(at);
+        }
+        if bucket.is_empty() {
+            self.index.remove(&stamp);
+        }
     }
 
     pub(crate) fn commit(&mut self, device: &Device, queue: &Queue) {
@@ -310,23 +351,38 @@ impl Palettes {
             binds: &binds,
         };
         let mut written = [false; HALVES];
-        self.flush(&dirty, &[at], bases, &input, &mut written);
-        self.flush(&whole, &[0, 1], bases, &input, &mut written);
+        let mut staged = std::mem::take(&mut self.staged);
+        for side in 0..HALVES {
+            staged.clear();
+            if side == at {
+                merge_sorted(&dirty, &whole, &mut staged);
+            } else {
+                staged.extend_from_slice(&whole);
+            }
+            self.flush_side(&staged, side, bases, &input, &mut written);
+        }
         for (side, written) in written.into_iter().enumerate() {
             if written {
                 self.dispatch(device, queue, &pool, &transforms, &binds, side);
             }
         }
+        for palette in &whole {
+            self.allocs
+                .get_mut(palette)
+                .expect("a staged pose holds its range")
+                .fresh = false;
+        }
+        self.staged = staged;
         dirty.clear();
         whole.clear();
         self.dirty = dirty;
         self.whole = whole;
     }
 
-    fn flush(
+    fn flush_side(
         &mut self,
         poses: &[u32],
-        sides: &[usize],
+        side: usize,
         bases: [u64; 2],
         input: &Inputs<'_>,
         written: &mut [bool; HALVES],
@@ -357,11 +413,9 @@ impl Palettes {
             let world_bytes =
                 bytemuck::cast_slice(&self.transform_records[from as usize..to as usize]);
             let bind_bytes = bytemuck::cast_slice(&self.bind_records[from as usize..to as usize]);
-            for side in sides {
-                let at = bases[*side] + u64::from(palette) * JOINT_BYTES;
-                input.transforms.write_at(input.queue, at, world_bytes);
-                input.binds.write_at(input.queue, at, bind_bytes);
-            }
+            let at = bases[side] + u64::from(palette) * JOINT_BYTES;
+            input.transforms.write_at(input.queue, at, world_bytes);
+            input.binds.write_at(input.queue, at, bind_bytes);
         }
         for palette in poses {
             let alloc = self
@@ -371,12 +425,9 @@ impl Palettes {
             let stamp = alloc
                 .stamp
                 .expect("a staged pose holds the stamp it stored");
-            for side in sides {
-                alloc.halves[*side] = Some(stamp);
-                written[*side] = true;
-            }
-            alloc.fresh = false;
+            alloc.halves[side] = Some(stamp);
         }
+        written[side] = true;
     }
 
     fn dispatch(
@@ -558,6 +609,46 @@ impl Palettes {
         self.transforms = Some(transforms);
         self.binds = Some(binds);
     }
+}
+
+fn merge_sorted(left: &[u32], right: &[u32], out: &mut Vec<u32>) {
+    let mut first = 0;
+    let mut second = 0;
+    while first < left.len() || second < right.len() {
+        let next = match (left.get(first), right.get(second)) {
+            (Some(a), Some(b)) if a < b => {
+                first += 1;
+                *a
+            }
+            (Some(a), Some(b)) if b < a => {
+                second += 1;
+                *b
+            }
+            (Some(a), Some(_)) => {
+                first += 1;
+                second += 1;
+                *a
+            }
+            (Some(a), None) => {
+                first += 1;
+                *a
+            }
+            (None, Some(b)) => {
+                second += 1;
+                *b
+            }
+            (None, None) => break,
+        };
+        out.push(next);
+    }
+}
+
+fn pose_key(joints: &[(Mat4, Mat4)], center: Vec3, radius: f32) -> Stamp {
+    joints
+        .iter()
+        .fold(bind_stamp(center, radius, joints), |stamp, (world, _)| {
+            stamp.matrix(*world)
+        })
 }
 
 fn same_pose(alloc: &Alloc, joints: &[(Mat4, Mat4)], center: Vec3, radius: f32) -> bool {
@@ -753,6 +844,47 @@ mod tests {
             .try_reuse(first, &joints, Vec3::ZERO, 1.0)
             .expect("the remaining sharer keeps its range");
         assert_eq!(kept.skinning, posed.skinning);
+    }
+
+    #[test]
+    fn pose_stamp_index_reuses_poses_and_coalesces_adjacent_batches() {
+        let mut world = World::new();
+        let mut palettes = Palettes::new();
+        let mut last = Vec::new();
+        for at in 0..64u32 {
+            let entity = world.spawn();
+            let joints = [
+                (
+                    Mat4::from_translation(Vec3::new(at as f32, 0.0, 0.0)),
+                    Mat4::IDENTITY,
+                ),
+                (
+                    Mat4::from_translation(Vec3::new(0.0, at as f32, 0.0)),
+                    Mat4::IDENTITY,
+                ),
+                (
+                    Mat4::IDENTITY,
+                    Mat4::from_translation(Vec3::new(0.0, 0.0, at as f32)),
+                ),
+                (Mat4::IDENTITY, Mat4::IDENTITY),
+            ];
+            let posed = palettes.store(entity, &joints, Vec3::ZERO, 1.0);
+            assert_eq!(palettes.index.get(&posed.stamp).map(Vec::len), Some(1));
+            last = joints.to_vec();
+        }
+        let twin = world.spawn();
+        let shared = palettes.store(twin, &last, Vec3::ZERO, 1.0);
+        let bucket = palettes
+            .index
+            .get(&shared.stamp)
+            .expect("a stamped pose is indexed");
+        assert_eq!(bucket.len(), 1, "identical poses share one indexed range");
+        let count = palettes.index.len();
+        palettes.forget(twin);
+        assert_eq!(palettes.index.len(), count);
+        let mut merged = Vec::new();
+        merge_sorted(&[0, 4, 9], &[2, 4, 10], &mut merged);
+        assert_eq!(merged, [0, 2, 4, 9, 10]);
     }
 
     #[test]
