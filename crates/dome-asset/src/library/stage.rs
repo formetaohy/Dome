@@ -782,30 +782,15 @@ impl Staging {
     }
 
     fn commit_mesh(&mut self, renderer: &mut Renderer, item: PreparedMesh) {
-        let morphs: Vec<dome_render::MorphTarget> = item
-            .data
-            .morphs
-            .iter()
-            .map(|target| dome_render::MorphTarget {
-                positions: target.positions.clone(),
-                normals: target.normals.clone(),
-                tangents: target.tangents.clone(),
-            })
-            .collect();
-        let mesh = if morphs.is_empty() {
-            match item.data.skin.as_deref() {
-                Some(skin) => renderer.skinned_mesh(&item.data.vertices, &item.data.indices, skin),
-                None => renderer.mesh(&item.data.vertices, &item.data.indices),
-            }
-        } else {
-            renderer.morphed_mesh(
-                &item.data.vertices,
-                &item.data.indices,
-                item.data.skin.as_deref(),
-                &morphs,
-                item.data.weights,
-            )
-        };
+        let positions = Arc::from(
+            item.data
+                .vertices()
+                .iter()
+                .map(|vertex| vertex.position)
+                .collect::<Vec<_>>(),
+        );
+        let indices = Arc::from(item.data.shape_indices());
+        let mesh = renderer.upload_mesh(&item.data);
         let id = item.entry.id;
         match mesh {
             Ok(mesh) => {
@@ -816,8 +801,8 @@ impl Staging {
                     id.clone(),
                     MeshRecord {
                         mesh: Some(mesh),
-                        positions: Arc::clone(&item.data.positions),
-                        indices: Arc::clone(&item.data.indices),
+                        positions,
+                        indices,
                         shape: OnceLock::new(),
                     },
                 );

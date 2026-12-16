@@ -9,7 +9,7 @@ use dome_image::Images;
 use dome_image::Radiance;
 use dome_image::Spaces;
 use dome_render::environment::Panorama;
-use dome_render::{AddressMode, FilterMode, MipFilter, SamplerDesc, SkinVertexRecord, Vertex};
+use dome_render::{AddressMode, CookedMesh, FilterMode, MipFilter, SamplerDesc, Vertex};
 use dome_scene::AnimationEntry;
 use dome_scene::MaterialEntry;
 use dome_scene::Scene;
@@ -20,21 +20,35 @@ use dome_scene::{ImageEntry, ImageSource};
 use dome_scene::{SkinData, SkinEntry};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
-pub(super) struct MeshData {
-    pub(super) vertices: Vec<Vertex>,
-    pub(super) indices: Arc<[u32]>,
-    pub(super) skin: Option<Vec<SkinVertexRecord>>,
-    pub(super) morphs: Vec<dome_gltf::MorphTarget>,
-    pub(super) weights: [f32; 4],
-    pub(super) positions: Arc<[[f32; 3]]>,
+type LoadedCell = Arc<OnceLock<Result<Arc<Loaded>, String>>>;
+
+pub(super) struct SharedModels {
+    loaded: Mutex<HashMap<String, LoadedCell>>,
+}
+
+impl SharedModels {
+    pub(super) fn new() -> Self {
+        Self {
+            loaded: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn cell(&self, id: &str) -> LoadedCell {
+        let mut loaded = self
+            .loaded
+            .lock()
+            .expect("the shared model cache of the asset worker is not poisoned");
+        Arc::clone(loaded.entry(String::from(id)).or_default())
+    }
 }
 
 pub(super) struct Models<'a> {
     scene: &'a Scene,
-    loaded: HashMap<String, Result<Loaded, String>>,
+    loaded: HashMap<String, Result<Arc<Loaded>, String>>,
     digests: HashMap<(String, Scope), Result<Digest, String>>,
+    shared: Arc<SharedModels>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -54,10 +68,15 @@ impl Scope {
 
 impl<'a> Models<'a> {
     pub(super) fn new(scene: &'a Scene) -> Self {
+        Self::shared(scene, Arc::new(SharedModels::new()))
+    }
+
+    pub(super) fn shared(scene: &'a Scene, shared: Arc<SharedModels>) -> Self {
         Models {
             scene,
             loaded: HashMap::new(),
             digests: HashMap::new(),
+            shared,
         }
     }
 
@@ -123,15 +142,16 @@ impl<'a> Models<'a> {
 
     fn load_entry(&mut self, id: &str, sources: &mut Sources) -> Result<&Loaded, String> {
         if !self.loaded.contains_key(id) {
-            let held = self.load_uncached(id, sources);
-            self.loaded.insert(String::from(id), held);
+            let cell = self.shared.cell(id);
+            let held = cell.get_or_init(|| self.load_uncached(id, sources).map(Arc::new));
+            self.loaded.insert(String::from(id), held.clone());
         }
         match self
             .loaded
             .get(id)
             .expect("a loaded model keeps the slot it was asked for")
         {
-            Ok(loaded) => Ok(loaded),
+            Ok(loaded) => Ok(loaded.as_ref()),
             Err(error) => Err(error.clone()),
         }
     }
@@ -240,15 +260,15 @@ pub(super) fn mesh_data(
     entry: &MeshEntry,
     models: &mut Models<'_>,
     sources: &mut Sources,
-) -> Result<MeshData, String> {
+) -> Result<CookedMesh, String> {
     let (vertices, indices, skin, morphs, weights) = match entry.asset.geometry() {
         Geometry::Shape(shape) => {
             let vertices = shape.vertices();
-            let indices = (0..vertices.len() as u32).collect::<Vec<u32>>().into();
+            let indices = (0..vertices.len() as u32).collect::<Vec<u32>>();
             (vertices, indices, None, Vec::new(), [0.0f32; 4])
         }
         Geometry::Vertices(vertices) => {
-            let indices = (0..vertices.len() as u32).collect::<Vec<u32>>().into();
+            let indices = (0..vertices.len() as u32).collect::<Vec<u32>>();
             (vertices.to_vec(), indices, None, Vec::new(), [0.0f32; 4])
         }
         Geometry::Model {
@@ -275,7 +295,7 @@ pub(super) fn mesh_data(
                     .iter()
                     .map(|vertex| dome_schema::vertex(*vertex))
                     .collect::<Vec<_>>(),
-                primitive.indices.as_slice().into(),
+                primitive.indices.to_vec(),
                 primitive.skin.as_ref().map(|skin| {
                     skin.iter()
                         .map(|vertex| dome_schema::skin_vertex(*vertex))
@@ -284,7 +304,7 @@ pub(super) fn mesh_data(
                 primitive
                     .morphs
                     .iter()
-                    .map(|target| dome_gltf::MorphTarget {
+                    .map(|target| dome_render::MorphTarget {
                         positions: target.positions.clone(),
                         normals: target.normals.clone(),
                         tangents: target.tangents.clone(),
@@ -297,14 +317,13 @@ pub(super) fn mesh_data(
     if vertices.is_empty() {
         return Err(format!("the mesh {} holds no vertex", entry.id));
     }
-    Ok(MeshData {
-        positions: positions(&vertices).into(),
-        vertices,
-        indices,
-        skin,
-        morphs,
+    Ok(CookedMesh::cook(
+        &vertices,
+        &indices,
+        skin.as_deref(),
+        &morphs,
         weights,
-    })
+    ))
 }
 
 pub(super) fn skin_data(entry: &SkinEntry, model: &Model) -> Result<SkinData, String> {
@@ -445,10 +464,6 @@ pub(super) fn environment_fingerprint(entry: &EnvironmentEntry, digest: Option<D
         None => fingerprint.number(0),
     };
     fingerprint.finish()
-}
-
-fn positions(vertices: &[Vertex]) -> Vec<[f32; 3]> {
-    vertices.iter().map(|vertex| vertex.position).collect()
 }
 
 pub(super) fn image_fingerprint(entry: &ImageEntry, source: Option<Digest>) -> Digest {

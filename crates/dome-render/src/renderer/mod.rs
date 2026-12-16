@@ -31,8 +31,7 @@ use crate::abi::{
     ARGUMENT_WORDS, BatchRecord, CLUSTER_ADDS_LIGHTS, CLUSTER_ARENA_WORDS, CLUSTER_DROPPED_LIGHTS,
     CLUSTER_RANGE_WORDS, CLUSTER_TILES, CascadeRecord, DebugLineRecord, InstanceRecord,
     JointRecord, LIGHT_SLICES, LIGHT_TILE, LightRecord, MaterialRecord, NO_HIGHLIGHT,
-    POINT_LIGHT_WORDS, PointLightRecord, SHADOW_CASCADES, SkinVertexRecord, SkyRecord, ViewRecord,
-    WORKGROUP,
+    POINT_LIGHT_WORDS, PointLightRecord, SHADOW_CASCADES, SkyRecord, ViewRecord, WORKGROUP,
 };
 use crate::camera::Sight;
 use crate::capture::{Capture, CaptureFrame, CaptureProbe, Captures, Probe};

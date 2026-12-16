@@ -1,13 +1,12 @@
-use crate::abi::{
-    PackedMorphRecord, PackedSkinRecord, PackedVertexRecord, SkinVertexRecord, Vertex,
-};
+use crate::abi::{PackedMorphRecord, PackedSkinRecord, PackedVertexRecord};
+use crate::cook::{Cluster, CookedMesh};
 use crate::packing;
 use crate::stats::Footprint;
 use crate::watermark::Watermark;
 use dome_ecs::{State, StateHasher};
 use dome_gpu::{BufferUsages, Device, GpuBuffer, Queue, Submission};
-use dome_math::{Aabb, Vec3};
-use std::collections::{HashMap, VecDeque};
+use dome_math::Vec3;
+use std::collections::VecDeque;
 use std::fmt::{self, Display, Formatter};
 use std::mem::size_of;
 
@@ -100,22 +99,6 @@ pub(crate) struct Geometry {
     pub morph_count: u32,
     pub morph_weights: [f32; 4],
 }
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Cluster {
-    pub index_first: u32,
-    pub index_count: u32,
-    pub center: Vec3,
-    pub radius: f32,
-    pub axis: Vec3,
-    pub sin: f32,
-    pub joints: [u32; 8],
-    pub joint_count: u32,
-}
-
-pub(crate) const CLUSTER_TRIANGLES: usize = 64;
-const LOD_MIN_TRIANGLES: usize = 512;
-const LOD_CELLS: f32 = 24.0;
 
 #[derive(Clone, Copy, Debug)]
 struct Block {
@@ -233,6 +216,34 @@ struct PendingLod {
 }
 
 impl Pending {
+    fn new(index: u32, geometry: Geometry, cooked: &CookedMesh) -> Self {
+        let mut pending_lods = Vec::with_capacity(cooked.lods().len());
+        for lod in cooked.lods() {
+            pending_lods.push(PendingLod {
+                vertices: packing::pack_vertices(&lod.vertices),
+                indices: lod.indices.clone(),
+                skins: packing::pack_skins(&lod.skins),
+                written_vertices: 0,
+                written_indices: 0,
+                written_skins: 0,
+            });
+        }
+        Self {
+            index,
+            geometry,
+            vertices: packing::pack_vertices(cooked.vertices()),
+            indices: cooked.render_indices().to_vec(),
+            skin: cooked.skin().map(packing::pack_skins),
+            morphs: packing::pack_morphs(cooked.morphs(), cooked.vertices().len()),
+            lods: pending_lods,
+            clusters: cooked.clusters().to_vec(),
+            written_vertices: 0,
+            written_indices: 0,
+            written_skins: 0,
+            written_morphs: 0,
+        }
+    }
+
     fn finished(&self) -> bool {
         self.written_vertices as usize == self.vertices.len()
             && self.written_indices as usize == self.indices.len()
@@ -426,55 +437,8 @@ impl MeshLibrary {
         self.generation = self.generation.wrapping_add(1);
     }
 
-    pub(crate) fn add(
-        &mut self,
-        vertices: &[Vertex],
-        indices: &[u32],
-    ) -> Result<Mesh, GeometryError> {
-        self.add_with_skin(vertices, indices, None, &[], [0.0; 4])
-    }
-
-    pub(crate) fn add_skinned(
-        &mut self,
-        vertices: &[Vertex],
-        indices: &[u32],
-        skin: &[SkinVertexRecord],
-    ) -> Result<Mesh, GeometryError> {
-        assert_eq!(
-            vertices.len(),
-            skin.len(),
-            "a mesh of {} vertices holds {} skin weights",
-            vertices.len(),
-            skin.len(),
-        );
-        assert!(
-            !skin.is_empty(),
-            "a skinned mesh of no vertex names no geometry",
-        );
-        self.add_with_skin(vertices, indices, Some(skin), &[], [0.0; 4])
-    }
-
-    pub(crate) fn add_morphed(
-        &mut self,
-        vertices: &[Vertex],
-        indices: &[u32],
-        skin: Option<&[SkinVertexRecord]>,
-        morphs: &[MorphTarget],
-        weights: [f32; 4],
-    ) -> Result<Mesh, GeometryError> {
-        self.add_with_skin(vertices, indices, skin, morphs, weights)
-    }
-
-    fn add_with_skin(
-        &mut self,
-        vertices: &[Vertex],
-        indices: &[u32],
-        skin: Option<&[SkinVertexRecord]>,
-        morphs: &[MorphTarget],
-        weights: [f32; 4],
-    ) -> Result<Mesh, GeometryError> {
-        Self::shape(vertices, indices);
-        self.validate(vertices, indices, skin, morphs)?;
+    pub(crate) fn add_cooked(&mut self, cooked: &CookedMesh) -> Result<Mesh, GeometryError> {
+        self.validate(cooked)?;
         let index = match self.free.pop() {
             Some(index) => index,
             None => {
@@ -489,8 +453,8 @@ impl MeshLibrary {
         };
         self.cancel(index);
         let generation = self.slots[index as usize].generation;
-        let fingerprint = mesh_fingerprint(vertices, indices, skin, morphs, weights);
-        self.stage(index, vertices, indices, skin, morphs, weights);
+        let fingerprint = cooked.fingerprint();
+        self.stage(index, cooked);
         self.slots[index as usize].fingerprint = fingerprint;
         Ok(Mesh {
             index,
@@ -513,29 +477,13 @@ impl MeshLibrary {
     pub(crate) fn update(
         &mut self,
         mesh: Mesh,
-        vertices: &[Vertex],
-        indices: &[u32],
-        skin: Option<&[SkinVertexRecord]>,
+        cooked: &CookedMesh,
     ) -> Result<Mesh, GeometryError> {
-        Self::shape(vertices, indices);
-        if let Some(skin) = skin {
-            assert_eq!(
-                vertices.len(),
-                skin.len(),
-                "a mesh of {} vertices holds {} skin weights",
-                vertices.len(),
-                skin.len(),
-            );
-            assert!(
-                !skin.is_empty(),
-                "a skinned mesh of no vertex names no geometry",
-            );
-        }
         self.checked(mesh);
-        self.validate(vertices, indices, skin, &[])?;
+        self.validate(cooked)?;
         self.cancel(mesh.index);
-        let fingerprint = mesh_fingerprint(vertices, indices, skin, &[], [0.0; 4]);
-        self.stage(mesh.index, vertices, indices, skin, &[], [0.0; 4]);
+        let fingerprint = cooked.fingerprint();
+        self.stage(mesh.index, cooked);
         self.slots[mesh.index as usize].fingerprint = fingerprint;
         Ok(Mesh {
             index: mesh.index,
@@ -562,147 +510,68 @@ impl MeshLibrary {
         self.free.push(index);
     }
 
-    fn stage(
-        &mut self,
-        index: u32,
-        vertices: &[Vertex],
-        indices: &[u32],
-        skin: Option<&[SkinVertexRecord]>,
-        morphs: &[MorphTarget],
-        weights: [f32; 4],
-    ) {
+    fn stage(&mut self, index: u32, cooked: &CookedMesh) {
         self.bump();
-        let (center, mut radius) = Self::bounds(vertices);
-        let span = Self::morph_span(morphs, weights);
-        radius += span;
-        let (ordered, mut clusters) = partition(vertices, indices, skin);
-        for cluster in &mut clusters {
-            cluster.radius += span;
-        }
-        let mut levels: Vec<Lod> = Vec::new();
-        if indices.len() / 3 >= LOD_MIN_TRIANGLES {
-            let mut current: Option<(Vec<Vertex>, Vec<u32>, Vec<SkinVertexRecord>)> = None;
-            let mut error = 0.0f32;
-            for level in 0..3u32 {
-                let (source_vertices, source_indices, source_skins): (
-                    &[Vertex],
-                    &[u32],
-                    Option<&[SkinVertexRecord]>,
-                ) = match &current {
-                    Some((held_vertices, held_indices, held_skins)) => (
-                        held_vertices,
-                        held_indices,
-                        skin.map(|_| held_skins.as_slice()),
-                    ),
-                    None => (vertices, indices, skin),
-                };
-                let source_morphs: &[MorphTarget] = match levels.last() {
-                    Some(previous) => &previous.morphs,
-                    None => morphs,
-                };
-                let cells = LOD_CELLS / (1u32 << level) as f32;
-                let Some(mut held) = simplify(
-                    source_vertices,
-                    source_indices,
-                    center,
-                    radius,
-                    cells,
-                    source_morphs,
-                    source_skins,
-                ) else {
-                    break;
-                };
-                error += held.error;
-                held.error = error;
-                for cluster in &mut held.clusters {
-                    cluster.radius += span;
-                }
-                current = Some((
-                    held.vertices.clone(),
-                    held.indices.clone(),
-                    held.skins.clone(),
-                ));
-                levels.push(held);
-            }
-        }
+        let vertices = cooked.vertices();
         let first = self.vertices.claim(vertices.len() as u32).first;
-        let index_first = self.indices.claim(indices.len() as u32).first;
-        let (skin_first, skin_count) = match skin {
+        let index_first = self
+            .indices
+            .claim(cooked.render_indices().len() as u32)
+            .first;
+        let (skin_first, skin_count) = match cooked.skin() {
             None => (0, 0),
             Some(skin) => (self.skins.claim(skin.len() as u32).first, skin.len() as u32),
         };
         let mut morph_firsts = [0u32; 4];
-        let morph_count = morphs.len() as u32;
-        if !morphs.is_empty() {
+        let morph_count = cooked.morphs().len() as u32;
+        if !cooked.morphs().is_empty() {
             morph_firsts[0] = self.morphs.claim(vertices.len() as u32 * 4).first;
         }
-        let level0_clusters = clusters.len() as u32;
+        let cluster_counts = cooked.lod_cluster_counts();
         let mut lod_first = [first; 4];
         let mut lod_count = [vertices.len() as u32, 0, 0, 0];
         let mut lod_index_first = [index_first; 4];
-        let mut lod_index_count = [indices.len() as u32, 0, 0, 0];
-        let mut lod_error = [0.0, f32::MAX, f32::MAX, f32::MAX];
-        let mut lod_clusters = [level0_clusters, 0, 0, 0];
+        let mut lod_index_count = [cooked.render_indices().len() as u32, 0, 0, 0];
+        let lod_error = cooked.lod_errors();
+        let mut lod_clusters = [cluster_counts[0], 0, 0, 0];
         let mut lod_skin_first = [skin_first; 4];
-        let mut pending_lods: Vec<PendingLod> = Vec::new();
-        for (level, held) in levels.iter().enumerate() {
+        for (level, held) in cooked.lods().iter().enumerate() {
             let at = level + 1;
             lod_first[at] = self.vertices.claim(held.vertices.len() as u32).first;
             lod_index_first[at] = self.indices.claim(held.indices.len() as u32).first;
             lod_count[at] = held.vertices.len() as u32;
             lod_index_count[at] = held.indices.len() as u32;
-            lod_error[at] = held.error;
-            lod_clusters[at] = held.clusters.len() as u32;
+            lod_clusters[at] = cluster_counts[at];
             if !held.morphs.is_empty() {
                 morph_firsts[at] = self.morphs.claim(held.vertices.len() as u32 * 4).first;
             }
-            if skin.is_some() {
+            if cooked.skin().is_some() {
                 lod_skin_first[at] = self.skins.claim(held.skins.len() as u32).first;
             }
-            pending_lods.push(PendingLod {
-                vertices: packing::pack_vertices(&held.vertices),
-                indices: held.indices.clone(),
-                skins: packing::pack_skins(&held.skins),
-                written_vertices: 0,
-                written_indices: 0,
-                written_skins: 0,
-            });
-            clusters.extend(held.clusters.iter().copied());
         }
-        self.pending.push_back(Pending {
-            index,
-            geometry: Geometry {
-                first,
-                count: vertices.len() as u32,
-                index_first,
-                index_count: indices.len() as u32,
-                skin_first,
-                skin_count,
-                joint_bound: skin.map_or(0, joint_bound),
-                center,
-                radius,
-                lod_first,
-                lod_count,
-                lod_index_first,
-                lod_index_count,
-                lod_error,
-                lod_clusters,
-                lod_skin_first,
-                morph_firsts,
-                morph_count,
-                morph_weights: weights,
-            },
-            vertices: packing::pack_vertices(vertices),
-            indices: ordered,
-            skin: skin.map(packing::pack_skins),
-            morphs: packing::pack_morphs(morphs, vertices.len()),
-            lods: pending_lods,
-            clusters,
-            written_vertices: 0,
-            written_indices: 0,
-            written_skins: 0,
-            written_morphs: 0,
-        });
+        let geometry = Geometry {
+            first,
+            count: vertices.len() as u32,
+            index_first,
+            index_count: cooked.render_indices().len() as u32,
+            skin_first,
+            skin_count,
+            joint_bound: cooked.joint_bound(),
+            center: cooked.center(),
+            radius: cooked.radius(),
+            lod_first,
+            lod_count,
+            lod_index_first,
+            lod_index_count,
+            lod_error,
+            lod_clusters,
+            lod_skin_first,
+            morph_firsts,
+            morph_count,
+            morph_weights: cooked.weights(),
+        };
+        self.pending
+            .push_back(Pending::new(index, geometry, cooked));
     }
 
     fn cancel(&mut self, index: u32) {
@@ -857,70 +726,15 @@ impl MeshLibrary {
         Footprint::of(resident + staged, used + staged)
     }
 
-    fn shape(vertices: &[Vertex], indices: &[u32]) {
-        assert!(
-            !vertices.is_empty(),
-            "a mesh of no vertex names no geometry"
-        );
-        assert!(!indices.is_empty(), "a mesh of no index names no geometry");
-        assert!(
-            indices.len().is_multiple_of(3),
-            "a mesh of {} indices does not hold whole triangles",
-            indices.len(),
-        );
-        assert!(
-            indices
-                .iter()
-                .all(|index| (*index as usize) < vertices.len()),
-            "a mesh indexes a vertex beyond the {} it holds",
-            vertices.len(),
-        );
-    }
-
-    fn validate(
-        &self,
-        vertices: &[Vertex],
-        indices: &[u32],
-        skin: Option<&[SkinVertexRecord]>,
-        morphs: &[MorphTarget],
-    ) -> Result<(), GeometryError> {
-        if let Some(skin) = skin {
+    fn validate(&self, cooked: &CookedMesh) -> Result<(), GeometryError> {
+        if let Some(skin) = cooked.skin() {
             self.skins.check(skin.len() as u64)?;
         }
-        if !morphs.is_empty() {
-            assert!(
-                morphs.len() <= 4,
-                "a mesh holds {} morph targets where at most 4 stand",
-                morphs.len()
-            );
-            for target in morphs {
-                assert_eq!(
-                    target.positions.len(),
-                    vertices.len(),
-                    "a morph target holds {} positions for {} vertices",
-                    target.positions.len(),
-                    vertices.len()
-                );
-                assert_eq!(
-                    target.normals.len(),
-                    vertices.len(),
-                    "a morph target holds {} normals for {} vertices",
-                    target.normals.len(),
-                    vertices.len()
-                );
-                assert!(
-                    target
-                        .positions
-                        .iter()
-                        .chain(target.normals.iter())
-                        .all(|delta| delta.iter().all(|value| value.is_finite())),
-                    "a morph target holds a delta of no finite number"
-                );
-            }
-            self.morphs.check(vertices.len() as u64 * 4)?;
+        if !cooked.morphs().is_empty() {
+            self.morphs.check(cooked.vertices().len() as u64 * 4)?;
         }
-        self.vertices.check(vertices.len() as u64)?;
-        self.indices.check(indices.len() as u64)?;
+        self.vertices.check(cooked.vertices().len() as u64)?;
+        self.indices.check(cooked.render_indices().len() as u64)?;
         Ok(())
     }
 
@@ -1003,428 +817,6 @@ impl MeshLibrary {
     pub(crate) fn morph_binding(&self) -> dome_gpu::BufferBinding<'_> {
         self.morphs.whole()
     }
-
-    fn morph_span(morphs: &[MorphTarget], weights: [f32; 4]) -> f32 {
-        let mut span = 0.0f32;
-        for (at, target) in morphs.iter().enumerate() {
-            let peak = target
-                .positions
-                .iter()
-                .map(|delta| Vec3::from_array(*delta).length())
-                .fold(0.0f32, f32::max);
-            span += peak * (weights[at].abs() * 2.0).max(1.0);
-        }
-        span
-    }
-
-    fn bounds(vertices: &[Vertex]) -> (Vec3, f32) {
-        let points = vertices
-            .iter()
-            .map(|vertex| Vec3::from_array(vertex.position))
-            .collect::<Vec<_>>();
-        let center = Aabb::from_points(&points).center();
-        let radius = points
-            .iter()
-            .map(|point| point.distance(center))
-            .fold(0.0, f32::max);
-        (center, radius)
-    }
-}
-
-struct Lod {
-    vertices: Vec<Vertex>,
-    indices: Vec<u32>,
-    skins: Vec<SkinVertexRecord>,
-    error: f32,
-    clusters: Vec<Cluster>,
-    morphs: Vec<MorphTarget>,
-}
-
-fn morton_key(point: Vec3, low: Vec3, span: Vec3) -> u64 {
-    fn spread(mut value: u64) -> u64 {
-        value &= 0x3FF;
-        let mut out = 0u64;
-        for bit in 0..10 {
-            out |= ((value >> bit) & 1) << (bit * 3);
-        }
-        out
-    }
-    let quantized = |axis: usize| -> u64 {
-        let fraction = ((point.to_array()[axis] - low.to_array()[axis])
-            / span.to_array()[axis].max(1e-12))
-        .clamp(0.0, 1.0);
-        (fraction * 1023.0) as u64
-    };
-    spread(quantized(0)) | (spread(quantized(1)) << 1) | (spread(quantized(2)) << 2)
-}
-
-fn partition(
-    vertices: &[Vertex],
-    indices: &[u32],
-    skin: Option<&[SkinVertexRecord]>,
-) -> (Vec<u32>, Vec<Cluster>) {
-    let triangles = indices.len() / 3;
-    if triangles == 0 {
-        return (Vec::new(), Vec::new());
-    }
-    let points: Vec<Vec3> = vertices
-        .iter()
-        .map(|vertex| Vec3::from_array(vertex.position))
-        .collect();
-    let low = points
-        .iter()
-        .fold(Vec3::splat(f32::INFINITY), |held, point| held.min(*point));
-    let high = points
-        .iter()
-        .fold(Vec3::splat(f32::NEG_INFINITY), |held, point| {
-            held.max(*point)
-        });
-    let span = high - low;
-    let mut order: Vec<u32> = (0..triangles as u32).collect();
-    order.sort_by_key(|&triangle| {
-        let base = triangle as usize * 3;
-        let centroid = (points[indices[base] as usize]
-            + points[indices[base + 1] as usize]
-            + points[indices[base + 2] as usize])
-            * (1.0 / 3.0);
-        morton_key(centroid, low, span)
-    });
-    let mut ordered: Vec<u32> = Vec::with_capacity(indices.len());
-    for triangle in &order {
-        let base = *triangle as usize * 3;
-        ordered.extend_from_slice(&indices[base..base + 3]);
-    }
-    let mut clusters: Vec<Cluster> = Vec::new();
-    let mut first_triangle = 0u32;
-    for chunk in order.chunks(CLUSTER_TRIANGLES) {
-        let mut members: Vec<u32> = chunk
-            .iter()
-            .flat_map(|triangle| {
-                let base = *triangle as usize * 3;
-                [indices[base], indices[base + 1], indices[base + 2]]
-            })
-            .collect();
-        members.sort_unstable();
-        members.dedup();
-        let mut chunk_low = Vec3::splat(f32::INFINITY);
-        let mut chunk_high = Vec3::splat(f32::NEG_INFINITY);
-        for member in &members {
-            chunk_low = chunk_low.min(points[*member as usize]);
-            chunk_high = chunk_high.max(points[*member as usize]);
-        }
-        let center = (chunk_low + chunk_high) * 0.5;
-        let radius = members
-            .iter()
-            .map(|member| points[*member as usize].distance(center))
-            .fold(0.0, f32::max);
-        let mut normal_sum = Vec3::ZERO;
-        let mut normal_total = 0.0f32;
-        for triangle in chunk {
-            let base = *triangle as usize * 3;
-            let a = points[indices[base] as usize];
-            let b = points[indices[base + 1] as usize];
-            let c = points[indices[base + 2] as usize];
-            let normal = (b - a).cross(c - a);
-            normal_sum += normal;
-            normal_total += normal.length();
-        }
-        let (axis, sin) = if normal_total < 1e-12 || normal_sum.length() < 1e-12 {
-            (Vec3::Z, 1.0)
-        } else {
-            let cos = (normal_sum.length() / normal_total).clamp(0.0, 1.0);
-            (normal_sum.normalize(), (1.0 - cos * cos).sqrt())
-        };
-        let (joints, joint_count) = match skin {
-            Some(skin) => {
-                let mut set: Vec<u32> = Vec::new();
-                for member in &members {
-                    let held = &skin[*member as usize];
-                    for (joint, weight) in [
-                        (held.joints.x, held.weights.x),
-                        (held.joints.y, held.weights.y),
-                        (held.joints.z, held.weights.z),
-                        (held.joints.w, held.weights.w),
-                    ] {
-                        if weight > 0.0 && !set.contains(&joint) {
-                            set.push(joint);
-                        }
-                    }
-                }
-                set.sort_unstable();
-                let mut stored = [0u32; 8];
-                for (at, joint) in set.iter().take(8).enumerate() {
-                    stored[at] = *joint;
-                }
-                (stored, set.len().min(9) as u32)
-            }
-            None => ([0; 8], 0),
-        };
-        clusters.push(Cluster {
-            index_first: first_triangle * 3,
-            index_count: chunk.len() as u32 * 3,
-            center,
-            radius,
-            axis,
-            sin,
-            joints,
-            joint_count,
-        });
-        first_triangle += chunk.len() as u32;
-    }
-    (ordered, clusters)
-}
-
-fn simplify(
-    vertices: &[Vertex],
-    indices: &[u32],
-    center: Vec3,
-    radius: f32,
-    cells: f32,
-    morphs: &[MorphTarget],
-    skin: Option<&[SkinVertexRecord]>,
-) -> Option<Lod> {
-    if radius <= 0.0 || !radius.is_finite() {
-        return None;
-    }
-    if let Some(skins) = skin {
-        assert_eq!(
-            skins.len(),
-            vertices.len(),
-            "a mesh of {} vertices holds {} skin weights",
-            vertices.len(),
-            skins.len()
-        );
-    }
-    let cell = 2.0 * radius / cells;
-    if cell <= 0.0 || !cell.is_finite() {
-        return None;
-    }
-    struct Accum {
-        position: Vec3,
-        normal: Vec3,
-        uv: [f32; 2],
-        uv1: [f32; 2],
-        color: [f32; 4],
-        tangent: Vec3,
-        tangent_w: f32,
-        count: u32,
-        morph_positions: Vec<Vec3>,
-        morph_normals: Vec<Vec3>,
-        morph_tangents: Vec<[f32; 4]>,
-        skin: Vec<(u32, f32)>,
-    }
-    let mut cells: HashMap<(i32, i32, i32), usize> = HashMap::new();
-    let mut collapsed: Vec<Accum> = Vec::new();
-    let mut remap: Vec<u32> = Vec::with_capacity(vertices.len());
-    let mut error = 0.0f32;
-    for (source, vertex) in vertices.iter().enumerate() {
-        let point = Vec3::from_array(vertex.position);
-        let key = (
-            ((point.x - center.x) / cell).floor() as i32,
-            ((point.y - center.y) / cell).floor() as i32,
-            ((point.z - center.z) / cell).floor() as i32,
-        );
-        let at = *cells.entry(key).or_insert_with(|| {
-            collapsed.push(Accum {
-                position: Vec3::ZERO,
-                normal: Vec3::ZERO,
-                uv: [0.0, 0.0],
-                uv1: [0.0, 0.0],
-                color: [0.0; 4],
-                tangent: Vec3::ZERO,
-                tangent_w: 0.0,
-                count: 0,
-                morph_positions: vec![Vec3::ZERO; morphs.len()],
-                morph_normals: vec![Vec3::ZERO; morphs.len()],
-                morph_tangents: vec![[0.0; 4]; morphs.len()],
-                skin: Vec::new(),
-            });
-            collapsed.len() - 1
-        });
-        let held = &mut collapsed[at];
-        held.position += point;
-        held.normal += Vec3::from_array(vertex.normal);
-        held.uv[0] += vertex.uv[0];
-        held.uv[1] += vertex.uv[1];
-        held.uv1[0] += vertex.uv1[0];
-        held.uv1[1] += vertex.uv1[1];
-        for channel in 0..4 {
-            held.color[channel] += vertex.color[channel];
-        }
-        held.tangent += Vec3::new(vertex.tangent[0], vertex.tangent[1], vertex.tangent[2]);
-        held.tangent_w += vertex.tangent[3];
-        held.count += 1;
-        if let Some(skins) = skin {
-            let record = &skins[source];
-            let joints = [
-                record.joints.x,
-                record.joints.y,
-                record.joints.z,
-                record.joints.w,
-            ];
-            let weights = [
-                record.weights.x,
-                record.weights.y,
-                record.weights.z,
-                record.weights.w,
-            ];
-            for (joint, weight) in joints.into_iter().zip(weights) {
-                if weight > 0.0 {
-                    match held
-                        .skin
-                        .iter_mut()
-                        .find(|(held_joint, _)| *held_joint == joint)
-                    {
-                        Some(slot) => slot.1 += weight,
-                        None => held.skin.push((joint, weight)),
-                    }
-                }
-            }
-        }
-        for (target, held_morph) in morphs.iter().enumerate() {
-            held.morph_positions[target] += Vec3::from_array(held_morph.positions[source]);
-            held.morph_normals[target] += Vec3::from_array(held_morph.normals[source]);
-            let delta = held_morph.tangents.get(source).copied().unwrap_or([0.0; 4]);
-            for (held_channel, delta_channel) in held.morph_tangents[target].iter_mut().zip(delta) {
-                *held_channel += delta_channel;
-            }
-        }
-        remap.push(at as u32);
-    }
-    let mut simplified: Vec<Vertex> = Vec::with_capacity(collapsed.len());
-    for held in &collapsed {
-        let count = held.count.max(1) as f32;
-        let normal = held.normal / count;
-        let normal = if normal.length() > 1e-12 {
-            normal.normalize()
-        } else {
-            Vec3::Y
-        };
-        let tangent = held.tangent / count;
-        let tangent = if tangent.length_squared() > 0.000001 {
-            let unit = tangent.normalize();
-            [
-                unit.x,
-                unit.y,
-                unit.z,
-                if held.tangent_w < 0.0 { -1.0 } else { 1.0 },
-            ]
-        } else {
-            [0.0; 4]
-        };
-        simplified.push(Vertex {
-            position: (held.position / count).to_array(),
-            normal: normal.to_array(),
-            uv: [held.uv[0] / count, held.uv[1] / count],
-            uv1: [held.uv1[0] / count, held.uv1[1] / count],
-            color: [
-                (held.color[0] / count).clamp(0.0, 1.0),
-                (held.color[1] / count).clamp(0.0, 1.0),
-                (held.color[2] / count).clamp(0.0, 1.0),
-                (held.color[3] / count).clamp(0.0, 1.0),
-            ],
-            tangent,
-        });
-    }
-    for (vertex, mapped) in vertices.iter().zip(remap.iter()) {
-        let point = Vec3::from_array(vertex.position);
-        let representative = Vec3::from_array(simplified[*mapped as usize].position);
-        error = error.max(point.distance(representative));
-    }
-    let mut kept: Vec<u32> = Vec::new();
-    let mut used = vec![false; simplified.len()];
-    for triangle in indices.as_chunks::<3>().0 {
-        let mapped = [
-            remap[triangle[0] as usize],
-            remap[triangle[1] as usize],
-            remap[triangle[2] as usize],
-        ];
-        if mapped[0] == mapped[1] || mapped[1] == mapped[2] || mapped[0] == mapped[2] {
-            continue;
-        }
-        for slot in mapped {
-            used[slot as usize] = true;
-        }
-        kept.extend_from_slice(&mapped);
-    }
-    if kept.is_empty() || kept.len() >= indices.len() {
-        return None;
-    }
-    let mut compacted: Vec<Vertex> = Vec::new();
-    let mut renumbered = vec![u32::MAX; simplified.len()];
-    for (slot, vertex) in simplified.iter().enumerate() {
-        if used[slot] {
-            renumbered[slot] = compacted.len() as u32;
-            compacted.push(*vertex);
-        }
-    }
-    let kept: Vec<u32> = kept.iter().map(|slot| renumbered[*slot as usize]).collect();
-    let (ordered, clusters) = partition(&compacted, &kept, None);
-    let mut simplified_morphs: Vec<MorphTarget> = morphs
-        .iter()
-        .map(|_| MorphTarget {
-            positions: Vec::new(),
-            normals: Vec::new(),
-            tangents: Vec::new(),
-        })
-        .collect();
-    for slot in 0..collapsed.len() {
-        if !used[slot] {
-            continue;
-        }
-        let count = collapsed[slot].count.max(1) as f32;
-        for (target_index, simplified) in simplified_morphs.iter_mut().enumerate() {
-            simplified
-                .positions
-                .push((collapsed[slot].morph_positions[target_index] / count).to_array());
-            simplified
-                .normals
-                .push((collapsed[slot].morph_normals[target_index] / count).to_array());
-            let averaged = collapsed[slot].morph_tangents[target_index];
-            simplified.tangents.push([
-                averaged[0] / count,
-                averaged[1] / count,
-                averaged[2] / count,
-                averaged[3] / count,
-            ]);
-        }
-    }
-    let skins: Vec<SkinVertexRecord> = if skin.is_some() {
-        (0..collapsed.len())
-            .filter(|slot| used[*slot])
-            .map(|slot| {
-                let mut ranked = collapsed[slot].skin.clone();
-                ranked.sort_by(|first, second| {
-                    second
-                        .1
-                        .total_cmp(&first.1)
-                        .then_with(|| first.0.cmp(&second.0))
-                });
-                let total: f32 = ranked.iter().take(4).map(|(_, weight)| *weight).sum();
-                let mut joints = [0u32; 4];
-                let mut weights = [0.0f32; 4];
-                if total > 0.0 {
-                    for (at, (joint, weight)) in ranked.iter().take(4).enumerate() {
-                        joints[at] = *joint;
-                        weights[at] = *weight / total;
-                    }
-                } else {
-                    weights[0] = 1.0;
-                }
-                SkinVertexRecord::new(joints, weights)
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    Some(Lod {
-        vertices: compacted,
-        indices: ordered,
-        skins,
-        error,
-        clusters,
-        morphs: simplified_morphs,
-    })
 }
 
 fn records_of(bytes: u64, record: u64) -> u32 {
@@ -1462,165 +854,19 @@ fn grown(records: u32, cap: u32) -> u32 {
         .min(cap)
 }
 
-fn joint_bound(skin: &[SkinVertexRecord]) -> u32 {
-    let mut bound = 0;
-    for held in skin {
-        let joints = [
-            (held.joints.x, held.weights.x),
-            (held.joints.y, held.weights.y),
-            (held.joints.z, held.weights.z),
-            (held.joints.w, held.weights.w),
-        ];
-        for (joint, weight) in joints {
-            if weight > 0.0 {
-                bound = bound.max(joint + 1);
-            }
-        }
-    }
-    bound
-}
-
 const _: () = assert!(
     size_of::<PackedVertexRecord>() == 36 && size_of::<PackedSkinRecord>() == 12,
     "the packed geometry records keep the spans their shaders read",
 );
 
-fn mesh_fingerprint(
-    vertices: &[Vertex],
-    indices: &[u32],
-    skin: Option<&[SkinVertexRecord]>,
-    morphs: &[MorphTarget],
-    weights: [f32; 4],
-) -> u64 {
-    let mut state = StateHasher::new();
-    state.feed_u64(vertices.len() as u64);
-    state.feed_bytes(bytemuck::cast_slice(vertices));
-    state.feed_u64(indices.len() as u64);
-    state.feed_bytes(bytemuck::cast_slice(indices));
-    match skin {
-        Some(skin) => {
-            state.feed_bool(true);
-            state.feed_u64(skin.len() as u64);
-            state.feed_bytes(bytemuck::cast_slice(skin));
-        }
-        None => state.feed_bool(false),
-    }
-    state.feed_u64(morphs.len() as u64);
-    for target in morphs {
-        state.feed_u64(target.positions.len() as u64);
-        state.feed_bytes(bytemuck::cast_slice(&target.positions));
-        state.feed_u64(target.normals.len() as u64);
-        state.feed_bytes(bytemuck::cast_slice(&target.normals));
-        state.feed_u64(target.tangents.len() as u64);
-        state.feed_bytes(bytemuck::cast_slice(&target.tangents));
-    }
-    for weight in weights {
-        state.feed_f32(weight);
-    }
-    state.finish()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn grid(cells: u32) -> (Vec<Vertex>, Vec<u32>) {
-        let mut vertices = Vec::new();
-        let mut indices = Vec::new();
-        for y in 0..cells {
-            for x in 0..cells {
-                let corners = [
-                    (x as f32, y as f32),
-                    (x as f32, (y + 1) as f32),
-                    ((x + 1) as f32, (y + 1) as f32),
-                    ((x + 1) as f32, y as f32),
-                ];
-                let base = vertices.len() as u32;
-                for (px, py) in corners {
-                    vertices.push(Vertex {
-                        position: [px - cells as f32 * 0.5, 0.0, py - cells as f32 * 0.5],
-                        normal: [0.0, 1.0, 0.0],
-                        uv: [px / cells as f32, py / cells as f32],
-                        uv1: [0.0, 0.0],
-                        color: [1.0, 1.0, 1.0, 1.0],
-                        tangent: [0.0; 4],
-                    });
-                }
-                indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-            }
-        }
-        (vertices, indices)
-    }
 
     fn state_digest<T: State>(value: &T) -> u64 {
         let mut state = StateHasher::new();
         value.feed_state(&mut state);
         state.finish()
-    }
-
-    #[test]
-    fn mesh_fingerprint_tracks_every_geometry_input() {
-        let (vertices, indices) = grid(2);
-        let skin = vec![SkinVertexRecord::new([0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]); vertices.len()];
-        let morph = || MorphTarget {
-            positions: vec![[0.0, 0.0, 0.0]; vertices.len()],
-            normals: vec![[0.0, 0.0, 0.0]; vertices.len()],
-            tangents: vec![[0.0, 0.0, 0.0, 0.0]; vertices.len()],
-        };
-        let base = mesh_fingerprint(&vertices, &indices, None, &[], [0.0; 4]);
-        assert_eq!(
-            base,
-            mesh_fingerprint(&vertices, &indices, None, &[], [0.0; 4])
-        );
-        let mut moved = vertices.clone();
-        moved[0].position[0] += 0.25;
-        assert_ne!(
-            base,
-            mesh_fingerprint(&moved, &indices, None, &[], [0.0; 4]),
-            "vertices"
-        );
-        let mut reordered = indices.clone();
-        reordered.swap(0, 1);
-        assert_ne!(
-            base,
-            mesh_fingerprint(&vertices, &reordered, None, &[], [0.0; 4]),
-            "indices"
-        );
-        let skinned = mesh_fingerprint(&vertices, &indices, Some(&skin), &[], [0.0; 4]);
-        assert_ne!(base, skinned, "skin");
-        let mut weight = skin.clone();
-        weight[0] = SkinVertexRecord::new([1, 0, 0, 0], [0.5, 0.5, 0.0, 0.0]);
-        assert_ne!(
-            skinned,
-            mesh_fingerprint(&vertices, &indices, Some(&weight), &[], [0.0; 4]),
-            "skin weights"
-        );
-        let mut target = morph();
-        let morphed = mesh_fingerprint(&vertices, &indices, None, &[target.clone()], [0.0; 4]);
-        assert_ne!(base, morphed, "morph target");
-        target.positions[0][1] += 0.25;
-        assert_ne!(
-            morphed,
-            mesh_fingerprint(&vertices, &indices, None, &[target.clone()], [0.0; 4]),
-            "morph positions"
-        );
-        target.normals[0][1] += 0.25;
-        assert_ne!(
-            morphed,
-            mesh_fingerprint(&vertices, &indices, None, &[target.clone()], [0.0; 4]),
-            "morph normals"
-        );
-        target.tangents[0][0] += 0.25;
-        assert_ne!(
-            morphed,
-            mesh_fingerprint(&vertices, &indices, None, &[target.clone()], [0.0; 4]),
-            "morph tangents"
-        );
-        assert_ne!(
-            morphed,
-            mesh_fingerprint(&vertices, &indices, None, &[target], [1.0, 0.0, 0.0, 0.0]),
-            "morph weights"
-        );
     }
 
     #[test]
@@ -1632,93 +878,5 @@ mod tests {
             state_digest(&first),
             state_digest(&Mesh::simulated(0, 1, 43))
         );
-    }
-
-    #[test]
-    fn partition_covers_every_triangle_once_in_bounded_clusters() {
-        let (vertices, indices) = grid(20);
-        let (ordered, clusters) = partition(&vertices, &indices, None);
-        assert_eq!(ordered.len(), indices.len());
-        let mut sorted_ordered = ordered.clone();
-        let mut sorted_plain = indices.clone();
-        sorted_ordered.sort_unstable();
-        sorted_plain.sort_unstable();
-        assert_eq!(sorted_ordered, sorted_plain);
-        assert_eq!(clusters.len(), 800_usize.div_ceil(CLUSTER_TRIANGLES));
-        let mut covered = 0u32;
-        for cluster in &clusters {
-            assert!(cluster.index_count as usize <= CLUSTER_TRIANGLES * 3);
-            assert_eq!(cluster.index_first, covered);
-            assert!(cluster.radius > 0.0);
-            assert!((0.0..=1.0).contains(&cluster.sin));
-            covered += cluster.index_count;
-        }
-        assert_eq!(covered as usize, indices.len());
-    }
-
-    #[test]
-    fn simplification_reduces_and_bounds_its_error() {
-        let (vertices, indices) = grid(30);
-        let (center, radius) = MeshLibrary::bounds(&vertices);
-        let lod = simplify(&vertices, &indices, center, radius, LOD_CELLS, &[], None)
-            .expect("a grid simplifies");
-        assert!(lod.indices.len() < indices.len());
-        assert!(lod.vertices.len() < vertices.len());
-        let cell = 2.0 * radius / LOD_CELLS;
-        assert!(
-            lod.error > 0.0 && lod.error < cell * 1.8,
-            "error {}",
-            lod.error
-        );
-        let covered: u32 = lod.clusters.iter().map(|cluster| cluster.index_count).sum();
-        assert_eq!(covered as usize, lod.indices.len());
-    }
-
-    #[test]
-    fn rigid_simplification_chains_without_skins() {
-        let (vertices, indices) = grid(30);
-        let (center, radius) = MeshLibrary::bounds(&vertices);
-        let mut current = (vertices, indices);
-        for level in 0..3u32 {
-            let cells = LOD_CELLS / (1u32 << level) as f32;
-            let held = simplify(&current.0, &current.1, center, radius, cells, &[], None)
-                .expect("a rigid level simplifies");
-            assert!(held.skins.is_empty(), "a rigid level holds no skin weights");
-            current = (held.vertices, held.indices);
-        }
-        assert!(!current.1.is_empty(), "chained levels keep triangles");
-    }
-
-    #[test]
-    fn skinned_simplification_keeps_normalized_influences() {
-        let (vertices, indices) = grid(30);
-        let skins: Vec<SkinVertexRecord> = vertices
-            .iter()
-            .enumerate()
-            .map(|(at, _)| {
-                if at % 2 == 0 {
-                    SkinVertexRecord::new([1, 0, 0, 0], [1.0, 0.0, 0.0, 0.0])
-                } else {
-                    SkinVertexRecord::new([0, 1, 0, 0], [0.5, 0.5, 0.0, 0.0])
-                }
-            })
-            .collect();
-        let (center, radius) = MeshLibrary::bounds(&vertices);
-        let lod = simplify(
-            &vertices,
-            &indices,
-            center,
-            radius,
-            LOD_CELLS,
-            &[],
-            Some(&skins),
-        )
-        .expect("a skinned grid simplifies");
-        assert_eq!(lod.skins.len(), lod.vertices.len());
-        for skin in &lod.skins {
-            let total = skin.weights.x + skin.weights.y + skin.weights.z + skin.weights.w;
-            assert!((total - 1.0).abs() < 1e-5, "weights sum to {total}");
-            assert!(skin.joints.x <= 1 && skin.joints.y <= 1);
-        }
     }
 }

@@ -255,8 +255,11 @@ impl LiveScene {
             file.root.clone(),
             registry.clone(),
         )?);
-        let mut assets =
-            Library::with_compression(renderer.max_texture_side(), renderer.texture_compression());
+        let mut assets = Library::with_cache(
+            &file.root,
+            renderer.max_texture_side(),
+            renderer.texture_compression(),
+        );
         let mut sync = SceneSync::new(registry.clone());
         let mut messages = Vec::new();
         let (wanted, requested, deadline) = if load.blocking {
@@ -322,8 +325,11 @@ impl LiveScene {
     }
 
     fn unload(&mut self, renderer: &Renderer) {
-        self.assets =
-            Library::with_compression(renderer.max_texture_side(), renderer.texture_compression());
+        self.assets = Library::with_cache(
+            &self.root,
+            renderer.max_texture_side(),
+            renderer.texture_compression(),
+        );
         self.sync.invalidate();
         self.wanted = None;
         self.requested = None;

@@ -1,3 +1,4 @@
+mod codec;
 mod placeholder;
 mod plan;
 mod prepare;
@@ -5,6 +6,8 @@ mod residency;
 mod stage;
 mod work;
 
+use crate::cache::CookStore;
+use crate::cook::CookReport;
 use crate::digest::Digest;
 use crate::source::Sources;
 use dome_animation::{Clip, Interpolation, Property, Track};
@@ -31,6 +34,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
+use work::Counters;
 use work::Event;
 use work::Job;
 use work::Ledger;
@@ -48,6 +52,7 @@ pub struct Library {
     skins: HashMap<String, SkinData>,
     animations: HashMap<String, Arc<Clip>>,
     ledger: Ledger,
+    cache: Option<Arc<CookStore>>,
     textures: HashMap<TextureKey, Texture>,
     resident: ResidentTextures,
     descriptors: HashMap<String, SamplerDesc>,
@@ -132,6 +137,8 @@ pub fn validate_assets(scene: Arc<Scene>) -> Result<(), String> {
             bc: true,
             astc: true,
         },
+        cache: None,
+        counters: Arc::new(Counters::default()),
     };
     plan::stream(generation, job, &latest, &window, &sender);
     drop(sender);
@@ -145,6 +152,49 @@ pub fn validate_assets(scene: Arc<Scene>) -> Result<(), String> {
         Ok(())
     } else {
         Err(failures.join("\n"))
+    }
+}
+
+pub(crate) fn cook(scene: Arc<Scene>, store: Arc<CookStore>) -> Result<CookReport, String> {
+    let generation = 1;
+    let latest = AtomicU64::new(generation);
+    let window = Arc::new(Window::new(u64::MAX));
+    let (sender, receiver) = mpsc::channel::<(u64, Event)>();
+    let counters = Arc::new(Counters::default());
+    let job = Job {
+        scene,
+        ledger: Ledger::default(),
+        textures: HashSet::new(),
+        sources: Sources::new(),
+        limit: DecodeLimit::of(u32::MAX),
+        compression: Compression {
+            bc: true,
+            astc: true,
+        },
+        cache: Some(store),
+        counters: Arc::clone(&counters),
+    };
+    plan::stream(generation, job, &latest, &window, &sender);
+    drop(sender);
+    let mut errors = Vec::new();
+    while let Ok((_, event)) = receiver.recv() {
+        match event {
+            Event::Manifest(manifest) => {
+                errors.extend(manifest.faults.into_iter().map(|fault| fault.to_string()));
+            }
+            Event::Fault { error, .. } => errors.push(error.to_string()),
+            Event::Ready(_) | Event::Done { .. } => {}
+        }
+    }
+    if errors.is_empty() {
+        let (cached, built) = counters.snapshot();
+        Ok(CookReport {
+            assets: (cached + built) as usize,
+            cached: cached as usize,
+            built: built as usize,
+        })
+    } else {
+        Err(errors.join("\n"))
     }
 }
 
@@ -193,6 +243,18 @@ impl Library {
     }
 
     pub fn with_compression(texel_side: u32, compression: Compression) -> Self {
+        Self::assemble(texel_side, compression, None)
+    }
+
+    pub fn with_cache(root: &std::path::Path, texel_side: u32, compression: Compression) -> Self {
+        Self::assemble(
+            texel_side,
+            compression,
+            Some(Arc::new(CookStore::project(root))),
+        )
+    }
+
+    fn assemble(texel_side: u32, compression: Compression, cache: Option<Arc<CookStore>>) -> Self {
         let limit = DecodeLimit::of(texel_side);
         Self {
             meshes: HashMap::new(),
@@ -202,6 +264,7 @@ impl Library {
             skins: HashMap::new(),
             animations: HashMap::new(),
             ledger: Ledger::default(),
+            cache,
             textures: HashMap::new(),
             resident: ResidentTextures::new(limit.resident_texels() as u64),
             descriptors: HashMap::new(),
@@ -239,6 +302,8 @@ impl Library {
             sources: self.sources.clone(),
             limit: self.limit,
             compression: self.compression,
+            cache: self.cache.clone(),
+            counters: Arc::new(Counters::default()),
         });
         self.generation = self.worker.generation();
         self.batch = Some(Staging::new(self));
@@ -357,18 +422,21 @@ impl Library {
         let panorama = empty_texture(renderer, "missing.environment.panorama");
         let srgb = placeholder_texture(renderer, "missing.material.srgb", true);
         let linear = placeholder_texture(renderer, "missing.material.linear", false);
-        let mut data = placeholder::mesh();
-        let skin = data
-            .skin
-            .take()
-            .expect("a placeholder mesh holds its skin weights");
+        let data = placeholder::mesh();
+        let positions = Arc::from(
+            data.vertices()
+                .iter()
+                .map(|vertex| vertex.position)
+                .collect::<Vec<_>>(),
+        );
+        let indices = Arc::from(data.shape_indices());
         let mesh = renderer
-            .skinned_mesh(&data.vertices, &data.indices, &skin)
+            .upload_mesh(&data)
             .expect("a fallback cube fits any device geometry budget");
         let mesh = MeshRecord {
             mesh: Some(mesh),
-            positions: data.positions,
-            indices: data.indices,
+            positions,
+            indices,
             shape: OnceLock::new(),
         };
         let material = renderer.material(placeholder::material_desc());
@@ -529,8 +597,11 @@ impl Assets for Library {
 
 impl Library {
     pub fn build(scene: &Scene, renderer: &mut Renderer) -> Result<Self, String> {
-        let mut library =
-            Library::with_compression(renderer.max_texture_side(), renderer.texture_compression());
+        let mut library = Library::with_cache(
+            scene.root(),
+            renderer.max_texture_side(),
+            renderer.texture_compression(),
+        );
         let timeout = Duration::from_secs(30);
         let outcome = library.refresh(
             Arc::new(scene.clone()),

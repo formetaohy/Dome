@@ -1,7 +1,6 @@
-use super::prepare::MeshData;
 use dome_audio::{Channels, Sound, Source};
 use dome_math::Vec3;
-use dome_render::{MaterialDesc, SkinVertexRecord};
+use dome_render::{CookedMesh, MaterialDesc, SkinVertexRecord};
 use dome_scene::Shape;
 use std::sync::Arc;
 
@@ -12,23 +11,11 @@ pub(super) fn material_desc() -> MaterialDesc {
     MaterialDesc::new(Vec3::new(0.5, 0.5, 0.5))
 }
 
-pub(super) fn mesh() -> MeshData {
+pub(super) fn mesh() -> CookedMesh {
     let vertices = Shape::Cube.vertices();
     let weights = vec![SkinVertexRecord::new([0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]); vertices.len()];
-    let positions = vertices
-        .iter()
-        .map(|vertex| vertex.position)
-        .collect::<Vec<_>>()
-        .into();
-    let indices = (0..vertices.len() as u32).collect();
-    MeshData {
-        vertices,
-        indices,
-        skin: Some(weights),
-        morphs: Vec::new(),
-        weights: [0.0; 4],
-        positions,
-    }
+    let indices = (0..vertices.len() as u32).collect::<Vec<_>>();
+    CookedMesh::cook(&vertices, &indices, Some(&weights), &[], [0.0; 4])
 }
 
 pub(super) fn sound() -> Source {

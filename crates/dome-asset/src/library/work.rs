@@ -1,3 +1,4 @@
+use crate::cache::CookStore;
 use crate::digest::Digest;
 use crate::source::Sources;
 use dome_animation::Clip;
@@ -34,6 +35,31 @@ pub(super) struct Job {
     pub(super) sources: Sources,
     pub(super) limit: DecodeLimit,
     pub(super) compression: dome_render::Compression,
+    pub(super) cache: Option<Arc<CookStore>>,
+    pub(super) counters: Arc<Counters>,
+}
+
+#[derive(Default)]
+pub(super) struct Counters {
+    pub(super) hits: AtomicU64,
+    pub(super) misses: AtomicU64,
+}
+
+impl Counters {
+    pub(super) fn hit(&self) {
+        self.hits.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(super) fn miss(&self) {
+        self.misses.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(super) fn snapshot(&self) -> (u64, u64) {
+        (
+            self.hits.load(Ordering::SeqCst),
+            self.misses.load(Ordering::SeqCst),
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -185,6 +211,7 @@ pub(super) struct PreparedTexture {
     pub(super) fingerprint: Digest,
     pub(super) width: u32,
     pub(super) height: u32,
+    pub(super) source_format: dome_image::PixelFormat,
     pub(super) format: TextureFormat,
     pub(super) data: Arc<[Vec<u8>]>,
     pub(super) mip_levels: u32,
@@ -208,7 +235,7 @@ impl PreparedTexture {
 pub(super) struct PreparedMesh {
     pub(super) entry: MeshEntry,
     pub(super) fingerprint: Digest,
-    pub(super) data: super::prepare::MeshData,
+    pub(super) data: Box<dome_render::CookedMesh>,
 }
 
 pub(super) struct PreparedSkin {
@@ -347,32 +374,14 @@ pub(super) struct Loaded {
     pub(super) bytes: Arc<[u8]>,
 }
 
-pub(super) struct Decode<'scene> {
-    pub(super) models: super::prepare::Models<'scene>,
-    pub(super) sources: Sources,
-    pub(super) files: BTreeSet<PathBuf>,
-    pub(super) scene: &'scene Scene,
-    pub(super) limit: DecodeLimit,
-    pub(super) compression: dome_render::Compression,
-}
-
 pub(super) fn texture_bytes(item: &PreparedTexture) -> u64 {
     item.data.iter().map(|level| level.len() as u64).sum()
-}
-
-pub(super) fn mesh_bytes(data: &super::prepare::MeshData) -> u64 {
-    (data.vertices.len() * std::mem::size_of::<dome_render::Vertex>()
-        + data.indices.len() * std::mem::size_of::<u32>()
-        + data.positions.len() * std::mem::size_of::<[f32; 3]>()
-        + data.skin.as_ref().map_or(0, |skin| {
-            skin.len() * std::mem::size_of::<dome_render::SkinVertexRecord>()
-        })) as u64
 }
 
 pub(super) fn measure(item: &Item) -> u64 {
     match item {
         Item::Texture(texture) => texture_bytes(texture),
-        Item::Mesh(mesh) => mesh_bytes(&mesh.data),
+        Item::Mesh(mesh) => mesh.data.byte_size(),
         Item::Skin(skin) => skin
             .data
             .joints()

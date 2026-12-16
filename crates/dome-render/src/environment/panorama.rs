@@ -45,6 +45,10 @@ impl Panorama {
         self.texels[(y * self.width + x) as usize]
     }
 
+    pub fn texels(&self) -> &[Vec3] {
+        &self.texels
+    }
+
     pub fn texture(&self, renderer: &crate::Renderer, label: &str) -> Texture {
         let texture = renderer.texture(
             label,

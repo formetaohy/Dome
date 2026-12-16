@@ -87,7 +87,7 @@ impl Sound {
         self.fingerprint
     }
 
-    pub(crate) fn samples(&self) -> &[f32] {
+    pub fn samples(&self) -> &[f32] {
         &self.frames
     }
 }

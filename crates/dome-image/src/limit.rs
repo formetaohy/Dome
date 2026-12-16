@@ -15,6 +15,10 @@ impl DecodeLimit {
         RESIDENT_TEXELS
     }
 
+    pub const fn extent(self) -> u32 {
+        self.extent
+    }
+
     pub fn resident(self, width: u32, height: u32, spaces: usize, texel_bytes: u64) -> (u32, u32) {
         let mut level = 0;
         loop {

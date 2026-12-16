@@ -178,6 +178,17 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         choices: &[],
     },
     CommandSpec {
+        name: "build",
+        positionals: &[PositionalSpec {
+            name: "folder",
+            kind: ValueKind::Folder,
+        }],
+        flags: &[],
+        required_unless: &[],
+        conflicts: &[],
+        choices: &[],
+    },
+    CommandSpec {
         name: "play",
         positionals: &[PositionalSpec {
             name: "folder",
@@ -506,6 +517,7 @@ pub(crate) fn schema() -> SchemaFragment {
 pub(crate) enum Command {
     New { root: PathBuf, name: String },
     Schema,
+    Build { root: PathBuf },
     Play(PlayFlags),
     Headless(HeadlessCommand),
     Validate { folder: PathBuf, sort: DetailSort },
@@ -606,6 +618,9 @@ pub(crate) fn parse(mut items: impl Iterator<Item = String>) -> Result<Command, 
             name: parsed.positionals[1].clone(),
         }),
         "schema" => Ok(Command::Schema),
+        "build" => Ok(Command::Build {
+            root: PathBuf::from(&parsed.positionals[0]),
+        }),
         "play" => Ok(Command::Play(play_flags(&parsed))),
         "headless" => Ok(Command::Headless(headless_command(&parsed)?)),
         "validate" => {

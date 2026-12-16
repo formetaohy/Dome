@@ -57,33 +57,8 @@ impl Renderer {
         self.ambient = identity;
     }
 
-    pub fn mesh(
-        &mut self,
-        vertices: &[crate::abi::Vertex],
-        indices: &[u32],
-    ) -> Result<Mesh, GeometryError> {
-        self.meshes.add(vertices, indices)
-    }
-
-    pub fn skinned_mesh(
-        &mut self,
-        vertices: &[crate::abi::Vertex],
-        indices: &[u32],
-        skin: &[SkinVertexRecord],
-    ) -> Result<Mesh, GeometryError> {
-        self.meshes.add_skinned(vertices, indices, skin)
-    }
-
-    pub fn morphed_mesh(
-        &mut self,
-        vertices: &[crate::abi::Vertex],
-        indices: &[u32],
-        skin: Option<&[SkinVertexRecord]>,
-        morphs: &[crate::mesh::MorphTarget],
-        weights: [f32; 4],
-    ) -> Result<Mesh, GeometryError> {
-        self.meshes
-            .add_morphed(vertices, indices, skin, morphs, weights)
+    pub fn upload_mesh(&mut self, cooked: &crate::CookedMesh) -> Result<Mesh, GeometryError> {
+        self.meshes.add_cooked(cooked)
     }
 
     pub fn progress_mesh_uploads(&mut self, budget: u64) {
@@ -162,31 +137,9 @@ impl Renderer {
     pub fn update_mesh(
         &mut self,
         mesh: Mesh,
-        vertices: &[crate::abi::Vertex],
-        indices: &[u32],
+        cooked: &crate::CookedMesh,
     ) -> Result<Mesh, GeometryError> {
-        self.meshes.update(mesh, vertices, indices, None)
-    }
-
-    pub fn update_skinned_mesh(
-        &mut self,
-        mesh: Mesh,
-        vertices: &[crate::abi::Vertex],
-        indices: &[u32],
-        skin: &[SkinVertexRecord],
-    ) -> Result<Mesh, GeometryError> {
-        assert_eq!(
-            vertices.len(),
-            skin.len(),
-            "a mesh of {} vertices holds {} skin weights",
-            vertices.len(),
-            skin.len(),
-        );
-        assert!(
-            !skin.is_empty(),
-            "a skinned mesh of no vertex names no geometry",
-        );
-        self.meshes.update(mesh, vertices, indices, Some(skin))
+        self.meshes.update(mesh, cooked)
     }
 
     pub fn texture(

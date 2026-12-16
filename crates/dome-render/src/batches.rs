@@ -1,6 +1,7 @@
 use crate::abi::{BatchRecord, Fvec4};
+use crate::cook::Cluster;
 use crate::frame::Batch;
-use crate::mesh::{Cluster, Geometry, Mesh};
+use crate::mesh::{Geometry, Mesh};
 use crate::stats::Footprint;
 use crate::watermark::Watermark;
 use dome_math::Vec3;

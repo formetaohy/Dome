@@ -3,6 +3,7 @@ mod batch;
 mod batches;
 mod camera;
 mod capture;
+mod cook;
 mod damage;
 mod effect;
 pub mod environment;
@@ -42,6 +43,7 @@ pub use abi::POINT_SHADOW_SIDE;
 pub use abi::{PROBE_LIMIT, SkinVertexRecord, Vertex};
 pub use camera::Camera;
 pub use capture::{Capture, CaptureProbe, PROBE_RESOLUTION, install_captures};
+pub use cook::CookedMesh;
 pub use damage::SceneDamage;
 pub use dome_gpu::{
     AstcBlock, AstcChannel, Compression, Sampler, Texture, TextureFormat, TextureFormatExt,

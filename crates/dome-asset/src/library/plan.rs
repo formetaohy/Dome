@@ -1,21 +1,31 @@
 use super::AssetError;
+use super::codec::{
+    decode_image as decode_cached_image, decode_panorama, decode_sound, encode_image,
+    encode_panorama, encode_sound, environment_key, image_key, mesh_key, sound_key,
+};
 use super::prepare::{
-    animation_data, animation_fingerprint, decode_image, environment_data, environment_fingerprint,
-    image_fingerprint, image_source, material_fingerprint, mesh_data, mesh_fingerprint, skin_data,
-    skin_fingerprint, sound_data, sound_fingerprint,
+    Models, SharedModels, animation_data, animation_fingerprint, decode_image, environment_data,
+    environment_fingerprint, image_fingerprint, image_source, material_fingerprint, mesh_data,
+    mesh_fingerprint, skin_data, skin_fingerprint, sound_data, sound_fingerprint,
 };
 use super::work::{
-    Asset, Decode, Entry, Event, ImageWork, Item, Job, Ledger, Manifest, Outcome,
-    PreparedAnimation, PreparedEnvironment, PreparedMaterial, PreparedMesh, PreparedSkin,
+    Asset, Counters, Entry, EnvironmentData, Event, ImageWork, Item, Job, Ledger, Manifest,
+    Outcome, PreparedAnimation, PreparedEnvironment, PreparedMaterial, PreparedMesh, PreparedSkin,
     PreparedSound, PreparedTexture, Removed, Window, Work, image_modes, measure, texture_format,
     texture_key,
 };
+use crate::cache::CookStore;
 use crate::digest::Digest;
+use crate::source::Sources;
+use dome_audio::Source;
 use dome_image::Spaces;
+use dome_render::CookedMesh;
 use dome_scene::EnvironmentSource;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, mpsc::Sender};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, mpsc};
+use std::thread;
 
 pub(super) fn stream(
     generation: u64,
@@ -24,7 +34,7 @@ pub(super) fn stream(
     window: &Arc<Window>,
     events: &Sender<(u64, Event)>,
 ) {
-    let (manifest, work, mut decode) = scan(&job);
+    let (manifest, work, sources, files) = scan(&job);
     if !alive(generation, latest) {
         return;
     }
@@ -34,276 +44,456 @@ pub(super) fn stream(
     {
         return;
     }
-    for item in work {
-        if !alive(generation, latest) {
-            return;
-        }
-        match item {
-            Work::Image(image) => {
-                if !stream_image(generation, image, &mut decode, latest, window, events) {
-                    return;
-                }
-            }
-            Work::Mesh { entry, fingerprint } => {
-                let prepared = mesh_data(&entry, &mut decode.models, &mut decode.sources);
-                let data = match prepared {
-                    Ok(data) => data,
-                    Err(message) => {
-                        if !emit(
-                            generation,
-                            fault("mesh", &entry.id, message, Asset::Mesh, fingerprint),
-                            events,
-                        ) {
-                            return;
-                        }
-                        continue;
-                    }
-                };
-                if !ready(
-                    generation,
-                    Item::Mesh(PreparedMesh {
-                        entry,
-                        fingerprint,
-                        data,
-                    }),
-                    latest,
-                    window,
-                    events,
-                ) {
-                    return;
-                }
-            }
-            Work::Skin { entry, fingerprint } => {
-                let prepared = decode
-                    .models
-                    .load(entry.asset.model_of().as_str(), &mut decode.sources)
-                    .and_then(|model| skin_data(&entry, model));
-                let data = match prepared {
-                    Ok(data) => data,
-                    Err(message) => {
-                        if !emit(
-                            generation,
-                            fault("skin", &entry.id, message, Asset::Skin, fingerprint),
-                            events,
-                        ) {
-                            return;
-                        }
-                        continue;
-                    }
-                };
-                if !ready(
-                    generation,
-                    Item::Skin(PreparedSkin {
-                        entry,
-                        fingerprint,
-                        data,
-                    }),
-                    latest,
-                    window,
-                    events,
-                ) {
-                    return;
-                }
-            }
-            Work::Animation { entry, fingerprint } => {
-                let prepared = decode
-                    .models
-                    .load(entry.asset.model_of().as_str(), &mut decode.sources)
-                    .and_then(|model| animation_data(&entry, model));
-                let clip = match prepared {
-                    Ok(clip) => clip,
-                    Err(message) => {
-                        if !emit(
-                            generation,
-                            fault(
-                                "animation",
-                                &entry.id,
-                                message,
-                                Asset::Animation,
-                                fingerprint,
-                            ),
-                            events,
-                        ) {
-                            return;
-                        }
-                        continue;
-                    }
-                };
-                if !ready(
-                    generation,
-                    Item::Animation(PreparedAnimation {
-                        entry,
-                        fingerprint,
-                        clip,
-                    }),
-                    latest,
-                    window,
-                    events,
-                ) {
-                    return;
-                }
-            }
-            Work::Sound { entry, fingerprint } => {
-                let prepared = sound_data(decode.scene, &entry, &mut decode.sources);
-                let source = match prepared {
-                    Ok(source) => source,
-                    Err(message) => {
-                        if !emit(
-                            generation,
-                            fault("sound", &entry.id, message, Asset::Sound, fingerprint),
-                            events,
-                        ) {
-                            return;
-                        }
-                        continue;
-                    }
-                };
-                if !ready(
-                    generation,
-                    Item::Sound(PreparedSound {
-                        entry,
-                        fingerprint,
-                        source,
-                    }),
-                    latest,
-                    window,
-                    events,
-                ) {
-                    return;
-                }
-            }
-            Work::Environment { entry, fingerprint } => {
-                let scene = decode.scene;
-                let limit = decode.limit;
-                let prepared = environment_data(scene, &entry, &mut decode.sources, limit);
-                let data = match prepared {
-                    Ok(data) => data,
-                    Err(message) => {
-                        if !emit(
-                            generation,
-                            fault(
-                                "environment",
-                                &entry.id,
-                                message,
-                                Asset::Environment,
-                                fingerprint,
-                            ),
-                            events,
-                        ) {
-                            return;
-                        }
-                        continue;
-                    }
-                };
-                if !ready(
-                    generation,
-                    Item::Environment(PreparedEnvironment {
-                        entry,
-                        fingerprint,
-                        data,
-                    }),
-                    latest,
-                    window,
-                    events,
-                ) {
-                    return;
-                }
-            }
-        }
+    let session = Session {
+        scene: job.scene.as_ref(),
+        sources,
+        models: Arc::new(SharedModels::new()),
+        limit: job.limit,
+        compression: job.compression,
+        cache: job.cache.clone(),
+        counters: Arc::clone(&job.counters),
+    };
+    if !execute(generation, &work, &session, latest, window, events) {
+        return;
     }
     let _ = events.send((
         generation,
         Event::Done {
-            sources: decode.sources,
-            files: decode.files,
+            sources: session.sources,
+            files,
         },
     ));
 }
 
-fn stream_image(
+struct Session<'a> {
+    scene: &'a dome_scene::Scene,
+    sources: Sources,
+    models: Arc<SharedModels>,
+    limit: dome_image::DecodeLimit,
+    compression: dome_render::Compression,
+    cache: Option<Arc<CookStore>>,
+    counters: Arc<Counters>,
+}
+
+enum TaskResult {
+    Fault(Box<Event>),
+    Items(Vec<Item>),
+}
+
+fn execute(
     generation: u64,
-    image: ImageWork,
-    decode: &mut Decode<'_>,
+    work: &[Work],
+    session: &Session<'_>,
     latest: &AtomicU64,
     window: &Arc<Window>,
     events: &Sender<(u64, Event)>,
 ) -> bool {
+    if work.is_empty() {
+        return true;
+    }
+    let count = thread::available_parallelism()
+        .map_or(1, |held| held.get())
+        .min(work.len())
+        .max(1);
+    let next = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let (sender, receiver) = mpsc::channel::<(usize, TaskResult)>();
+    let mut ordered: Vec<Option<TaskResult>> = (0..work.len()).map(|_| None).collect();
+    let mut next_emit = 0usize;
+    let mut ok = true;
+    thread::scope(|scope| {
+        for _ in 0..count {
+            let sender = sender.clone();
+            let next = &next;
+            let stop = &stop;
+            scope.spawn(move || {
+                loop {
+                    if stop.load(Ordering::SeqCst) || !alive(generation, latest) {
+                        break;
+                    }
+                    let at = next.fetch_add(1, Ordering::SeqCst);
+                    if at >= work.len() {
+                        break;
+                    }
+                    let result = decode_work(&work[at], session);
+                    if sender.send((at, result)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(sender);
+        while next_emit < work.len() && ok {
+            if !alive(generation, latest) {
+                ok = false;
+                break;
+            }
+            let (at, result) = match receiver.recv() {
+                Ok(held) => held,
+                Err(_) => {
+                    ok = false;
+                    break;
+                }
+            };
+            ordered[at] = Some(result);
+            while next_emit < work.len() {
+                let Some(result) = ordered[next_emit].take() else {
+                    break;
+                };
+                if !deliver(generation, result, latest, window, events) {
+                    ok = false;
+                    break;
+                }
+                next_emit += 1;
+            }
+        }
+        stop.store(true, Ordering::SeqCst);
+    });
+    ok && next_emit == work.len()
+}
+
+fn deliver(
+    generation: u64,
+    result: TaskResult,
+    latest: &AtomicU64,
+    window: &Arc<Window>,
+    events: &Sender<(u64, Event)>,
+) -> bool {
+    match result {
+        TaskResult::Fault(event) => emit(generation, *event, events),
+        TaskResult::Items(items) => items
+            .into_iter()
+            .all(|item| ready(generation, item, latest, window, events)),
+    }
+}
+
+fn decode_work(work: &Work, session: &Session<'_>) -> TaskResult {
+    let mut sources = session.sources.clone();
+    let mut models = Models::shared(session.scene, Arc::clone(&session.models));
+    match work {
+        Work::Image(image) => decode_image_work(image, session, &mut models, &mut sources),
+        Work::Mesh { entry, fingerprint } => {
+            let key = mesh_key(*fingerprint);
+            let cached = session
+                .cache
+                .as_ref()
+                .and_then(|cache| cache.load(key))
+                .and_then(|bytes| CookedMesh::from_bytes(&bytes).ok());
+            let data = if let Some(data) = cached {
+                session.counters.hit();
+                data
+            } else {
+                session.counters.miss();
+                let data = match mesh_data(entry, &mut models, &mut sources) {
+                    Ok(data) => data,
+                    Err(message) => {
+                        return TaskResult::Fault(Box::new(fault(
+                            "mesh",
+                            &entry.id,
+                            message,
+                            Asset::Mesh,
+                            *fingerprint,
+                        )));
+                    }
+                };
+                if let Some(error) = save_cache(
+                    session,
+                    key,
+                    &data.to_bytes(),
+                    "mesh",
+                    &entry.id,
+                    Asset::Mesh,
+                    *fingerprint,
+                ) {
+                    return error;
+                }
+                data
+            };
+            TaskResult::Items(vec![Item::Mesh(PreparedMesh {
+                entry: entry.clone(),
+                fingerprint: *fingerprint,
+                data: Box::new(data),
+            })])
+        }
+        Work::Skin { entry, fingerprint } => {
+            session.counters.miss();
+            let prepared = match models.load(entry.asset.model_of().as_str(), &mut sources) {
+                Ok(model) => skin_data(entry, model),
+                Err(message) => Err(message),
+            };
+            let data = match prepared {
+                Ok(data) => data,
+                Err(message) => {
+                    return TaskResult::Fault(Box::new(fault(
+                        "skin",
+                        &entry.id,
+                        message,
+                        Asset::Skin,
+                        *fingerprint,
+                    )));
+                }
+            };
+            TaskResult::Items(vec![Item::Skin(PreparedSkin {
+                entry: entry.clone(),
+                fingerprint: *fingerprint,
+                data,
+            })])
+        }
+        Work::Animation { entry, fingerprint } => {
+            session.counters.miss();
+            let prepared = match models.load(entry.asset.model_of().as_str(), &mut sources) {
+                Ok(model) => animation_data(entry, model),
+                Err(message) => Err(message),
+            };
+            let clip = match prepared {
+                Ok(clip) => clip,
+                Err(message) => {
+                    return TaskResult::Fault(Box::new(fault(
+                        "animation",
+                        &entry.id,
+                        message,
+                        Asset::Animation,
+                        *fingerprint,
+                    )));
+                }
+            };
+            TaskResult::Items(vec![Item::Animation(PreparedAnimation {
+                entry: entry.clone(),
+                fingerprint: *fingerprint,
+                clip,
+            })])
+        }
+        Work::Sound { entry, fingerprint } => {
+            let cacheable = !entry.stream;
+            let key = sound_key(*fingerprint);
+            let cached = cacheable
+                .then(|| {
+                    session
+                        .cache
+                        .as_ref()
+                        .and_then(|cache| cache.load(key))
+                        .and_then(|bytes| decode_sound(&bytes))
+                })
+                .flatten();
+            let source = if let Some(source) = cached {
+                session.counters.hit();
+                source
+            } else {
+                session.counters.miss();
+                let source = match sound_data(session.scene, entry, &mut sources) {
+                    Ok(source) => source,
+                    Err(message) => {
+                        return TaskResult::Fault(Box::new(fault(
+                            "sound",
+                            &entry.id,
+                            message,
+                            Asset::Sound,
+                            *fingerprint,
+                        )));
+                    }
+                };
+                if cacheable
+                    && let Source::Decoded(sound) = &source
+                    && let Some(error) = save_cache(
+                        session,
+                        key,
+                        &encode_sound(sound),
+                        "sound",
+                        &entry.id,
+                        Asset::Sound,
+                        *fingerprint,
+                    )
+                {
+                    return error;
+                }
+                source
+            };
+            TaskResult::Items(vec![Item::Sound(PreparedSound {
+                entry: entry.clone(),
+                fingerprint: *fingerprint,
+                source,
+            })])
+        }
+        Work::Environment { entry, fingerprint } => {
+            let cacheable = matches!(entry.source, EnvironmentSource::Panorama(_));
+            let key = environment_key(*fingerprint);
+            let requested = session.limit.extent();
+            let cached = cacheable
+                .then(|| {
+                    session
+                        .cache
+                        .as_ref()
+                        .and_then(|cache| cache.load(key))
+                        .and_then(|bytes| decode_panorama(&bytes, requested))
+                })
+                .flatten();
+            let data = if let Some(panorama) = cached {
+                session.counters.hit();
+                EnvironmentData::Panorama(panorama)
+            } else {
+                session.counters.miss();
+                let data = match environment_data(session.scene, entry, &mut sources, session.limit)
+                {
+                    Ok(data) => data,
+                    Err(message) => {
+                        return TaskResult::Fault(Box::new(fault(
+                            "environment",
+                            &entry.id,
+                            message,
+                            Asset::Environment,
+                            *fingerprint,
+                        )));
+                    }
+                };
+                if cacheable
+                    && let EnvironmentData::Panorama(panorama) = &data
+                    && let Some(error) = save_cache(
+                        session,
+                        key,
+                        &encode_panorama(requested, panorama),
+                        "environment",
+                        &entry.id,
+                        Asset::Environment,
+                        *fingerprint,
+                    )
+                {
+                    return error;
+                }
+                data
+            };
+            TaskResult::Items(vec![Item::Environment(PreparedEnvironment {
+                entry: entry.clone(),
+                fingerprint: *fingerprint,
+                data,
+            })])
+        }
+    }
+}
+
+fn decode_image_work(
+    image: &ImageWork,
+    session: &Session<'_>,
+    models: &mut Models<'_>,
+    sources: &mut Sources,
+) -> TaskResult {
     let ImageWork {
         id,
         fingerprint,
         spaces,
     } = image;
     let id = id.as_str();
-    let scene = decode.scene;
-    let limit = decode.limit;
-    let entry = scene
-        .image(id)
-        .expect("a scanned image keeps the entry its scene holds");
-    let mut decoded = match decode_image(
-        entry,
-        scene,
-        &mut decode.models,
-        &mut decode.sources,
-        limit,
-        spaces,
-    ) {
-        Ok(decoded) => decoded,
-        Err(message) => {
-            return emit(
-                generation,
-                fault("image", id, message, Asset::Image, fingerprint),
-                events,
-            );
+    let key = image_key(*fingerprint, *spaces);
+    let requested = session.limit.extent();
+    let cached = session
+        .cache
+        .as_ref()
+        .and_then(|cache| cache.load(key))
+        .and_then(|bytes| decode_cached_image(&bytes, id, *fingerprint, requested));
+    let textures = if let Some(textures) = cached {
+        session.counters.hit();
+        textures
+    } else {
+        session.counters.miss();
+        let entry = session
+            .scene
+            .image(id)
+            .expect("a scanned image keeps the entry its scene holds");
+        let mut decoded = match decode_image(
+            entry,
+            session.scene,
+            models,
+            sources,
+            session.limit,
+            *spaces,
+        ) {
+            Ok(decoded) => decoded,
+            Err(message) => {
+                return TaskResult::Fault(Box::new(fault(
+                    "image",
+                    id,
+                    message,
+                    Asset::Image,
+                    *fingerprint,
+                )));
+            }
+        };
+        let mut textures = Vec::new();
+        for color in spaces.each() {
+            let texture = decoded.take(color);
+            let format = texture.format();
+            let data = texture.shared_levels();
+            let mipmapped = entry.sampler.mipmapped();
+            let full = dome_render::Texture::full_mip_levels(texture.width(), texture.height());
+            let mip_levels = if !mipmapped {
+                1
+            } else if format.is_compressed() {
+                full.min(texture.levels())
+            } else {
+                full
+            };
+            let generate_mips = !format.is_compressed() && mip_levels > 1;
+            textures.push(PreparedTexture {
+                key: texture_key(id, color),
+                fingerprint: *fingerprint,
+                width: texture.width(),
+                height: texture.height(),
+                source_format: format,
+                format: texture_format(format),
+                data,
+                mip_levels,
+                generate_mips,
+            });
         }
+        if let Some(error) = save_cache(
+            session,
+            key,
+            &encode_image(requested, &textures),
+            "image",
+            id,
+            Asset::Image,
+            *fingerprint,
+        ) {
+            return error;
+        }
+        textures
     };
-    for color in spaces.each() {
-        let image = decoded.take(color);
-        let format = image.format();
-        if let Some(kind) = format.compression() {
+    for texture in &textures {
+        if let Some(kind) = texture.source_format.compression() {
             let supported = match kind {
-                dome_image::Compression::Bc => decode.compression.bc,
-                dome_image::Compression::Astc => decode.compression.astc,
+                dome_image::Compression::Bc => session.compression.bc,
+                dome_image::Compression::Astc => session.compression.astc,
             };
             if !supported {
-                return emit(
-                    generation,
-                    fault(
-                        "image",
-                        id,
-                        format!("is stored in a {format:?} format the device does not support"),
-                        Asset::Image,
-                        fingerprint,
+                return TaskResult::Fault(Box::new(fault(
+                    "image",
+                    id,
+                    format!(
+                        "is stored in a {:?} format the device does not support",
+                        texture.source_format
                     ),
-                    events,
-                );
+                    Asset::Image,
+                    *fingerprint,
+                )));
             }
         }
-        let mipmapped = entry.sampler.mipmapped();
-        let data = image.shared_levels();
-        let full = dome_render::Texture::full_mip_levels(image.width(), image.height());
-        let mip_levels = if !mipmapped {
-            1
-        } else if format.is_compressed() {
-            full.min(image.levels())
-        } else {
-            full
-        };
-        let generate_mips = !format.is_compressed() && mip_levels > 1;
-        let texture = PreparedTexture {
-            key: texture_key(id, color),
-            fingerprint,
-            width: image.width(),
-            height: image.height(),
-            format: texture_format(format),
-            data,
-            mip_levels,
-            generate_mips,
-        };
-        if !ready(generation, Item::Texture(texture), latest, window, events) {
-            return false;
-        }
     }
-    true
+    TaskResult::Items(textures.into_iter().map(Item::Texture).collect())
+}
+
+fn save_cache(
+    session: &Session<'_>,
+    key: Digest,
+    payload: &[u8],
+    kind: &'static str,
+    id: &str,
+    asset: Asset,
+    fingerprint: Digest,
+) -> Option<TaskResult> {
+    let cache = session.cache.as_ref()?;
+    cache
+        .store(key, payload)
+        .err()
+        .map(|message| TaskResult::Fault(Box::new(fault(kind, id, message, asset, fingerprint))))
 }
 
 fn alive(generation: u64, latest: &AtomicU64) -> bool {
@@ -331,7 +521,7 @@ fn ready(
     emit(generation, Event::Ready(charged), events)
 }
 
-fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
+fn scan(job: &Job) -> (Manifest, Vec<Work>, Sources, BTreeSet<std::path::PathBuf>) {
     let scene = job.scene.as_ref();
     let mut files = BTreeSet::new();
     let mut sources = job.sources.clone();
@@ -661,15 +851,7 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
         },
         faults,
     };
-    let decode = Decode {
-        models,
-        sources,
-        files,
-        scene,
-        limit: job.limit,
-        compression: job.compression,
-    };
-    (manifest, work, decode)
+    (manifest, work, sources, files)
 }
 
 fn fail(kind: &'static str, id: &str, message: String) -> AssetError {

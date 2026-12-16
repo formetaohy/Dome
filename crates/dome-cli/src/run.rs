@@ -1,3 +1,4 @@
+use crate::build;
 use crate::command::{Command, parse, schema as command_schema};
 use crate::failure::Failure;
 use crate::headless;
@@ -38,6 +39,13 @@ fn execute(parsed: Result<Command, Failure>) -> Result<(), Failure> {
             println!("{}", project.root().display());
         }
         Command::Schema => print!("{}", schema_document().write()),
+        Command::Build { root } => {
+            let report = build::run(&root)?;
+            println!(
+                "cooked {} assets: {} cached, {} built",
+                report.assets, report.cached, report.built
+            );
+        }
         Command::Play(flags) => play::run(flags)?,
         Command::Headless(command) => headless::run(command)?,
         Command::Validate { folder, sort } => {
@@ -180,7 +188,10 @@ mod tests {
                 field(&held, "name").string_value("name").unwrap()
             })
             .collect::<Vec<_>>();
-        assert_eq!(commands, ["new", "schema", "play", "headless", "validate"]);
+        assert_eq!(
+            commands,
+            ["new", "schema", "build", "play", "headless", "validate"]
+        );
         let enums = field(&fields, "enums").object_fields("the enums").unwrap();
         for name in [
             "key",
