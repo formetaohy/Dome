@@ -1,8 +1,8 @@
 use super::AssetError;
 use super::prepare::{
-    animation_data, animation_fingerprint, atmosphere_fingerprint, decode_image, environment_data,
-    environment_fingerprint, image_fingerprint, image_source, material_fingerprint, mesh_data,
-    mesh_fingerprint, skin_data, skin_fingerprint, sound_data, sound_fingerprint,
+    animation_data, animation_fingerprint, decode_image, environment_data, environment_fingerprint,
+    image_fingerprint, image_source, material_fingerprint, mesh_data, mesh_fingerprint, skin_data,
+    skin_fingerprint, sound_data, sound_fingerprint,
 };
 use super::work::{
     Asset, Decode, Entry, Event, ImageWork, Item, Job, Ledger, Manifest, Outcome,
@@ -538,12 +538,11 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
             EnvironmentSource::Panorama(path) => {
                 let file = scene.asset(path);
                 files.insert(file.clone());
-                sources.digest(&file)
+                sources.digest(&file).ok()
             }
-            EnvironmentSource::Atmosphere(atmosphere) => Ok(atmosphere_fingerprint(atmosphere)),
-            EnvironmentSource::Capture => Ok(crate::digest::Digest::of(entry.id.as_bytes())),
+            EnvironmentSource::Atmosphere(_) | EnvironmentSource::Capture => None,
         };
-        let fingerprint = environment_fingerprint(entry, digest.as_ref().ok().copied());
+        let fingerprint = environment_fingerprint(entry, digest);
         if let Some(held) = job
             .ledger
             .get(Asset::Environment, &entry.id)

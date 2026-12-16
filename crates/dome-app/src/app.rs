@@ -229,6 +229,8 @@ struct LiveScene {
     renew: bool,
     change: Change,
     recovering: bool,
+    loader: crate::scene_loader::SceneLoader,
+    scene_pending: bool,
 }
 
 struct Reload {
@@ -311,6 +313,8 @@ impl LiveScene {
             renew: false,
             change: Change::default(),
             recovering: false,
+            loader: crate::scene_loader::SceneLoader::new(),
+            scene_pending: false,
         })
     }
 
@@ -323,6 +327,8 @@ impl LiveScene {
         self.abandoned = false;
         self.dirty.clear();
         self.changed_asset = false;
+        self.loader.cancel();
+        self.scene_pending = false;
     }
 
     fn recover(
@@ -399,7 +405,33 @@ impl LiveScene {
             self.changed_asset |= change.asset;
             self.dirty.extend(report.paths);
             if change.scene || change.prefab || change.model {
-                match Scene::load(&self.path, self.root.clone(), registry.clone()) {
+                let held = Arc::clone(registry);
+                let schema: Arc<dyn dome_scene::Schema> = held;
+                self.loader.request(&self.path, self.root.clone(), schema);
+                self.scene_pending = true;
+            }
+        }
+        if self.scene_pending {
+            let parsed = if load.blocking {
+                match self.loader.wait(load.timeout) {
+                    Some(result) => Some(result),
+                    None => {
+                        self.loader.cancel();
+                        self.scene_pending = false;
+                        self.messages.push(format!(
+                            "the scene {} parses its reload within {:?}",
+                            self.path.display(),
+                            load.timeout,
+                        ));
+                        return Some(self.reloaded());
+                    }
+                }
+            } else {
+                self.loader.poll()
+            };
+            if let Some(result) = parsed {
+                self.scene_pending = false;
+                match result {
                     Ok(scene) => self.wanted = Some(Arc::new(scene)),
                     Err(error) => {
                         self.messages.push(format!("reload: {error}"));

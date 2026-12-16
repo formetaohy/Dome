@@ -4,6 +4,7 @@ mod asset_schema;
 mod change;
 mod component;
 mod diff;
+mod digest;
 mod environment;
 pub mod field;
 mod field_schema;
@@ -62,7 +63,7 @@ pub use object::{
     FieldValue, ObjectAccess, ObjectFields, ObjectSpec, StructuredEntry, check_domain_value,
     check_field_references, check_field_scene, check_field_typed, check_field_value,
     check_object_fields, check_reference_id, check_structured, enum_values, parse_enum_field,
-    parse_optional_enum_field, parse_reference_field,
+    parse_optional_enum_field, parse_reference_field, structured_fields,
 };
 pub use reference::{
     AnimationId, AudioBusId, EnvironmentId, GraphId, ImageId, MaterialId, MeshId, ModelId, NodeId,

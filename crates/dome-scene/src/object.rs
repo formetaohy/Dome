@@ -370,6 +370,19 @@ pub trait StructuredEntry {
     fn visit_fields(&self, out: &mut Vec<(&'static str, FieldValue)>);
 }
 
+pub fn structured_fields<T: StructuredEntry>(entry: &T) -> Vec<(&'static str, FieldValue)> {
+    let mut fields = Vec::new();
+    entry.visit_fields(&mut fields);
+    let metadata = crate::asset_schema::entry_fields(T::SCHEMA);
+    assert_eq!(
+        fields.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+        metadata.iter().map(|field| field.name).collect::<Vec<_>>(),
+        "the {} visitor lists its schema fields once in order",
+        T::SCHEMA,
+    );
+    fields
+}
+
 pub fn check_structured(
     scene: &Scene,
     access: &ObjectAccess,

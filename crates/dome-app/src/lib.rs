@@ -1,5 +1,6 @@
 mod app;
 mod journal;
+mod scene_loader;
 mod time;
 
 pub use app::{App, AppConfig, ClearColor, Exit, HeadlessConfig, SceneConfig};

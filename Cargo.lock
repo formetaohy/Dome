@@ -558,6 +558,7 @@ name = "dome-scene"
 version = "0.1.1"
 dependencies = [
  "dome-animation",
+ "dome-ecs",
  "dome-gltf",
  "dome-material",
  "dome-math",

@@ -1,8 +1,27 @@
+use crate::access::Access;
 use crate::system::System;
+use crate::view::WorldView;
 use crate::world::World;
 
+type SharedRun = Box<dyn FnMut(&mut WorldView) + Send>;
+
+enum Entry {
+    Exclusive(Box<dyn System>),
+    Shared { access: Access, run: SharedRun },
+}
+
+#[derive(Clone, Copy)]
+struct WorldPointer(*mut World);
+unsafe impl Send for WorldPointer {}
+
+impl WorldPointer {
+    fn raw(self) -> *mut World {
+        self.0
+    }
+}
+
 pub struct Schedule {
-    systems: Vec<Box<dyn System>>,
+    systems: Vec<Option<Entry>>,
 }
 
 impl Schedule {
@@ -13,27 +32,466 @@ impl Schedule {
     }
 
     pub fn add(&mut self, system: impl System) -> &mut Self {
-        self.systems.push(Box::new(system));
+        self.systems.push(Some(Entry::Exclusive(Box::new(system))));
+        self
+    }
+
+    pub fn add_parallel(
+        &mut self,
+        access: Access,
+        run: impl FnMut(&mut WorldView) + Send + 'static,
+    ) -> &mut Self {
+        assert!(
+            !access.is_exclusive(),
+            "a parallel system declares the resources and columns it touches, not exclusive access",
+        );
+        self.systems.push(Some(Entry::Shared {
+            access,
+            run: Box::new(run),
+        }));
         self
     }
 
     pub fn run(&mut self, world: &mut World) {
-        for system in &mut self.systems {
-            system.run(world);
+        for batch in self.batches() {
+            self.run_batch(&batch, world);
+        }
+    }
+
+    fn batches(&self) -> Vec<Vec<usize>> {
+        let mut batches = Vec::new();
+        let mut current = Vec::new();
+        for (at, slot) in self.systems.iter().enumerate() {
+            let Some(entry) = slot else {
+                continue;
+            };
+            match entry {
+                Entry::Exclusive(_) => {
+                    flush(&mut batches, &mut current);
+                    batches.push(vec![at]);
+                }
+                Entry::Shared { access, .. } => {
+                    let conflict = current.iter().any(|&held| {
+                        let Some(Entry::Shared { access: other, .. }) = &self.systems[held] else {
+                            unreachable!("a planned shared batch holds shared systems")
+                        };
+                        access.conflicts(other)
+                    });
+                    if conflict {
+                        flush(&mut batches, &mut current);
+                    }
+                    current.push(at);
+                }
+            }
+        }
+        flush(&mut batches, &mut current);
+        batches
+    }
+
+    fn run_batch(&mut self, batch: &[usize], world: &mut World) {
+        match batch {
+            [at] => self.run_one(*at, world),
+            many => {
+                let pointer = WorldPointer(world as *mut World);
+                std::thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(many.len());
+                    for &at in many {
+                        let Some(Entry::Shared { access, run }) = self.systems[at].take() else {
+                            unreachable!("a planned shared batch holds shared systems")
+                        };
+                        handles.push((
+                            at,
+                            scope.spawn(move || {
+                                let mut view = WorldView::new(pointer.raw(), access.clone());
+                                let mut run = run;
+                                run(&mut view);
+                                (access, run)
+                            }),
+                        ));
+                    }
+                    for (at, handle) in handles {
+                        let (access, run) = handle
+                            .join()
+                            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+                        self.systems[at] = Some(Entry::Shared { access, run });
+                    }
+                });
+            }
+        }
+    }
+
+    fn run_one(&mut self, at: usize, world: &mut World) {
+        let entry = self.systems[at]
+            .take()
+            .expect("a scheduled system occupies its slot");
+        match entry {
+            Entry::Exclusive(mut system) => {
+                system.run(world);
+                self.systems[at] = Some(Entry::Exclusive(system));
+            }
+            Entry::Shared { access, mut run } => {
+                let pointer = WorldPointer(world as *mut World);
+                let mut view = WorldView::new(pointer.raw(), access.clone());
+                run(&mut view);
+                self.systems[at] = Some(Entry::Shared { access, run });
+            }
         }
     }
 
     pub fn len(&self) -> usize {
-        self.systems.len()
+        self.systems.iter().filter(|slot| slot.is_some()).count()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.systems.is_empty()
+        self.len() == 0
+    }
+}
+
+fn flush(batches: &mut Vec<Vec<usize>>, current: &mut Vec<usize>) {
+    if !current.is_empty() {
+        batches.push(std::mem::take(current));
     }
 }
 
 impl Default for Schedule {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::query::ChangeCursor;
+    use crate::state::{State, StateHasher};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct First(u32);
+
+    impl State for First {
+        fn feed_state(&self, state: &mut StateHasher) {
+            state.feed_u32(self.0);
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Second(u32);
+
+    impl State for Second {
+        fn feed_state(&self, state: &mut StateHasher) {
+            state.feed_u32(self.0);
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Total(u32);
+
+    impl State for Total {
+        fn feed_state(&self, state: &mut StateHasher) {
+            state.feed_u32(self.0);
+        }
+    }
+
+    fn digest(world: &World) -> u64 {
+        let mut state = StateHasher::new();
+        world.feed_state(&mut state);
+        state.finish()
+    }
+
+    #[test]
+    fn access_sets_detect_component_and_resource_conflicts() {
+        let read_first = Access::new().read_component::<First>();
+        let write_first = Access::new().write_component::<First>();
+        let write_second = Access::new().write_component::<Second>();
+        assert!(!read_first.conflicts(&read_first));
+        assert!(read_first.conflicts(&write_first));
+        assert!(write_first.conflicts(&write_first));
+        assert!(!write_first.conflicts(&write_second));
+        let read_total = Access::new().read_resource::<Total>();
+        let write_total = Access::new().write_resource::<Total>();
+        assert!(!read_total.conflicts(&read_total));
+        assert!(read_total.conflicts(&write_total));
+        assert!(write_total.conflicts(&write_total));
+        assert!(!write_total.conflicts(&write_first));
+        assert!(Access::exclusive().conflicts(&Access::new()));
+        assert!(Access::new().conflicts(&Access::exclusive()));
+    }
+
+    #[test]
+    fn disjoint_systems_run_at_the_same_time() {
+        let mut world = World::new();
+        for at in 0..8 {
+            let entity = world.spawn();
+            world.insert(entity, First(at));
+            world.insert(entity, Second(at));
+        }
+        let active = Arc::new(AtomicUsize::new(0));
+        let overlap = Arc::new(AtomicUsize::new(0));
+        let met = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let rendezvous = |active: &Arc<AtomicUsize>,
+                          overlap: &Arc<AtomicUsize>,
+                          met: &Arc<std::sync::atomic::AtomicBool>| {
+            let active = Arc::clone(active);
+            let overlap = Arc::clone(overlap);
+            let met = Arc::clone(met);
+            move || {
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                if now == 2 {
+                    overlap.store(1, Ordering::SeqCst);
+                    met.store(true, Ordering::SeqCst);
+                }
+                let deadline = Instant::now() + Duration::from_secs(1);
+                while !met.load(Ordering::SeqCst) && Instant::now() < deadline {
+                    std::hint::spin_loop();
+                }
+                active.fetch_sub(1, Ordering::SeqCst);
+            }
+        };
+        let rendezvous_first = rendezvous(&active, &overlap, &met);
+        let rendezvous_second = rendezvous(&active, &overlap, &met);
+        let mut schedule = Schedule::new();
+        schedule.add_parallel(Access::new().write_component::<First>(), move |view| {
+            rendezvous_first();
+            for (_, mut value) in view.iter_mut::<First>() {
+                value.0 += 1;
+            }
+        });
+        schedule.add_parallel(Access::new().write_component::<Second>(), move |view| {
+            rendezvous_second();
+            for (_, mut value) in view.iter_mut::<Second>() {
+                value.0 += 2;
+            }
+        });
+        schedule.run(&mut world);
+        assert_eq!(overlap.load(Ordering::SeqCst), 1);
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+        for at in 0..8u32 {
+            let entity = world.entities().nth(at as usize).unwrap();
+            assert_eq!(world.get::<First>(entity), Some(&First(at + 1)));
+            assert_eq!(world.get::<Second>(entity), Some(&Second(at + 2)));
+        }
+    }
+
+    #[test]
+    fn conflicting_systems_keep_insertion_order() {
+        let mut world = World::new();
+        let entity = world.spawn();
+        world.insert(entity, First(0));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut schedule = Schedule::new();
+        for label in ["first", "second"] {
+            let log = Arc::clone(&log);
+            schedule.add_parallel(Access::new().write_component::<First>(), move |view| {
+                log.lock().unwrap().push(label);
+                for (_, mut value) in view.iter_mut::<First>() {
+                    value.0 += 1;
+                }
+            });
+        }
+        schedule.run(&mut world);
+        assert_eq!(world.get::<First>(entity), Some(&First(2)));
+        assert_eq!(*log.lock().unwrap(), ["first", "second"]);
+    }
+
+    #[test]
+    fn exclusive_systems_separate_shared_batches() {
+        let mut world = World::new();
+        let entity = world.spawn();
+        world.insert(entity, First(0));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut schedule = Schedule::new();
+        let left = Arc::clone(&log);
+        schedule.add_parallel(Access::new().write_component::<First>(), move |view| {
+            left.lock().unwrap().push("left");
+            for (_, mut value) in view.iter_mut::<First>() {
+                value.0 = value.0 * 10 + 1;
+            }
+        });
+        let middle = Arc::clone(&log);
+        schedule.add(move |world: &mut World| {
+            middle.lock().unwrap().push("middle");
+            world.insert(entity, First(world.get::<First>(entity).unwrap().0 + 100));
+        });
+        let right = Arc::clone(&log);
+        schedule.add_parallel(Access::new().write_component::<First>(), move |view| {
+            right.lock().unwrap().push("right");
+            for (_, mut value) in view.iter_mut::<First>() {
+                value.0 = value.0 * 10 + 2;
+            }
+        });
+        schedule.run(&mut world);
+        assert_eq!(*log.lock().unwrap(), ["left", "middle", "right"]);
+        assert_eq!(world.get::<First>(entity), Some(&First(1012)));
+    }
+
+    #[test]
+    #[should_panic(expected = "without declaring it")]
+    fn parallel_systems_fail_fast_on_undeclared_writes() {
+        let mut world = World::new();
+        let entity = world.spawn();
+        world.insert(entity, First(1));
+        world.insert(entity, Second(2));
+        let mut schedule = Schedule::new();
+        schedule.add_parallel(Access::new().read_component::<First>(), move |view| {
+            let _ = view.get_mut::<Second>(entity);
+        });
+        schedule.run(&mut world);
+    }
+
+    #[test]
+    #[should_panic(expected = "without declaring it")]
+    fn parallel_systems_fail_fast_on_undeclared_reads() {
+        let mut world = World::new();
+        let entity = world.spawn();
+        world.insert(entity, First(1));
+        let mut schedule = Schedule::new();
+        schedule.add_parallel(Access::new().write_component::<Second>(), move |view| {
+            let _ = view.get::<First>(entity);
+        });
+        schedule.run(&mut world);
+    }
+
+    #[test]
+    #[should_panic(expected = "not exclusive access")]
+    fn parallel_systems_reject_exclusive_access() {
+        let mut schedule = Schedule::new();
+        schedule.add_parallel(Access::exclusive(), |_| {});
+    }
+
+    #[test]
+    fn parallel_systems_share_readers_and_serialize_a_writer() {
+        let mut world = World::new();
+        let entity = world.spawn();
+        world.insert(entity, First(7));
+        let readers = Arc::new(AtomicUsize::new(0));
+        let overlap = Arc::new(AtomicUsize::new(0));
+        let met = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut schedule = Schedule::new();
+        for _ in 0..2 {
+            let readers = Arc::clone(&readers);
+            let overlap = Arc::clone(&overlap);
+            let met = Arc::clone(&met);
+            schedule.add_parallel(Access::new().read_component::<First>(), move |view| {
+                assert_eq!(view.get::<First>(entity), Some(&First(7)));
+                let now = readers.fetch_add(1, Ordering::SeqCst) + 1;
+                if now == 2 {
+                    overlap.store(1, Ordering::SeqCst);
+                    met.store(true, Ordering::SeqCst);
+                }
+                let deadline = Instant::now() + Duration::from_secs(1);
+                while !met.load(Ordering::SeqCst) && Instant::now() < deadline {
+                    std::hint::spin_loop();
+                }
+                readers.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+        schedule.add_parallel(Access::new().write_component::<First>(), move |view| {
+            for (_, mut value) in view.iter_mut::<First>() {
+                value.0 += 1;
+            }
+        });
+        schedule.run(&mut world);
+        assert_eq!(overlap.load(Ordering::SeqCst), 1);
+        assert_eq!(readers.load(Ordering::SeqCst), 0);
+        assert_eq!(world.get::<First>(entity), Some(&First(8)));
+    }
+
+    #[test]
+    fn parallel_writes_keep_a_deterministic_digest() {
+        let build = || {
+            let mut world = World::new();
+            for at in 0..64u32 {
+                let entity = world.spawn();
+                world.insert(entity, First(at));
+                world.insert(entity, Second(at * 3));
+            }
+            world
+        };
+        let configure = |schedule: &mut Schedule| {
+            schedule.add_parallel(Access::new().write_component::<First>(), |view| {
+                for (_, mut value) in view.iter_mut::<First>() {
+                    value.0 = value.0.wrapping_mul(3).wrapping_add(1);
+                }
+            });
+            schedule.add_parallel(Access::new().write_component::<Second>(), |view| {
+                for (_, mut value) in view.iter_mut::<Second>() {
+                    value.0 = value.0.wrapping_add(5);
+                }
+            });
+            schedule.add_parallel(
+                Access::new()
+                    .read_component::<First>()
+                    .write_resource::<Total>(),
+                |view| {
+                    let sum = view.iter::<First>().map(|(_, value)| value.0).sum();
+                    *view.resource_mut::<Total>().unwrap() = Total(sum);
+                },
+            );
+        };
+        let mut left = build();
+        left.insert_resource(Total(0));
+        let mut right = build();
+        right.insert_resource(Total(0));
+        let mut left_schedule = Schedule::new();
+        configure(&mut left_schedule);
+        let mut right_schedule = Schedule::new();
+        configure(&mut right_schedule);
+        for _ in 0..5 {
+            left_schedule.run(&mut left);
+            right_schedule.run(&mut right);
+            assert_eq!(digest(&left), digest(&right));
+        }
+    }
+
+    #[test]
+    fn systems_observe_each_others_changes_and_clear_their_cursor() {
+        let mut world = World::new();
+        for _ in 0..4u32 {
+            let entity = world.spawn();
+            world.insert(entity, First(0));
+        }
+        let seen_changed = Arc::new(Mutex::new(Vec::new()));
+        let seen_added = Arc::new(Mutex::new(Vec::new()));
+        let changed = Arc::clone(&seen_changed);
+        let added = Arc::clone(&seen_added);
+        let mut cursor = ChangeCursor::new();
+        let mut schedule = Schedule::new();
+        schedule.add_parallel(Access::new().write_component::<First>(), |view| {
+            for (_, mut value) in view.iter_mut::<First>() {
+                if value.0 == 0 {
+                    value.0 = 1;
+                }
+            }
+        });
+        schedule.add_parallel(Access::new().read_component::<First>(), move |view| {
+            let mut observer = std::mem::take(&mut cursor);
+            let changed_now = view
+                .changed::<First>(&mut observer)
+                .map(|(entity, value)| (entity.index(), value.0))
+                .collect::<Vec<_>>();
+            let added_now = view
+                .added::<First>(&mut observer)
+                .map(|(entity, value)| (entity.index(), value.0))
+                .collect::<Vec<_>>();
+            changed.lock().unwrap().extend(changed_now);
+            added.lock().unwrap().extend(added_now);
+            cursor = observer;
+        });
+        schedule.run(&mut world);
+        assert_eq!(seen_changed.lock().unwrap().len(), 4);
+        assert_eq!(seen_added.lock().unwrap().len(), 4);
+        seen_changed.lock().unwrap().clear();
+        seen_added.lock().unwrap().clear();
+        schedule.run(&mut world);
+        assert!(seen_changed.lock().unwrap().is_empty());
+        assert!(seen_added.lock().unwrap().is_empty());
+        let fresh = world.spawn();
+        world.insert(fresh, First(0));
+        schedule.run(&mut world);
+        assert_eq!(*seen_changed.lock().unwrap(), [(fresh.index(), 1)]);
+        assert_eq!(*seen_added.lock().unwrap(), [(fresh.index(), 1)]);
     }
 }

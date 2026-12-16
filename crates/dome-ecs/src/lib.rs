@@ -1,16 +1,20 @@
+mod access;
 mod column;
 mod component;
 mod entity;
 mod hierarchy;
 mod morph;
 mod overrides;
+mod query;
 mod resource;
 mod schedule;
 mod state;
 mod system;
+mod view;
 mod world;
 
-pub use column::{Column, Iter, IterMut};
+pub use access::Access;
+pub use column::{Added, Changed, Column, Iter, IterMut};
 pub use component::Component;
 
 pub use entity::{Entity, EntityAllocator};
@@ -23,8 +27,10 @@ pub use morph::MorphWeights;
 pub use overrides::{
     ColorOverride, IntensityOverride, RangeOverride, SpotInnerOverride, SpotOuterOverride,
 };
+pub use query::ChangeCursor;
 pub use resource::Resource;
 pub use schedule::Schedule;
 pub use state::{State, StateHasher};
 pub use system::System;
+pub use view::WorldView;
 pub use world::{Columns, ColumnsMut, World};

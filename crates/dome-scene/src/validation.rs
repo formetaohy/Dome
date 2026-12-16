@@ -576,6 +576,15 @@ mod tests {
             scale: Vec2::new(2.0, 3.0),
         };
         assert_eq!(visited(&transform), declared("material.texture_transform"));
+        let vertex = dome_render::Vertex {
+            position: [0.0, 0.0, 0.0],
+            normal: [0.0, 1.0, 0.0],
+            uv: [0.0, 0.0],
+            uv1: [0.0, 0.0],
+            color: [1.0; 4],
+            tangent: [0.0; 4],
+        };
+        assert_eq!(visited(&vertex), declared("mesh.vertex"));
     }
 
     #[test]

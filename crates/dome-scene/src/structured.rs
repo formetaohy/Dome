@@ -245,3 +245,16 @@ impl StructuredEntry for dome_material::TextureTransform {
         out.push(("scale", FieldValue::Vector(self.scale.to_array().to_vec())));
     }
 }
+
+impl StructuredEntry for dome_render::Vertex {
+    const SCHEMA: &'static str = "mesh.vertex";
+
+    fn visit_fields(&self, out: &mut Vec<(&'static str, FieldValue)>) {
+        out.push(("position", FieldValue::Vector(self.position.to_vec())));
+        out.push(("normal", FieldValue::Vector(self.normal.to_vec())));
+        out.push(("uv", FieldValue::Vector(self.uv.to_vec())));
+        out.push(("uv1", FieldValue::Vector(self.uv1.to_vec())));
+        out.push(("color", FieldValue::Vector(self.color.to_vec())));
+        out.push(("tangent", FieldValue::Vector(self.tangent.to_vec())));
+    }
+}

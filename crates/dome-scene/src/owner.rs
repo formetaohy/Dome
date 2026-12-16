@@ -20,6 +20,10 @@ impl Owners {
         Self::default()
     }
 
+    pub(crate) fn entries(&self) -> &[Owned] {
+        &self.entries
+    }
+
     pub(crate) fn get(&self, kind: ReferenceKind, id: &str) -> Option<&Owned> {
         self.index
             .get(&kind)

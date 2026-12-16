@@ -51,6 +51,7 @@ impl NodeMap {
 
 impl State for NodeMap {
     fn feed_state(&self, state: &mut StateHasher) {
+        self.scene.feed_state(state);
         let mut nodes = self
             .scene
             .nodes()
@@ -171,6 +172,40 @@ mod tests {
         let first = build(false);
         let second = build(false);
         let changed = build(true);
+        assert_eq!(digest(&first), digest(&second));
+        assert_ne!(digest(&first), digest(&changed));
+    }
+
+    fn scene_with_material(roughness: f32) -> Arc<Scene> {
+        Arc::new(
+            Scene::parse(
+                &format!(
+                    "format = \"dome_prefab\"\nimages = []\nmeshes = []\n[[materials]]\nid = \"paint\"\nroughness = {roughness}\n[[nodes]]\nid = \"one\"\n[[nodes]]\nid = \"two\"\n"
+                ),
+                ".",
+                "the material scene",
+                Arc::new(crate::Registry::default()),
+            )
+            .expect("the prefab parses"),
+        )
+    }
+
+    #[test]
+    fn node_map_state_covers_the_scene_assets() {
+        let build = |scene: Arc<Scene>| {
+            let mut world = World::new();
+            let one = world.spawn();
+            let two = world.spawn();
+            world.insert_resource(NodeMap::new(
+                scene,
+                Arc::from(vec![one, two]),
+                Arc::from(vec![(String::from("paint"), one)]),
+            ));
+            world
+        };
+        let first = build(scene_with_material(0.4));
+        let second = build(scene_with_material(0.4));
+        let changed = build(scene_with_material(0.6));
         assert_eq!(digest(&first), digest(&second));
         assert_ne!(digest(&first), digest(&changed));
     }

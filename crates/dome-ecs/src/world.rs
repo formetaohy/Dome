@@ -9,9 +9,10 @@ use crate::hierarchy::{
 use crate::resource::Resource;
 use crate::state::StateHasher;
 use std::any::{Any, TypeId};
+use std::cell::UnsafeCell;
 use std::collections::HashMap;
 
-trait ErasedColumn: Send + Sync {
+pub(crate) trait ErasedColumn: Send + Sync {
     fn remove_entity(&mut self, entity: Entity);
     fn drain_marks(&mut self, out: &mut Vec<Entity>);
     fn as_any(&self) -> &dyn Any;
@@ -67,11 +68,19 @@ impl<T: Component> ErasedColumn for Column<T> {
     }
 }
 
-struct Resident {
+pub(crate) struct Resident {
     name: &'static str,
-    value: Box<dyn Any + Send + Sync>,
+    pub(crate) value: Box<dyn Any + Send + Sync>,
     feed: fn(&dyn Any, &mut StateHasher),
 }
+
+pub(crate) struct ColumnCell(pub(crate) UnsafeCell<Box<dyn ErasedColumn>>);
+unsafe impl Send for ColumnCell {}
+unsafe impl Sync for ColumnCell {}
+
+pub(crate) struct ResidentCell(pub(crate) UnsafeCell<Resident>);
+unsafe impl Send for ResidentCell {}
+unsafe impl Sync for ResidentCell {}
 
 fn feed_resource<T: Resource>(value: &dyn Any, state: &mut StateHasher) {
     value
@@ -82,11 +91,11 @@ fn feed_resource<T: Resource>(value: &dyn Any, state: &mut StateHasher) {
 
 #[derive(Default)]
 pub struct World {
-    entities: EntityAllocator,
-    columns: Vec<Box<dyn ErasedColumn>>,
-    types: Vec<TypeId>,
-    index: HashMap<TypeId, usize>,
-    resources: HashMap<TypeId, Resident>,
+    pub(crate) entities: EntityAllocator,
+    pub(crate) columns: Vec<ColumnCell>,
+    pub(crate) types: Vec<TypeId>,
+    pub(crate) index: HashMap<TypeId, usize>,
+    pub(crate) resources: HashMap<TypeId, ResidentCell>,
     dead: Vec<Entity>,
     despawn_generation: u64,
     pub(crate) propagation: Propagation,
@@ -197,7 +206,8 @@ fn resolve_columns_mut<'a>(
     resolved.resize_with(wanted.len(), || None);
     for (col_at, column) in world.columns.iter_mut().enumerate() {
         if let Some(at) = locate[col_at] {
-            resolved[at] = Some(&mut **column);
+            let erased: &'a mut dyn ErasedColumn = &mut **column.0.get_mut();
+            resolved[at] = Some(erased);
         }
     }
     resolved
@@ -280,7 +290,7 @@ impl World {
         for dead in &held {
             self.tree.release(*dead);
             for column in &mut self.columns {
-                column.remove_entity(*dead);
+                column.0.get_mut().remove_entity(*dead);
             }
             self.note(*dead);
             self.entities.release(*dead);
@@ -325,9 +335,9 @@ impl World {
         let mut transformed = std::mem::take(&mut self.written_transforms);
         for (at, column) in self.columns.iter_mut().enumerate() {
             if self.types[at] == TypeId::of::<LocalTransform>() {
-                column.drain_marks(&mut transformed);
+                column.0.get_mut().drain_marks(&mut transformed);
             } else {
-                column.drain_marks(&mut written);
+                column.0.get_mut().drain_marks(&mut written);
             }
         }
         for entity in written.drain(..) {
@@ -412,6 +422,8 @@ impl World {
         }
         let index = *self.index.get(&TypeId::of::<T>())?;
         self.columns[index]
+            .0
+            .get_mut()
             .as_any_mut()
             .downcast_mut::<Column<T>>()?
             .remove(entity)
@@ -429,6 +441,8 @@ impl World {
         );
         let index = *self.index.get(&TypeId::of::<T>())?;
         self.columns[index]
+            .0
+            .get_mut()
             .as_any_mut()
             .downcast_mut::<Column<T>>()?
             .get_mut(entity)
@@ -449,7 +463,19 @@ impl World {
 
     pub fn column<T: Component>(&self) -> Option<&Column<T>> {
         let index = *self.index.get(&TypeId::of::<T>())?;
-        self.columns[index].as_any().downcast_ref()
+        let cell = self.columns.get(index)?;
+        let erased: &dyn ErasedColumn = unsafe { &**cell.0.get() };
+        erased.as_any().downcast_ref()
+    }
+
+    pub(crate) unsafe fn shared_column_ptr<T: Component>(&self) -> Option<*mut Column<T>> {
+        let index = *self.index.get(&TypeId::of::<T>())?;
+        let cell = self.columns.get(index)?;
+        let erased: &mut Box<dyn ErasedColumn> = unsafe { &mut *cell.0.get() };
+        erased
+            .as_any_mut()
+            .downcast_mut()
+            .map(|held: &mut Column<T>| held as *mut Column<T>)
     }
 
     pub fn columns<'a, T: Columns<'a>>(&'a self) -> T::Output {
@@ -466,7 +492,11 @@ impl World {
             "the parent column belongs to the hierarchy index",
         );
         let index = *self.index.get(&TypeId::of::<T>())?;
-        self.columns[index].as_any_mut().downcast_mut::<Column<T>>()
+        self.columns[index]
+            .0
+            .get_mut()
+            .as_any_mut()
+            .downcast_mut::<Column<T>>()
     }
 
     pub fn detach_column<T: Component>(&mut self) -> Option<Column<T>> {
@@ -483,6 +513,8 @@ impl World {
         }
         Some(
             *column
+                .0
+                .into_inner()
                 .into_any()
                 .downcast::<Column<T>>()
                 .expect("a column keeps the component type it was created for"),
@@ -501,7 +533,8 @@ impl World {
         );
         self.index.insert(key, self.columns.len());
         self.types.push(key);
-        self.columns.push(Box::new(column));
+        self.columns
+            .push(ColumnCell(UnsafeCell::new(Box::new(column))));
     }
 
     pub(crate) fn reposition(&mut self, entity: Entity) {
@@ -544,6 +577,8 @@ impl World {
         }
         let index = *self.index.get(&TypeId::of::<T>())?;
         self.columns[index]
+            .0
+            .get_mut()
             .as_any_mut()
             .downcast_mut::<Column<T>>()?
             .remove(entity)
@@ -571,26 +606,35 @@ impl World {
     }
 
     pub fn insert_resource<T: Resource>(&mut self, resource: T) -> Option<T> {
-        self.resources
-            .insert(
-                TypeId::of::<T>(),
-                Resident {
-                    name: std::any::type_name::<T>(),
-                    value: Box::new(resource),
-                    feed: feed_resource::<T>,
-                },
-            )
-            .map(|held| {
-                *held
-                    .value
-                    .downcast::<T>()
-                    .expect("a resource keeps the type it was inserted with")
-            })
+        let key = TypeId::of::<T>();
+        let resident = Resident {
+            name: std::any::type_name::<T>(),
+            value: Box::new(resource),
+            feed: feed_resource::<T>,
+        };
+        match self.resources.get_mut(&key) {
+            Some(cell) => {
+                let held = std::mem::replace(cell.0.get_mut(), resident);
+                Some(
+                    *held
+                        .value
+                        .downcast::<T>()
+                        .expect("a resource keeps the type it was inserted with"),
+                )
+            }
+            None => {
+                self.resources
+                    .insert(key, ResidentCell(UnsafeCell::new(resident)));
+                None
+            }
+        }
     }
 
     pub fn remove_resource<T: Resource>(&mut self) -> Option<T> {
         self.resources.remove(&TypeId::of::<T>()).map(|held| {
             *held
+                .0
+                .into_inner()
                 .value
                 .downcast::<T>()
                 .expect("a resource keeps the type it was inserted with")
@@ -599,15 +643,28 @@ impl World {
 
     pub fn resource<T: Resource>(&self) -> Option<&T> {
         self.resources.get(&TypeId::of::<T>()).map(|held| {
-            held.value
+            let resident: &Resident = unsafe { &*held.0.get() };
+            resident
+                .value
                 .downcast_ref::<T>()
                 .expect("a resource keeps the type it was inserted with")
         })
     }
 
+    pub(crate) unsafe fn shared_resource_ptr<T: Resource>(&self) -> Option<*mut T> {
+        let cell = self.resources.get(&TypeId::of::<T>())?;
+        let resident: &mut Resident = unsafe { &mut *cell.0.get() };
+        resident
+            .value
+            .downcast_mut::<T>()
+            .map(|held| held as *mut T)
+    }
+
     pub fn resource_mut<T: Resource>(&mut self) -> Option<&mut T> {
         self.resources.get_mut(&TypeId::of::<T>()).map(|held| {
-            held.value
+            held.0
+                .get_mut()
+                .value
                 .downcast_mut::<T>()
                 .expect("a resource keeps the type it was inserted with")
         })
@@ -622,13 +679,18 @@ impl World {
             .columns
             .iter()
             .enumerate()
-            .filter(|(_, column)| column.len() > 0)
-            .map(|(at, column)| (column.name(), at))
+            .map(|(at, column)| {
+                let erased: &dyn ErasedColumn = unsafe { &**column.0.get() };
+                (erased, at)
+            })
+            .filter(|(column, _)| column.len() > 0)
+            .map(|(column, at)| (column.name(), at))
             .collect::<Vec<_>>();
         columns.sort_by_key(|(name, _)| *name);
         for (name, at) in columns {
             state.feed_text(name);
-            self.columns[at].feed_state(state);
+            let erased: &dyn ErasedColumn = unsafe { &**self.columns[at].0.get() };
+            erased.feed_state(state);
         }
         state.feed_u64(self.journal.len() as u64);
         for entity in &self.journal {
@@ -641,7 +703,10 @@ impl World {
         let mut resources = self
             .resources
             .values()
-            .map(|held| (held.name, held))
+            .map(|held| {
+                let resident: &Resident = unsafe { &*held.0.get() };
+                (resident.name, resident)
+            })
             .collect::<Vec<_>>();
         resources.sort_by_key(|(name, _)| *name);
         for (name, held) in resources {
@@ -696,12 +761,15 @@ impl World {
             index
         } else {
             let index = self.columns.len();
-            self.columns.push(Box::new(Column::<T>::new()));
+            self.columns
+                .push(ColumnCell(UnsafeCell::new(Box::new(Column::<T>::new()))));
             self.types.push(key);
             self.index.insert(key, index);
             index
         };
         self.columns[index]
+            .0
+            .get_mut()
             .as_any_mut()
             .downcast_mut()
             .expect("a column keeps the component type it was created for")

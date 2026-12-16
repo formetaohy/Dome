@@ -413,30 +413,32 @@ pub(super) fn environment_data(
     }
 }
 
-pub(super) fn atmosphere_fingerprint(atmosphere: &dome_render::environment::Atmosphere) -> Digest {
-    let mut fingerprint = Digest::builder();
-    fingerprint
-        .text("atmosphere")
-        .number(u64::from(dome_render::environment::MODEL_VERSION))
-        .number(atmosphere.sun_elevation.to_bits() as u64)
-        .number(atmosphere.sun_azimuth.to_bits() as u64)
-        .number(atmosphere.sun_intensity.to_bits() as u64)
-        .number(atmosphere.rayleigh.to_bits() as u64)
-        .number(atmosphere.mie.to_bits() as u64)
-        .number(atmosphere.mie_anisotropy.to_bits() as u64)
-        .number(atmosphere.ozone.to_bits() as u64)
-        .number(atmosphere.ground_albedo.x.to_bits() as u64)
-        .number(atmosphere.ground_albedo.y.to_bits() as u64)
-        .number(atmosphere.ground_albedo.z.to_bits() as u64)
-        .number(atmosphere.altitude.to_bits() as u64);
-    fingerprint.finish()
-}
-
 pub(super) fn environment_fingerprint(entry: &EnvironmentEntry, digest: Option<Digest>) -> Digest {
     let mut fingerprint = Digest::builder();
     fingerprint.text("environment").text(&entry.id);
-    if let Some(path) = entry.panorama() {
-        fingerprint.text(&path.to_string_lossy());
+    match &entry.source {
+        EnvironmentSource::Panorama(path) => {
+            fingerprint.text("panorama").text(&path.to_string_lossy());
+        }
+        EnvironmentSource::Atmosphere(atmosphere) => {
+            fingerprint.text("atmosphere");
+            fingerprint
+                .number(u64::from(dome_render::environment::MODEL_VERSION))
+                .number(u64::from(atmosphere.sun_elevation.to_bits()))
+                .number(u64::from(atmosphere.sun_azimuth.to_bits()))
+                .number(u64::from(atmosphere.sun_intensity.to_bits()))
+                .number(u64::from(atmosphere.rayleigh.to_bits()))
+                .number(u64::from(atmosphere.mie.to_bits()))
+                .number(u64::from(atmosphere.mie_anisotropy.to_bits()))
+                .number(u64::from(atmosphere.ozone.to_bits()))
+                .number(u64::from(atmosphere.ground_albedo.x.to_bits()))
+                .number(u64::from(atmosphere.ground_albedo.y.to_bits()))
+                .number(u64::from(atmosphere.ground_albedo.z.to_bits()))
+                .number(u64::from(atmosphere.altitude.to_bits()));
+        }
+        EnvironmentSource::Capture => {
+            fingerprint.text("capture");
+        }
     }
     match digest {
         Some(digest) => fingerprint.digest(digest),
@@ -498,18 +500,22 @@ pub(super) fn material_fingerprint(entry: &MaterialEntry, images: &[Digest]) -> 
             }
         }
     }
-    for held in asset.textures() {
-        match held {
-            Some(held) => digest
-                .text(held.image.as_str())
-                .number(held.coordinate.index() as u64)
-                .number(held.transform.offset.x.to_bits() as u64)
-                .number(held.transform.offset.y.to_bits() as u64)
-                .number(held.transform.rotation.to_bits() as u64)
-                .number(held.transform.scale.x.to_bits() as u64)
-                .number(held.transform.scale.y.to_bits() as u64),
-            None => digest.number(0),
-        };
+    for slot in dome_material::TextureSlot::ALL {
+        digest.text(slot.name());
+        match asset.texture(slot) {
+            Some(held) => {
+                digest
+                    .text(held.image.as_str())
+                    .text(held.coordinate.name());
+                for (name, value) in dome_scene::structured_fields(&held.transform) {
+                    digest.text(name);
+                    field_value_digest(&mut digest, &value);
+                }
+            }
+            None => {
+                digest.number(0);
+            }
+        }
     }
     for image in images {
         digest.digest(*image);
@@ -546,6 +552,14 @@ pub(super) fn mesh_fingerprint(entry: &MeshEntry, model: Option<Digest>) -> Dige
         Some(model) => digest.digest(model),
         None => digest.number(0),
     };
+    match entry.asset.skin() {
+        Some(skin) => {
+            digest.number(1).number(u64::from(skin.joint_bound()));
+        }
+        None => {
+            digest.number(0);
+        }
+    }
     digest.finish()
 }
 
@@ -635,23 +649,69 @@ fn address_code(mode: AddressMode) -> u64 {
 }
 
 fn vertex_digest(digest: &mut DigestBuilder, vertex: &Vertex) {
-    for value in vertex.position {
-        digest.number(value.to_bits() as u64);
+    digest.text("vertices");
+    for (name, value) in dome_scene::structured_fields(vertex) {
+        digest.text(name);
+        field_value_digest(digest, &value);
     }
-    for value in vertex.normal {
-        digest.number(value.to_bits() as u64);
-    }
-    for value in vertex.uv {
-        digest.number(value.to_bits() as u64);
-    }
-    for value in vertex.uv1 {
-        digest.number(value.to_bits() as u64);
-    }
-    for value in vertex.color {
-        digest.number(value.to_bits() as u64);
-    }
-    for value in vertex.tangent {
-        digest.number(value.to_bits() as u64);
+}
+
+fn field_value_digest(digest: &mut DigestBuilder, value: &dome_scene::FieldValue) {
+    use dome_scene::{FieldValue, Value};
+    digest.text(value.kind());
+    match value {
+        FieldValue::Bool(value) => {
+            digest.number(u64::from(*value));
+        }
+        FieldValue::Whole(value) => {
+            digest.number(*value);
+        }
+        FieldValue::Number(value) => {
+            digest.number(u64::from(value.to_bits()));
+        }
+        FieldValue::Text(text) => {
+            digest.text(text);
+        }
+        FieldValue::Texts(texts) => {
+            digest.number(texts.len() as u64);
+            for text in texts {
+                digest.text(text);
+            }
+        }
+        FieldValue::Vector(values) => {
+            digest.number(values.len() as u64);
+            for value in values {
+                digest.number(u64::from(value.to_bits()));
+            }
+        }
+        FieldValue::Object => {}
+        FieldValue::Objects(count) => {
+            digest.number(*count as u64);
+        }
+        FieldValue::Value(value) => {
+            digest.text(value.kind());
+            match value {
+                Value::Number(held) => {
+                    digest.number(u64::from(held.to_bits()));
+                }
+                Value::Bool(held) => {
+                    digest.number(u64::from(*held));
+                }
+                Value::Text(held) => {
+                    digest.text(held);
+                }
+                Value::Vector(vector) => {
+                    for held in vector.to_array() {
+                        digest.number(u64::from(held.to_bits()));
+                    }
+                }
+                Value::Color(color) => {
+                    for held in color.to_array() {
+                        digest.number(u64::from(held.to_bits()));
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -699,6 +759,277 @@ mod tests {
                     .expect("the alpha mode holds an alternative"),
             ),
         }
+    }
+
+    #[test]
+    fn material_fingerprint_covers_every_texture_field() {
+        use dome_material::{TextureCoordinate, TextureSlot, TextureTransform};
+        use dome_math::Vec2;
+        use dome_scene::{ImageId, MaterialAsset, MaterialTexture};
+        let entry = |asset: MaterialAsset| MaterialEntry::new("m", asset);
+        let base = material_fingerprint(&entry(MaterialAsset::default()), &[]);
+        for slot in TextureSlot::ALL {
+            let mut held = MaterialAsset::default();
+            held.textures[slot.index()] = Some(MaterialTexture::new(ImageId::new("image")));
+            let with = material_fingerprint(&entry(held.clone()), &[]);
+            assert_ne!(base, with, "slot {}", slot.name());
+            let mut other_image = held.clone();
+            other_image.textures[slot.index()] = Some(MaterialTexture::new(ImageId::new("other")));
+            assert_ne!(with, material_fingerprint(&entry(other_image), &[]));
+            let mut coordinate = held.clone();
+            coordinate.textures[slot.index()] = Some(
+                MaterialTexture::new(ImageId::new("image")).coordinate(TextureCoordinate::Second),
+            );
+            assert_ne!(with, material_fingerprint(&entry(coordinate), &[]));
+            for transform in [
+                TextureTransform {
+                    offset: Vec2::new(0.25, 0.5),
+                    ..TextureTransform::IDENTITY
+                },
+                TextureTransform {
+                    rotation: 0.5,
+                    ..TextureTransform::IDENTITY
+                },
+                TextureTransform {
+                    scale: Vec2::new(2.0, 3.0),
+                    ..TextureTransform::IDENTITY
+                },
+            ] {
+                let mut changed = held.clone();
+                changed.textures[slot.index()] =
+                    Some(MaterialTexture::new(ImageId::new("image")).transform(transform));
+                assert_ne!(
+                    with,
+                    material_fingerprint(&entry(changed), &[]),
+                    "transform of slot {}",
+                    slot.name(),
+                );
+            }
+        }
+        let images = material_fingerprint(&entry(MaterialAsset::default()), &[Digest::of(b"a")]);
+        let other = material_fingerprint(&entry(MaterialAsset::default()), &[Digest::of(b"b")]);
+        assert_ne!(images, other);
+    }
+
+    #[test]
+    fn mesh_fingerprint_covers_geometry() {
+        use dome_scene::{MeshAsset, ModelId, Shape};
+        let shape = |name: Shape| MeshEntry::new("m", MeshAsset::shape(name));
+        let cube = mesh_fingerprint(&shape(Shape::Cube), None);
+        assert_ne!(cube, mesh_fingerprint(&shape(Shape::Plane), None));
+        assert_ne!(cube, mesh_fingerprint(&shape(Shape::Sphere), None));
+        let vertex = Vertex {
+            position: [0.0, 0.0, 0.0],
+            normal: [0.0, 1.0, 0.0],
+            uv: [0.0, 0.0],
+            uv1: [0.0, 0.0],
+            color: [1.0; 4],
+            tangent: [0.0; 4],
+        };
+        let vertices = |vertex: Vertex| {
+            mesh_fingerprint(
+                &MeshEntry::new("m", MeshAsset::vertices(vec![vertex])),
+                None,
+            )
+        };
+        let base = vertices(vertex);
+        assert_ne!(
+            base,
+            vertices(Vertex {
+                color: [0.5; 4],
+                ..vertex
+            })
+        );
+        assert_ne!(
+            base,
+            vertices(Vertex {
+                tangent: [1.0, 0.0, 0.0, 0.0],
+                ..vertex
+            })
+        );
+        let model = |id: &str, mesh: u32, primitive: u32| {
+            MeshEntry::new("m", MeshAsset::model(ModelId::new(id), mesh, primitive))
+        };
+        let held = mesh_fingerprint(&model("a", 0, 0), None);
+        assert_ne!(held, mesh_fingerprint(&model("b", 0, 0), None));
+        assert_ne!(held, mesh_fingerprint(&model("a", 1, 0), None));
+        assert_ne!(held, mesh_fingerprint(&model("a", 0, 1), None));
+        assert_ne!(
+            held,
+            mesh_fingerprint(&model("a", 0, 0), Some(Digest::of(b"model")))
+        );
+    }
+
+    #[test]
+    fn image_fingerprint_covers_source_and_sampler_fields() {
+        use dome_material::{AddressMode, CompareFunction, FilterMode, MipFilter, SamplerDesc};
+        use dome_scene::{ImageEntry, ModelId};
+        let base = ImageEntry::new("i", "assets/a.png");
+        let fingerprint =
+            |entry: &ImageEntry, source: Option<Digest>| image_fingerprint(entry, source);
+        let held = fingerprint(&base, None);
+        assert_ne!(
+            held,
+            fingerprint(&ImageEntry::new("j", "assets/a.png"), None)
+        );
+        assert_ne!(
+            held,
+            fingerprint(&ImageEntry::new("i", "assets/b.png"), None)
+        );
+        assert_ne!(
+            held,
+            fingerprint(&ImageEntry::embedded("i", ModelId::new("m"), 0), None)
+        );
+        assert_ne!(
+            held,
+            fingerprint(&ImageEntry::embedded("i", ModelId::new("m"), 1), None)
+        );
+        assert_ne!(held, fingerprint(&base, Some(Digest::of(b"a"))));
+        let with = |sampler: SamplerDesc| fingerprint(&base.clone().with_sampler(sampler), None);
+        let default = SamplerDesc::default();
+        let read = held;
+        for changed in [
+            SamplerDesc {
+                min_filter: FilterMode::Nearest,
+                ..default
+            },
+            SamplerDesc {
+                mag_filter: FilterMode::Nearest,
+                ..default
+            },
+            SamplerDesc {
+                mip_filter: MipFilter::None,
+                ..default
+            },
+            SamplerDesc {
+                mip_filter: MipFilter::Nearest,
+                ..default
+            },
+            SamplerDesc {
+                address_mode_u: AddressMode::ClampToEdge,
+                ..default
+            },
+            SamplerDesc {
+                address_mode_v: AddressMode::MirrorRepeat,
+                ..default
+            },
+            SamplerDesc {
+                compare: Some(CompareFunction::Less),
+                ..default
+            },
+        ] {
+            assert_ne!(read, with(changed));
+        }
+    }
+
+    #[test]
+    fn skin_animation_sound_and_environment_fingerprints_cover_their_fields() {
+        use dome_render::environment::Atmosphere;
+        use dome_scene::{
+            AnimationAsset, AnimationEntry, EnvironmentEntry, NodeId, SkinAsset, SkinEntry,
+            SoundEntry,
+        };
+        let skin = |model: &str, index: u32, joint: &str| {
+            SkinEntry::new(
+                "s",
+                SkinAsset::project(dome_scene::ModelId::new(model), index, 1, |_| {
+                    Ok(NodeId::new(joint))
+                })
+                .unwrap(),
+            )
+        };
+        let held = skin_fingerprint(&skin("m", 0, "joint"), None);
+        assert_ne!(held, skin_fingerprint(&skin("m", 1, "joint"), None));
+        assert_ne!(held, skin_fingerprint(&skin("n", 0, "joint"), None));
+        assert_ne!(held, skin_fingerprint(&skin("m", 0, "other"), None));
+        assert_ne!(
+            held,
+            skin_fingerprint(&skin("m", 0, "joint"), Some(Digest::of(b"model")))
+        );
+        let animation = |model: &str, index: u32, target: &str| {
+            AnimationEntry::new(
+                "a",
+                AnimationAsset::model(
+                    dome_scene::ModelId::new(model),
+                    index,
+                    vec![NodeId::new(target)],
+                ),
+            )
+        };
+        let held = animation_fingerprint(&animation("m", 0, "joint"), None);
+        assert_ne!(
+            held,
+            animation_fingerprint(&animation("m", 1, "joint"), None)
+        );
+        assert_ne!(
+            held,
+            animation_fingerprint(&animation("n", 0, "joint"), None)
+        );
+        assert_ne!(
+            held,
+            animation_fingerprint(&animation("m", 0, "other"), None)
+        );
+        assert_ne!(
+            held,
+            animation_fingerprint(&animation("m", 0, "joint"), Some(Digest::of(b"model")))
+        );
+        let held = sound_fingerprint(&SoundEntry::new("s", "assets/a.wav"), None);
+        assert_ne!(
+            held,
+            sound_fingerprint(&SoundEntry::streamed("s", "assets/a.wav"), None)
+        );
+        assert_ne!(
+            held,
+            sound_fingerprint(&SoundEntry::new("s", "assets/b.wav"), None)
+        );
+        assert_ne!(
+            held,
+            sound_fingerprint(&SoundEntry::new("t", "assets/a.wav"), None)
+        );
+        assert_ne!(
+            held,
+            sound_fingerprint(
+                &SoundEntry::new("s", "assets/a.wav"),
+                Some(Digest::of(b"a"))
+            )
+        );
+        let environment = |entry: EnvironmentEntry, digest: Option<Digest>| {
+            environment_fingerprint(&entry, digest)
+        };
+        let base = environment(EnvironmentEntry::new("e", "assets/a.hdr"), None);
+        assert_eq!(
+            base,
+            environment(EnvironmentEntry::new("e", "assets/a.hdr"), None)
+        );
+        assert_ne!(
+            base,
+            environment(EnvironmentEntry::new("e", "assets/b.hdr"), None)
+        );
+        assert_ne!(
+            base,
+            environment(EnvironmentEntry::new("f", "assets/a.hdr"), None)
+        );
+        assert_ne!(base, environment(EnvironmentEntry::captured("e"), None));
+        let atmosphere = Atmosphere::default();
+        assert_ne!(
+            base,
+            environment(EnvironmentEntry::with_atmosphere("e", atmosphere), None)
+        );
+        let changed = Atmosphere {
+            mie: atmosphere.mie + 0.1,
+            ..atmosphere
+        };
+        assert_ne!(
+            environment(EnvironmentEntry::with_atmosphere("e", atmosphere), None),
+            environment(EnvironmentEntry::with_atmosphere("e", changed), None)
+        );
+        assert_ne!(
+            base,
+            environment(
+                EnvironmentEntry::new("e", "assets/a.hdr"),
+                Some(Digest::of(b"a"))
+            )
+        );
     }
 
     #[test]
