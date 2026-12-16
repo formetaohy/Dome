@@ -1087,3 +1087,143 @@ impl State for Body {
         feed_mat3(self.local_inverse_inertia, state);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Collider;
+    use crate::filter::CollisionFilter;
+    use crate::node::{NONE, Node};
+    use crate::part::{Part, Reach};
+    use crate::shape::Shape;
+    use crate::solid::Solid;
+    use crate::state::digest_state;
+    use dome_math::Transform;
+
+    fn sample() -> Body {
+        let mut world = dome_ecs::World::new();
+        let entity = world.spawn();
+        let _other = world.spawn();
+        let collider = Collider::new(Shape::sphere(0.5));
+        let shape = collider.shape();
+        let node = Node::new(entity, Transform::IDENTITY, Transform::IDENTITY, NONE);
+        let part = Part {
+            entity,
+            collider: collider.clone(),
+            shape: shape.clone(),
+            offset: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            relative: Transform::IDENTITY,
+        };
+        let reach = Reach {
+            solid: Solid::new(Vec3::ZERO, Quat::IDENTITY, shape),
+            aabb: Aabb::new(Vec3::splat(-0.5), Vec3::splat(0.5)),
+            filter: CollisionFilter::DEFAULT,
+            sensor: false,
+        };
+        Body {
+            entity,
+            rigid: RigidBody::new(BodyKind::Dynamic),
+            published: Some(RigidBody::new(BodyKind::Dynamic)),
+            has_body: true,
+            nodes: vec![node],
+            parts: vec![part],
+            reaches: vec![reach],
+            reach_pose: Some((Vec3::ZERO, Quat::IDENTITY)),
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            center_offset: Vec3::ZERO,
+            transform: Transform::IDENTITY,
+            local: Transform::IDENTITY,
+            parent: None,
+            frame: None,
+            carried: Velocity::STILL,
+            travel: Travel::STILL,
+            swept: None,
+            origin: Vec3::ZERO,
+            origin_rotation: Quat::IDENTITY,
+            displacement: 0.0,
+            turned: 0.0,
+            inverse_mass: 1.0,
+            inverse_inertia: Mat3::from_diagonal(Vec3::ONE),
+            local_inverse_inertia: Mat3::from_diagonal(Vec3::ONE),
+        }
+    }
+
+    fn assert_field(name: &str, mutate: impl FnOnce(&mut Body)) {
+        let base = sample();
+        let before = digest_state(&base);
+        let mut held = sample();
+        mutate(&mut held);
+        assert_ne!(before, digest_state(&held), "{name}");
+    }
+
+    fn second_entity() -> dome_ecs::Entity {
+        let mut world = dome_ecs::World::new();
+        let _first = world.spawn();
+        world.spawn()
+    }
+
+    #[test]
+    fn every_body_field_reaches_the_digest() {
+        let second = second_entity();
+        assert_field("entity", |body| body.entity = second);
+        assert_field("rigid", |body| body.rigid.set_mass(2.0));
+        assert_field("published", |body| body.published = None);
+        assert_field("has_body", |body| body.has_body = false);
+        assert_field("nodes", |body| {
+            body.nodes.push(Node::new(
+                second,
+                Transform::from_translation(Vec3::X),
+                Transform::IDENTITY,
+                NONE,
+            ));
+        });
+        assert_field("parts", |body| body.parts[0].offset = Vec3::X);
+        assert_field("reaches", |body| body.reaches[0].sensor = true);
+        assert_field("reach_pose", |body| body.reach_pose = None);
+        assert_field("position", |body| body.position = Vec3::X);
+        assert_field("rotation", |body| {
+            body.rotation = Quat::from_axis_angle(Vec3::Y, 0.5)
+        });
+        assert_field("center_offset", |body| body.center_offset = Vec3::X);
+        assert_field("transform", |body| {
+            body.transform = Transform::from_translation(Vec3::X)
+        });
+        assert_field("local", |body| {
+            body.local = Transform::from_translation(Vec3::X)
+        });
+        assert_field("parent", |body| body.parent = Some(second));
+        assert_field("frame", |body| {
+            body.frame = Some(Transform::from_translation(Vec3::X))
+        });
+        assert_field("carried", |body| {
+            body.carried = Velocity {
+                linear: Vec3::X,
+                angular: Vec3::ZERO,
+            }
+        });
+        assert_field("travel", |body| {
+            body.travel = Travel {
+                linear: Vec3::X,
+                angular: 1.0,
+            }
+        });
+        assert_field("swept", |body| {
+            body.swept = Some(Aabb::new(Vec3::ZERO, Vec3::ONE))
+        });
+        assert_field("origin", |body| body.origin = Vec3::X);
+        assert_field("origin_rotation", |body| {
+            body.origin_rotation = Quat::from_axis_angle(Vec3::Y, 0.5)
+        });
+        assert_field("displacement", |body| body.displacement = 1.0);
+        assert_field("turned", |body| body.turned = 1.0);
+        assert_field("inverse_mass", |body| body.inverse_mass = 0.5);
+        assert_field("inverse_inertia", |body| {
+            body.inverse_inertia = Mat3::from_diagonal(Vec3::splat(2.0))
+        });
+        assert_field("local_inverse_inertia", |body| {
+            body.local_inverse_inertia = Mat3::from_diagonal(Vec3::splat(2.0))
+        });
+    }
+}

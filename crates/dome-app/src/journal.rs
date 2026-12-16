@@ -4,7 +4,7 @@ use dome_scene::{
     described_object,
 };
 use dome_schema::SchemaFragment;
-use dome_toml::{Toml, floats};
+use dome_toml::Toml;
 use dome_window::{
     FrameEdges, Gesture, GestureKind, InputState, KeyCode, MouseButton, Pointer, PointerSource,
     Preedit, button_code, button_name, key_code, key_name, modifiers_of, touch_phase_name,
@@ -307,9 +307,7 @@ impl Journal {
         let what = format!("the journal {}", path.display());
         let document = Toml::parse(&text, &what)?;
         let mut fields = ObjectFields::of(&ROOT_SPEC, document, &what)?;
-        let format = fields
-            .take("format")?
-            .string_value("the format of a journal")?;
+        let format = fields.take_text("format")?;
         let expected = ROOT_SPEC
             .format
             .expect("the journal root spec declares its format");
@@ -319,12 +317,9 @@ impl Journal {
                 path.display(),
             ));
         }
-        let fixed_nanos = fields
-            .take("fixed_nanos")?
-            .u64_value("the fixed step of a journal")?;
+        let fixed_nanos = fields.take_whole("fixed_nanos")?;
         let steps = fields
-            .take("steps")?
-            .array_items("the steps of a journal")?
+            .take_array("steps")?
             .into_iter()
             .enumerate()
             .map(|(index, step)| {
@@ -385,23 +380,23 @@ fn step_fields(step: &JournalStep) -> Vec<(&'static str, Toml)> {
 
 fn step_of(value: Toml, what: &str) -> Result<JournalStep, String> {
     let mut fields = ObjectFields::of(&STEP_SPEC, value, what)?;
-    let keys = read_keys(fields.take("keys")?, what)?;
-    let buttons = read_buttons(fields.take("buttons")?, what)?;
-    let cursor = read_cursor(fields.take("cursor")?, what)?;
+    let keys = fields.take_enums("keys", key_code)?;
+    let buttons = fields.take_enums("buttons", button_code)?;
+    let cursor = read_cursor(fields.take_numbers("cursor")?, what)?;
     let pointer = Pointer {
-        source: pointer_of(fields.take("pointer")?.string_value(what)?.as_str(), what)?,
-        pressed: fields.take("pointer_pressed")?.boolean_value(what)?,
+        source: pointer_of(fields.take_text("pointer")?.as_str(), what)?,
+        pressed: fields.take_bool("pointer_pressed")?,
     };
-    let touches = read_touches(fields.take("touches")?, what)?;
-    let raw_modifiers = fields.take("modifiers")?.u64_value(what)?;
+    let touches = read_touches(fields.take_array("touches")?, what)?;
+    let raw_modifiers = fields.take_whole("modifiers")?;
     let modifier_bits = u32::try_from(raw_modifiers)
         .map_err(|_| format!("{what} holds modifiers beyond a word"))?;
     let modifiers = modifiers_of(modifier_bits)
         .ok_or_else(|| format!("{what} holds modifiers of unknown bits {modifier_bits}"))?
         .bits();
-    let focused = fields.take("focused")?.boolean_value(what)?;
-    let preedit_text = fields.take("preedit")?.string_value(what)?;
-    let preedit_cursor = read_span(fields.take("preedit_cursor")?, what)?;
+    let focused = fields.take_bool("focused")?;
+    let preedit_text = fields.take_text("preedit")?;
+    let preedit_cursor = read_span(fields.take_array("preedit_cursor")?, what)?;
     let preedit = if preedit_text.is_empty() {
         if preedit_cursor.is_some() {
             return Err(format!(
@@ -417,23 +412,16 @@ fn step_of(value: Toml, what: &str) -> Result<JournalStep, String> {
         held.validate(what)?;
         Some(held)
     };
-    let keys_pressed = read_keys(fields.take("pressed")?, what)?;
-    let keys_released = read_keys(fields.take("released")?, what)?;
-    let buttons_pressed = read_buttons(fields.take("buttons_pressed")?, what)?;
-    let buttons_released = read_buttons(fields.take("buttons_released")?, what)?;
-    let text = fields.take("text")?.string_value(what)?;
-    let cursor_delta = floats(fields.take("cursor_delta")?, what)?;
-    let scroll = floats(fields.take("scroll")?, what)?;
-    let scroll_phase = dome_scene::parse_optional_enum_field(
-        &STEP_META,
-        JOURNAL_ENUMS,
-        "scroll_phase",
-        fields.take("scroll_phase")?,
-        what,
-        touch_phase_of,
-    )?;
-    let gestures = read_gestures(fields.take("gestures")?, what)?;
-    let digest = u64::from_str_radix(fields.take("digest")?.string_value(what)?.as_str(), 16)
+    let keys_pressed = fields.take_enums("pressed", key_code)?;
+    let keys_released = fields.take_enums("released", key_code)?;
+    let buttons_pressed = fields.take_enums("buttons_pressed", button_code)?;
+    let buttons_released = fields.take_enums("buttons_released", button_code)?;
+    let text = fields.take_text("text")?;
+    let cursor_delta = read_pair(fields.take_numbers("cursor_delta")?, what)?;
+    let scroll = read_pair(fields.take_numbers("scroll")?, what)?;
+    let scroll_phase = fields.take_optional_enum("scroll_phase", touch_phase_of)?;
+    let gestures = read_gestures(fields.take_array("gestures")?, what)?;
+    let digest = u64::from_str_radix(fields.take_text("digest")?.as_str(), 16)
         .map_err(|_| format!("{what} holds no hexadecimal digest"))?;
     fields.done()?;
     Ok(JournalStep {
@@ -530,45 +518,18 @@ fn pair(values: [f32; 2]) -> Toml {
     Toml::array(vec![values[0].into(), values[1].into()])
 }
 
-fn read_keys(value: Toml, what: &str) -> Result<Vec<KeyCode>, String> {
-    value
-        .array_items(what)?
-        .into_iter()
-        .map(|key| {
-            let name = key.string_value(what)?;
-            Ok(key_code(&name).unwrap_or_else(|| {
-                panic!("the schema domain key lists {name} which its parser rejects")
-            }))
-        })
-        .collect()
-}
-
-fn read_buttons(value: Toml, what: &str) -> Result<Vec<MouseButton>, String> {
-    value
-        .array_items(what)?
-        .into_iter()
-        .map(|button| {
-            let name = button.string_value(what)?;
-            Ok(button_code(&name).unwrap_or_else(|| {
-                panic!("the schema domain mouse_button lists {name} which its parser rejects")
-            }))
-        })
-        .collect()
-}
-
-fn read_cursor(value: Toml, what: &str) -> Result<Option<[f32; 2]>, String> {
-    let items = value.array_items(what)?;
-    match items.len() {
-        0 => Ok(None),
-        2 => Ok(Some(read_pair(items, what)?)),
-        count => Err(format!(
-            "{what} holds {count} cursor numbers where none or two stand",
+fn read_cursor(items: Vec<f32>, what: &str) -> Result<Option<[f32; 2]>, String> {
+    match items.as_slice() {
+        [] => Ok(None),
+        [first, second] => Ok(Some([*first, *second])),
+        _ => Err(format!(
+            "{what} holds {} cursor numbers where none or two stand",
+            items.len(),
         )),
     }
 }
 
-fn read_span(value: Toml, what: &str) -> Result<Option<(usize, usize)>, String> {
-    let items = value.array_items(what)?;
+fn read_span(items: Vec<Toml>, what: &str) -> Result<Option<(usize, usize)>, String> {
     match items.len() {
         0 => Ok(None),
         2 => {
@@ -593,65 +554,46 @@ fn read_span(value: Toml, what: &str) -> Result<Option<(usize, usize)>, String> 
     }
 }
 
-fn read_touches(value: Toml, what: &str) -> Result<Vec<(u64, [f32; 2])>, String> {
-    value
-        .array_items(what)?
+fn read_touches(items: Vec<Toml>, what: &str) -> Result<Vec<(u64, [f32; 2])>, String> {
+    items
         .into_iter()
         .enumerate()
         .map(|(at, touch)| {
             let what = format!("touch {at} of {what}");
             let mut fields = ObjectFields::of(&TOUCH_SPEC, touch, &what)?;
-            let id = fields.take("id")?.u64_value(&what)?;
-            let x = fields.take("x")?.f32_value(&what)?;
-            let y = fields.take("y")?.f32_value(&what)?;
+            let id = fields.take_whole("id")?;
+            let x = fields.take_number("x")?;
+            let y = fields.take_number("y")?;
             fields.done()?;
             Ok((id, [x, y]))
         })
         .collect()
 }
 
-fn read_gestures(value: Toml, what: &str) -> Result<Vec<Gesture>, String> {
-    value
-        .array_items(what)?
+fn read_gestures(items: Vec<Toml>, what: &str) -> Result<Vec<Gesture>, String> {
+    items
         .into_iter()
         .enumerate()
         .map(|(at, gesture)| {
             let what = format!("gesture {at} of {what}");
             let mut fields = ObjectFields::of(&GESTURE_SPEC, gesture, &what)?;
-            let kind = dome_scene::parse_enum_field(
-                &GESTURE_META,
-                JOURNAL_ENUMS,
-                "kind",
-                fields.take("kind")?,
-                &what,
-                GestureKind::of,
-            )?;
-            let delta = read_pair(fields.take("delta")?.array_items(&what)?, &what)?;
-            let phase = dome_scene::parse_enum_field(
-                &GESTURE_META,
-                JOURNAL_ENUMS,
-                "phase",
-                fields.take("phase")?,
-                &what,
-                touch_phase_of,
-            )?;
+            let kind = fields.take_enum("kind", GestureKind::of)?;
+            let delta = fields.take_vector::<2>("delta")?;
+            let phase = fields.take_enum("phase", touch_phase_of)?;
             fields.done()?;
             Ok(Gesture { kind, delta, phase })
         })
         .collect()
 }
 
-fn read_pair(items: Vec<Toml>, what: &str) -> Result<[f32; 2], String> {
-    let mut items = items.into_iter();
-    let first = items
-        .next()
-        .expect("a counted pair holds its first number")
-        .f32_value(what)?;
-    let second = items
-        .next()
-        .expect("a counted pair holds its second number")
-        .f32_value(what)?;
-    Ok([first, second])
+fn read_pair(items: Vec<f32>, what: &str) -> Result<[f32; 2], String> {
+    match items.as_slice() {
+        [first, second] => Ok([*first, *second]),
+        _ => Err(format!(
+            "{what} holds {} pair numbers where two stand",
+            items.len(),
+        )),
+    }
 }
 
 fn pointer_name(source: PointerSource) -> String {

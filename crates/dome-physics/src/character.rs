@@ -132,6 +132,13 @@ impl Character {
     fn walkable(&self) -> f32 {
         self.max_slope.cos()
     }
+
+    #[cfg(test)]
+    pub(crate) fn with_ground(mut self, grounded: bool, ground_normal: Vec3) -> Self {
+        self.grounded = grounded;
+        self.ground_normal = ground_normal;
+        self
+    }
 }
 
 impl Default for Character {

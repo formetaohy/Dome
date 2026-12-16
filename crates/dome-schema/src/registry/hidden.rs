@@ -3,7 +3,7 @@ use crate::component::SceneComponent;
 use dome_ecs::{Entity, Hidden, World};
 use dome_scene::Scene;
 use dome_scene::field::Axis;
-use dome_scene::{ComponentFields, ComponentSpec, Reach};
+use dome_scene::{ComponentSpec, ObjectFields, Reach};
 use dome_scene::{Effect, Value};
 use dome_toml::Toml;
 
@@ -52,7 +52,7 @@ impl SceneComponent for Hidden {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let fields = ComponentFields::of(value, what, &SPEC)?;
+        let fields = ObjectFields::of_component(&SPEC, value, what)?;
         fields.done()?;
         Ok(Self)
     }

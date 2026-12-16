@@ -375,7 +375,7 @@ impl Audio {
                 looping,
                 start,
                 priority: source.priority(),
-                source: source.source().identity(),
+                source_fingerprint: source.source().fingerprint(),
                 pitch,
             },
         );
@@ -551,7 +551,7 @@ impl Audio {
             .voices
             .playing
             .get(&entity)
-            .is_some_and(|playing| playing.source == source.source().identity());
+            .is_some_and(|playing| playing.source_fingerprint == source.source().fingerprint());
         let seek = if same {
             resume_at(position, source)
         } else {
@@ -580,7 +580,7 @@ impl Audio {
             return;
         }
         if let Some(playing) = self.voices.playing.get_mut(&entity) {
-            playing.source = source.source().identity();
+            playing.source_fingerprint = source.source().fingerprint();
             playing.position = seek;
             playing.looping = looping;
         }

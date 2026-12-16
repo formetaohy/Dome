@@ -10,7 +10,7 @@ use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::field::{Axis, no_axis, number};
 use dome_scene::{
-    ComponentField, ComponentFields, ComponentSpec, FieldMetadata, FieldRange, FieldType, Reach,
+    ComponentField, ComponentSpec, FieldMetadata, FieldRange, FieldType, ObjectFields, Reach,
     ReferenceKind, RuntimeField,
 };
 use dome_scene::{Effect, Value};
@@ -146,14 +146,10 @@ impl SceneComponent for AnimationRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = ComponentFields::of(value, what, &SPEC)?;
-        let graph = GraphId::parse(fields.take("graph")?, &format!("the graph of {what}"))?;
-        let playing = fields
-            .take("playing")?
-            .boolean_value(&format!("the playback of {what}"))?;
-        let fade = fields
-            .take("fade")?
-            .f32_value(&format!("the fade of {what}"))?;
+        let mut fields = ObjectFields::of_component(&SPEC, value, what)?;
+        let graph = GraphId::new(fields.take_reference("graph")?);
+        let playing = fields.take_bool("playing")?;
+        let fade = fields.take_number("fade")?;
         fields.done()?;
         Ok(Self::new(graph, playing, fade))
     }

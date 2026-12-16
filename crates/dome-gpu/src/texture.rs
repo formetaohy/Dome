@@ -3,12 +3,14 @@ use crate::identity::{Liveness, ResourceId};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use wgpu::{AstcBlock, AstcChannel};
 pub use wgpu::{TextureFormat, TextureUsages};
 
 pub trait TextureFormatExt {
     fn bytes_per_texel(&self) -> u32;
     fn is_srgb(&self) -> bool;
     fn is_depth(&self) -> bool;
+    fn stable_code(&self) -> u32;
 }
 
 impl TextureFormatExt for TextureFormat {
@@ -23,6 +25,117 @@ impl TextureFormatExt for TextureFormat {
 
     fn is_depth(&self) -> bool {
         self.is_depth_stencil_format()
+    }
+
+    fn stable_code(&self) -> u32 {
+        match self {
+            Self::R8Unorm => 1,
+            Self::R8Snorm => 2,
+            Self::R8Uint => 3,
+            Self::R8Sint => 4,
+            Self::R16Uint => 5,
+            Self::R16Sint => 6,
+            Self::R16Unorm => 7,
+            Self::R16Snorm => 8,
+            Self::R16Float => 9,
+            Self::Rg8Unorm => 10,
+            Self::Rg8Snorm => 11,
+            Self::Rg8Uint => 12,
+            Self::Rg8Sint => 13,
+            Self::R32Uint => 14,
+            Self::R32Sint => 15,
+            Self::R32Float => 16,
+            Self::Rg16Uint => 17,
+            Self::Rg16Sint => 18,
+            Self::Rg16Unorm => 19,
+            Self::Rg16Snorm => 20,
+            Self::Rg16Float => 21,
+            Self::Rgba8Unorm => 22,
+            Self::Rgba8UnormSrgb => 23,
+            Self::Rgba8Snorm => 24,
+            Self::Rgba8Uint => 25,
+            Self::Rgba8Sint => 26,
+            Self::Bgra8Unorm => 27,
+            Self::Bgra8UnormSrgb => 28,
+            Self::Rgb9e5Ufloat => 29,
+            Self::Rgb10a2Uint => 30,
+            Self::Rgb10a2Unorm => 31,
+            Self::Rg11b10Ufloat => 32,
+            Self::R64Uint => 33,
+            Self::Rg32Uint => 34,
+            Self::Rg32Sint => 35,
+            Self::Rg32Float => 36,
+            Self::Rgba16Uint => 37,
+            Self::Rgba16Sint => 38,
+            Self::Rgba16Unorm => 39,
+            Self::Rgba16Snorm => 40,
+            Self::Rgba16Float => 41,
+            Self::Rgba32Uint => 42,
+            Self::Rgba32Sint => 43,
+            Self::Rgba32Float => 44,
+            Self::Stencil8 => 45,
+            Self::Depth16Unorm => 46,
+            Self::Depth24Plus => 47,
+            Self::Depth24PlusStencil8 => 48,
+            Self::Depth32Float => 49,
+            Self::Depth32FloatStencil8 => 50,
+            Self::NV12 => 51,
+            Self::P010 => 52,
+            Self::Bc1RgbaUnorm => 53,
+            Self::Bc1RgbaUnormSrgb => 54,
+            Self::Bc2RgbaUnorm => 55,
+            Self::Bc2RgbaUnormSrgb => 56,
+            Self::Bc3RgbaUnorm => 57,
+            Self::Bc3RgbaUnormSrgb => 58,
+            Self::Bc4RUnorm => 59,
+            Self::Bc4RSnorm => 60,
+            Self::Bc5RgUnorm => 61,
+            Self::Bc5RgSnorm => 62,
+            Self::Bc6hRgbUfloat => 63,
+            Self::Bc6hRgbFloat => 64,
+            Self::Bc7RgbaUnorm => 65,
+            Self::Bc7RgbaUnormSrgb => 66,
+            Self::Etc2Rgb8Unorm => 67,
+            Self::Etc2Rgb8UnormSrgb => 68,
+            Self::Etc2Rgb8A1Unorm => 69,
+            Self::Etc2Rgb8A1UnormSrgb => 70,
+            Self::Etc2Rgba8Unorm => 71,
+            Self::Etc2Rgba8UnormSrgb => 72,
+            Self::EacR11Unorm => 73,
+            Self::EacR11Snorm => 74,
+            Self::EacRg11Unorm => 75,
+            Self::EacRg11Snorm => 76,
+            Self::Astc { block, channel } => {
+                100 + astc_block_code(*block) * 4 + astc_channel_code(*channel)
+            }
+        }
+    }
+}
+
+fn astc_block_code(block: AstcBlock) -> u32 {
+    match block {
+        AstcBlock::B4x4 => 0,
+        AstcBlock::B5x4 => 1,
+        AstcBlock::B5x5 => 2,
+        AstcBlock::B6x5 => 3,
+        AstcBlock::B6x6 => 4,
+        AstcBlock::B8x5 => 5,
+        AstcBlock::B8x6 => 6,
+        AstcBlock::B8x8 => 7,
+        AstcBlock::B10x5 => 8,
+        AstcBlock::B10x6 => 9,
+        AstcBlock::B10x8 => 10,
+        AstcBlock::B10x10 => 11,
+        AstcBlock::B12x10 => 12,
+        AstcBlock::B12x12 => 13,
+    }
+}
+
+fn astc_channel_code(channel: AstcChannel) -> u32 {
+    match channel {
+        AstcChannel::Unorm => 0,
+        AstcChannel::UnormSrgb => 1,
+        AstcChannel::Hdr => 2,
     }
 }
 
@@ -112,6 +225,104 @@ mod tests {
         assert!(!TextureFormat::Rgba8Unorm.is_srgb());
         assert!(TextureFormat::Depth32Float.is_depth());
         assert!(!TextureFormat::Rgba8Unorm.is_depth());
+    }
+
+    #[test]
+    fn format_codes_are_stable_and_distinct() {
+        let formats = [
+            TextureFormat::R8Unorm,
+            TextureFormat::R8Snorm,
+            TextureFormat::R8Uint,
+            TextureFormat::R8Sint,
+            TextureFormat::R16Uint,
+            TextureFormat::R16Sint,
+            TextureFormat::R16Unorm,
+            TextureFormat::R16Snorm,
+            TextureFormat::R16Float,
+            TextureFormat::Rg8Unorm,
+            TextureFormat::Rg8Snorm,
+            TextureFormat::Rg8Uint,
+            TextureFormat::Rg8Sint,
+            TextureFormat::R32Uint,
+            TextureFormat::R32Sint,
+            TextureFormat::R32Float,
+            TextureFormat::Rg16Uint,
+            TextureFormat::Rg16Sint,
+            TextureFormat::Rg16Unorm,
+            TextureFormat::Rg16Snorm,
+            TextureFormat::Rg16Float,
+            TextureFormat::Rgba8Unorm,
+            TextureFormat::Rgba8UnormSrgb,
+            TextureFormat::Rgba8Snorm,
+            TextureFormat::Rgba8Uint,
+            TextureFormat::Rgba8Sint,
+            TextureFormat::Bgra8Unorm,
+            TextureFormat::Bgra8UnormSrgb,
+            TextureFormat::Rgb9e5Ufloat,
+            TextureFormat::Rgb10a2Uint,
+            TextureFormat::Rgb10a2Unorm,
+            TextureFormat::Rg11b10Ufloat,
+            TextureFormat::R64Uint,
+            TextureFormat::Rg32Uint,
+            TextureFormat::Rg32Sint,
+            TextureFormat::Rg32Float,
+            TextureFormat::Rgba16Uint,
+            TextureFormat::Rgba16Sint,
+            TextureFormat::Rgba16Unorm,
+            TextureFormat::Rgba16Snorm,
+            TextureFormat::Rgba16Float,
+            TextureFormat::Rgba32Uint,
+            TextureFormat::Rgba32Sint,
+            TextureFormat::Rgba32Float,
+            TextureFormat::Stencil8,
+            TextureFormat::Depth16Unorm,
+            TextureFormat::Depth24Plus,
+            TextureFormat::Depth24PlusStencil8,
+            TextureFormat::Depth32Float,
+            TextureFormat::Depth32FloatStencil8,
+            TextureFormat::NV12,
+            TextureFormat::P010,
+            TextureFormat::Bc1RgbaUnorm,
+            TextureFormat::Bc1RgbaUnormSrgb,
+            TextureFormat::Bc2RgbaUnorm,
+            TextureFormat::Bc2RgbaUnormSrgb,
+            TextureFormat::Bc3RgbaUnorm,
+            TextureFormat::Bc3RgbaUnormSrgb,
+            TextureFormat::Bc4RUnorm,
+            TextureFormat::Bc4RSnorm,
+            TextureFormat::Bc5RgUnorm,
+            TextureFormat::Bc5RgSnorm,
+            TextureFormat::Bc6hRgbUfloat,
+            TextureFormat::Bc6hRgbFloat,
+            TextureFormat::Bc7RgbaUnorm,
+            TextureFormat::Bc7RgbaUnormSrgb,
+            TextureFormat::Etc2Rgb8Unorm,
+            TextureFormat::Etc2Rgb8UnormSrgb,
+            TextureFormat::Etc2Rgb8A1Unorm,
+            TextureFormat::Etc2Rgb8A1UnormSrgb,
+            TextureFormat::Etc2Rgba8Unorm,
+            TextureFormat::Etc2Rgba8UnormSrgb,
+            TextureFormat::EacR11Unorm,
+            TextureFormat::EacR11Snorm,
+            TextureFormat::EacRg11Unorm,
+            TextureFormat::EacRg11Snorm,
+            TextureFormat::Astc {
+                block: AstcBlock::B4x4,
+                channel: AstcChannel::Unorm,
+            },
+            TextureFormat::Astc {
+                block: AstcBlock::B12x12,
+                channel: AstcChannel::Hdr,
+            },
+        ];
+        let mut codes = formats.map(|format| format.stable_code()).to_vec();
+        assert_eq!(TextureFormat::Rgba8Unorm.stable_code(), 22);
+        assert_eq!(TextureFormat::Rgba16Float.stable_code(), 41);
+        assert_eq!(TextureFormat::Depth32Float.stable_code(), 49);
+        let count = codes.len();
+        codes.sort_unstable();
+        codes.dedup();
+        assert_eq!(codes.len(), count);
     }
 }
 
@@ -259,6 +470,10 @@ impl Texture {
 
     pub fn format(&self) -> TextureFormat {
         self.format
+    }
+
+    pub fn format_code(&self) -> u32 {
+        self.format.stable_code()
     }
 
     pub fn usages(&self) -> TextureUsages {

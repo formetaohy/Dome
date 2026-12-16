@@ -1,3 +1,4 @@
+use dome_ecs::{State, StateHasher};
 use dome_math::{Aabb, Vec3};
 use std::collections::{HashMap, HashSet};
 
@@ -194,6 +195,17 @@ impl TriangleMesh {
         }
         self.trace(node.left, origin, direction, max_distance, best);
         self.trace(node.right, origin, direction, max_distance, best);
+    }
+}
+
+impl State for TriangleMesh {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u64(self.triangles.len() as u64);
+        for triangle in &self.triangles {
+            for vertex in triangle.vertices {
+                state.feed_vec3(vertex);
+            }
+        }
     }
 }
 

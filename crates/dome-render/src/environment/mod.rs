@@ -5,7 +5,7 @@ mod brdf;
 mod panorama;
 mod sample;
 
-use dome_gpu::{ResourceId, Sampler, Texture, TextureFormat, TextureRange};
+use dome_gpu::{ResourceId, Sampler, Texture, TextureFormat, TextureFormatExt, TextureRange};
 use dome_material::{AddressMode, CompareFunction, FilterMode, MipFilter, SamplerDesc};
 use dome_math::Vec3;
 
@@ -204,7 +204,7 @@ impl State for TextureState {
         state.feed_u32(self.width);
         state.feed_u32(self.height);
         state.feed_u32(self.mip_count);
-        state.feed_text(&format!("{:?}", self.format));
+        state.feed_u32(self.format.stable_code());
         state.feed_u64(self.usages);
         state.feed_u32(self.base);
         state.feed_u32(self.levels);

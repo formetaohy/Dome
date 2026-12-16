@@ -14,11 +14,11 @@ use dome_scene::SceneValue;
 use dome_scene::field::{Axis, no_axis, number, with_axis};
 use dome_scene::valid_id;
 use dome_scene::{
-    ComponentField, ComponentFields, ComponentSpec, EnumDomain, FieldDefault, FieldMetadata,
-    FieldRange, FieldType, Reach, ReferenceKind, RuntimeField, VectorSize,
+    ComponentField, ComponentSpec, EnumDomain, FieldDefault, FieldMetadata, FieldRange, FieldType,
+    ObjectFields, Reach, ReferenceKind, RuntimeField, VectorSize,
 };
 use dome_scene::{Effect, Value};
-use dome_toml::{Toml, floats};
+use dome_toml::Toml;
 use std::f32::consts::PI;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[RuntimeField::writable_number(
@@ -377,58 +377,21 @@ impl SceneComponent for JointRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = ComponentFields::of(value, what, &SPEC)?;
-        let other = {
-            let value = fields.take("other")?;
-            let id = value.string_value(&format!("the other of {what}"))?;
-            if id.is_empty() {
-                None
-            } else {
-                if !valid_id(&id) {
-                    return Err(format!("{what} holds the other id {id}"));
-                }
-                Some(NodeId::new(id))
-            }
-        };
-        let kind = fields
-            .take("kind")?
-            .string_value(&format!("the kind of {what}"))?;
-        let kind = JointKind::of(&kind).ok_or_else(|| format!("{what} holds the kind {kind}"))?;
-        let anchor = Vec3::from_array(floats::<3>(
-            fields.take("anchor")?,
-            &format!("the anchor of {what}"),
-        )?);
-        let other_anchor = Vec3::from_array(floats::<3>(
-            fields.take("other_anchor")?,
-            &format!("the other anchor of {what}"),
-        )?);
-        let axis = Vec3::from_array(floats::<3>(
-            fields.take("axis")?,
-            &format!("the axis of {what}"),
-        )?);
-        let rest_length = fields
-            .take("rest_length")?
-            .f32_value(&format!("the rest length of {what}"))?;
-        let collide = fields
-            .take("collide")?
-            .boolean_value(&format!("the collide of {what}"))?;
-        let limit = fields
-            .take("limit")?
-            .boolean_value(&format!("the limit of {what}"))?;
-        let lower = angle_field(&mut fields, kind, "lower", "lower limit", what)?;
-        let upper = angle_field(&mut fields, kind, "upper", "upper limit", what)?;
-        let cone = radians(
-            fields
-                .take("cone")?
-                .f32_value(&format!("the cone of {what}"))?,
-        );
-        let motor = fields
-            .take("motor")?
-            .boolean_value(&format!("the motor of {what}"))?;
-        let motor_speed = angle_field(&mut fields, kind, "motor_speed", "motor speed", what)?;
-        let motor_force = fields
-            .take("motor_force")?
-            .f32_value(&format!("the motor force of {what}"))?;
+        let mut fields = ObjectFields::of_component(&SPEC, value, what)?;
+        let other = fields.take_optional_reference("other")?.map(NodeId::new);
+        let kind = fields.take_enum("kind", JointKind::of)?;
+        let anchor = Vec3::from_array(fields.take_vector::<3>("anchor")?);
+        let other_anchor = Vec3::from_array(fields.take_vector::<3>("other_anchor")?);
+        let axis = Vec3::from_array(fields.take_vector::<3>("axis")?);
+        let rest_length = fields.take_number("rest_length")?;
+        let collide = fields.take_bool("collide")?;
+        let limit = fields.take_bool("limit")?;
+        let lower = angle_field(&mut fields, kind, "lower")?;
+        let upper = angle_field(&mut fields, kind, "upper")?;
+        let cone = radians(fields.take_number("cone")?);
+        let motor = fields.take_bool("motor")?;
+        let motor_speed = angle_field(&mut fields, kind, "motor_speed")?;
+        let motor_force = fields.take_number("motor_force")?;
         fields.done()?;
         Ok(Self {
             other,
@@ -527,19 +490,8 @@ impl SceneComponent for JointRef {
     }
 }
 
-fn angle_field(
-    fields: &mut ComponentFields,
-    kind: JointKind,
-    name: &str,
-    field: &str,
-    what: &str,
-) -> Result<f32, String> {
-    Ok(angle_to(
-        primary(kind),
-        fields
-            .take(name)?
-            .f32_value(&format!("the {field} of {what}"))?,
-    ))
+fn angle_field(fields: &mut ObjectFields, kind: JointKind, name: &str) -> Result<f32, String> {
+    Ok(angle_to(primary(kind), fields.take_number(name)?))
 }
 
 fn degrees(value: f32) -> f32 {

@@ -441,8 +441,71 @@ impl ObjectSpec {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SchemaRef {
+    Object(&'static ObjectSpec),
+    Component(&'static crate::component::ComponentSpec),
+}
+
+impl SchemaRef {
+    fn metadata(self, name: &str) -> FieldMetadata<'static> {
+        match self {
+            Self::Object(spec) => *spec.field(name),
+            Self::Component(spec) => spec
+                .field(name)
+                .unwrap_or_else(|| panic!("the {} component spec holds no field {name}", spec.name))
+                .metadata(),
+        }
+    }
+
+    fn domains(self) -> &'static [EnumDomain] {
+        match self {
+            Self::Object(spec) => spec.domains,
+            Self::Component(spec) => spec.domains,
+        }
+    }
+
+    fn names(self) -> Vec<&'static str> {
+        match self {
+            Self::Object(spec) => spec.fields.iter().map(|field| field.name).collect(),
+            Self::Component(spec) => spec.fields.iter().map(|field| field.name).collect(),
+        }
+    }
+
+    fn required(self, name: &str) -> bool {
+        match self {
+            Self::Object(spec) => spec.required.contains(&name),
+            Self::Component(spec) => spec
+                .field(name)
+                .is_some_and(|field| field.default.is_none()),
+        }
+    }
+
+    fn defaults(self, what: &str) -> Result<Vec<(String, Toml)>, String> {
+        match self {
+            Self::Object(spec) => (spec.defaults)().object_fields(what),
+            Self::Component(spec) => Ok(spec
+                .fields
+                .iter()
+                .filter_map(|field| {
+                    field
+                        .default
+                        .map(|default| (String::from(field.name), default.toml()))
+                })
+                .collect()),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Object(spec) => spec.format.unwrap_or("object"),
+            Self::Component(spec) => spec.name,
+        }
+    }
+}
+
 pub struct ObjectFields {
-    spec: &'static ObjectSpec,
+    schema: SchemaRef,
     what: String,
     fields: Fields,
     defaults: Vec<(String, Toml)>,
@@ -455,23 +518,35 @@ impl ObjectFields {
         value: Toml,
         what: impl Into<String>,
     ) -> Result<Self, String> {
-        let what = what.into();
-        let defaults = (spec.defaults)().object_fields(what.as_str())?;
         for required in spec.required {
             spec.field(required);
         }
+        Self::open(SchemaRef::Object(spec), value, what)
+    }
+
+    pub fn of_component(
+        spec: &'static crate::component::ComponentSpec,
+        value: Toml,
+        what: impl Into<String>,
+    ) -> Result<Self, String> {
+        Self::open(SchemaRef::Component(spec), value, what)
+    }
+
+    fn open(schema: SchemaRef, value: Toml, what: impl Into<String>) -> Result<Self, String> {
+        let what = what.into();
+        let defaults = schema.defaults(what.as_str())?;
         for (name, default) in &defaults {
-            let field = spec.field(name);
+            let field = schema.metadata(name);
             crate::check_field_value(
-                field,
+                &field,
                 default,
-                spec.domains,
-                &format!("the default {name} of {}", what),
+                schema.domains(),
+                &format!("the default {name} of {what}"),
             )?;
         }
         let fields = Fields::of(value, what.as_str())?;
         Ok(Self {
-            spec,
+            schema,
             what,
             fields,
             defaults,
@@ -480,14 +555,33 @@ impl ObjectFields {
     }
 
     fn validate(&mut self, name: &str, value: &Toml) -> Result<Toml, String> {
-        let field = self.spec.field(name);
+        let field = self.schema.metadata(name);
         assert!(
             !self.taken.contains(&field.name),
             "the {} parser reads the field {name} twice",
             self.what,
         );
         let field_what = format!("the {name} of {}", self.what);
-        check_field_value(field, value, self.spec.domains, &field_what)?;
+        check_field_value(&field, value, self.schema.domains(), &field_what)?;
+        if let SchemaRef::Component(spec) = self.schema
+            && let Some(binding) = spec.object_binding(name)
+        {
+            assert!(
+                matches!(field.kind, FieldType::Objects(_)),
+                "the {} component binds an object schema to the {} field, which is no objects field",
+                spec.name,
+                name,
+            );
+            let items = value.clone().array_items(&field_what)?;
+            let mut canonical = Vec::with_capacity(items.len());
+            for (at, item) in items.into_iter().enumerate() {
+                let item_what = format!("{name} {at} of {}", self.what);
+                let fields = ObjectFields::of(binding.spec, item, &item_what)?;
+                canonical.push(fields.canonical()?);
+            }
+            self.taken.push(field.name);
+            return Ok(Toml::array(canonical));
+        }
         self.taken.push(field.name);
         Ok(value.clone())
     }
@@ -497,7 +591,7 @@ impl ObjectFields {
     }
 
     pub fn holds(&self, name: &str) -> bool {
-        self.spec.field(name);
+        self.schema.metadata(name);
         self.fields.contains(name)
     }
 
@@ -509,7 +603,7 @@ impl ObjectFields {
             let value = value.clone();
             return self.validate(name, &value);
         }
-        self.spec.field(name);
+        self.schema.metadata(name);
         Err(format!("{} holds no `{name}`", self.what))
     }
 
@@ -521,10 +615,10 @@ impl ObjectFields {
             let value = value.clone();
             return self.validate(name, &value).map(Some);
         }
-        if self.spec.required.contains(&name) {
+        if self.schema.required(name) {
             return Err(format!("{} holds no `{name}`", self.what));
         }
-        let field = self.spec.field(name);
+        let field = self.schema.metadata(name);
         assert!(
             !self.taken.contains(&field.name),
             "the {} parser reads the field {name} twice",
@@ -583,9 +677,42 @@ impl ObjectFields {
     }
 
     pub fn take_vector<const N: usize>(&mut self, name: &str) -> Result<[f32; N], String> {
+        assert_eq!(
+            self.schema.metadata(name).kind.dimension(),
+            Some(N),
+            "the {} field {name} holds no {N} numbers",
+            self.schema.name(),
+        );
         let value = self.take(name)?;
         let what = self.field_what(name);
         dome_toml::floats::<N>(value, &what)
+    }
+
+    pub fn take_optional_vector<const N: usize>(
+        &mut self,
+        name: &str,
+    ) -> Result<Option<[f32; N]>, String> {
+        let Some(value) = self.take_optional(name)? else {
+            return Ok(None);
+        };
+        assert_eq!(
+            self.schema.metadata(name).kind.dimension(),
+            Some(N),
+            "the {} field {name} holds no {N} numbers",
+            self.schema.name(),
+        );
+        let what = self.field_what(name);
+        dome_toml::floats::<N>(value, &what).map(Some)
+    }
+
+    pub fn take_numbers(&mut self, name: &str) -> Result<Vec<f32>, String> {
+        let value = self.take(name)?;
+        let what = self.field_what(name);
+        value
+            .array_items(&what)?
+            .into_iter()
+            .map(|item| item.f32_value(&what))
+            .collect()
     }
 
     pub fn take_texts(&mut self, name: &str) -> Result<Vec<String>, String> {
@@ -615,11 +742,12 @@ impl ObjectFields {
         name: &str,
         convert: impl Fn(&str) -> Option<T>,
     ) -> Result<T, String> {
+        let metadata = self.schema.metadata(name);
         let value = self.take(name)?;
         let what = self.field_what(name);
         parse_enum_field(
-            self.spec.fields,
-            self.spec.domains,
+            core::slice::from_ref(&metadata),
+            self.schema.domains(),
             name,
             value,
             &what,
@@ -632,13 +760,14 @@ impl ObjectFields {
         name: &str,
         convert: impl Fn(&str) -> Option<T>,
     ) -> Result<Option<T>, String> {
+        let metadata = self.schema.metadata(name);
         let Some(value) = self.take_optional(name)? else {
             return Ok(None);
         };
         let what = self.field_what(name);
         parse_optional_enum_field(
-            self.spec.fields,
-            self.spec.domains,
+            core::slice::from_ref(&metadata),
+            self.schema.domains(),
             name,
             value,
             &what,
@@ -647,21 +776,24 @@ impl ObjectFields {
     }
 
     pub fn take_reference(&mut self, name: &str) -> Result<String, String> {
+        let metadata = self.schema.metadata(name);
         let value = self.take(name)?;
         let what = self.field_what(name);
-        parse_reference_field(self.spec.fields, name, value, &what)
+        parse_reference_field(core::slice::from_ref(&metadata), name, value, &what)
     }
 
     pub fn take_optional_reference(&mut self, name: &str) -> Result<Option<String>, String> {
+        let metadata = self.schema.metadata(name);
         let Some(value) = self.take_optional(name)? else {
             return Ok(None);
         };
         let what = self.field_what(name);
-        parse_reference_field(self.spec.fields, name, value, &what).map(Some)
+        let id = parse_reference_field(core::slice::from_ref(&metadata), name, value, &what)?;
+        Ok((!id.is_empty()).then_some(id))
     }
 
     pub fn take_references(&mut self, name: &str) -> Result<Vec<String>, String> {
-        let field = self.spec.field(name);
+        let field = self.schema.metadata(name);
         assert!(
             matches!(field.kind, FieldType::Texts(_)),
             "the schema field {name} holds no text list"
@@ -683,26 +815,72 @@ impl ObjectFields {
         Ok(ids)
     }
 
-    pub fn done(self) -> Result<(), String> {
-        if let Some(field) = self
-            .spec
-            .fields
-            .iter()
-            .find(|field| !self.taken.contains(&field.name))
-        {
-            panic!(
-                "the {} parser leaves the field {} unread",
-                self.what, field.name,
-            );
+    pub fn take_enums<T>(
+        &mut self,
+        name: &str,
+        convert: impl Fn(&str) -> Option<T>,
+    ) -> Result<Vec<T>, String> {
+        let field = self.schema.metadata(name);
+        assert!(
+            matches!(field.kind, FieldType::Texts(_)),
+            "the schema field {name} holds no text list"
+        );
+        let domain = field
+            .domain
+            .unwrap_or_else(|| panic!("the schema field {name} declares no enum domain"));
+        let values = enum_values(self.schema.domains(), domain);
+        let value = self.take(name)?;
+        let what = self.field_what(name);
+        let mut items = Vec::new();
+        for item in value.array_items(&what)? {
+            let text = item.string_value(&what)?;
+            if !(field.allow_empty && text.is_empty()) {
+                check_domain_value(values, domain, &text, &what)?;
+                items.push(convert(&text).unwrap_or_else(|| {
+                    panic!("the schema domain {domain} lists {text} which its parser rejects")
+                }));
+            }
         }
+        Ok(items)
+    }
+
+    pub fn take_value(&mut self, name: &str) -> Result<crate::Value, String> {
+        assert!(
+            matches!(self.schema.metadata(name).kind, FieldType::Value),
+            "the schema field {name} holds no value",
+        );
+        let wildcard = self.take(name)?;
+        let what = self.field_what(name);
+        crate::Value::parse(wildcard, &what)
+    }
+
+    fn assert_taken(&self) {
+        if let Some(name) = self
+            .schema
+            .names()
+            .into_iter()
+            .find(|name| !self.taken.contains(name))
+        {
+            panic!("the {} parser leaves the field {name} unread", self.what);
+        }
+    }
+
+    pub fn done(self) -> Result<(), String> {
+        self.assert_taken();
         self.fields.done()
     }
 
+    pub fn into_extensions(self) -> Result<Vec<(String, Toml)>, String> {
+        self.assert_taken();
+        Ok(self.fields.into_pairs())
+    }
+
     pub fn canonical(mut self) -> Result<Toml, String> {
-        let mut entries = Vec::with_capacity(self.spec.fields.len());
-        for field in self.spec.fields {
-            if let Some(value) = self.take_optional(field.name)? {
-                entries.push((field.name, value));
+        let names = self.schema.names();
+        let mut entries = Vec::with_capacity(names.len());
+        for name in names {
+            if let Some(value) = self.take_optional(name)? {
+                entries.push((name, value));
             }
         }
         self.done()?;

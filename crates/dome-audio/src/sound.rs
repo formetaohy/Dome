@@ -1,4 +1,5 @@
 use crate::wav;
+use dome_ecs::StateHasher;
 use std::fmt;
 use std::fs;
 use std::path::Path;
@@ -21,10 +22,10 @@ impl Channels {
 
 #[derive(Clone)]
 pub struct Sound {
-    id: u64,
     sample_rate: u32,
     channels: Channels,
     frames: Arc<[f32]>,
+    fingerprint: u64,
 }
 
 impl Sound {
@@ -41,11 +42,17 @@ impl Sound {
             frames.len(),
             channels.name(),
         );
+        let mut state = StateHasher::new();
+        state.feed_u32(sample_rate);
+        state.feed_u32(channels.count() as u32);
+        for sample in &frames {
+            state.feed_f32(*sample);
+        }
         Self {
-            id: crate::identity::issue(),
             sample_rate,
             channels,
             frames: Arc::from(frames),
+            fingerprint: state.finish(),
         }
     }
 
@@ -76,8 +83,8 @@ impl Sound {
         self.frames.len() / self.channels.count()
     }
 
-    pub(crate) fn identity(&self) -> u64 {
-        self.id
+    pub(crate) fn fingerprint(&self) -> u64 {
+        self.fingerprint
     }
 
     pub(crate) fn samples(&self) -> &[f32] {

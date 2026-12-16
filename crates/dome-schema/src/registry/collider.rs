@@ -11,11 +11,11 @@ use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, number, with_axis};
 use dome_scene::valid_id;
 use dome_scene::{
-    ComponentField, ComponentFields, ComponentSpec, EnumDomain, FieldDefault, FieldRange,
+    ComponentField, ComponentSpec, EnumDomain, FieldDefault, FieldRange, ObjectFields,
     ObservedBranch, ObservedCondition, Reach, ReferenceKind, VectorSize,
 };
 use dome_scene::{Effect, Value};
-use dome_toml::{Toml, floats};
+use dome_toml::Toml;
 
 static OBSERVED_FIELDS: &[&str] = &[
     "shape",
@@ -268,62 +268,21 @@ impl SceneComponent for ColliderRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = ComponentFields::of(value, what, &SPEC)?;
-        let shape = fields
-            .take("shape")?
-            .string_value(&format!("the shape of {what}"))?;
-        let shape =
-            ShapeKind::of(&shape).ok_or_else(|| format!("{what} holds the shape {shape}"))?;
-        let mesh = {
-            let value = fields.take("mesh")?;
-            let id = value.string_value(&format!("the mesh of {what}"))?;
-            if id.is_empty() {
-                None
-            } else {
-                if !valid_id(&id) {
-                    return Err(format!("{what} holds the mesh id {id}"));
-                }
-                Some(MeshId::new(id))
-            }
-        };
-        let radius = fields
-            .take("radius")?
-            .f32_value(&format!("the radius of {what}"))?;
-        let half_extents = Vec3::from_array(floats::<3>(
-            fields.take("half_extents")?,
-            &format!("the half extents of {what}"),
-        )?);
-        let half_height = fields
-            .take("half_height")?
-            .f32_value(&format!("the half height of {what}"))?;
-        let center = Vec3::from_array(floats::<3>(
-            fields.take("center")?,
-            &format!("the center of {what}"),
-        )?);
-        let friction = fields
-            .take("friction")?
-            .f32_value(&format!("the friction of {what}"))?;
-        let rolling_friction = fields
-            .take("rolling_friction")?
-            .f32_value(&format!("the rolling friction of {what}"))?;
-        let restitution = fields
-            .take("restitution")?
-            .f32_value(&format!("the restitution of {what}"))?;
-        let sensor = fields
-            .take("sensor")?
-            .boolean_value(&format!("the sensor of {what}"))?;
-        let layer = u16::try_from(
-            fields
-                .take("layer")?
-                .u64_value(&format!("the layer of {what}"))?,
-        )
-        .map_err(|_| format!("{what} holds a layer beyond {LAYER_COUNT}"))?;
-        let mask = u16::try_from(
-            fields
-                .take("mask")?
-                .u64_value(&format!("the mask of {what}"))?,
-        )
-        .map_err(|_| format!("{what} holds a mask beyond {ALL_LAYERS}"))?;
+        let mut fields = ObjectFields::of_component(&SPEC, value, what)?;
+        let shape = fields.take_enum("shape", ShapeKind::of)?;
+        let mesh = fields.take_optional_reference("mesh")?.map(MeshId::new);
+        let radius = fields.take_number("radius")?;
+        let half_extents = Vec3::from_array(fields.take_vector::<3>("half_extents")?);
+        let half_height = fields.take_number("half_height")?;
+        let center = Vec3::from_array(fields.take_vector::<3>("center")?);
+        let friction = fields.take_number("friction")?;
+        let rolling_friction = fields.take_number("rolling_friction")?;
+        let restitution = fields.take_number("restitution")?;
+        let sensor = fields.take_bool("sensor")?;
+        let layer = u16::try_from(fields.take_whole("layer")?)
+            .expect("the collider layer range fits a u16");
+        let mask =
+            u16::try_from(fields.take_whole("mask")?).expect("the collider mask range fits a u16");
         fields.done()?;
         Ok(Self {
             shape,

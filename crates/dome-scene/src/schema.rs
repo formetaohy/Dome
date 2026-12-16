@@ -114,6 +114,37 @@ pub(crate) fn root_spec() -> &'static ObjectSpec {
     &ROOT_SPEC
 }
 
+fn node_defaults() -> Toml {
+    Toml::object([
+        ("transform", crate::transform::defaults()),
+        ("overrides", Toml::array(Vec::new())),
+        ("additions", Toml::array(Vec::new())),
+        ("removals", Toml::array(Vec::new())),
+    ])
+}
+
+static NODE_SPEC: ObjectSpec = ObjectSpec {
+    fields: &SCENE_NODE_FIELDS,
+    required: &NODE_REQUIRED,
+    defaults: node_defaults,
+    domains: &[],
+    format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
+};
+
+static OVERRIDE_SPEC: ObjectSpec = ObjectSpec {
+    fields: &SCENE_OVERRIDE_FIELDS,
+    required: &OVERRIDE_FIELDS,
+    defaults: empty_object,
+    domains: &[],
+    format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
+};
+
 fn strings(values: &[&str]) -> Toml {
     Toml::array(values.iter().map(|value| Toml::string(*value)).collect())
 }
@@ -248,38 +279,41 @@ static SCENE_OVERRIDE_FIELDS: [FieldMetadata<'static>; 3] = [
     },
 ];
 
-pub(crate) fn scene_object_fields(name: &str) -> &'static [FieldMetadata<'static>] {
+pub(crate) fn node_spec() -> &'static ObjectSpec {
+    &NODE_SPEC
+}
+
+pub(crate) fn override_spec() -> &'static ObjectSpec {
+    &OVERRIDE_SPEC
+}
+
+fn scene_object_spec(name: &str) -> &'static ObjectSpec {
     match name {
-        "scene.node" => &SCENE_NODE_FIELDS,
-        "scene.transform" => crate::transform::spec().fields,
-        "scene.override" => &SCENE_OVERRIDE_FIELDS,
+        "scene.node" => &NODE_SPEC,
+        "scene.transform" => crate::transform::spec(),
+        "scene.override" => &OVERRIDE_SPEC,
         _ => panic!("the scene schema holds no object {name}"),
     }
 }
 
+#[cfg(test)]
 pub(crate) fn check_object(name: &str, value: &Toml, what: &str) -> Result<(), String> {
-    crate::check_object_fields(scene_object_fields(name), value, &[], what)
+    let spec = scene_object_spec(name);
+    crate::check_object_fields(spec.fields, value, spec.domains, what)
 }
 
 pub(crate) fn access(name: &str) -> crate::object::ObjectAccess {
-    crate::object::ObjectAccess::new(scene_object_fields(name).to_vec(), &[])
+    let spec = scene_object_spec(name);
+    crate::object::ObjectAccess::new(spec.fields.to_vec(), spec.domains)
 }
 
 #[cfg(test)]
 pub(crate) fn declared_fields(name: &str) -> Vec<&'static str> {
-    scene_object_fields(name)
+    scene_object_spec(name)
+        .fields
         .iter()
         .map(|field| field.name)
         .collect()
-}
-
-pub(crate) fn parse_reference(
-    name: &str,
-    field: &str,
-    value: Toml,
-    what: &str,
-) -> Result<String, String> {
-    crate::parse_reference_field(scene_object_fields(name), field, value, what)
 }
 
 fn format_schema(format: &str) -> Vec<(&'static str, Toml)> {
@@ -314,26 +348,10 @@ pub fn prefab_schema() -> Toml {
 }
 
 pub fn scene_objects() -> Vec<Toml> {
-    let node_defaults = Toml::object([
-        ("transform", crate::transform::defaults()),
-        ("overrides", Toml::array(Vec::new())),
-        ("additions", Toml::array(Vec::new())),
-        ("removals", Toml::array(Vec::new())),
-    ]);
     vec![
-        described_object(
-            "scene.node",
-            &SCENE_NODE_FIELDS,
-            &NODE_REQUIRED,
-            node_defaults,
-        ),
+        described_spec("scene.node", &NODE_SPEC),
         described_spec("scene.transform", crate::transform::spec()),
-        described_object(
-            "scene.override",
-            &SCENE_OVERRIDE_FIELDS,
-            &OVERRIDE_FIELDS,
-            empty_object(),
-        ),
+        described_spec("scene.override", &OVERRIDE_SPEC),
     ]
 }
 

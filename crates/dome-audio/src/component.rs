@@ -167,7 +167,11 @@ impl State for AudioSource {
         state.feed_u32(u32::from(self.priority));
         state.feed_bool(self.playing);
         state.feed_u64(self.generation);
-        state.feed_u64(self.source.identity());
+        state.feed_u32(match self.source {
+            Source::Decoded(_) => 0,
+            Source::Stream(_) => 1,
+        });
+        state.feed_u64(self.source.fingerprint());
         state.feed_u32(self.source.sample_rate());
         state.feed_u32(self.source.channels().count() as u32);
         state.feed_u64(self.source.frame_count());
@@ -176,4 +180,110 @@ impl State for AudioSource {
 
 impl State for AudioListener {
     fn feed_state(&self, _state: &mut StateHasher) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sound::{Channels, Sound};
+    use crate::source::Source;
+    use dome_ecs::{StateHasher, World};
+    use std::sync::Arc;
+
+    fn digest(world: &World) -> u64 {
+        let mut state = StateHasher::new();
+        world.feed_state(&mut state);
+        state.finish()
+    }
+
+    fn sound(frames: Vec<f32>) -> Arc<Sound> {
+        Arc::new(Sound::new(48_000, Channels::Mono, frames))
+    }
+
+    fn world_with(source: Arc<Sound>) -> World {
+        let mut world = World::new();
+        let entity = world.spawn();
+        world.insert(entity, AudioSource::new("beep", Source::decoded(source)));
+        world
+    }
+
+    #[test]
+    fn audio_source_digest_is_stable_across_worlds() {
+        let first = world_with(sound(vec![0.0, 0.25, 0.5, 0.25]));
+        let second = world_with(sound(vec![0.0, 0.25, 0.5, 0.25]));
+        assert_eq!(digest(&first), digest(&second));
+        let changed = world_with(sound(vec![0.0, 0.25, 0.75, 0.25]));
+        assert_ne!(digest(&first), digest(&changed));
+    }
+
+    #[test]
+    fn audio_source_fields_reach_the_digest() {
+        let base = world_with(sound(vec![0.0, 0.5]));
+        let before = digest(&base);
+        let mut world = world_with(sound(vec![0.0, 0.5]));
+        let entity = world.entities().next().expect("the world holds its source");
+        let mut source = world
+            .get::<AudioSource>(entity)
+            .expect("the source")
+            .clone();
+        source.set_bus("music");
+        world.insert(entity, source);
+        assert_ne!(before, digest(&world), "bus");
+        let mut world = world_with(sound(vec![0.0, 0.5]));
+        let mut source = world
+            .get::<AudioSource>(entity)
+            .expect("the source")
+            .clone();
+        source.set_gain(0.5);
+        world.insert(entity, source);
+        assert_ne!(before, digest(&world), "gain");
+        let mut world = world_with(sound(vec![0.0, 0.5]));
+        let mut source = world
+            .get::<AudioSource>(entity)
+            .expect("the source")
+            .clone();
+        source.set_looping(true);
+        world.insert(entity, source);
+        assert_ne!(before, digest(&world), "looping");
+        let mut world = world_with(sound(vec![0.0, 0.5]));
+        let mut source = world
+            .get::<AudioSource>(entity)
+            .expect("the source")
+            .clone();
+        source.set_spatial(false);
+        world.insert(entity, source);
+        assert_ne!(before, digest(&world), "spatial");
+        let mut world = world_with(sound(vec![0.0, 0.5]));
+        let mut source = world
+            .get::<AudioSource>(entity)
+            .expect("the source")
+            .clone();
+        source.set_distances(2.0, 40.0);
+        world.insert(entity, source);
+        assert_ne!(before, digest(&world), "distances");
+        let mut world = world_with(sound(vec![0.0, 0.5]));
+        let mut source = world
+            .get::<AudioSource>(entity)
+            .expect("the source")
+            .clone();
+        source.set_pitch(1.5);
+        world.insert(entity, source);
+        assert_ne!(before, digest(&world), "pitch");
+        let mut world = world_with(sound(vec![0.0, 0.5]));
+        let mut source = world
+            .get::<AudioSource>(entity)
+            .expect("the source")
+            .clone();
+        source.set_priority(3);
+        world.insert(entity, source);
+        assert_ne!(before, digest(&world), "priority");
+        let mut world = world_with(sound(vec![0.0, 0.5]));
+        let mut source = world
+            .get::<AudioSource>(entity)
+            .expect("the source")
+            .clone();
+        source.play();
+        world.insert(entity, source);
+        assert_ne!(before, digest(&world), "playing");
+    }
 }

@@ -8,7 +8,7 @@ use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::field::{Axis, no_axis, number};
 use dome_scene::{
-    ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, ReferenceKind, RuntimeField,
+    ComponentField, ComponentSpec, FieldRange, ObjectFields, Reach, ReferenceKind, RuntimeField,
 };
 use dome_scene::{Effect, Value};
 use dome_toml::Toml;
@@ -168,18 +168,14 @@ impl SceneComponent for AudioBusRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = ComponentFields::of(value, what, &SPEC)?;
-        let parent = parse_optional(fields.take("parent")?, &format!("the parent of {what}"))?;
-        let send = parse_optional(fields.take("send")?, &format!("the send of {what}"))?;
-        let gain_db = fields
-            .take("gain_db")?
-            .f32_value(&format!("the gain of {what}"))?;
-        let mute = fields
-            .take("mute")?
-            .boolean_value(&format!("the mute of {what}"))?;
-        let send_db = fields
-            .take("send_db")?
-            .f32_value(&format!("the send of {what}"))?;
+        let mut fields = ObjectFields::of_component(&SPEC, value, what)?;
+        let parent = fields
+            .take_optional_reference("parent")?
+            .map(AudioBusId::new);
+        let send = fields.take_optional_reference("send")?.map(AudioBusId::new);
+        let gain_db = fields.take_number("gain_db")?;
+        let mute = fields.take_bool("mute")?;
+        let send_db = fields.take_number("send_db")?;
         fields.done()?;
         Ok(Self {
             parent,
@@ -267,17 +263,6 @@ fn optional(id: &str, what: &str) -> Result<Option<AudioBusId>, String> {
         return Ok(None);
     }
     if !dome_scene::valid_id(id) {
-        return Err(format!("{what} holds the id {id}"));
-    }
-    Ok(Some(AudioBusId::new(id)))
-}
-
-fn parse_optional(value: Toml, what: &str) -> Result<Option<AudioBusId>, String> {
-    let id = value.string_value(what)?;
-    if id.is_empty() {
-        return Ok(None);
-    }
-    if !dome_scene::valid_id(&id) {
         return Err(format!("{what} holds the id {id}"));
     }
     Ok(Some(AudioBusId::new(id)))

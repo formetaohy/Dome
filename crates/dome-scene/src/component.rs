@@ -6,7 +6,7 @@ use crate::scene::Scene;
 use crate::schema::EnumDomain;
 use crate::value::{Effect, Value};
 use dome_math::Vec3;
-use dome_toml::{Fields, Toml};
+use dome_toml::Toml;
 use std::any::Any;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -475,95 +475,6 @@ impl ComponentField {
             references: self.references,
             allow_empty: self.allow_empty,
         }
-    }
-}
-
-pub struct ComponentFields {
-    spec: &'static ComponentSpec,
-    what: String,
-    fields: Fields,
-    taken: Vec<&'static str>,
-}
-
-impl ComponentFields {
-    pub fn of(
-        value: Toml,
-        what: impl Into<String>,
-        spec: &'static ComponentSpec,
-    ) -> Result<Self, String> {
-        let what = what.into();
-        let fields = Fields::of(value, what.as_str())?;
-        Ok(Self {
-            spec,
-            what,
-            fields,
-            taken: Vec::new(),
-        })
-    }
-
-    pub fn take(&mut self, name: &str) -> Result<Toml, String> {
-        let field = self.spec.field(name).unwrap_or_else(|| {
-            panic!(
-                "the {} component spec holds no field {name}",
-                self.spec.name,
-            )
-        });
-        assert!(
-            !self.taken.contains(&field.name),
-            "the {} parser reads the field {name} twice",
-            self.spec.name,
-        );
-        if let Some(value) = self.fields.take(name) {
-            let value = self.validate_field(field, value)?;
-            self.taken.push(field.name);
-            return Ok(value);
-        }
-        match field.default {
-            Some(default) => {
-                let value = default.toml();
-                let value = self.validate_field(field, value)?;
-                self.taken.push(field.name);
-                Ok(value)
-            }
-            None => Err(format!("{} holds no `{name}`", self.what)),
-        }
-    }
-
-    fn validate_field(&self, field: &ComponentField, value: Toml) -> Result<Toml, String> {
-        let field_what = format!("the {} of {}", field.name, self.what);
-        crate::check_field_value(&field.metadata(), &value, self.spec.domains, &field_what)?;
-        let Some(binding) = self.spec.object_binding(field.name) else {
-            return Ok(value);
-        };
-        assert!(
-            matches!(field.kind, FieldType::Objects(_)),
-            "the {} component binds an object schema to the {} field, which is no objects field",
-            self.spec.name,
-            field.name,
-        );
-        let items = value.array_items(&field_what)?;
-        let mut canonical = Vec::with_capacity(items.len());
-        for (at, item) in items.into_iter().enumerate() {
-            let item_what = format!("{} {at} of {}", field.name, self.what);
-            let fields = crate::ObjectFields::of(binding.spec, item, &item_what)?;
-            canonical.push(fields.canonical()?);
-        }
-        Ok(Toml::array(canonical))
-    }
-
-    pub fn done(self) -> Result<(), String> {
-        if let Some(field) = self
-            .spec
-            .fields
-            .iter()
-            .find(|field| !self.taken.contains(&field.name))
-        {
-            panic!(
-                "the {} parser leaves the field {} unread",
-                self.spec.name, field.name,
-            );
-        }
-        self.fields.done()
     }
 }
 

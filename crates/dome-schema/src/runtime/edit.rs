@@ -77,7 +77,7 @@ mod tests {
     use crate::install::NodeMap;
     use dome_ecs::{Entity, LocalTransform, World};
     use dome_math::Transform;
-    use dome_scene::{ComponentField, ComponentFields, Effect, Reach, ReferenceKind, Scene};
+    use dome_scene::{ComponentField, Effect, ObjectFields, Reach, ReferenceKind, Scene};
     use dome_toml::Toml;
     use std::sync::Arc;
 
@@ -144,8 +144,8 @@ mod tests {
         }
 
         fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-            let mut fields = ComponentFields::of(value, what, &PROBE_SPEC)?;
-            let target = fields.take("target")?.string_value(what)?;
+            let mut fields = ObjectFields::of_component(&PROBE_SPEC, value, what)?;
+            let target = fields.take_reference("target")?;
             fields.done()?;
             Ok(Self(target))
         }

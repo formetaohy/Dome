@@ -34,6 +34,10 @@ impl Fields {
         }
         Ok(())
     }
+
+    pub fn into_pairs(self) -> Vec<(String, Toml)> {
+        self.pairs
+    }
 }
 
 pub fn floats<const N: usize>(value: Toml, what: &str) -> Result<[f32; N], String> {

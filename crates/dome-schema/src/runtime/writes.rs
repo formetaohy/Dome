@@ -124,36 +124,23 @@ impl WriteScript {
         let what = what.into();
         let document = Toml::parse(text, &what)?;
         let mut document = ObjectFields::of(&ROOT_SPEC, document, &what)?;
-        let format = document
-            .take("format")?
-            .string_value(&format!("the format of {what}"))?;
+        let format = document.take_text("format")?;
         let expected = root_format();
         if format != expected {
             return Err(format!("{what} holds the format {format}, not {expected}"));
         }
-        let items = document
-            .take("writes")?
-            .array_items(&format!("the writes of {what}"))?;
+        let items = document.take_array("writes")?;
         let mut writes: Vec<Write> = Vec::with_capacity(items.len());
         for (index, item) in items.into_iter().enumerate() {
             let held = format!("write {index} of {what}");
             let mut fields = ObjectFields::of(&WRITE_SPEC, item, &held)?;
-            let frame = fields
-                .take("frame")?
-                .u64_value(&format!("the frame of {held}"))?;
-            let node = dome_scene::parse_reference_field(
-                &WRITE_META,
-                "node",
-                fields.take("node")?,
-                &format!("the node of {held}"),
-            )?;
-            let path = fields
-                .take("path")?
-                .string_value(&format!("the path of {held}"))?;
+            let frame = fields.take_whole("frame")?;
+            let node = fields.take_reference("node")?;
+            let path = fields.take_text("path")?;
             if path.is_empty() {
                 return Err(format!("{held} names no path"));
             }
-            let value = Value::parse(fields.take("value")?, &format!("the value of {held}"))?;
+            let value = fields.take_value("value")?;
             fields.done()?;
             if let Some(previous) = writes.last()
                 && frame < previous.frame

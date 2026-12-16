@@ -8,13 +8,12 @@ use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::field::{Axis, vector_toml, with_axis};
 use dome_scene::{
-    ComponentField, ComponentFields, ComponentSpec, FieldDefault, FieldMetadata, FieldRange,
-    FieldType, LengthRange, ObjectBinding, ObjectFields, ObjectSpec, Reach, ReferenceKind,
-    RuntimeField, VectorSize,
+    ComponentField, ComponentSpec, FieldDefault, FieldMetadata, FieldRange, FieldType, LengthRange,
+    ObjectBinding, ObjectFields, ObjectSpec, Reach, ReferenceKind, RuntimeField, VectorSize,
 };
 use dome_scene::{Effect, Value};
 use dome_scene::{MaterialId, MeshId};
-use dome_toml::{Fields, Toml, floats};
+use dome_toml::Toml;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[RuntimeField::writable_vector(
     "tint",
@@ -240,54 +239,39 @@ impl SceneComponent for MeshRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = ComponentFields::of(value, what, &SPEC)?;
-        let mesh = MeshId::parse(fields.take("mesh")?, &format!("the mesh of {what}"))?;
-        let material =
-            MaterialId::parse(fields.take("material")?, &format!("the material of {what}"))?;
-        let tint = Vec3::from_array(floats::<3>(
-            fields.take("tint")?,
-            &format!("the tint of {what}"),
-        )?);
+        let mut fields = ObjectFields::of_component(&SPEC, value, what)?;
+        let mesh = MeshId::new(fields.take_reference("mesh")?);
+        let material = MaterialId::new(fields.take_reference("material")?);
+        let tint = Vec3::from_array(fields.take_vector::<3>("tint")?);
         let morph_weights = {
-            let items = fields
-                .take("morph_weights")?
-                .array_items(&format!("the morph weights of {what}"))?;
-            if items.is_empty() {
+            let values = fields.take_numbers("morph_weights")?;
+            if values.is_empty() {
                 None
             } else {
                 let mut held = [0.0f32; 4];
-                for (at, item) in items.into_iter().enumerate() {
-                    held[at] = item.f32_value(&format!("the morph weight of {what}"))?;
-                }
+                held[..values.len()].copy_from_slice(&values);
                 Some(held)
             }
         };
-        let instances = {
-            let items = fields
-                .take("instances")?
-                .array_items(&format!("the instances of {what}"))?;
-            let mut held = Vec::with_capacity(items.len());
-            for (at, item) in items.into_iter().enumerate() {
-                let iwhat = format!("instance {at} of {what}");
-                let mut ifields = Fields::of(item, &iwhat)?;
+        let instances = fields
+            .take_array("instances")?
+            .into_iter()
+            .enumerate()
+            .map(|(at, item)| {
+                let what = format!("instance {at} of {what}");
+                let mut instance = ObjectFields::of(&INSTANCE_SPEC, item, &what)?;
                 let transform = dome_scene::transform::parse(
-                    ifields.need("transform")?,
-                    &format!("the transform of {iwhat}"),
+                    instance.take("transform")?,
+                    &format!("the transform of {what}"),
                 )?;
-                let itint = match ifields.take("tint") {
-                    Some(value) => {
-                        Vec3::from_array(floats::<3>(value, &format!("the tint of {iwhat}"))?)
-                    }
+                let tint = match instance.take_optional_vector::<3>("tint")? {
+                    Some(tint) => Vec3::from_array(tint),
                     None => tint,
                 };
-                ifields.done()?;
-                held.push(InstanceRef {
-                    transform,
-                    tint: itint,
-                });
-            }
-            held
-        };
+                instance.done()?;
+                Ok(InstanceRef { transform, tint })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         fields.done()?;
         Ok(Self {
             mesh,

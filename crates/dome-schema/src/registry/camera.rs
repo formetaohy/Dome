@@ -4,7 +4,7 @@ use dome_ecs::{Entity, World};
 use dome_render::Camera;
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis};
-use dome_scene::{ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField};
+use dome_scene::{ComponentField, ComponentSpec, FieldRange, ObjectFields, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_toml::Toml;
 
@@ -98,16 +98,10 @@ impl SceneComponent for Camera {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = ComponentFields::of(value, what, &SPEC)?;
-        let vertical_fov = fields
-            .take("vertical_fov")?
-            .f32_value(&format!("the vertical fov of {what}"))?;
-        let near = fields
-            .take("near")?
-            .f32_value(&format!("the near of {what}"))?;
-        let far = fields
-            .take("far")?
-            .f32_value(&format!("the far of {what}"))?;
+        let mut fields = ObjectFields::of_component(&SPEC, value, what)?;
+        let vertical_fov = fields.take_number("vertical_fov")?;
+        let near = fields.take_number("near")?;
+        let far = fields.take_number("far")?;
         fields.done()?;
         check(near, far, what)?;
         Ok(Self::new(vertical_fov.to_radians(), near, far))

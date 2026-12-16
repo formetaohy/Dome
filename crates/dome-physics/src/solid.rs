@@ -34,3 +34,30 @@ impl State for Solid {
         self.shape.feed_state(state);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::digest_state;
+
+    fn sample() -> Solid {
+        Solid::new(Vec3::ZERO, Quat::IDENTITY, Shape::sphere(0.5))
+    }
+
+    fn assert_field(name: &str, mutate: impl FnOnce(&mut Solid)) {
+        let base = sample();
+        let before = digest_state(&base);
+        let mut held = sample();
+        mutate(&mut held);
+        assert_ne!(before, digest_state(&held), "{name}");
+    }
+
+    #[test]
+    fn every_solid_field_reaches_the_digest() {
+        assert_field("position", |solid| solid.position = Vec3::X);
+        assert_field("rotation", |solid| {
+            solid.rotation = Quat::from_axis_angle(Vec3::Y, 0.5)
+        });
+        assert_field("shape", |solid| solid.shape = Shape::cuboid(Vec3::ONE));
+    }
+}

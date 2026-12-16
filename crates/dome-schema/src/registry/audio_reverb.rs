@@ -5,7 +5,7 @@ use dome_audio::AudioReverb as Held;
 use dome_ecs::{Entity, World};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, number};
-use dome_scene::{ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField};
+use dome_scene::{ComponentField, ComponentSpec, FieldRange, ObjectFields, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_toml::Toml;
 
@@ -120,19 +120,11 @@ impl SceneComponent for AudioReverbRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = ComponentFields::of(value, what, &SPEC)?;
-        let enabled = fields
-            .take("enabled")?
-            .boolean_value(&format!("the enabled state of {what}"))?;
-        let room = fields
-            .take("room")?
-            .f32_value(&format!("the room of {what}"))?;
-        let damping = fields
-            .take("damping")?
-            .f32_value(&format!("the damping of {what}"))?;
-        let mix = fields
-            .take("mix")?
-            .f32_value(&format!("the mix of {what}"))?;
+        let mut fields = ObjectFields::of_component(&SPEC, value, what)?;
+        let enabled = fields.take_bool("enabled")?;
+        let room = fields.take_number("room")?;
+        let damping = fields.take_number("damping")?;
+        let mix = fields.take_number("mix")?;
         fields.done()?;
         Ok(Self {
             enabled,

@@ -6,7 +6,7 @@ use dome_ecs::{Entity, World};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, number};
 use dome_scene::{
-    ComponentField, ComponentFields, ComponentSpec, EnumDomain, FieldRange, Reach, RuntimeField,
+    ComponentField, ComponentSpec, EnumDomain, FieldRange, ObjectFields, Reach, RuntimeField,
 };
 use dome_scene::{Effect, Value};
 use dome_toml::Toml;
@@ -150,21 +150,12 @@ impl SceneComponent for AudioFilterRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = ComponentFields::of(value, what, &SPEC)?;
-        let enabled = fields
-            .take("enabled")?
-            .boolean_value(&format!("the enabled state of {what}"))?;
-        let kind = fields
-            .take("kind")?
-            .string_value(&format!("the kind of {what}"))?;
-        let kind = FilterKind::of(&kind).ok_or_else(|| format!("{what} holds the kind {kind}"))?;
-        let frequency = fields
-            .take("frequency")?
-            .f32_value(&format!("the frequency of {what}"))?;
-        let q = fields.take("q")?.f32_value(&format!("the q of {what}"))?;
-        let gain_db = fields
-            .take("gain_db")?
-            .f32_value(&format!("the gain of {what}"))?;
+        let mut fields = ObjectFields::of_component(&SPEC, value, what)?;
+        let enabled = fields.take_bool("enabled")?;
+        let kind = fields.take_enum("kind", FilterKind::of)?;
+        let frequency = fields.take_number("frequency")?;
+        let q = fields.take_number("q")?;
+        let gain_db = fields.take_number("gain_db")?;
         fields.done()?;
         Ok(Self {
             enabled,

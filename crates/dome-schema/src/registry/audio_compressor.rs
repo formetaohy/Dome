@@ -5,7 +5,7 @@ use dome_audio::AudioCompressor as Held;
 use dome_ecs::{Entity, World};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, number};
-use dome_scene::{ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField};
+use dome_scene::{ComponentField, ComponentSpec, FieldRange, ObjectFields, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_toml::Toml;
 
@@ -152,25 +152,13 @@ impl SceneComponent for AudioCompressorRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = ComponentFields::of(value, what, &SPEC)?;
-        let enabled = fields
-            .take("enabled")?
-            .boolean_value(&format!("the enabled state of {what}"))?;
-        let threshold_db = fields
-            .take("threshold_db")?
-            .f32_value(&format!("the threshold of {what}"))?;
-        let ratio = fields
-            .take("ratio")?
-            .f32_value(&format!("the ratio of {what}"))?;
-        let attack_ms = fields
-            .take("attack_ms")?
-            .f32_value(&format!("the attack of {what}"))?;
-        let release_ms = fields
-            .take("release_ms")?
-            .f32_value(&format!("the release of {what}"))?;
-        let makeup_db = fields
-            .take("makeup_db")?
-            .f32_value(&format!("the makeup of {what}"))?;
+        let mut fields = ObjectFields::of_component(&SPEC, value, what)?;
+        let enabled = fields.take_bool("enabled")?;
+        let threshold_db = fields.take_number("threshold_db")?;
+        let ratio = fields.take_number("ratio")?;
+        let attack_ms = fields.take_number("attack_ms")?;
+        let release_ms = fields.take_number("release_ms")?;
+        let makeup_db = fields.take_number("makeup_db")?;
         fields.done()?;
         Ok(Self {
             enabled,

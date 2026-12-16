@@ -51,18 +51,14 @@ pub(crate) struct Manifest {
 impl Manifest {
     pub(crate) fn parse(text: &str, what: &str) -> Result<Self, String> {
         let mut fields = ObjectFields::of(&SPEC, dome_toml::Toml::parse(text, what)?, what)?;
-        let format = fields
-            .take("format")?
-            .string_value(&format!("the format of {what}"))?;
+        let format = fields.take_text("format")?;
         let expected = SPEC
             .format
             .expect("the project root spec declares its format");
         if format != expected {
             return Err(format!("{what} holds the format {format}"));
         }
-        let name = fields
-            .take("name")?
-            .string_value(&format!("the name of {what}"))?;
+        let name = fields.take_text("name")?;
         fields.done()?;
         Ok(Self {
             name: String::from(name.trim()),

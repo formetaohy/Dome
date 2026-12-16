@@ -6,10 +6,10 @@ use dome_render::{SpotLight, effective_radiance, effective_range, effective_spot
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, number, with_axis};
 use dome_scene::{
-    ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField, VectorSize,
+    ComponentField, ComponentSpec, FieldRange, ObjectFields, Reach, RuntimeField, VectorSize,
 };
 use dome_scene::{Effect, Value};
-use dome_toml::{Toml, floats};
+use dome_toml::Toml;
 use std::f32::consts::FRAC_PI_2;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[
@@ -118,23 +118,12 @@ impl SceneComponent for SpotLight {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = ComponentFields::of(value, what, &SPEC)?;
-        let color = Vec3::from_array(floats::<3>(
-            fields.take("color")?,
-            &format!("the color of {what}"),
-        )?);
-        let intensity = fields
-            .take("intensity")?
-            .f32_value(&format!("the intensity of {what}"))?;
-        let range = fields
-            .take("range")?
-            .f32_value(&format!("the range of {what}"))?;
-        let inner = fields
-            .take("inner")?
-            .f32_value(&format!("the inner cone angle of {what}"))?;
-        let outer = fields
-            .take("outer")?
-            .f32_value(&format!("the outer cone angle of {what}"))?;
+        let mut fields = ObjectFields::of_component(&SPEC, value, what)?;
+        let color = Vec3::from_array(fields.take_vector::<3>("color")?);
+        let intensity = fields.take_number("intensity")?;
+        let range = fields.take_number("range")?;
+        let inner = fields.take_number("inner")?;
+        let outer = fields.take_number("outer")?;
         fields.done()?;
         check(inner, outer, what)?;
         Ok(Self::new(color, intensity, range, inner, outer))

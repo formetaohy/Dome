@@ -150,8 +150,33 @@ mod tests {
         held.reset(2);
         let before = digest_state(&held);
         assert!(held.link(0, 1));
-        assert_ne!(before, digest_state(&held));
+        let linked = digest_state(&held);
+        assert_ne!(before, linked);
+        assert!(held.unlink(0, 1));
+        assert_eq!(before, digest_state(&held));
+        assert!(held.link(0, 1));
         held.push();
-        assert_ne!(before, digest_state(&held));
+        assert_ne!(linked, digest_state(&held));
+    }
+
+    #[test]
+    fn adjacency_digest_ignores_link_order() {
+        let mut first = Adjacency::default();
+        first.reset(2);
+        first.link(0, 1);
+        let mut second = Adjacency::default();
+        second.reset(2);
+        second.link(1, 0);
+        assert_eq!(digest_state(&first), digest_state(&second));
+
+        let mut forward = Adjacency::default();
+        forward.reset(3);
+        forward.link(0, 1);
+        forward.link(0, 2);
+        let mut backward = Adjacency::default();
+        backward.reset(3);
+        backward.link(0, 2);
+        backward.link(0, 1);
+        assert_eq!(digest_state(&forward), digest_state(&backward));
     }
 }

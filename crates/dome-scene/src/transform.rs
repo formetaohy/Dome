@@ -3,7 +3,7 @@ use crate::field_schema::{FieldMetadata, FieldRange, FieldType, VectorSize};
 use crate::object::{ObjectFields, ObjectSpec};
 use crate::value::Value;
 use dome_math::{Quat, Transform, Vec3};
-use dome_toml::{Toml, floats};
+use dome_toml::Toml;
 
 static FIELDS: [FieldMetadata<'static>; 3] = [
     FieldMetadata {
@@ -94,15 +94,9 @@ pub fn write(
 
 pub fn parse(value: Toml, what: &str) -> Result<Transform, String> {
     let mut fields = ObjectFields::of(&SPEC, value, what)?;
-    let translation = Vec3::from_array(floats::<3>(
-        fields.take("translation")?,
-        &format!("the translation of {what}"),
-    )?);
-    let [x, y, z, w] = floats(fields.take("rotation")?, &format!("the rotation of {what}"))?;
-    let scale = Vec3::from_array(floats::<3>(
-        fields.take("scale")?,
-        &format!("the scale of {what}"),
-    )?);
+    let translation = Vec3::from_array(fields.take_vector::<3>("translation")?);
+    let [x, y, z, w] = fields.take_vector::<4>("rotation")?;
+    let scale = Vec3::from_array(fields.take_vector::<3>("scale")?);
     fields.done()?;
     if scale.x == 0.0 || scale.y == 0.0 || scale.z == 0.0 {
         return Err(format!("{what} holds the scale {scale:?}"));
@@ -137,4 +131,72 @@ pub fn validate(transform: &Transform) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transform_spec_declares_its_whole_field_set() {
+        let names = FIELDS.iter().map(|field| field.name).collect::<Vec<_>>();
+        assert_eq!(names, ["translation", "rotation", "scale"]);
+        assert_eq!(REQUIRED, names.as_slice());
+        let defaults = defaults().object_fields("the transform defaults").unwrap();
+        assert_eq!(
+            defaults
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            names
+        );
+        for field in FIELDS.iter() {
+            let value = defaults
+                .iter()
+                .find(|(name, _)| name == field.name)
+                .expect("the transform defaults hold every field")
+                .1
+                .clone();
+            crate::check_field_value(field, &value, &[], "the transform default").unwrap();
+        }
+    }
+
+    #[test]
+    fn transform_parse_reads_metadata_fields() {
+        let empty = Toml::object(std::iter::empty::<(&str, Toml)>());
+        assert_eq!(parse(empty, "the transform").unwrap(), Transform::IDENTITY);
+        let text = "translation = [1, 2, 3]\nrotation = [0, 0, 0, 1]\nscale = [2, 2, 2]\n";
+        let parsed = parse(Toml::parse(text, "the transform").unwrap(), "the transform").unwrap();
+        assert_eq!(parsed.translation, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(parsed.scale, Vec3::splat(2.0));
+        let unknown =
+            "translation = [0, 0, 0]\nrotation = [0, 0, 0, 1]\nscale = [1, 1, 1]\nextra = 1\n";
+        let error = parse(
+            Toml::parse(unknown, "the transform").unwrap(),
+            "the transform",
+        )
+        .unwrap_err();
+        assert!(error.contains("extra"), "{error}");
+        let wrong = "translation = [0, 0]\nrotation = [0, 0, 0, 1]\nscale = [1, 1, 1]\n";
+        let error = parse(
+            Toml::parse(wrong, "the transform").unwrap(),
+            "the transform",
+        )
+        .unwrap_err();
+        assert!(error.contains("translation"), "{error}");
+        let collapsed = "translation = [0, 0, 0]\nrotation = [0, 0, 0, 1]\nscale = [1, 0, 1]\n";
+        let error = parse(
+            Toml::parse(collapsed, "the transform").unwrap(),
+            "the transform",
+        )
+        .unwrap_err();
+        assert!(error.contains("scale"), "{error}");
+        let stretched = "translation = [0, 0, 0]\nrotation = [0, 0, 0, 2]\nscale = [1, 1, 1]\n";
+        let error = parse(
+            Toml::parse(stretched, "the transform").unwrap(),
+            "the transform",
+        )
+        .unwrap_err();
+        assert!(error.contains("rotation"), "{error}");
+    }
 }

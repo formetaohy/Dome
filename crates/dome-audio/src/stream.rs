@@ -2,6 +2,7 @@ use crate::decode;
 use crate::frames;
 use crate::seam::Seam;
 use crate::sound::Channels;
+use dome_ecs::StateHasher;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -141,12 +142,12 @@ impl Signals {
 }
 
 pub struct Stream {
-    id: u64,
     path: PathBuf,
     sample_rate: u32,
     channels: Channels,
     frames: u64,
     container: decode::Container,
+    fingerprint: u64,
 }
 
 impl std::fmt::Debug for Stream {
@@ -165,18 +166,23 @@ impl Stream {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, String> {
         let path = path.into();
         let opening = decode::describe(&path)?;
+        let mut state = StateHasher::new();
+        state.feed_text(path.to_string_lossy().as_ref());
+        state.feed_u32(opening.sample_rate);
+        state.feed_u32(opening.channels.count() as u32);
+        state.feed_u64(opening.frames);
         Ok(Self {
-            id: crate::identity::issue(),
             path,
             sample_rate: opening.sample_rate,
             channels: opening.channels,
             frames: opening.frames,
             container: opening.container,
+            fingerprint: state.finish(),
         })
     }
 
-    pub(crate) fn identity(&self) -> u64 {
-        self.id
+    pub(crate) fn fingerprint(&self) -> u64 {
+        self.fingerprint
     }
 
     pub fn path(&self) -> &Path {

@@ -669,4 +669,108 @@ nodes = [
         assert_eq!(second_mesh.tint, dome_math::Vec3::new(0.0, 1.0, 0.0));
         assert_eq!(second.transform(), dome_math::Transform::IDENTITY);
     }
+
+    fn sample_number(range: Option<dome_scene::FieldRange>) -> f32 {
+        let Some(range) = range else {
+            return 1.0;
+        };
+        match (range.min, range.max) {
+            (Some(low), Some(high)) => low + (high - low) / 2.0,
+            (Some(low), None) if range.min_exclusive => low * 2.0 + 1.0,
+            (Some(low), None) => low + 1.0,
+            (None, Some(high)) => high - 1.0,
+            (None, None) => 1.0,
+        }
+    }
+
+    fn sample_whole(range: Option<dome_scene::FieldRange>) -> u64 {
+        let Some(range) = range else {
+            return 0;
+        };
+        let low = range.min.unwrap_or(0.0);
+        let high = range.max.unwrap_or(low);
+        (low + (high - low) / 2.0).floor() as u64
+    }
+
+    fn sample_count(length: dome_scene::LengthRange) -> usize {
+        let mut count = length.min().unwrap_or(1).max(1);
+        if let Some(max) = length.max() {
+            count = count.min(max);
+        }
+        if let Some(step) = length.multiple() {
+            count = count.div_ceil(step) * step;
+            if let Some(max) = length.max() {
+                count = count.min(max / step * step);
+            }
+        }
+        count
+    }
+
+    fn sample_field(spec: &dome_scene::ComponentSpec, field: &dome_scene::ComponentField) -> Toml {
+        let metadata = field.metadata();
+        match metadata.kind {
+            dome_scene::FieldType::Bool => Toml::boolean(true),
+            dome_scene::FieldType::Number => Toml::from(sample_number(metadata.range)),
+            dome_scene::FieldType::Whole => Toml::whole(sample_whole(metadata.range)),
+            dome_scene::FieldType::Text => {
+                if let Some(domain) = metadata.domain {
+                    let values = dome_scene::enum_values(spec.domains, domain);
+                    Toml::string(values[0])
+                } else {
+                    Toml::string("sample")
+                }
+            }
+            dome_scene::FieldType::Vector(size) => {
+                let value = Toml::from(sample_number(metadata.range));
+                Toml::array((0..size.count()).map(|_| value.clone()).collect())
+            }
+            dome_scene::FieldType::Numbers(length) => {
+                let value = Toml::from(sample_number(metadata.range));
+                Toml::array((0..sample_count(length)).map(|_| value.clone()).collect())
+            }
+            dome_scene::FieldType::Objects(_) => Toml::array(Vec::new()),
+            dome_scene::FieldType::Value => Toml::from(1.0),
+            other => panic!(
+                "the {} component holds no sample for a {} field",
+                spec.name,
+                other.name(),
+            ),
+        }
+    }
+
+    #[test]
+    fn every_component_parser_reads_its_whole_schema() {
+        let registry = Registry::default();
+        for registration in registry.registrations() {
+            let spec = registration.spec;
+            let explicit = Toml::object(
+                spec.fields
+                    .iter()
+                    .map(|field| (field.name, sample_field(spec, field))),
+            );
+            let component = registry
+                .parse(spec.name, explicit, "the sample component")
+                .unwrap_or_else(|error| panic!("{}: {error}", spec.name));
+            let observed = component
+                .observed()
+                .object_fields("the observed component")
+                .unwrap_or_else(|error| panic!("{}: {error}", spec.name));
+            for (name, _) in observed {
+                assert!(
+                    spec.field(&name).is_some(),
+                    "the {} component observes the unknown field {name}",
+                    spec.name,
+                );
+            }
+            let defaulted = Toml::object(
+                spec.fields
+                    .iter()
+                    .filter(|field| field.default.is_none())
+                    .map(|field| (field.name, sample_field(spec, field))),
+            );
+            registry
+                .parse(spec.name, defaulted, "the defaulted component")
+                .unwrap_or_else(|error| panic!("{}: {error}", spec.name));
+        }
+    }
 }

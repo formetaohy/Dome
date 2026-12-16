@@ -7,11 +7,11 @@ use dome_physics::{BodyKind, RigidBody};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, number, with_axis};
 use dome_scene::{
-    ComponentField, ComponentFields, ComponentSpec, EnumDomain, FieldRange, Reach, RuntimeField,
+    ComponentField, ComponentSpec, EnumDomain, FieldRange, ObjectFields, Reach, RuntimeField,
     VectorSize,
 };
 use dome_scene::{Effect, Value};
-use dome_toml::{Toml, floats};
+use dome_toml::Toml;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[
     RuntimeField::writable_vector("linear_velocity", FieldRange::finite(), VectorSize::Three),
@@ -181,34 +181,15 @@ impl SceneComponent for BodyRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = ComponentFields::of(value, what, &SPEC)?;
-        let kind = fields
-            .take("kind")?
-            .string_value(&format!("the kind of {what}"))?;
-        let kind = BodyKind::of(&kind).ok_or_else(|| format!("{what} holds the kind {kind}"))?;
-        let mass = fields
-            .take("mass")?
-            .f32_value(&format!("the mass of {what}"))?;
-        let gravity_scale = fields
-            .take("gravity_scale")?
-            .f32_value(&format!("the gravity scale of {what}"))?;
-        let linear_damping = fields
-            .take("linear_damping")?
-            .f32_value(&format!("the linear damping of {what}"))?;
-        let angular_damping = fields
-            .take("angular_damping")?
-            .f32_value(&format!("the angular damping of {what}"))?;
-        let linear_velocity = Vec3::from_array(floats::<3>(
-            fields.take("linear_velocity")?,
-            &format!("the linear velocity of {what}"),
-        )?);
-        let angular_velocity = Vec3::from_array(floats::<3>(
-            fields.take("angular_velocity")?,
-            &format!("the angular velocity of {what}"),
-        )?);
-        let can_sleep = fields
-            .take("can_sleep")?
-            .boolean_value(&format!("the sleep of {what}"))?;
+        let mut fields = ObjectFields::of_component(&SPEC, value, what)?;
+        let kind = fields.take_enum("kind", BodyKind::of)?;
+        let mass = fields.take_number("mass")?;
+        let gravity_scale = fields.take_number("gravity_scale")?;
+        let linear_damping = fields.take_number("linear_damping")?;
+        let angular_damping = fields.take_number("angular_damping")?;
+        let linear_velocity = Vec3::from_array(fields.take_vector::<3>("linear_velocity")?);
+        let angular_velocity = Vec3::from_array(fields.take_vector::<3>("angular_velocity")?);
+        let can_sleep = fields.take_bool("can_sleep")?;
         fields.done()?;
         Ok(Self {
             kind,

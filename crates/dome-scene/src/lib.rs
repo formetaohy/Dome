@@ -37,8 +37,8 @@ pub use animation::{AnimationAsset, AnimationEntry};
 pub use asset_schema::{asset_schema, entry_fields, enum_domains, object_schema};
 pub use change::Changed;
 pub use component::{
-    Component, ComponentField, ComponentFields, ComponentSpec, FieldDefault, ObjectBinding,
-    ObservedBranch, ObservedCondition, Reach, ReferenceKind, RuntimeAccess, RuntimeField, Schema,
+    Component, ComponentField, ComponentSpec, FieldDefault, ObjectBinding, ObservedBranch,
+    ObservedCondition, Reach, ReferenceKind, RuntimeAccess, RuntimeField, Schema,
 };
 pub use diff::diff;
 pub use dome_material::TextureSlot;
@@ -82,9 +82,9 @@ pub use value::{Effect, Value};
 #[doc(hidden)]
 pub mod __private {
     pub use crate::{
-        Axis, ComponentField, ComponentFields, ComponentSpec, Effect, FieldDefault, FieldMetadata,
-        FieldRange, FieldType, LengthRange, ObservedBranch, ObservedCondition, Reach,
-        RuntimeAccess, RuntimeField, Scene, SceneValue, Value, VectorSize, field_maps,
+        Axis, ComponentField, ComponentSpec, Effect, FieldDefault, FieldMetadata, FieldRange,
+        FieldType, LengthRange, ObservedBranch, ObservedCondition, Reach, RuntimeAccess,
+        RuntimeField, Scene, SceneValue, Value, VectorSize, field_maps,
     };
 
     pub use dome_toml::{Fields, Toml, floats};

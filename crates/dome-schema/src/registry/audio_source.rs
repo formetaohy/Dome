@@ -7,7 +7,7 @@ use dome_scene::SceneValue;
 use dome_scene::field::{Axis, no_axis, number};
 use dome_scene::{AudioBusId, SoundId};
 use dome_scene::{
-    ComponentField, ComponentFields, ComponentSpec, FieldDefault, FieldRange, Reach, ReferenceKind,
+    ComponentField, ComponentSpec, FieldDefault, FieldRange, ObjectFields, Reach, ReferenceKind,
     RuntimeField,
 };
 use dome_scene::{Effect, Value};
@@ -234,47 +234,18 @@ impl SceneComponent for AudioSourceRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = ComponentFields::of(value, what, &SPEC)?;
-        let sound = SoundId::parse(fields.take("sound")?, &format!("the sound of {what}"))?;
-        let bus = {
-            let value = fields.take("bus")?;
-            let id = value.string_value(&format!("the bus of {what}"))?;
-            if id.is_empty() {
-                None
-            } else {
-                if !dome_scene::valid_id(&id) {
-                    return Err(format!("{what} holds the bus id {id}"));
-                }
-                Some(AudioBusId::new(id))
-            }
-        };
-        let gain = fields
-            .take("gain")?
-            .f32_value(&format!("the gain of {what}"))?;
-        let looping = fields
-            .take("looping")?
-            .boolean_value(&format!("the looping of {what}"))?;
-        let spatial = fields
-            .take("spatial")?
-            .boolean_value(&format!("the spatial of {what}"))?;
-        let min_distance = fields
-            .take("min_distance")?
-            .f32_value(&format!("the minimum distance of {what}"))?;
-        let max_distance = fields
-            .take("max_distance")?
-            .f32_value(&format!("the maximum distance of {what}"))?;
-        let pitch = fields
-            .take("pitch")?
-            .f32_value(&format!("the pitch of {what}"))?;
-        let priority = {
-            let priority = fields
-                .take("priority")?
-                .u64_value(&format!("the priority of {what}"))?;
-            u8::try_from(priority).map_err(|_| format!("{what} holds the priority {priority}"))?
-        };
-        let autoplay = fields
-            .take("autoplay")?
-            .boolean_value(&format!("the autoplay of {what}"))?;
+        let mut fields = ObjectFields::of_component(&SPEC, value, what)?;
+        let sound = SoundId::new(fields.take_reference("sound")?);
+        let bus = fields.take_optional_reference("bus")?.map(AudioBusId::new);
+        let gain = fields.take_number("gain")?;
+        let looping = fields.take_bool("looping")?;
+        let spatial = fields.take_bool("spatial")?;
+        let min_distance = fields.take_number("min_distance")?;
+        let max_distance = fields.take_number("max_distance")?;
+        let pitch = fields.take_number("pitch")?;
+        let priority = u8::try_from(fields.take_whole("priority")?)
+            .expect("the audio source priority range fits a u8");
+        let autoplay = fields.take_bool("autoplay")?;
         fields.done()?;
         Ok(Self {
             sound,

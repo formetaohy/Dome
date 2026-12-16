@@ -61,10 +61,10 @@ impl Source {
         Ok(Self::Stream(Arc::new(Stream::open(path)?)))
     }
 
-    pub fn identity(&self) -> u64 {
+    pub fn fingerprint(&self) -> u64 {
         match self {
-            Self::Decoded(sound) => sound.identity(),
-            Self::Stream(stream) => stream.identity(),
+            Self::Decoded(sound) => sound.fingerprint(),
+            Self::Stream(stream) => stream.fingerprint(),
         }
     }
 

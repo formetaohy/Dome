@@ -8,7 +8,7 @@ use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::SkinId;
 use dome_scene::field::Axis;
-use dome_scene::{ComponentField, ComponentFields, ComponentSpec, Reach, ReferenceKind};
+use dome_scene::{ComponentField, ComponentSpec, ObjectFields, Reach, ReferenceKind};
 use dome_scene::{Effect, Value};
 use dome_toml::Toml;
 
@@ -90,8 +90,8 @@ impl SceneComponent for SkinRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = ComponentFields::of(value, what, &SPEC)?;
-        let skin = SkinId::parse(fields.take("skin")?, &format!("the skin of {what}"))?;
+        let mut fields = ObjectFields::of_component(&SPEC, value, what)?;
+        let skin = SkinId::new(fields.take_reference("skin")?);
         fields.done()?;
         Ok(Self { skin })
     }

@@ -7,7 +7,7 @@ use dome_physics::{Character, Collider};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, number, with_axis};
 use dome_scene::{
-    ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField, VectorSize,
+    ComponentField, ComponentSpec, FieldRange, ObjectFields, Reach, RuntimeField, VectorSize,
 };
 use dome_scene::{Effect, Value};
 use dome_toml::Toml;
@@ -142,22 +142,12 @@ impl SceneComponent for CharacterRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = ComponentFields::of(value, what, &SPEC)?;
-        let radius = fields
-            .take("radius")?
-            .f32_value(&format!("the radius of {what}"))?;
-        let half_height = fields
-            .take("half_height")?
-            .f32_value(&format!("the half height of {what}"))?;
-        let step_height = fields
-            .take("step_height")?
-            .f32_value(&format!("the step height of {what}"))?;
-        let max_slope = fields
-            .take("max_slope")?
-            .f32_value(&format!("the slope of {what}"))?;
-        let snap_distance = fields
-            .take("snap_distance")?
-            .f32_value(&format!("the snap distance of {what}"))?;
+        let mut fields = ObjectFields::of_component(&SPEC, value, what)?;
+        let radius = fields.take_number("radius")?;
+        let half_height = fields.take_number("half_height")?;
+        let step_height = fields.take_number("step_height")?;
+        let max_slope = fields.take_number("max_slope")?;
+        let snap_distance = fields.take_number("snap_distance")?;
         fields.done()?;
         Ok(Self {
             radius,

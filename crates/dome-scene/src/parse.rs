@@ -14,7 +14,6 @@ use crate::scene::{FORMAT, Scene};
 use crate::shape::Shape;
 use crate::sound::SoundEntry;
 use crate::table::Table;
-use crate::value::Value;
 use dome_material::{
     AlphaMode, MaterialFactors, SamplerDesc, TextureCoordinate, TextureSlot, TextureTransform,
 };
@@ -48,28 +47,25 @@ pub(crate) fn document(
         Toml::parse(text, what)?,
         what,
     )?;
-    let format = scene
-        .take("format")?
-        .string_value(&format!("the format of {what}"))?;
+    let format = scene.take_text("format")?;
     if format != FORMAT && format != crate::prefab::FORMAT {
         return Err(format!("{what} holds the format {format}"));
     }
     let prefab = format == crate::prefab::FORMAT;
-    let models = read_models(scene.take("models")?, what)?;
-    let images = images(scene.take("images")?, what)?;
-    let sounds = sounds(scene.take("sounds")?, what)?;
-    let environments = environments(scene.take("environments")?, what)?;
-    let meshes = meshes(scene.take("meshes")?, what)?;
-    let materials = materials(scene.take("materials")?, what)?;
-    let animations = animations(scene.take("animations")?, what)?;
+    let models = read_models(scene.take_array("models")?, what)?;
+    let images = images(scene.take_array("images")?, what)?;
+    let sounds = sounds(scene.take_array("sounds")?, what)?;
+    let environments = environments(scene.take_array("environments")?, what)?;
+    let meshes = meshes(scene.take_array("meshes")?, what)?;
+    let materials = materials(scene.take_array("materials")?, what)?;
+    let animations = animations(scene.take_array("animations")?, what)?;
     let graphs = scene
-        .take("graphs")?
-        .array_items(&format!("the graphs of {what}"))?
+        .take_array("graphs")?
         .into_iter()
         .enumerate()
         .map(|(index, item)| graph(item, &format!("graph {index} of {what}")))
         .collect::<Result<Vec<GraphEntry>, String>>()?;
-    let nodes = nodes(scene.take("nodes")?, what, schema.as_ref())?;
+    let nodes = nodes(scene.take_array("nodes")?, what, schema.as_ref())?;
     scene.done()?;
     Ok(Scene {
         revision: crate::revision::next(),
@@ -91,9 +87,8 @@ pub(crate) fn document(
     })
 }
 
-fn read_models(value: Toml, what: &str) -> Result<Vec<ModelEntry>, String> {
-    value
-        .array_items(&format!("the models of {what}"))?
+fn read_models(items: Vec<Toml>, what: &str) -> Result<Vec<ModelEntry>, String> {
+    items
         .into_iter()
         .enumerate()
         .map(|(index, item)| model(item, &format!("model {index} of {what}")))
@@ -115,9 +110,8 @@ fn model(value: Toml, what: &str) -> Result<ModelEntry, String> {
     Ok(ModelEntry::new(id, path))
 }
 
-fn sounds(value: Toml, what: &str) -> Result<Vec<SoundEntry>, String> {
-    value
-        .array_items(&format!("the sounds of {what}"))?
+fn sounds(items: Vec<Toml>, what: &str) -> Result<Vec<SoundEntry>, String> {
+    items
         .into_iter()
         .enumerate()
         .map(|(index, item)| sound(item, &format!("sound {index} of {what}")))
@@ -135,9 +129,8 @@ fn sound(value: Toml, what: &str) -> Result<SoundEntry, String> {
     Ok(entry)
 }
 
-fn environments(value: Toml, what: &str) -> Result<Vec<EnvironmentEntry>, String> {
-    value
-        .array_items(&format!("the environments of {what}"))?
+fn environments(items: Vec<Toml>, what: &str) -> Result<Vec<EnvironmentEntry>, String> {
+    items
         .into_iter()
         .enumerate()
         .map(|(index, item)| environment(item, &format!("environment {index} of {what}")))
@@ -194,9 +187,8 @@ pub(crate) fn atmosphere_asset(value: Toml, what: &str) -> Result<Atmosphere, St
     Ok(held)
 }
 
-fn images(value: Toml, what: &str) -> Result<Vec<ImageEntry>, String> {
-    value
-        .array_items(&format!("the images of {what}"))?
+fn images(items: Vec<Toml>, what: &str) -> Result<Vec<ImageEntry>, String> {
+    items
         .into_iter()
         .enumerate()
         .map(|(index, item)| image(item, &format!("image {index} of {what}")))
@@ -243,9 +235,8 @@ fn image(value: Toml, what: &str) -> Result<ImageEntry, String> {
     Ok(entry.with_sampler(sampler))
 }
 
-fn meshes(value: Toml, what: &str) -> Result<Vec<MeshEntry>, String> {
-    value
-        .array_items(&format!("the meshes of {what}"))?
+fn meshes(items: Vec<Toml>, what: &str) -> Result<Vec<MeshEntry>, String> {
+    items
         .into_iter()
         .enumerate()
         .map(|(index, item)| mesh(item, &format!("mesh {index} of {what}")))
@@ -312,9 +303,8 @@ fn vertex(value: Toml, what: &str) -> Result<Vertex, String> {
     })
 }
 
-fn animations(value: Toml, what: &str) -> Result<Vec<AnimationEntry>, String> {
-    value
-        .array_items(&format!("the animations of {what}"))?
+fn animations(items: Vec<Toml>, what: &str) -> Result<Vec<AnimationEntry>, String> {
+    items
         .into_iter()
         .enumerate()
         .map(|(index, item)| animation(item, &format!("animation {index} of {what}")))
@@ -341,9 +331,8 @@ fn animation(value: Toml, what: &str) -> Result<AnimationEntry, String> {
     ))
 }
 
-fn materials(value: Toml, what: &str) -> Result<Vec<MaterialEntry>, String> {
-    value
-        .array_items(&format!("the materials of {what}"))?
+fn materials(items: Vec<Toml>, what: &str) -> Result<Vec<MaterialEntry>, String> {
+    items
         .into_iter()
         .enumerate()
         .map(|(index, item)| material(item, &format!("material {index} of {what}")))
@@ -428,9 +417,8 @@ fn texture_transform(value: Toml, what: &str) -> Result<TextureTransform, String
     })
 }
 
-fn nodes(value: Toml, what: &str, schema: &dyn Schema) -> Result<Vec<Node>, String> {
-    value
-        .array_items(&format!("the nodes of {what}"))?
+fn nodes(items: Vec<Toml>, what: &str, schema: &dyn Schema) -> Result<Vec<Node>, String> {
+    items
         .into_iter()
         .enumerate()
         .map(|(index, item)| node(item, &format!("node {index} of {what}"), schema))
@@ -438,75 +426,37 @@ fn nodes(value: Toml, what: &str, schema: &dyn Schema) -> Result<Vec<Node>, Stri
 }
 
 fn node(value: Toml, what: &str, schema: &dyn Schema) -> Result<Node, String> {
-    crate::schema::check_object("scene.node", &value, what)?;
-    let mut id = None;
-    let mut parent = None;
-    let mut transform = None;
-    let mut prefab = None;
-    let mut model = None;
-    let mut overrides = Vec::new();
-    let mut additions = Vec::new();
-    let mut removals = Vec::new();
+    let mut fields = ObjectFields::of(crate::schema::node_spec(), value, what)?;
+    let id = fields.take_text("id")?;
+    let parent = fields.take_optional_reference("parent")?;
+    let transform = crate::transform::parse(
+        fields.take("transform")?,
+        &format!("the transform of {what}"),
+    )?;
+    let prefab = fields
+        .take_optional_text("prefab")?
+        .map(|path| crate::folder::relative_path(&path));
+    let model = fields.take_optional_reference("model")?.map(ModelId::new);
+    let overrides = instance_overrides(
+        fields.take_array("overrides")?,
+        &format!("the overrides of {what}"),
+    )?;
+    let additions = nodes(
+        fields.take_array("additions")?,
+        &format!("the additions of {what}"),
+        schema,
+    )?;
+    let removals = fields.take_texts("removals")?;
     let mut components = BTreeMap::new();
-    for (key, value) in value.object_fields(what)? {
-        match key.as_str() {
-            "id" => id = Some(value.string_value(&format!("the id of {what}"))?),
-            "parent" => {
-                parent = Some(crate::schema::parse_reference(
-                    "scene.node",
-                    "parent",
-                    value,
-                    &format!("the parent of {what}"),
-                )?);
-            }
-            "transform" => {
-                transform = Some(crate::transform::parse(
-                    value,
-                    &format!("the transform of {what}"),
-                )?);
-            }
-            "prefab" => {
-                prefab = Some(crate::folder::relative_path(
-                    &value.string_value(&format!("the prefab of {what}"))?,
-                ));
-            }
-            "model" => {
-                model = Some(ModelId::new(crate::schema::parse_reference(
-                    "scene.node",
-                    "model",
-                    value,
-                    &format!("the model of {what}"),
-                )?));
-            }
-            "overrides" => {
-                overrides = instance_overrides(value, &format!("the overrides of {what}"))?;
-            }
-            "additions" => {
-                additions = nodes(value, &format!("the additions of {what}"), schema)?;
-            }
-            "removals" => {
-                removals = value
-                    .array_items(&format!("the removals of {what}"))?
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, item)| item.string_value(&format!("removal {index} of {what}")))
-                    .collect::<Result<Vec<_>, String>>()?;
-            }
-            other => {
-                let component = schema.parse(other, value, &format!("the {other} of {what}"))?;
-                components.insert(component.name(), component);
-            }
-        }
-    }
-    let id = id.ok_or_else(|| format!("{what} holds no id"))?;
-    if id.is_empty() {
-        return Err(format!("{what} holds no id"));
+    for (name, value) in fields.into_extensions()? {
+        let component = schema.parse(&name, value, &format!("the {name} of {what}"))?;
+        components.insert(component.name(), component);
     }
     let id = checked(id, ReferenceKind::Node)?;
     Ok(Node {
         id,
         parent,
-        transform: transform.unwrap_or(dome_math::Transform::IDENTITY),
+        transform,
         prefab,
         model,
         owner: None,
@@ -517,37 +467,18 @@ fn node(value: Toml, what: &str, schema: &dyn Schema) -> Result<Node, String> {
     })
 }
 
-fn instance_overrides(value: Toml, what: &str) -> Result<Vec<InstanceOverride>, String> {
-    value
-        .array_items(what)?
+fn instance_overrides(items: Vec<Toml>, what: &str) -> Result<Vec<InstanceOverride>, String> {
+    items
         .into_iter()
         .enumerate()
         .map(|(index, item)| {
             let what = format!("override {index} of {what}");
-            crate::schema::check_object("scene.override", &item, &what)?;
-            let mut node = None;
-            let mut path = None;
-            let mut value = None;
-            for (key, held) in item.object_fields(&what)? {
-                match key.as_str() {
-                    "node" => {
-                        node = Some(crate::schema::parse_reference(
-                            "scene.override",
-                            "node",
-                            held,
-                            &format!("the node of {what}"),
-                        )?);
-                    }
-                    "path" => path = Some(held.string_value(&format!("the path of {what}"))?),
-                    "value" => value = Some(Value::parse(held, &format!("the value of {what}"))?),
-                    other => return Err(format!("{what} holds the unknown field {other}")),
-                }
-            }
-            Ok(InstanceOverride {
-                node: node.ok_or_else(|| format!("{what} names no node"))?,
-                path: path.ok_or_else(|| format!("{what} names no path"))?,
-                value: value.ok_or_else(|| format!("{what} holds no value"))?,
-            })
+            let mut fields = ObjectFields::of(crate::schema::override_spec(), item, &what)?;
+            let node = fields.take_reference("node")?;
+            let path = fields.take_text("path")?;
+            let value = fields.take_value("value")?;
+            fields.done()?;
+            Ok(InstanceOverride { node, path, value })
         })
         .collect()
 }
@@ -799,5 +730,193 @@ mod tests {
         assert_eq!(graph_entry.asset.parameters().len(), 2);
         assert_eq!(graph_entry.asset.states().len(), 2);
         assert_eq!(graph_entry.asset.transitions()[0].conditions().len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod node_tests {
+    use super::*;
+    use crate::component::{Component, ComponentSpec};
+    use crate::field::Axis;
+    use crate::scene::Scene;
+    use crate::value::Value;
+    use std::any::Any;
+
+    struct TestSchema;
+
+    impl Schema for TestSchema {
+        fn specs(&self) -> &[&'static ComponentSpec] {
+            &[]
+        }
+
+        fn spec(&self, _name: &str) -> Option<&'static ComponentSpec> {
+            None
+        }
+
+        fn parse(&self, name: &str, value: Toml, what: &str) -> Result<Box<dyn Component>, String> {
+            if name != "probe" {
+                return Err(format!("{what} holds the unknown component {name}"));
+            }
+            let mut fields = dome_toml::Fields::of(value, what)?;
+            let text = fields.need("value")?.string_value(what)?;
+            fields.done()?;
+            Ok(Box::new(Probe(text)))
+        }
+
+        fn create(&self, _scene: &Scene, _name: &str) -> Result<Box<dyn Component>, String> {
+            Ok(Box::new(Probe(String::new())))
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct Probe(String);
+
+    impl Component for Probe {
+        fn name(&self) -> &'static str {
+            "probe"
+        }
+
+        fn clone_box(&self) -> Box<dyn Component> {
+            Box::new(self.clone())
+        }
+
+        fn equals(&self, other: &dyn Component) -> bool {
+            other
+                .as_any()
+                .downcast_ref::<Self>()
+                .is_some_and(|other| self == other)
+        }
+
+        fn read(&self, field: &str) -> Option<Value> {
+            (field == "value").then(|| Value::Text(self.0.clone()))
+        }
+
+        fn write(
+            &mut self,
+            field: &str,
+            _axis: Option<Axis>,
+            _value: &Value,
+        ) -> Result<crate::Effect, String> {
+            Err(format!("the probe holds no property {field}"))
+        }
+
+        fn observed(&self) -> Toml {
+            Toml::object([("value", Toml::string(self.0.as_str()))])
+        }
+
+        fn runtime(&self) -> Toml {
+            self.observed()
+        }
+
+        fn validate(&self, _scene: &Scene, _node: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn Any {
+            self
+        }
+
+        fn references(&self, _kind: ReferenceKind, _id: &str) -> bool {
+            false
+        }
+
+        fn remap(&mut self, _prefix: &str) {}
+    }
+
+    #[test]
+    fn node_parsing_reads_the_whole_node_spec_and_keeps_components() {
+        let text = "\
+id = \"hero\"
+parent = \"root\"
+transform = { translation = [1.0, 2.0, 3.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [2.0, 2.0, 2.0] }
+prefab = \"prefabs/hero.toml\"
+model = \"model\"
+overrides = [{ node = \"child\", path = \"transform.translation\", value = [1.0, 0.0, 0.0] }]
+additions = [{ id = \"extra\" }]
+removals = [\"old\"]
+probe = { value = \"held\" }
+";
+        let parsed = node(
+            Toml::parse(text, "the node").unwrap(),
+            "the node",
+            &TestSchema,
+        )
+        .unwrap();
+        assert_eq!(parsed.id, "hero");
+        assert_eq!(parsed.parent.as_deref(), Some("root"));
+        assert_eq!(parsed.transform().translation, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(
+            parsed.prefab(),
+            Some(std::path::Path::new("prefabs/hero.toml"))
+        );
+        assert_eq!(parsed.model().unwrap().as_str(), "model");
+        assert_eq!(parsed.overrides().len(), 1);
+        assert_eq!(parsed.overrides()[0].node, "child");
+        assert_eq!(parsed.overrides()[0].path, "transform.translation");
+        assert_eq!(
+            parsed.overrides()[0].value,
+            Value::Vector(Vec3::new(1.0, 0.0, 0.0))
+        );
+        assert_eq!(parsed.additions().len(), 1);
+        assert_eq!(parsed.additions()[0].id, "extra");
+        assert_eq!(parsed.removals(), ["old"]);
+        let probe = parsed
+            .component_by_name("probe")
+            .expect("the extension stays");
+        assert_eq!(probe.read("value"), Some(Value::Text(String::from("held"))));
+
+        let minimal = node(
+            Toml::object([("id", Toml::string("solo"))]),
+            "the node",
+            &TestSchema,
+        )
+        .unwrap();
+        assert_eq!(minimal.transform(), dome_math::Transform::IDENTITY);
+        assert!(minimal.overrides().is_empty());
+        assert!(minimal.additions().is_empty());
+        assert!(minimal.removals().is_empty());
+        assert_eq!(minimal.components().count(), 0);
+
+        let unknown = Toml::object([
+            ("id", Toml::string("solo")),
+            ("ghost", Toml::object(std::iter::empty::<(&str, Toml)>())),
+        ]);
+        let error = node(unknown, "the node", &TestSchema).unwrap_err();
+        assert!(error.contains("ghost"), "{error}");
+    }
+
+    #[test]
+    fn override_parsing_uses_the_override_spec() {
+        let value = Toml::parse(
+            "node = \"child\"\npath = \"camera.near\"\nvalue = 0.1\n",
+            "the override",
+        )
+        .unwrap();
+        let parsed = instance_overrides(vec![value], "the overrides").unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].node, "child");
+        assert_eq!(parsed[0].path, "camera.near");
+        assert_eq!(parsed[0].value, Value::Number(0.1));
+        let missing = Toml::parse("node = \"child\"\nvalue = 0.1\n", "the override").unwrap();
+        let error = instance_overrides(vec![missing], "the overrides").unwrap_err();
+        assert!(error.contains("path"), "{error}");
+        let extra = Toml::parse(
+            "node = \"child\"\npath = \"camera.near\"\nvalue = 0.1\nextra = 1\n",
+            "the override",
+        )
+        .unwrap();
+        let error = instance_overrides(vec![extra], "the overrides").unwrap_err();
+        assert!(error.contains("extra"), "{error}");
+        let bad = Toml::parse(
+            "node = \"bad id\"\npath = \"camera.near\"\nvalue = 0.1\n",
+            "the override",
+        )
+        .unwrap();
+        let error = instance_overrides(vec![bad], "the overrides").unwrap_err();
+        assert!(error.contains("node"), "{error}");
     }
 }

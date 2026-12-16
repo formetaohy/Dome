@@ -27,13 +27,13 @@ pub(crate) struct Playing {
     pub(crate) looping: bool,
     pub(crate) start: u64,
     pub(crate) priority: u8,
-    pub(crate) source: u64,
+    pub(crate) source_fingerprint: u64,
     pub(crate) pitch: f32,
 }
 
 impl Playing {
     pub(crate) fn rebinds(&self, source: &AudioSource) -> bool {
-        self.source != source.source().identity() || self.looping != source.looping()
+        self.source_fingerprint != source.source().fingerprint() || self.looping != source.looping()
     }
 }
 
@@ -79,7 +79,7 @@ impl State for Playing {
         state.feed_bool(self.looping);
         state.feed_u64(self.start);
         state.feed_u32(u32::from(self.priority));
-        state.feed_u64(self.source);
+        state.feed_u64(self.source_fingerprint);
         state.feed_f32(self.pitch);
     }
 }
@@ -235,7 +235,7 @@ mod tests {
             looping: false,
             start: 8,
             priority: 9,
-            source: 10,
+            source_fingerprint: 10,
             pitch: 1.0,
         }
     }
@@ -283,8 +283,8 @@ mod tests {
         held.priority = 10;
         assert_ne!(before, digest(&held), "priority");
         let mut held = sample_playing();
-        held.source = 11;
-        assert_ne!(before, digest(&held), "source");
+        held.source_fingerprint = 11;
+        assert_ne!(before, digest(&held), "source_fingerprint");
         let mut held = sample_playing();
         held.pitch = 2.0;
         assert_ne!(before, digest(&held), "pitch");
