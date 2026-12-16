@@ -3,12 +3,15 @@ use crate::component::SceneComponent;
 use dome_audio::AudioBus as Held;
 use dome_ecs::{Entity, World};
 use dome_scene::AudioBusId;
+use dome_scene::FieldDefault;
 use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::field::{Axis, no_axis, number};
-use dome_scene::{ComponentSpec, Reach, ReferenceKind, RuntimeField};
+use dome_scene::{
+    ComponentField, ComponentFields, ComponentSpec, Reach, ReferenceKind, RuntimeField,
+};
 use dome_scene::{Effect, Value};
-use dome_toml::{Fields, Toml};
+use dome_toml::Toml;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[
     RuntimeField::writable("gain_db"),
@@ -20,7 +23,13 @@ static OBSERVED_FIELDS: &[&str] = &["parent", "send", "gain_db", "mute", "send_d
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "audio_bus",
     required: false,
-    fields: &["parent", "send", "gain_db", "mute", "send_db"],
+    fields: &[
+        ComponentField::default("parent", FieldDefault::Text("")),
+        ComponentField::default("send", FieldDefault::Text("")),
+        ComponentField::required("gain_db"),
+        ComponentField::required("mute"),
+        ComponentField::required("send_db"),
+    ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
     observed_conditions: &[],
@@ -180,17 +189,17 @@ impl SceneComponent for AudioBusRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = Fields::of(value, what)?;
-        let parent = parse_optional(fields.take("parent"), &format!("the parent of {what}"))?;
-        let send = parse_optional(fields.take("send"), &format!("the send of {what}"))?;
+        let mut fields = ComponentFields::of(value, what, &SPEC)?;
+        let parent = parse_optional(fields.take("parent")?, &format!("the parent of {what}"))?;
+        let send = parse_optional(fields.take("send")?, &format!("the send of {what}"))?;
         let gain_db = fields
-            .need("gain_db")?
+            .take("gain_db")?
             .f32_value(&format!("the gain of {what}"))?;
         let mute = fields
-            .need("mute")?
+            .take("mute")?
             .boolean_value(&format!("the mute of {what}"))?;
         let send_db = fields
-            .need("send_db")?
+            .take("send_db")?
             .f32_value(&format!("the send of {what}"))?;
         fields.done()?;
         Ok(Self {
@@ -288,10 +297,7 @@ fn optional(id: &str, what: &str) -> Result<Option<AudioBusId>, String> {
     Ok(Some(AudioBusId::new(id)))
 }
 
-fn parse_optional(value: Option<Toml>, what: &str) -> Result<Option<AudioBusId>, String> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
+fn parse_optional(value: Toml, what: &str) -> Result<Option<AudioBusId>, String> {
     let id = value.string_value(what)?;
     if id.is_empty() {
         return Ok(None);

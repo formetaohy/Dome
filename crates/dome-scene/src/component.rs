@@ -3,7 +3,7 @@ use crate::model::ModelEntry;
 use crate::node::Node;
 use crate::scene::Scene;
 use crate::value::{Effect, Value};
-use dome_toml::Toml;
+use dome_toml::{Fields, Toml};
 use std::any::Any;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -132,10 +132,130 @@ pub struct ObservedCondition {
     pub branches: &'static [ObservedBranch],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FieldDefault {
+    Bool(bool),
+    Whole(u64),
+    Number(f32),
+    Text(&'static str),
+    Numbers(&'static [f32]),
+}
+
+impl FieldDefault {
+    pub fn toml(self) -> Toml {
+        match self {
+            Self::Bool(value) => Toml::boolean(value),
+            Self::Whole(value) => Toml::whole(value),
+            Self::Number(value) => Toml::float(value),
+            Self::Text(value) => Toml::string(value),
+            Self::Numbers(values) => {
+                Toml::array(values.iter().map(|value| Toml::float(*value)).collect())
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ComponentField {
+    pub name: &'static str,
+    pub default: Option<FieldDefault>,
+    pub domain: Option<&'static str>,
+}
+
+impl ComponentField {
+    pub const fn required(name: &'static str) -> Self {
+        Self {
+            name,
+            default: None,
+            domain: None,
+        }
+    }
+
+    pub const fn default(name: &'static str, value: FieldDefault) -> Self {
+        Self {
+            name,
+            default: Some(value),
+            domain: None,
+        }
+    }
+
+    pub const fn domain(self, domain: &'static str) -> Self {
+        Self {
+            name: self.name,
+            default: self.default,
+            domain: Some(domain),
+        }
+    }
+}
+
+pub struct ComponentFields {
+    spec: &'static ComponentSpec,
+    what: String,
+    fields: Fields,
+    taken: Vec<&'static str>,
+}
+
+impl ComponentFields {
+    pub fn of(
+        value: Toml,
+        what: impl Into<String>,
+        spec: &'static ComponentSpec,
+    ) -> Result<Self, String> {
+        let what = what.into();
+        let fields = Fields::of(value, what.as_str())?;
+        Ok(Self {
+            spec,
+            what,
+            fields,
+            taken: Vec::new(),
+        })
+    }
+
+    pub fn take(&mut self, name: &str) -> Result<Toml, String> {
+        let field = self.spec.field(name).unwrap_or_else(|| {
+            panic!(
+                "the {} component spec holds no field {name}",
+                self.spec.name,
+            )
+        });
+        assert!(
+            !self.taken.contains(&field.name),
+            "the {} parser reads the field {name} twice",
+            self.spec.name,
+        );
+        if let Some(value) = self.fields.take(name) {
+            self.taken.push(field.name);
+            return Ok(value);
+        }
+        match field.default {
+            Some(default) => {
+                self.taken.push(field.name);
+                Ok(default.toml())
+            }
+            None => Err(format!("{} holds no `{name}`", self.what)),
+        }
+    }
+
+    pub fn done(self) -> Result<(), String> {
+        if let Some(field) = self
+            .spec
+            .fields
+            .iter()
+            .find(|field| !self.taken.contains(&field.name))
+        {
+            panic!(
+                "the {} parser leaves the field {} unread",
+                self.spec.name, field.name,
+            );
+        }
+        self.fields.done()
+    }
+}
+
 pub struct ComponentSpec {
     pub name: &'static str,
     pub required: bool,
-    pub fields: &'static [&'static str],
+    pub fields: &'static [ComponentField],
     pub runtime_fields: &'static [RuntimeField],
     pub observed_fields: &'static [&'static str],
     pub observed_conditions: &'static [ObservedCondition],
@@ -143,6 +263,22 @@ pub struct ComponentSpec {
 }
 
 impl ComponentSpec {
+    pub fn field(&self, field: &str) -> Option<&'static ComponentField> {
+        self.fields.iter().find(|held| held.name == field)
+    }
+
+    pub fn field_names(&self) -> Vec<&'static str> {
+        self.fields.iter().map(|field| field.name).collect()
+    }
+
+    pub fn required_fields(&self) -> Vec<&'static str> {
+        self.fields
+            .iter()
+            .filter(|field| field.default.is_none())
+            .map(|field| field.name)
+            .collect()
+    }
+
     pub fn runtime_field(&self, field: &str) -> Option<&'static RuntimeField> {
         self.runtime_fields.iter().find(|held| held.matches(field))
     }

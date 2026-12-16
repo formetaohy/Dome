@@ -1,10 +1,309 @@
 use crate::failure::Failure;
 use crate::validate::DetailSort;
+use dome_schema::SchemaFragment;
+use dome_toml::Toml;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-pub(crate) const USAGE: &str = "the engine runs one command: new <folder> <name>, schema, play <folder> [--debug] [--stats] [--shadow-grace <count>] [--cascade-grace <count>] [--point-grace <count>], headless <folder> --frames <count> [--debug] [--stats] [--shadow-grace <count>] [--cascade-grace <count>] [--point-grace <count>] [--record <file>] [--replay <file>] [--write <file>] [--observe <file>] [--screenshot <file>] [--width <count>] [--height <count>] [--realtime], validate <folder> [--by-path | --by-kind]";
 pub(crate) const DEFAULT_WIDTH: u32 = 1280;
 pub(crate) const DEFAULT_HEIGHT: u32 = 720;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ValueKind {
+    Switch,
+    Text,
+    Folder,
+    File,
+    U8,
+    U32,
+    U64,
+}
+
+impl ValueKind {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Switch => "switch",
+            Self::Text => "text",
+            Self::Folder => "folder",
+            Self::File => "file",
+            Self::U8 => "u8",
+            Self::U32 => "u32",
+            Self::U64 => "u64",
+        }
+    }
+
+    const fn placeholder(self) -> Option<&'static str> {
+        match self {
+            Self::Switch => None,
+            Self::Text => Some("<text>"),
+            Self::Folder => Some("<folder>"),
+            Self::File => Some("<file>"),
+            Self::U8 | Self::U32 | Self::U64 => Some("<count>"),
+        }
+    }
+}
+
+pub(crate) struct PositionalSpec {
+    pub(crate) name: &'static str,
+    pub(crate) kind: ValueKind,
+}
+
+pub(crate) struct FlagSpec {
+    pub(crate) name: &'static str,
+    pub(crate) kind: ValueKind,
+    pub(crate) default: Option<u64>,
+}
+
+impl FlagSpec {
+    const fn new(name: &'static str, kind: ValueKind) -> Self {
+        Self {
+            name,
+            kind,
+            default: None,
+        }
+    }
+
+    const fn with_default(name: &'static str, kind: ValueKind, default: u64) -> Self {
+        Self {
+            name,
+            kind,
+            default: Some(default),
+        }
+    }
+
+    fn usage(&self) -> String {
+        match self.kind.placeholder() {
+            Some(placeholder) => format!("{} {placeholder}", self.name),
+            None => String::from(self.name),
+        }
+    }
+}
+
+pub(crate) struct ChoiceSpec {
+    pub(crate) name: &'static str,
+    pub(crate) flags: &'static [&'static str],
+    pub(crate) default: Option<&'static str>,
+}
+
+pub(crate) struct CommandSpec {
+    pub(crate) name: &'static str,
+    pub(crate) positionals: &'static [PositionalSpec],
+    pub(crate) flags: &'static [FlagSpec],
+    pub(crate) required_unless: &'static [(&'static str, &'static str)],
+    pub(crate) conflicts: &'static [(&'static str, &'static str)],
+    pub(crate) choices: &'static [ChoiceSpec],
+}
+
+const PLAY_FLAGS: &[FlagSpec] = &[
+    FlagSpec::new("--debug", ValueKind::Switch),
+    FlagSpec::new("--stats", ValueKind::Switch),
+    FlagSpec::new("--shadow-grace", ValueKind::U8),
+    FlagSpec::new("--cascade-grace", ValueKind::U8),
+    FlagSpec::new("--point-grace", ValueKind::U8),
+];
+
+const HEADLESS_FLAGS: &[FlagSpec] = &[
+    FlagSpec::new("--frames", ValueKind::U64),
+    FlagSpec::new("--debug", ValueKind::Switch),
+    FlagSpec::new("--stats", ValueKind::Switch),
+    FlagSpec::new("--shadow-grace", ValueKind::U8),
+    FlagSpec::new("--cascade-grace", ValueKind::U8),
+    FlagSpec::new("--point-grace", ValueKind::U8),
+    FlagSpec::new("--record", ValueKind::File),
+    FlagSpec::new("--replay", ValueKind::File),
+    FlagSpec::new("--write", ValueKind::File),
+    FlagSpec::new("--observe", ValueKind::File),
+    FlagSpec::new("--screenshot", ValueKind::File),
+    FlagSpec::with_default("--width", ValueKind::U32, DEFAULT_WIDTH as u64),
+    FlagSpec::with_default("--height", ValueKind::U32, DEFAULT_HEIGHT as u64),
+    FlagSpec::new("--realtime", ValueKind::Switch),
+];
+
+const VALIDATE_CHOICES: &[ChoiceSpec] = &[ChoiceSpec {
+    name: "sort",
+    flags: &["--by-path", "--by-kind"],
+    default: Some("size"),
+}];
+
+pub(crate) const COMMANDS: &[CommandSpec] = &[
+    CommandSpec {
+        name: "new",
+        positionals: &[
+            PositionalSpec {
+                name: "folder",
+                kind: ValueKind::Folder,
+            },
+            PositionalSpec {
+                name: "name",
+                kind: ValueKind::Text,
+            },
+        ],
+        flags: &[],
+        required_unless: &[],
+        conflicts: &[],
+        choices: &[],
+    },
+    CommandSpec {
+        name: "schema",
+        positionals: &[],
+        flags: &[],
+        required_unless: &[],
+        conflicts: &[],
+        choices: &[],
+    },
+    CommandSpec {
+        name: "play",
+        positionals: &[PositionalSpec {
+            name: "folder",
+            kind: ValueKind::Folder,
+        }],
+        flags: PLAY_FLAGS,
+        required_unless: &[],
+        conflicts: &[],
+        choices: &[],
+    },
+    CommandSpec {
+        name: "headless",
+        positionals: &[PositionalSpec {
+            name: "folder",
+            kind: ValueKind::Folder,
+        }],
+        flags: HEADLESS_FLAGS,
+        required_unless: &[("--frames", "--replay")],
+        conflicts: &[("--record", "--replay"), ("--replay", "--frames")],
+        choices: &[],
+    },
+    CommandSpec {
+        name: "validate",
+        positionals: &[PositionalSpec {
+            name: "folder",
+            kind: ValueKind::Folder,
+        }],
+        flags: &[
+            FlagSpec::new("--by-path", ValueKind::Switch),
+            FlagSpec::new("--by-kind", ValueKind::Switch),
+        ],
+        required_unless: &[],
+        conflicts: &[],
+        choices: VALIDATE_CHOICES,
+    },
+];
+
+pub(crate) fn usage() -> String {
+    let commands = COMMANDS
+        .iter()
+        .map(command_usage)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("the engine runs one command: {commands}")
+}
+
+fn command_usage(spec: &CommandSpec) -> String {
+    let mut parts = vec![String::from(spec.name)];
+    parts.extend(
+        spec.positionals
+            .iter()
+            .map(|positional| format!("<{}>", positional.name)),
+    );
+    for flag in spec.flags {
+        let required = spec
+            .required_unless
+            .iter()
+            .any(|(held, _)| *held == flag.name);
+        let usage = flag.usage();
+        parts.push(if required {
+            usage
+        } else {
+            format!("[{usage}]")
+        });
+    }
+    parts.join(" ")
+}
+
+pub(crate) fn schema() -> SchemaFragment {
+    let commands = COMMANDS
+        .iter()
+        .map(|spec| {
+            let positionals = spec
+                .positionals
+                .iter()
+                .map(|positional| {
+                    Toml::object([
+                        ("name", Toml::string(positional.name)),
+                        ("kind", Toml::string(positional.kind.name())),
+                    ])
+                })
+                .collect::<Vec<_>>();
+            let flags = spec
+                .flags
+                .iter()
+                .map(|flag| {
+                    let mut fields = vec![
+                        ("name", Toml::string(flag.name)),
+                        ("kind", Toml::string(flag.kind.name())),
+                    ];
+                    if let Some(default) = flag.default {
+                        fields.push(("default", Toml::whole(default)));
+                    }
+                    Toml::object(fields)
+                })
+                .collect::<Vec<_>>();
+            let required_unless = spec
+                .required_unless
+                .iter()
+                .map(|(flag, unless)| {
+                    Toml::object([
+                        ("flag", Toml::string(*flag)),
+                        ("unless", Toml::string(*unless)),
+                    ])
+                })
+                .collect::<Vec<_>>();
+            let conflicts = spec
+                .conflicts
+                .iter()
+                .map(|(first, second)| {
+                    Toml::array(vec![Toml::string(*first), Toml::string(*second)])
+                })
+                .collect::<Vec<_>>();
+            let choices = spec
+                .choices
+                .iter()
+                .map(|choice| {
+                    let mut fields = vec![
+                        ("name", Toml::string(choice.name)),
+                        (
+                            "flags",
+                            Toml::array(
+                                choice
+                                    .flags
+                                    .iter()
+                                    .map(|flag| Toml::string(*flag))
+                                    .collect(),
+                            ),
+                        ),
+                    ];
+                    if let Some(default) = choice.default {
+                        fields.push(("default", Toml::string(default)));
+                    }
+                    Toml::object(fields)
+                })
+                .collect::<Vec<_>>();
+            Toml::object([
+                ("name", Toml::string(spec.name)),
+                (
+                    "usage",
+                    Toml::string(format!("dome {}", command_usage(spec))),
+                ),
+                ("positionals", Toml::array(positionals)),
+                ("flags", Toml::array(flags)),
+                ("required_unless", Toml::array(required_unless)),
+                ("conflicts", Toml::array(conflicts)),
+                ("choices", Toml::array(choices)),
+            ])
+        })
+        .collect::<Vec<_>>();
+    SchemaFragment::new("commands", Toml::array(commands), Vec::new())
+}
 
 pub(crate) enum Command {
     New { root: PathBuf, name: String },
@@ -35,22 +334,6 @@ pub(crate) struct Capture {
     pub(crate) point_grace: Option<u8>,
 }
 
-impl Capture {
-    fn new() -> Self {
-        Self {
-            screenshot: None,
-            frames: 0,
-            realtime: false,
-            width: DEFAULT_WIDTH,
-            height: DEFAULT_HEIGHT,
-            stats: false,
-            shadow_grace: None,
-            cascade_grace: None,
-            point_grace: None,
-        }
-    }
-}
-
 pub(crate) struct HeadlessCommand {
     pub(crate) root: PathBuf,
     pub(crate) capture: Capture,
@@ -61,205 +344,228 @@ pub(crate) struct HeadlessCommand {
     pub(crate) observe: Option<PathBuf>,
 }
 
+enum FlagValue {
+    Switch,
+    Text(String),
+    U8(u8),
+    U32(u32),
+    U64(u64),
+}
+
+struct Parsed {
+    positionals: Vec<String>,
+    flags: BTreeMap<&'static str, FlagValue>,
+}
+
+impl Parsed {
+    fn has(&self, name: &str) -> bool {
+        self.flags.contains_key(name)
+    }
+
+    fn text(&self, name: &str) -> Option<&str> {
+        match self.flags.get(name) {
+            Some(FlagValue::Text(value)) => Some(value),
+            Some(_) => panic!("the flag {name} holds no text"),
+            None => None,
+        }
+    }
+
+    fn u8(&self, name: &str) -> Option<u8> {
+        match self.flags.get(name) {
+            Some(FlagValue::U8(value)) => Some(*value),
+            Some(_) => panic!("the flag {name} holds no whole number"),
+            None => None,
+        }
+    }
+
+    fn u32(&self, name: &str) -> Option<u32> {
+        match self.flags.get(name) {
+            Some(FlagValue::U32(value)) => Some(*value),
+            Some(_) => panic!("the flag {name} holds no whole number"),
+            None => None,
+        }
+    }
+
+    fn u64(&self, name: &str) -> Option<u64> {
+        match self.flags.get(name) {
+            Some(FlagValue::U64(value)) => Some(*value),
+            Some(_) => panic!("the flag {name} holds no whole number"),
+            None => None,
+        }
+    }
+}
+
 pub(crate) fn parse(mut items: impl Iterator<Item = String>) -> Result<Command, Failure> {
-    let command = items
-        .next()
-        .ok_or_else(|| Failure::Usage(String::from(USAGE)))?;
-    match command.as_str() {
-        "new" => {
-            let root =
-                PathBuf::from(items.next().ok_or_else(|| {
-                    Failure::Usage(String::from("new names the folder it creates"))
-                })?);
-            let name = items
-                .next()
-                .ok_or_else(|| Failure::Usage(String::from("new names the project it creates")))?;
-            if let Some(extra) = items.next() {
-                return Err(Failure::Usage(format!("new holds no argument {extra}")));
-            }
-            Ok(Command::New { root, name })
-        }
-        "schema" => {
-            if let Some(extra) = items.next() {
-                return Err(Failure::Usage(format!("schema holds no argument {extra}")));
-            }
-            Ok(Command::Schema)
-        }
-        "play" => Ok(Command::Play(flags(items)?)),
-        "headless" => Ok(Command::Headless(headless_flags(items)?)),
-        "validate" => {
-            let folder = PathBuf::from(
-                items
-                    .next()
-                    .filter(|held| !held.starts_with("--"))
-                    .ok_or_else(|| Failure::Usage(String::from("validate names a folder")))?,
-            );
-            let mut sort = DetailSort::Size;
-            for extra in items {
-                match extra.as_str() {
-                    "--by-path" => {
-                        if sort != DetailSort::Size {
-                            return Err(Failure::Usage(String::from(
-                                "validate takes one sorting flag",
-                            )));
-                        }
-                        sort = DetailSort::Path;
-                    }
-                    "--by-kind" => {
-                        if sort != DetailSort::Size {
-                            return Err(Failure::Usage(String::from(
-                                "validate takes one sorting flag",
-                            )));
-                        }
-                        sort = DetailSort::Kind;
-                    }
-                    other => {
-                        return Err(Failure::Usage(format!(
-                            "validate holds no argument {other}"
-                        )));
-                    }
-                }
-            }
-            Ok(Command::Validate { folder, sort })
-        }
-        other => Err(Failure::Usage(format!(
-            "the engine holds no command {other}",
-        ))),
+    let command = items.next().ok_or_else(|| Failure::Usage(usage()))?;
+    let spec = COMMANDS
+        .iter()
+        .find(|spec| spec.name == command)
+        .ok_or_else(|| Failure::Usage(format!("the engine holds no command {command}")))?;
+    let parsed = parse_spec(spec, items)?;
+    match spec.name {
+        "new" => Ok(Command::New {
+            root: PathBuf::from(&parsed.positionals[0]),
+            name: parsed.positionals[1].clone(),
+        }),
+        "schema" => Ok(Command::Schema),
+        "play" => Ok(Command::Play(play_flags(&parsed))),
+        "headless" => Ok(Command::Headless(headless_command(&parsed)?)),
+        "validate" => Ok(Command::Validate {
+            folder: PathBuf::from(&parsed.positionals[0]),
+            sort: if parsed.has("--by-path") {
+                DetailSort::Path
+            } else if parsed.has("--by-kind") {
+                DetailSort::Kind
+            } else {
+                DetailSort::Size
+            },
+        }),
+        other => unreachable!("the command table holds the command {other}"),
     }
 }
 
-fn flags(mut items: impl Iterator<Item = String>) -> Result<PlayFlags, Failure> {
-    let mut root = None;
-    let mut debug = false;
-    let mut stats = false;
-    let mut shadow_grace = None;
-    let mut cascade_grace = None;
-    let mut point_grace = None;
-    while let Some(item) = items.next() {
-        match item.as_str() {
-            "--debug" => debug = true,
-            "--stats" => stats = true,
-            "--shadow-grace" => shadow_grace = Some(grace(&mut items, "--shadow-grace")?),
-            "--cascade-grace" => cascade_grace = Some(grace(&mut items, "--cascade-grace")?),
-            "--point-grace" => point_grace = Some(grace(&mut items, "--point-grace")?),
-            other if other.starts_with("--") => {
-                return Err(Failure::Usage(format!("play holds no flag {other}")));
-            }
-            other => {
-                if root.replace(PathBuf::from(other)).is_some() {
-                    return Err(Failure::Usage(String::from(
-                        "play names one project folder",
-                    )));
-                }
-            }
-        }
+fn play_flags(parsed: &Parsed) -> PlayFlags {
+    PlayFlags {
+        root: PathBuf::from(&parsed.positionals[0]),
+        debug: parsed.has("--debug"),
+        stats: parsed.has("--stats"),
+        shadow_grace: parsed.u8("--shadow-grace"),
+        cascade_grace: parsed.u8("--cascade-grace"),
+        point_grace: parsed.u8("--point-grace"),
     }
-    let root = root.ok_or_else(|| Failure::Usage(String::from("play names a project folder")))?;
-    Ok(PlayFlags {
-        root,
-        debug,
-        stats,
-        shadow_grace,
-        cascade_grace,
-        point_grace,
-    })
 }
 
-fn grace(items: &mut impl Iterator<Item = String>, flag: &str) -> Result<u8, Failure> {
-    let value = file(items, flag)?;
-    value
-        .parse::<u8>()
-        .map_err(|_| Failure::Usage(format!("{flag} holds {value}, which is no whole number")))
-}
-
-fn headless_flags(mut items: impl Iterator<Item = String>) -> Result<HeadlessCommand, Failure> {
-    let mut root = None;
-    let mut capture = Capture::new();
-    let mut debug = false;
-    let mut record = None;
-    let mut replay = None;
-    let mut writes = None;
-    let mut observe = None;
-    while let Some(item) = items.next() {
-        match item.as_str() {
-            "--debug" => debug = true,
-            "--stats" => capture.stats = true,
-            "--shadow-grace" => capture.shadow_grace = Some(grace(&mut items, "--shadow-grace")?),
-            "--cascade-grace" => {
-                capture.cascade_grace = Some(grace(&mut items, "--cascade-grace")?)
-            }
-            "--point-grace" => capture.point_grace = Some(grace(&mut items, "--point-grace")?),
-            "--realtime" => capture.realtime = true,
-            "--record" => record = Some(PathBuf::from(file(&mut items, "--record")?)),
-            "--replay" => replay = Some(PathBuf::from(file(&mut items, "--replay")?)),
-            "--write" => writes = Some(PathBuf::from(file(&mut items, "--write")?)),
-            "--observe" => observe = Some(PathBuf::from(file(&mut items, "--observe")?)),
-            "--screenshot" => {
-                capture.screenshot = Some(PathBuf::from(file(&mut items, "--screenshot")?));
-            }
-            "--frames" => {
-                let value = file(&mut items, "--frames")?;
-                capture.frames = value.parse::<u64>().map_err(|_| {
-                    Failure::Usage(format!("--frames holds {value}, which is no whole number"))
-                })?;
-            }
-            "--width" => capture.width = count(&mut items, "--width")?,
-            "--height" => capture.height = count(&mut items, "--height")?,
-            other if other.starts_with("--") => {
-                return Err(Failure::Usage(format!("headless holds no flag {other}")));
-            }
-            other => {
-                if root.replace(PathBuf::from(other)).is_some() {
-                    return Err(Failure::Usage(String::from(
-                        "headless names one project folder",
-                    )));
-                }
-            }
-        }
-    }
-    let root =
-        root.ok_or_else(|| Failure::Usage(String::from("headless names a project folder")))?;
-    if record.is_some() && replay.is_some() {
-        return Err(Failure::Usage(String::from(
-            "a headless run records or replays a journal, not both",
-        )));
-    }
-    if replay.is_some() && capture.frames != 0 {
-        return Err(Failure::Usage(String::from(
-            "a replay walks the journal it reads to its end: pass no --frames",
-        )));
-    }
-    if replay.is_none() && capture.frames == 0 {
+fn headless_command(parsed: &Parsed) -> Result<HeadlessCommand, Failure> {
+    let replay = parsed.text("--replay").map(PathBuf::from);
+    let record = parsed.text("--record").map(PathBuf::from);
+    let frames = parsed.u64("--frames").unwrap_or(0);
+    if replay.is_none() && frames == 0 {
         return Err(Failure::Usage(String::from(
             "a headless run walks a fixed number of frames: pass --frames <count>",
         )));
     }
     Ok(HeadlessCommand {
-        root,
-        capture,
-        debug,
+        root: PathBuf::from(&parsed.positionals[0]),
+        capture: Capture {
+            screenshot: parsed.text("--screenshot").map(PathBuf::from),
+            frames,
+            realtime: parsed.has("--realtime"),
+            width: parsed.u32("--width").unwrap_or(DEFAULT_WIDTH),
+            height: parsed.u32("--height").unwrap_or(DEFAULT_HEIGHT),
+            stats: parsed.has("--stats"),
+            shadow_grace: parsed.u8("--shadow-grace"),
+            cascade_grace: parsed.u8("--cascade-grace"),
+            point_grace: parsed.u8("--point-grace"),
+        },
+        debug: parsed.has("--debug"),
         record,
         replay,
-        writes,
-        observe,
+        writes: parsed.text("--write").map(PathBuf::from),
+        observe: parsed.text("--observe").map(PathBuf::from),
     })
 }
 
-fn file(items: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, Failure> {
-    items
-        .next()
-        .ok_or_else(|| Failure::Usage(format!("{flag} names a file")))
-}
-
-fn count(items: &mut impl Iterator<Item = String>, flag: &str) -> Result<u32, Failure> {
-    let value = file(items, flag)?;
-    let count = value
-        .parse::<u32>()
-        .map_err(|_| Failure::Usage(format!("{flag} holds {value}, which is no whole number")))?;
-    if count == 0 {
-        return Err(Failure::Usage(format!("{flag} holds a count of no pixel")));
+fn parse_spec(
+    spec: &CommandSpec,
+    mut items: impl Iterator<Item = String>,
+) -> Result<Parsed, Failure> {
+    let mut positionals = Vec::new();
+    let mut flags = BTreeMap::new();
+    while let Some(item) = items.next() {
+        if item.starts_with("--") {
+            let flag = spec
+                .flags
+                .iter()
+                .find(|flag| flag.name == item)
+                .ok_or_else(|| Failure::Usage(format!("{} holds no flag {item}", spec.name)))?;
+            if flag.kind == ValueKind::Switch {
+                flags.insert(flag.name, FlagValue::Switch);
+                continue;
+            }
+            let value = items
+                .next()
+                .ok_or_else(|| Failure::Usage(format!("{} names a value", flag.name)))?;
+            let held = match flag.kind {
+                ValueKind::Switch => unreachable!("a switch flag consumes no value"),
+                ValueKind::Text | ValueKind::Folder | ValueKind::File => FlagValue::Text(value),
+                ValueKind::U8 => FlagValue::U8(value.parse::<u8>().map_err(|_| {
+                    Failure::Usage(format!(
+                        "{} holds {value}, which is no whole number",
+                        flag.name,
+                    ))
+                })?),
+                ValueKind::U32 => {
+                    let count = value.parse::<u32>().map_err(|_| {
+                        Failure::Usage(format!(
+                            "{} holds {value}, which is no whole number",
+                            flag.name,
+                        ))
+                    })?;
+                    if count == 0 {
+                        return Err(Failure::Usage(format!(
+                            "{} holds a count of no pixel",
+                            flag.name,
+                        )));
+                    }
+                    FlagValue::U32(count)
+                }
+                ValueKind::U64 => FlagValue::U64(value.parse::<u64>().map_err(|_| {
+                    Failure::Usage(format!(
+                        "{} holds {value}, which is no whole number",
+                        flag.name,
+                    ))
+                })?),
+            };
+            flags.insert(flag.name, held);
+        } else {
+            positionals.push(item);
+        }
     }
-    Ok(count)
+    if positionals.len() < spec.positionals.len() {
+        let positional = &spec.positionals[positionals.len()];
+        return Err(Failure::Usage(format!(
+            "{} names no {}",
+            spec.name, positional.name,
+        )));
+    }
+    if positionals.len() > spec.positionals.len() {
+        let extra = &positionals[spec.positionals.len()];
+        return Err(Failure::Usage(format!(
+            "{} holds no argument {extra}",
+            spec.name,
+        )));
+    }
+    let parsed = Parsed { positionals, flags };
+    for (flag, unless) in spec.required_unless {
+        if !parsed.has(flag) && !parsed.has(unless) {
+            return Err(Failure::Usage(format!(
+                "{} needs {flag} unless {unless}",
+                spec.name,
+            )));
+        }
+    }
+    for (first, second) in spec.conflicts {
+        if parsed.has(first) && parsed.has(second) {
+            return Err(Failure::Usage(format!(
+                "{} takes {first} or {second}, not both",
+                spec.name,
+            )));
+        }
+    }
+    for choice in spec.choices {
+        let held = choice
+            .flags
+            .iter()
+            .filter(|flag| parsed.has(flag))
+            .collect::<Vec<_>>();
+        if held.len() > 1 {
+            return Err(Failure::Usage(format!(
+                "{} takes one {} flag",
+                spec.name, choice.name,
+            )));
+        }
+    }
+    Ok(parsed)
 }
 
 #[cfg(test)]
@@ -268,6 +574,40 @@ mod tests {
 
     fn args(values: &[&str]) -> impl Iterator<Item = String> {
         values.iter().map(|value| String::from(*value))
+    }
+
+    fn field(fields: &[(String, Toml)], name: &str) -> Toml {
+        fields
+            .iter()
+            .find(|(key, _)| key == name)
+            .unwrap_or_else(|| panic!("the entry holds {name}"))
+            .1
+            .clone()
+    }
+
+    fn list(value: Toml) -> Vec<String> {
+        value
+            .array_items("a list")
+            .unwrap()
+            .into_iter()
+            .map(|item| item.string_value("a list item").unwrap())
+            .collect()
+    }
+
+    fn flags(items: impl Iterator<Item = String>) -> Result<PlayFlags, Failure> {
+        let command = parse(args(&["play"]).chain(items))?;
+        let Command::Play(held) = command else {
+            panic!("play parses to a play command");
+        };
+        Ok(held)
+    }
+
+    fn headless_flags(items: impl Iterator<Item = String>) -> Result<HeadlessCommand, Failure> {
+        let command = parse(args(&["headless"]).chain(items))?;
+        let Command::Headless(held) = command else {
+            panic!("headless parses to a headless command");
+        };
+        Ok(held)
     }
 
     #[test]
@@ -370,6 +710,133 @@ mod tests {
     fn schema_takes_no_argument() {
         assert!(matches!(parse(args(&["schema"])).unwrap(), Command::Schema));
         assert!(parse(args(&["schema", "extra"])).is_err());
+    }
+
+    #[test]
+    fn headless_rejects_conflicting_flags_and_requires_frames() {
+        assert!(
+            headless_flags(args(&[
+                "proj",
+                "--frames",
+                "3",
+                "--record",
+                "a.journal",
+                "--replay",
+                "b.journal",
+            ]))
+            .is_err()
+        );
+        assert!(headless_flags(args(&["proj", "--replay", "j", "--frames", "3"])).is_err());
+        assert!(headless_flags(args(&["proj"])).is_err());
+        assert!(headless_flags(args(&["proj", "--replay", "j"])).is_ok());
+        assert!(headless_flags(args(&["proj", "--frames", "0"])).is_err());
+        assert!(headless_flags(args(&["proj", "--frames", "3", "--width", "0"])).is_err());
+        let held = headless_flags(args(&["proj", "--frames", "1"])).unwrap();
+        assert_eq!(
+            (held.capture.width, held.capture.height),
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT)
+        );
+    }
+
+    #[test]
+    fn schema_describes_every_command_and_flag() {
+        let fragment = schema();
+        assert_eq!(fragment.name, "commands");
+        let commands = fragment.value.array_items("commands").unwrap();
+        assert_eq!(commands.len(), COMMANDS.len());
+        let usage = usage();
+        assert!(usage.contains("the engine runs one command"));
+        for (entry, spec) in commands.into_iter().zip(COMMANDS) {
+            let fields = entry.object_fields("a command").unwrap();
+            assert_eq!(
+                field(&fields, "name").string_value("name").unwrap(),
+                spec.name
+            );
+            let usage_line = field(&fields, "usage").string_value("usage").unwrap();
+            assert!(usage_line.contains(spec.name));
+            assert!(usage.contains(spec.name));
+            let positionals = field(&fields, "positionals")
+                .array_items("positionals")
+                .unwrap()
+                .into_iter()
+                .map(|entry| entry.object_fields("a positional").unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(positionals.len(), spec.positionals.len());
+            for (entry, expected) in positionals.iter().zip(spec.positionals) {
+                assert_eq!(
+                    field(entry, "name").string_value("name").unwrap(),
+                    expected.name
+                );
+                assert_eq!(
+                    field(entry, "kind").string_value("kind").unwrap(),
+                    expected.kind.name()
+                );
+            }
+            let flags = field(&fields, "flags")
+                .array_items("flags")
+                .unwrap()
+                .into_iter()
+                .map(|entry| entry.object_fields("a flag").unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(flags.len(), spec.flags.len());
+            for (entry, expected) in flags.iter().zip(spec.flags) {
+                assert_eq!(
+                    field(entry, "name").string_value("name").unwrap(),
+                    expected.name
+                );
+                assert_eq!(
+                    field(entry, "kind").string_value("kind").unwrap(),
+                    expected.kind.name()
+                );
+                assert!(usage_line.contains(expected.name));
+                assert!(usage.contains(expected.name));
+                match expected.default {
+                    Some(default) => assert_eq!(
+                        field(entry, "default").u64_value("default").unwrap(),
+                        default
+                    ),
+                    None => assert!(
+                        entry.iter().all(|(name, _)| name != "default"),
+                        "{} holds no default",
+                        expected.name,
+                    ),
+                }
+            }
+            let conflicts = field(&fields, "conflicts")
+                .array_items("conflicts")
+                .unwrap()
+                .into_iter()
+                .map(list)
+                .collect::<Vec<_>>();
+            assert_eq!(conflicts.len(), spec.conflicts.len());
+            for (pair, (first, second)) in conflicts.iter().zip(spec.conflicts) {
+                assert_eq!(pair, &vec![String::from(*first), String::from(*second)]);
+            }
+            let required_unless = field(&fields, "required_unless")
+                .array_items("required_unless")
+                .unwrap()
+                .into_iter()
+                .map(|entry| entry.object_fields("a requirement").unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(required_unless.len(), spec.required_unless.len());
+            for (entry, (flag, unless)) in required_unless.iter().zip(spec.required_unless) {
+                assert_eq!(field(entry, "flag").string_value("flag").unwrap(), *flag);
+                assert_eq!(
+                    field(entry, "unless").string_value("unless").unwrap(),
+                    *unless
+                );
+            }
+            let choices = field(&fields, "choices")
+                .array_items("choices")
+                .unwrap()
+                .into_iter()
+                .map(|entry| entry.object_fields("a choice").unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(choices.len(), spec.choices.len());
+        }
+        assert!(usage.contains("--record"));
+        assert!(usage.contains("--observe"));
+        assert!(usage.contains("--by-path"));
     }
 
     #[test]

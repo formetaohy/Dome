@@ -17,6 +17,8 @@ pub enum BodyKind {
 }
 
 impl BodyKind {
+    pub const NAMES: &'static [&'static str] = &["static", "dynamic", "kinematic"];
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::Static => "static",

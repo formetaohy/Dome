@@ -6,10 +6,14 @@ mod wake;
 mod window;
 
 pub use dome_time::{Elapsed, Span, Step};
-pub use event::{Event, Gesture, GestureKind, Ime, MouseButton, TouchPhase};
+pub use event::{
+    Event, GESTURE_KIND_NAMES, Gesture, GestureKind, Ime, MouseButton, TOUCH_PHASE_NAMES,
+    TouchPhase,
+};
 pub use host::{Flow, Handler, run};
 pub use input::{
-    FrameEdges, Input, InputState, Pointer, PointerSource, Preedit, button_code, button_name,
+    BUTTON_NAMES, FrameEdges, Input, InputState, Pointer, PointerSource, Preedit, button_code,
+    button_name,
 };
 pub use key::{KEY_NAMES, key_code, key_name};
 pub use wake::{Wake, Waker};

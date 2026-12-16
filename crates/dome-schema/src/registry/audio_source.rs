@@ -6,9 +6,12 @@ use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::field::{Axis, no_axis, number};
 use dome_scene::{AudioBusId, SoundId};
-use dome_scene::{ComponentSpec, Reach, ReferenceKind, RuntimeField};
+use dome_scene::{
+    ComponentField, ComponentFields, ComponentSpec, FieldDefault, Reach, ReferenceKind,
+    RuntimeField,
+};
 use dome_scene::{Effect, Value};
-use dome_toml::{Fields, Toml};
+use dome_toml::Toml;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[
     RuntimeField::writable("playing"),
@@ -20,16 +23,16 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "audio_source",
     required: false,
     fields: &[
-        "sound",
-        "bus",
-        "gain",
-        "looping",
-        "spatial",
-        "min_distance",
-        "max_distance",
-        "pitch",
-        "priority",
-        "autoplay",
+        ComponentField::required("sound"),
+        ComponentField::default("bus", FieldDefault::Text("")),
+        ComponentField::required("gain"),
+        ComponentField::required("looping"),
+        ComponentField::required("spatial"),
+        ComponentField::required("min_distance"),
+        ComponentField::required("max_distance"),
+        ComponentField::required("pitch"),
+        ComponentField::default("priority", FieldDefault::Whole(0)),
+        ComponentField::required("autoplay"),
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
@@ -286,52 +289,49 @@ impl SceneComponent for AudioSourceRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = Fields::of(value, what)?;
-        let sound = SoundId::parse(fields.need("sound")?, &format!("the sound of {what}"))?;
-        let bus = match fields.take("bus") {
-            Some(value) => {
-                let id = value.string_value(&format!("the bus of {what}"))?;
-                if id.is_empty() {
-                    None
-                } else {
-                    if !dome_scene::valid_id(&id) {
-                        return Err(format!("{what} holds the bus id {id}"));
-                    }
-                    Some(AudioBusId::new(id))
+        let mut fields = ComponentFields::of(value, what, &SPEC)?;
+        let sound = SoundId::parse(fields.take("sound")?, &format!("the sound of {what}"))?;
+        let bus = {
+            let value = fields.take("bus")?;
+            let id = value.string_value(&format!("the bus of {what}"))?;
+            if id.is_empty() {
+                None
+            } else {
+                if !dome_scene::valid_id(&id) {
+                    return Err(format!("{what} holds the bus id {id}"));
                 }
+                Some(AudioBusId::new(id))
             }
-            None => None,
         };
         let gain = fields
-            .need("gain")?
+            .take("gain")?
             .f32_value(&format!("the gain of {what}"))?;
         let looping = fields
-            .need("looping")?
+            .take("looping")?
             .boolean_value(&format!("the looping of {what}"))?;
         let spatial = fields
-            .need("spatial")?
+            .take("spatial")?
             .boolean_value(&format!("the spatial of {what}"))?;
         let min_distance = fields
-            .need("min_distance")?
+            .take("min_distance")?
             .f32_value(&format!("the minimum distance of {what}"))?;
         let max_distance = fields
-            .need("max_distance")?
+            .take("max_distance")?
             .f32_value(&format!("the maximum distance of {what}"))?;
         let pitch = fields
-            .need("pitch")?
+            .take("pitch")?
             .f32_value(&format!("the pitch of {what}"))?;
-        let priority = match fields.take("priority") {
-            Some(value) => {
-                let priority = value.f32_value(&format!("the priority of {what}"))?;
-                if !(0.0..=100.0).contains(&priority) {
-                    return Err(format!("{what} holds the priority {priority}"));
-                }
-                priority.round() as u8
+        let priority = {
+            let priority = fields
+                .take("priority")?
+                .f32_value(&format!("the priority of {what}"))?;
+            if !(0.0..=100.0).contains(&priority) {
+                return Err(format!("{what} holds the priority {priority}"));
             }
-            None => 0,
+            priority.round() as u8
         };
         let autoplay = fields
-            .need("autoplay")?
+            .take("autoplay")?
             .boolean_value(&format!("the autoplay of {what}"))?;
         fields.done()?;
         Ok(Self {

@@ -5,9 +5,9 @@ use dome_audio::{AudioFilter as Held, FilterKind};
 use dome_ecs::{Entity, World};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, number};
-use dome_scene::{ComponentSpec, Reach, RuntimeField};
+use dome_scene::{ComponentField, ComponentFields, ComponentSpec, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
-use dome_toml::{Fields, Toml};
+use dome_toml::Toml;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[
     RuntimeField::writable("enabled"),
@@ -21,7 +21,13 @@ static OBSERVED_FIELDS: &[&str] = &["enabled", "kind", "frequency", "q", "gain_d
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "audio_filter",
     required: false,
-    fields: &["enabled", "kind", "frequency", "q", "gain_db"],
+    fields: &[
+        ComponentField::required("enabled"),
+        ComponentField::required("kind").domain("audio_filter_kind"),
+        ComponentField::required("frequency"),
+        ComponentField::required("q"),
+        ComponentField::required("gain_db"),
+    ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
     observed_conditions: &[],
@@ -162,20 +168,20 @@ impl SceneComponent for AudioFilterRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = Fields::of(value, what)?;
+        let mut fields = ComponentFields::of(value, what, &SPEC)?;
         let enabled = fields
-            .need("enabled")?
+            .take("enabled")?
             .boolean_value(&format!("the enabled state of {what}"))?;
         let kind = fields
-            .need("kind")?
+            .take("kind")?
             .string_value(&format!("the kind of {what}"))?;
         let kind = FilterKind::of(&kind).ok_or_else(|| format!("{what} holds the kind {kind}"))?;
         let frequency = fields
-            .need("frequency")?
+            .take("frequency")?
             .f32_value(&format!("the frequency of {what}"))?;
-        let q = fields.need("q")?.f32_value(&format!("the q of {what}"))?;
+        let q = fields.take("q")?.f32_value(&format!("the q of {what}"))?;
         let gain_db = fields
-            .need("gain_db")?
+            .take("gain_db")?
             .f32_value(&format!("the gain of {what}"))?;
         fields.done()?;
         Ok(Self {

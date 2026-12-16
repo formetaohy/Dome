@@ -690,11 +690,7 @@ fn material_texture(
 
 fn texture_coordinate(value: Toml, what: &str) -> Result<TextureCoordinate, String> {
     let name = value.string_value(what)?;
-    match name.as_str() {
-        "first" => Ok(TextureCoordinate::First),
-        "second" => Ok(TextureCoordinate::Second),
-        held => Err(format!("{what} holds the set {held}")),
-    }
+    TextureCoordinate::of(&name).ok_or_else(|| format!("{what} holds the set {name}"))
 }
 
 fn texture_transform(value: Toml, what: &str) -> Result<TextureTransform, String> {

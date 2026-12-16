@@ -1,4 +1,4 @@
-use crate::command::{Command, parse};
+use crate::command::{Command, parse, schema as command_schema};
 use crate::failure::Failure;
 use crate::headless;
 use crate::manifest;
@@ -24,7 +24,11 @@ pub fn run(items: impl IntoIterator<Item = String>) -> ExitCode {
 }
 
 fn schema_document() -> Toml {
-    Registry::default().schema_with([dome_app::journal_schema(), manifest::schema()])
+    Registry::default().schema_with([
+        dome_app::journal_schema(),
+        manifest::schema(),
+        command_schema(),
+    ])
 }
 
 fn execute(parsed: Result<Command, Failure>) -> Result<(), Failure> {
@@ -147,6 +151,35 @@ mod tests {
             "journal.gesture",
         ] {
             assert!(objects.iter().any(|held| held == name), "{name}");
+        }
+        let commands = field(&fields, "commands")
+            .array_items("the commands")
+            .unwrap()
+            .into_iter()
+            .map(|command| {
+                let held = command.object_fields("a command").unwrap();
+                field(&held, "name").string_value("name").unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(commands, ["new", "schema", "play", "headless", "validate"]);
+        let enums = field(&fields, "enums").object_fields("the enums").unwrap();
+        for name in [
+            "key",
+            "mouse_button",
+            "gesture_kind",
+            "touch_phase",
+            "filter_mode",
+            "alpha_mode",
+            "mesh_shape",
+            "collider_shape",
+            "body_kind",
+            "joint_kind",
+            "audio_filter_kind",
+        ] {
+            assert!(
+                enums.iter().any(|(held, _)| held == name),
+                "the schema declares the enum domain {name}"
+            );
         }
     }
 }

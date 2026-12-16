@@ -6,9 +6,9 @@ use dome_math::Vec3;
 use dome_physics::{Character, Collider};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, finite, no_axis, number, positive, vector_toml, with_axis};
-use dome_scene::{ComponentSpec, Reach, RuntimeField};
+use dome_scene::{ComponentField, ComponentFields, ComponentSpec, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
-use dome_toml::{Fields, Toml};
+use dome_toml::Toml;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[
     RuntimeField::writable("velocity"),
@@ -21,11 +21,11 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "character",
     required: false,
     fields: &[
-        "radius",
-        "half_height",
-        "step_height",
-        "max_slope",
-        "snap_distance",
+        ComponentField::required("radius"),
+        ComponentField::required("half_height"),
+        ComponentField::required("step_height"),
+        ComponentField::required("max_slope"),
+        ComponentField::required("snap_distance"),
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
@@ -203,21 +203,21 @@ impl SceneComponent for CharacterRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = Fields::of(value, what)?;
+        let mut fields = ComponentFields::of(value, what, &SPEC)?;
         let radius = fields
-            .need("radius")?
+            .take("radius")?
             .f32_value(&format!("the radius of {what}"))?;
         let half_height = fields
-            .need("half_height")?
+            .take("half_height")?
             .f32_value(&format!("the half height of {what}"))?;
         let step_height = fields
-            .need("step_height")?
+            .take("step_height")?
             .f32_value(&format!("the step height of {what}"))?;
         let max_slope = fields
-            .need("max_slope")?
+            .take("max_slope")?
             .f32_value(&format!("the slope of {what}"))?;
         let snap_distance = fields
-            .need("snap_distance")?
+            .take("snap_distance")?
             .f32_value(&format!("the snap distance of {what}"))?;
         fields.done()?;
         Ok(Self {

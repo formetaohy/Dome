@@ -9,9 +9,11 @@ use dome_scene::GraphId;
 use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::field::{Axis, no_axis, number};
-use dome_scene::{ComponentSpec, Reach, ReferenceKind, RuntimeField};
+use dome_scene::{
+    ComponentField, ComponentFields, ComponentSpec, Reach, ReferenceKind, RuntimeField,
+};
 use dome_scene::{Effect, Value};
-use dome_toml::{Fields, Toml};
+use dome_toml::Toml;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[
     RuntimeField::writable("state"),
@@ -24,7 +26,11 @@ static OBSERVED_FIELDS: &[&str] = &["state", "time", "playing", "parameters"];
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "animation",
     required: false,
-    fields: &["graph", "playing", "fade"],
+    fields: &[
+        ComponentField::required("graph"),
+        ComponentField::required("playing"),
+        ComponentField::required("fade"),
+    ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
     observed_conditions: &[],
@@ -152,13 +158,13 @@ impl SceneComponent for AnimationRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = Fields::of(value, what)?;
-        let graph = GraphId::parse(fields.need("graph")?, &format!("the graph of {what}"))?;
+        let mut fields = ComponentFields::of(value, what, &SPEC)?;
+        let graph = GraphId::parse(fields.take("graph")?, &format!("the graph of {what}"))?;
         let playing = fields
-            .need("playing")?
+            .take("playing")?
             .boolean_value(&format!("the playback of {what}"))?;
         let fade = fields
-            .need("fade")?
+            .take("fade")?
             .f32_value(&format!("the fade of {what}"))?;
         fields.done()?;
         Ok(Self::new(graph, playing, fade))

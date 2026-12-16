@@ -19,6 +19,9 @@ const SLIDE: &[Coordinate] = &[Coordinate::Slide];
 const SPAN: &[Coordinate] = &[Coordinate::Span];
 
 impl JointKind {
+    pub const NAMES: &'static [&'static str] =
+        &["fixed", "spherical", "hinge", "prismatic", "distance"];
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::Fixed => "fixed",

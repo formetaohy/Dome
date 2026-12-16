@@ -12,6 +12,8 @@ pub enum ShapeKind {
 }
 
 impl ShapeKind {
+    pub const NAMES: &'static [&'static str] = &["sphere", "cuboid", "capsule", "mesh"];
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::Sphere => "sphere",

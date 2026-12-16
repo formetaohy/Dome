@@ -13,9 +13,12 @@ use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::field::{Axis, finite, no_axis, number, vector_toml, with_axis};
 use dome_scene::valid_id;
-use dome_scene::{ComponentSpec, Reach, ReferenceKind, RuntimeField};
+use dome_scene::{
+    ComponentField, ComponentFields, ComponentSpec, FieldDefault, Reach, ReferenceKind,
+    RuntimeField,
+};
 use dome_scene::{Effect, Value};
-use dome_toml::{Fields, Toml, floats};
+use dome_toml::{Toml, floats};
 use std::f32::consts::PI;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[RuntimeField::writable("motor_speed")];
@@ -42,20 +45,20 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "joint",
     required: false,
     fields: &[
-        "other",
-        "kind",
-        "anchor",
-        "other_anchor",
-        "axis",
-        "rest_length",
-        "collide",
-        "limit",
-        "lower",
-        "upper",
-        "cone",
-        "motor",
-        "motor_speed",
-        "motor_force",
+        ComponentField::default("other", FieldDefault::Text("")),
+        ComponentField::required("kind").domain("joint_kind"),
+        ComponentField::required("anchor"),
+        ComponentField::required("other_anchor"),
+        ComponentField::required("axis"),
+        ComponentField::required("rest_length"),
+        ComponentField::required("collide"),
+        ComponentField::required("limit"),
+        ComponentField::required("lower"),
+        ComponentField::required("upper"),
+        ComponentField::required("cone"),
+        ComponentField::required("motor"),
+        ComponentField::required("motor_speed"),
+        ComponentField::required("motor_force"),
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
@@ -441,59 +444,57 @@ impl SceneComponent for JointRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = Fields::of(value, what)?;
-        let other = match fields.take("other") {
-            Some(value) => {
-                let id = value.string_value(&format!("the other of {what}"))?;
-                if id.is_empty() {
-                    None
-                } else {
-                    if !valid_id(&id) {
-                        return Err(format!("{what} holds the other id {id}"));
-                    }
-                    Some(NodeId::new(id))
+        let mut fields = ComponentFields::of(value, what, &SPEC)?;
+        let other = {
+            let value = fields.take("other")?;
+            let id = value.string_value(&format!("the other of {what}"))?;
+            if id.is_empty() {
+                None
+            } else {
+                if !valid_id(&id) {
+                    return Err(format!("{what} holds the other id {id}"));
                 }
+                Some(NodeId::new(id))
             }
-            None => None,
         };
         let kind = fields
-            .need("kind")?
+            .take("kind")?
             .string_value(&format!("the kind of {what}"))?;
         let kind = JointKind::of(&kind).ok_or_else(|| format!("{what} holds the kind {kind}"))?;
         let anchor = Vec3::from_array(floats::<3>(
-            fields.need("anchor")?,
+            fields.take("anchor")?,
             &format!("the anchor of {what}"),
         )?);
         let other_anchor = Vec3::from_array(floats::<3>(
-            fields.need("other_anchor")?,
+            fields.take("other_anchor")?,
             &format!("the other anchor of {what}"),
         )?);
         let axis = Vec3::from_array(floats::<3>(
-            fields.need("axis")?,
+            fields.take("axis")?,
             &format!("the axis of {what}"),
         )?);
         let rest_length = fields
-            .need("rest_length")?
+            .take("rest_length")?
             .f32_value(&format!("the rest length of {what}"))?;
         let collide = fields
-            .need("collide")?
+            .take("collide")?
             .boolean_value(&format!("the collide of {what}"))?;
         let limit = fields
-            .need("limit")?
+            .take("limit")?
             .boolean_value(&format!("the limit of {what}"))?;
         let lower = angle_field(&mut fields, kind, "lower", "lower limit", what)?;
         let upper = angle_field(&mut fields, kind, "upper", "upper limit", what)?;
         let cone = radians(
             fields
-                .need("cone")?
+                .take("cone")?
                 .f32_value(&format!("the cone of {what}"))?,
         );
         let motor = fields
-            .need("motor")?
+            .take("motor")?
             .boolean_value(&format!("the motor of {what}"))?;
         let motor_speed = angle_field(&mut fields, kind, "motor_speed", "motor speed", what)?;
         let motor_force = fields
-            .need("motor_force")?
+            .take("motor_force")?
             .f32_value(&format!("the motor force of {what}"))?;
         fields.done()?;
         Ok(Self {
@@ -594,7 +595,7 @@ impl SceneComponent for JointRef {
 }
 
 fn angle_field(
-    fields: &mut Fields,
+    fields: &mut ComponentFields,
     kind: JointKind,
     name: &str,
     field: &str,
@@ -603,7 +604,7 @@ fn angle_field(
     Ok(angle_to(
         primary(kind),
         fields
-            .need(name)?
+            .take(name)?
             .f32_value(&format!("the {field} of {what}"))?,
     ))
 }

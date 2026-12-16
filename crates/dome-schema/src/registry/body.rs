@@ -6,9 +6,9 @@ use dome_math::Vec3;
 use dome_physics::{BodyKind, RigidBody};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, number, vector_toml, with_axis};
-use dome_scene::{ComponentSpec, Reach, RuntimeField};
+use dome_scene::{ComponentField, ComponentFields, ComponentSpec, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
-use dome_toml::{Fields, Toml, floats};
+use dome_toml::{Toml, floats};
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[
     RuntimeField::writable("linear_velocity"),
@@ -21,14 +21,14 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "body",
     required: false,
     fields: &[
-        "kind",
-        "mass",
-        "gravity_scale",
-        "linear_damping",
-        "angular_damping",
-        "linear_velocity",
-        "angular_velocity",
-        "can_sleep",
+        ComponentField::required("kind").domain("body_kind"),
+        ComponentField::required("mass"),
+        ComponentField::required("gravity_scale"),
+        ComponentField::required("linear_damping"),
+        ComponentField::required("angular_damping"),
+        ComponentField::required("linear_velocity"),
+        ComponentField::required("angular_velocity"),
+        ComponentField::required("can_sleep"),
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
@@ -260,33 +260,33 @@ impl SceneComponent for BodyRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = Fields::of(value, what)?;
+        let mut fields = ComponentFields::of(value, what, &SPEC)?;
         let kind = fields
-            .need("kind")?
+            .take("kind")?
             .string_value(&format!("the kind of {what}"))?;
         let kind = BodyKind::of(&kind).ok_or_else(|| format!("{what} holds the kind {kind}"))?;
         let mass = fields
-            .need("mass")?
+            .take("mass")?
             .f32_value(&format!("the mass of {what}"))?;
         let gravity_scale = fields
-            .need("gravity_scale")?
+            .take("gravity_scale")?
             .f32_value(&format!("the gravity scale of {what}"))?;
         let linear_damping = fields
-            .need("linear_damping")?
+            .take("linear_damping")?
             .f32_value(&format!("the linear damping of {what}"))?;
         let angular_damping = fields
-            .need("angular_damping")?
+            .take("angular_damping")?
             .f32_value(&format!("the angular damping of {what}"))?;
         let linear_velocity = Vec3::from_array(floats::<3>(
-            fields.need("linear_velocity")?,
+            fields.take("linear_velocity")?,
             &format!("the linear velocity of {what}"),
         )?);
         let angular_velocity = Vec3::from_array(floats::<3>(
-            fields.need("angular_velocity")?,
+            fields.take("angular_velocity")?,
             &format!("the angular velocity of {what}"),
         )?);
         let can_sleep = fields
-            .need("can_sleep")?
+            .take("can_sleep")?
             .boolean_value(&format!("the sleep of {what}"))?;
         fields.done()?;
         Ok(Self {

@@ -4,9 +4,9 @@ use dome_ecs::{Entity, World};
 use dome_render::Camera;
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, positive};
-use dome_scene::{ComponentSpec, Reach, RuntimeField};
+use dome_scene::{ComponentField, ComponentFields, ComponentSpec, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
-use dome_toml::{Fields, Toml};
+use dome_toml::Toml;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[
     RuntimeField::writable("vertical_fov"),
@@ -33,7 +33,11 @@ pub const CAMERA: &str = "camera";
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "camera",
     required: false,
-    fields: &["vertical_fov", "near", "far"],
+    fields: &[
+        ComponentField::required("vertical_fov"),
+        ComponentField::required("near"),
+        ComponentField::required("far"),
+    ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
     observed_conditions: &[],
@@ -110,15 +114,15 @@ impl SceneComponent for Camera {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = Fields::of(value, what)?;
+        let mut fields = ComponentFields::of(value, what, &SPEC)?;
         let vertical_fov = fields
-            .need("vertical_fov")?
+            .take("vertical_fov")?
             .f32_value(&format!("the vertical fov of {what}"))?;
         let near = fields
-            .need("near")?
+            .take("near")?
             .f32_value(&format!("the near of {what}"))?;
         let far = fields
-            .need("far")?
+            .take("far")?
             .f32_value(&format!("the far of {what}"))?;
         fields.done()?;
         check(vertical_fov, near, far, what)?;

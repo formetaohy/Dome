@@ -12,6 +12,9 @@ pub enum Ime {
     Disabled,
 }
 
+pub const GESTURE_KIND_NAMES: &[&str] = &["Pinch", "Pan", "Rotation", "DoubleTap"];
+pub const TOUCH_PHASE_NAMES: &[&str] = &["Started", "Moved", "Ended", "Cancelled"];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GestureKind {
     Pinch,

@@ -5,9 +5,9 @@ use dome_audio::AudioReverb as Held;
 use dome_ecs::{Entity, World};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, number};
-use dome_scene::{ComponentSpec, Reach, RuntimeField};
+use dome_scene::{ComponentField, ComponentFields, ComponentSpec, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
-use dome_toml::{Fields, Toml};
+use dome_toml::Toml;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[
     RuntimeField::writable("enabled"),
@@ -20,7 +20,12 @@ static OBSERVED_FIELDS: &[&str] = &["enabled", "room", "damping", "mix"];
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "audio_reverb",
     required: false,
-    fields: &["enabled", "room", "damping", "mix"],
+    fields: &[
+        ComponentField::required("enabled"),
+        ComponentField::required("room"),
+        ComponentField::required("damping"),
+        ComponentField::required("mix"),
+    ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
     observed_conditions: &[],
@@ -139,18 +144,18 @@ impl SceneComponent for AudioReverbRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = Fields::of(value, what)?;
+        let mut fields = ComponentFields::of(value, what, &SPEC)?;
         let enabled = fields
-            .need("enabled")?
+            .take("enabled")?
             .boolean_value(&format!("the enabled state of {what}"))?;
         let room = fields
-            .need("room")?
+            .take("room")?
             .f32_value(&format!("the room of {what}"))?;
         let damping = fields
-            .need("damping")?
+            .take("damping")?
             .f32_value(&format!("the damping of {what}"))?;
         let mix = fields
-            .need("mix")?
+            .take("mix")?
             .f32_value(&format!("the mix of {what}"))?;
         fields.done()?;
         Ok(Self {

@@ -8,16 +8,16 @@ use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::SkinId;
 use dome_scene::field::Axis;
-use dome_scene::{ComponentSpec, Reach, ReferenceKind};
+use dome_scene::{ComponentField, ComponentFields, ComponentSpec, Reach, ReferenceKind};
 use dome_scene::{Effect, Value};
-use dome_toml::{Fields, Toml};
+use dome_toml::Toml;
 
 static OBSERVED_FIELDS: &[&str] = &["skin"];
 
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "skin",
     required: false,
-    fields: &["skin"],
+    fields: &[ComponentField::required("skin")],
     runtime_fields: &[],
     observed_fields: OBSERVED_FIELDS,
     observed_conditions: &[],
@@ -93,8 +93,8 @@ impl SceneComponent for SkinRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = Fields::of(value, what)?;
-        let skin = SkinId::parse(fields.need("skin")?, &format!("the skin of {what}"))?;
+        let mut fields = ComponentFields::of(value, what, &SPEC)?;
+        let skin = SkinId::parse(fields.take("skin")?, &format!("the skin of {what}"))?;
         fields.done()?;
         Ok(Self { skin })
     }

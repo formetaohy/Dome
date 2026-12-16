@@ -38,14 +38,44 @@ fn strings(values: &[&str]) -> Toml {
     Toml::array(values.iter().map(|value| Toml::string(*value)).collect())
 }
 
-fn object(name: &str, fields: &[&str]) -> Toml {
-    Toml::object([
+static JOURNAL_ENUMS: &[dome_scene::EnumDomain] = &[
+    dome_scene::EnumDomain {
+        name: "gesture_kind",
+        values: dome_window::GESTURE_KIND_NAMES,
+    },
+    dome_scene::EnumDomain {
+        name: "key",
+        values: dome_window::KEY_NAMES,
+    },
+    dome_scene::EnumDomain {
+        name: "mouse_button",
+        values: dome_window::BUTTON_NAMES,
+    },
+    dome_scene::EnumDomain {
+        name: "touch_phase",
+        values: dome_window::TOUCH_PHASE_NAMES,
+    },
+];
+
+fn object(name: &str, fields: &[&str], enums: &[(&str, &str)]) -> Toml {
+    let mut held = vec![
         ("name", Toml::string(name)),
         ("fields", strings(fields)),
         ("required_fields", strings(fields)),
         ("defaults", Toml::object(std::iter::empty::<(&str, Toml)>())),
         ("one_of", Toml::array(Vec::new())),
-    ])
+    ];
+    if !enums.is_empty() {
+        held.push((
+            "enums",
+            Toml::object(
+                enums
+                    .iter()
+                    .map(|(field, domain)| (*field, Toml::string(*domain))),
+            ),
+        ));
+    }
+    Toml::object(held)
 }
 
 pub fn journal_schema() -> SchemaFragment {
@@ -63,11 +93,28 @@ pub fn journal_schema() -> SchemaFragment {
         "journal",
         format,
         vec![
-            object("journal.step", STEP_FIELDS),
-            object("journal.touch", TOUCH_FIELDS),
-            object("journal.gesture", GESTURE_FIELDS),
+            object(
+                "journal.step",
+                STEP_FIELDS,
+                &[
+                    ("keys", "key"),
+                    ("pressed", "key"),
+                    ("released", "key"),
+                    ("buttons", "mouse_button"),
+                    ("buttons_pressed", "mouse_button"),
+                    ("buttons_released", "mouse_button"),
+                    ("scroll_phase", "touch_phase"),
+                ],
+            ),
+            object("journal.touch", TOUCH_FIELDS, &[]),
+            object(
+                "journal.gesture",
+                GESTURE_FIELDS,
+                &[("kind", "gesture_kind"), ("phase", "touch_phase")],
+            ),
         ],
     )
+    .with_enums(JOURNAL_ENUMS)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -538,6 +585,89 @@ mod tests {
             .unwrap_or_else(|| panic!("the object holds {name}"))
             .1
             .clone()
+    }
+
+    #[test]
+    fn journal_schema_declares_string_domains() {
+        let fragment = journal_schema();
+        let domains = fragment
+            .enums
+            .iter()
+            .map(|domain| (domain.name, domain.values))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(domains.get("key").copied(), Some(dome_window::KEY_NAMES));
+        assert_eq!(
+            domains.get("mouse_button").copied(),
+            Some(dome_window::BUTTON_NAMES)
+        );
+        assert_eq!(
+            domains.get("gesture_kind").copied(),
+            Some(dome_window::GESTURE_KIND_NAMES)
+        );
+        assert_eq!(
+            domains.get("touch_phase").copied(),
+            Some(dome_window::TOUCH_PHASE_NAMES)
+        );
+        for name in dome_window::KEY_NAMES {
+            assert!(key_code(name).is_some(), "{name}");
+        }
+        for name in dome_window::BUTTON_NAMES {
+            assert!(button_code(name).is_some(), "{name}");
+        }
+        for name in dome_window::GESTURE_KIND_NAMES {
+            assert!(gesture_kind_of(name).is_some(), "{name}");
+        }
+        for name in dome_window::TOUCH_PHASE_NAMES {
+            assert!(phase_of(name).is_some(), "{name}");
+        }
+        let objects = fragment
+            .objects
+            .into_iter()
+            .map(|object| {
+                let held = object_fields(object);
+                (field(&held, "name").string_value("name").unwrap(), held)
+            })
+            .collect::<Vec<_>>();
+        let enums_of = |name: &str| {
+            let (_, held) = objects
+                .iter()
+                .find(|(held, _)| held == name)
+                .unwrap_or_else(|| panic!("the schema describes {name}"));
+            let enums = field(held, "enums").object_fields("journal enums").unwrap();
+            enums
+                .into_iter()
+                .map(|(field, domain)| (field, domain.string_value("domain").unwrap()))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let step = enums_of("journal.step");
+        assert_eq!(step.get("keys").map(String::as_str), Some("key"));
+        assert_eq!(step.get("pressed").map(String::as_str), Some("key"));
+        assert_eq!(step.get("released").map(String::as_str), Some("key"));
+        assert_eq!(
+            step.get("buttons").map(String::as_str),
+            Some("mouse_button")
+        );
+        assert_eq!(
+            step.get("buttons_pressed").map(String::as_str),
+            Some("mouse_button")
+        );
+        assert_eq!(
+            step.get("buttons_released").map(String::as_str),
+            Some("mouse_button")
+        );
+        assert_eq!(
+            step.get("scroll_phase").map(String::as_str),
+            Some("touch_phase")
+        );
+        let gesture = enums_of("journal.gesture");
+        assert_eq!(
+            gesture.get("kind").map(String::as_str),
+            Some("gesture_kind")
+        );
+        assert_eq!(
+            gesture.get("phase").map(String::as_str),
+            Some("touch_phase")
+        );
     }
 
     #[test]

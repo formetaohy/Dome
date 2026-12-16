@@ -290,6 +290,8 @@ impl Input {
     }
 }
 
+pub const BUTTON_NAMES: &[&str] = &["Left", "Right", "Middle", "Back", "Forward"];
+
 pub fn button_name(button: MouseButton) -> String {
     match button {
         MouseButton::Left => String::from("Left"),

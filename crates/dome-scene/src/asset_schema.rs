@@ -1,3 +1,4 @@
+use crate::schema::EnumDomain;
 use dome_toml::Toml;
 
 struct Entry {
@@ -7,6 +8,7 @@ struct Entry {
     required_fields: Vec<String>,
     defaults: Vec<(String, Toml)>,
     one_of: Vec<Vec<String>>,
+    enums: Vec<(String, &'static str)>,
     objects: Vec<String>,
 }
 
@@ -19,6 +21,7 @@ impl Entry {
             required_fields: Vec::new(),
             defaults: Vec::new(),
             one_of: Vec::new(),
+            enums: Vec::new(),
             objects: Vec::new(),
         }
     }
@@ -31,8 +34,14 @@ impl Entry {
             required_fields: Vec::new(),
             defaults: Vec::new(),
             one_of: Vec::new(),
+            enums: Vec::new(),
             objects: Vec::new(),
         }
+    }
+
+    fn enum_field(mut self, field: impl Into<String>, domain: &'static str) -> Self {
+        self.enums.push((field.into(), domain));
+        self
     }
 
     fn fields(mut self, names: &[&str]) -> Self {
@@ -85,6 +94,16 @@ impl Entry {
                     .collect(),
             ),
         ));
+        if !self.enums.is_empty() {
+            fields.push((
+                "enums",
+                Toml::object(
+                    self.enums
+                        .iter()
+                        .map(|(field, domain)| (field.as_str(), Toml::string(*domain))),
+                ),
+            ));
+        }
         if self.required.is_some() {
             fields.push(("objects", strings(&self.objects)));
         }
@@ -176,6 +195,7 @@ fn material_entry() -> Entry {
     }
     let mut entry = Entry::asset("materials", true)
         .owned_fields(fields)
+        .enum_field("alpha_mode", "alpha_mode")
         .required_fields(&[
             "id",
             "base_color",
@@ -215,7 +235,8 @@ fn material_entry() -> Entry {
     for slot in TEXTURE_SLOTS {
         entry = entry
             .default(format!("{slot}_coordinate"), Toml::string("first"))
-            .default(format!("{slot}_transform"), transform());
+            .default(format!("{slot}_transform"), transform())
+            .enum_field(format!("{slot}_coordinate"), "texture_coordinate");
     }
     entry
 }
@@ -245,6 +266,11 @@ fn entries() -> Vec<Entry> {
                 "wrap_u",
                 "wrap_v",
             ])
+            .enum_field("min_filter", "filter_mode")
+            .enum_field("mag_filter", "filter_mode")
+            .enum_field("mip_filter", "mip_filter")
+            .enum_field("wrap_u", "address_mode")
+            .enum_field("wrap_v", "address_mode")
             .one_of(&[&["path"], &["model", "image"]]),
         Entry::asset("sounds", false)
             .fields(&["id", "path", "stream"])
@@ -259,6 +285,7 @@ fn entries() -> Vec<Entry> {
         Entry::asset("meshes", true)
             .fields(&["id", "shape", "vertices", "model", "mesh", "primitive"])
             .required_fields(&["id"])
+            .enum_field("shape", "mesh_shape")
             .one_of(&[&["shape"], &["vertices"], &["model", "mesh", "primitive"]])
             .objects(&["mesh.vertex"]),
         material_entry(),
@@ -329,12 +356,48 @@ fn objects() -> Vec<Entry> {
         Entry::object("graph.condition")
             .fields(&["parameter", "comparison", "number", "boolean"])
             .required_fields(&["parameter", "comparison"])
+            .enum_field("comparison", "comparison")
             .one_of(&[&["number"], &["boolean"]]),
     ]
 }
 
 pub fn asset_schema() -> Toml {
     Toml::array(entries().into_iter().map(Entry::render).collect())
+}
+
+static ENUM_DOMAINS: &[EnumDomain] = &[
+    EnumDomain {
+        name: "filter_mode",
+        values: crate::image::FILTER_NAMES,
+    },
+    EnumDomain {
+        name: "mip_filter",
+        values: crate::image::MIP_FILTER_NAMES,
+    },
+    EnumDomain {
+        name: "address_mode",
+        values: crate::image::ADDRESS_NAMES,
+    },
+    EnumDomain {
+        name: "alpha_mode",
+        values: dome_render::AlphaMode::NAMES,
+    },
+    EnumDomain {
+        name: "texture_coordinate",
+        values: dome_render::TextureCoordinate::NAMES,
+    },
+    EnumDomain {
+        name: "mesh_shape",
+        values: crate::shape::Shape::NAMES,
+    },
+    EnumDomain {
+        name: "comparison",
+        values: dome_animation::Comparison::NAMES,
+    },
+];
+
+pub fn enum_domains() -> &'static [EnumDomain] {
+    ENUM_DOMAINS
 }
 
 pub fn object_schema() -> Toml {
@@ -492,5 +555,130 @@ mod tests {
             .array_items("one_of")
             .unwrap();
         assert_eq!(variants.len(), 2);
+    }
+
+    fn entry_field<'a>(entry: &'a [(String, Toml)], name: &str) -> Option<&'a Toml> {
+        entry
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value)
+    }
+
+    #[test]
+    fn asset_entries_declare_their_enum_domains() {
+        let entries = by_name(asset_schema());
+        let entry = |name: &str| {
+            entries
+                .iter()
+                .find(|(held, _)| held == name)
+                .unwrap_or_else(|| panic!("the schema describes {name}"))
+                .1
+                .clone()
+        };
+        let images = entry("images");
+        let enums = entry_field(&images, "enums")
+            .expect("images list their enums")
+            .clone()
+            .object_fields("image enums")
+            .unwrap();
+        let domain = |fields: &[(String, Toml)], name: &str| {
+            fields
+                .iter()
+                .find(|(key, _)| key == name)
+                .unwrap_or_else(|| panic!("the enums hold {name}"))
+                .1
+                .clone()
+                .string_value(name)
+                .unwrap()
+        };
+        assert_eq!(domain(&enums, "min_filter"), "filter_mode");
+        assert_eq!(domain(&enums, "mag_filter"), "filter_mode");
+        assert_eq!(domain(&enums, "mip_filter"), "mip_filter");
+        assert_eq!(domain(&enums, "wrap_u"), "address_mode");
+        assert_eq!(domain(&enums, "wrap_v"), "address_mode");
+        let materials = entry("materials");
+        let enums = entry_field(&materials, "enums")
+            .expect("materials list their enums")
+            .clone()
+            .object_fields("material enums")
+            .unwrap();
+        assert_eq!(domain(&enums, "alpha_mode"), "alpha_mode");
+        for slot in TEXTURE_SLOTS {
+            assert_eq!(
+                domain(&enums, &format!("{slot}_coordinate")),
+                "texture_coordinate"
+            );
+        }
+        let meshes = entry("meshes");
+        let enums = entry_field(&meshes, "enums")
+            .expect("meshes list their enums")
+            .clone()
+            .object_fields("mesh enums")
+            .unwrap();
+        assert_eq!(domain(&enums, "shape"), "mesh_shape");
+        let objects = by_name(object_schema());
+        let condition = objects
+            .iter()
+            .find(|(name, _)| name == "graph.condition")
+            .expect("graph conditions")
+            .1
+            .clone();
+        let enums = entry_field(&condition, "enums")
+            .expect("graph conditions list their enums")
+            .clone()
+            .object_fields("condition enums")
+            .unwrap();
+        assert_eq!(domain(&enums, "comparison"), "comparison");
+    }
+
+    #[test]
+    fn enum_domains_match_the_parsers_of_their_values() {
+        let domains = super::enum_domains();
+        let domain = |name: &str| {
+            domains
+                .iter()
+                .find(|domain| domain.name == name)
+                .unwrap_or_else(|| panic!("the schema declares {name}"))
+                .values
+        };
+        assert_eq!(domain("filter_mode"), crate::image::FILTER_NAMES);
+        assert_eq!(domain("mip_filter"), crate::image::MIP_FILTER_NAMES);
+        assert_eq!(domain("address_mode"), crate::image::ADDRESS_NAMES);
+        assert_eq!(domain("alpha_mode"), dome_render::AlphaMode::NAMES);
+        assert_eq!(
+            domain("texture_coordinate"),
+            dome_render::TextureCoordinate::NAMES
+        );
+        assert_eq!(domain("mesh_shape"), crate::shape::Shape::NAMES);
+        assert_eq!(domain("comparison"), dome_animation::Comparison::NAMES);
+        for name in crate::image::FILTER_NAMES {
+            assert!(crate::image::filter_of(name).is_some(), "{name}");
+        }
+        for name in crate::image::MIP_FILTER_NAMES {
+            assert!(crate::image::mip_of(name).is_some(), "{name}");
+        }
+        for name in crate::image::ADDRESS_NAMES {
+            assert!(crate::image::address_of(name).is_some(), "{name}");
+        }
+        for name in dome_render::AlphaMode::NAMES {
+            assert!(dome_render::AlphaMode::of(name).is_some(), "{name}");
+        }
+        for name in dome_render::TextureCoordinate::NAMES {
+            assert!(dome_render::TextureCoordinate::of(name).is_some(), "{name}");
+        }
+        for name in crate::shape::Shape::NAMES {
+            assert!(crate::shape::Shape::from_name(name).is_some(), "{name}");
+        }
+        for name in dome_animation::Comparison::NAMES {
+            assert!(dome_animation::Comparison::of(name).is_some(), "{name}");
+        }
+        let mut names = domains.iter().map(|domain| domain.name).collect::<Vec<_>>();
+        let total = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), total, "every enum domain has one name");
+        for domain in domains {
+            assert!(!domain.values.is_empty(), "{} lists values", domain.name);
+        }
     }
 }

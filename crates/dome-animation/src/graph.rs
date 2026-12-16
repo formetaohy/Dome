@@ -42,6 +42,14 @@ impl Comparison {
         Self::Equal,
         Self::NotEqual,
     ];
+    pub const NAMES: &'static [&'static str] = &[
+        "above",
+        "above_or_equal",
+        "below",
+        "below_or_equal",
+        "equal",
+        "not_equal",
+    ];
 
     pub const fn name(self) -> &'static str {
         match self {

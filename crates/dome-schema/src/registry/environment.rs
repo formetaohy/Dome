@@ -7,9 +7,12 @@ use dome_scene::EnvironmentId;
 use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::field::{Axis, no_axis, non_negative, number, positive, vector_toml, with_axis};
-use dome_scene::{ComponentSpec, Reach, ReferenceKind, RuntimeField};
+use dome_scene::{
+    ComponentField, ComponentFields, ComponentSpec, FieldDefault, Reach, ReferenceKind,
+    RuntimeField,
+};
 use dome_scene::{Effect, Value};
-use dome_toml::{Fields, Toml};
+use dome_toml::Toml;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[
     RuntimeField::writable("intensity"),
@@ -39,16 +42,16 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "environment",
     required: false,
     fields: &[
-        "environment",
-        "intensity",
-        "sky",
-        "local",
-        "blend",
-        "fog_density",
-        "fog_height",
-        "fog_scale",
-        "fog_color",
-        "fog_volume",
+        ComponentField::required("environment"),
+        ComponentField::required("intensity"),
+        ComponentField::required("sky"),
+        ComponentField::required("local"),
+        ComponentField::required("blend"),
+        ComponentField::default("fog_density", FieldDefault::Number(0.0)),
+        ComponentField::default("fog_height", FieldDefault::Number(0.0)),
+        ComponentField::default("fog_scale", FieldDefault::Number(4.0)),
+        ComponentField::default("fog_color", FieldDefault::Numbers(&[0.45, 0.5, 0.55])),
+        ComponentField::default("fog_volume", FieldDefault::Number(0.0)),
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
@@ -243,46 +246,39 @@ impl SceneComponent for EnvironmentRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = Fields::of(value, what)?;
+        let mut fields = ComponentFields::of(value, what, &SPEC)?;
         let environment = EnvironmentId::parse(
-            fields.need("environment")?,
+            fields.take("environment")?,
             &format!("the environment of {what}"),
         )?;
         let intensity = fields
-            .need("intensity")?
+            .take("intensity")?
             .f32_value(&format!("the intensity of {what}"))?;
         let sky = fields
-            .need("sky")?
+            .take("sky")?
             .boolean_value(&format!("the sky of {what}"))?;
         let local = fields
-            .need("local")?
+            .take("local")?
             .boolean_value(&format!("the local of {what}"))?;
         let blend = fields
-            .need("blend")?
+            .take("blend")?
             .f32_value(&format!("the blend of {what}"))?;
-        let fog_density = match fields.take("fog_density") {
-            Some(value) => value.f32_value(&format!("the fog density of {what}"))?,
-            None => 0.0,
-        };
-        let fog_height = match fields.take("fog_height") {
-            Some(value) => value.f32_value(&format!("the fog height of {what}"))?,
-            None => 0.0,
-        };
-        let fog_scale = match fields.take("fog_scale") {
-            Some(value) => value.f32_value(&format!("the fog scale of {what}"))?,
-            None => 4.0,
-        };
-        let fog_color = match fields.take("fog_color") {
-            Some(value) => dome_math::Vec3::from_array(dome_toml::floats::<3>(
-                value,
-                &format!("the fog color of {what}"),
-            )?),
-            None => dome_math::Vec3::new(0.45, 0.5, 0.55),
-        };
-        let fog_volume = match fields.take("fog_volume") {
-            Some(value) => value.f32_value(&format!("the volumetric fog density of {what}"))?,
-            None => 0.0,
-        };
+        let fog_density = fields
+            .take("fog_density")?
+            .f32_value(&format!("the fog density of {what}"))?;
+        let fog_height = fields
+            .take("fog_height")?
+            .f32_value(&format!("the fog height of {what}"))?;
+        let fog_scale = fields
+            .take("fog_scale")?
+            .f32_value(&format!("the fog scale of {what}"))?;
+        let fog_color = dome_math::Vec3::from_array(dome_toml::floats::<3>(
+            fields.take("fog_color")?,
+            &format!("the fog color of {what}"),
+        )?);
+        let fog_volume = fields
+            .take("fog_volume")?
+            .f32_value(&format!("the volumetric fog density of {what}"))?;
         fields.done()?;
         Ok(Self {
             environment,

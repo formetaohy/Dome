@@ -20,6 +20,8 @@ const SEGMENTS: u32 = 32;
 const RINGS: u32 = 16;
 
 impl Shape {
+    pub const NAMES: &'static [&'static str] = &["plane", "cube", "sphere"];
+
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "plane" => Some(Self::Plane),

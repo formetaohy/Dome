@@ -1,7 +1,10 @@
 use crate::registry::Registry;
 use crate::runtime::{material, observe as runtime_observe, transform, writes};
-use dome_scene::RuntimeAccess;
+use dome_audio::FilterKind;
+use dome_physics::{BodyKind, JointKind};
+use dome_scene::{EnumDomain, RuntimeAccess};
 use dome_toml::Toml;
+use std::collections::BTreeMap;
 
 fn strings(values: &[&str]) -> Toml {
     Toml::array(values.iter().map(|value| Toml::string(*value)).collect())
@@ -19,6 +22,7 @@ pub struct SchemaFragment {
     pub name: &'static str,
     pub value: Toml,
     pub objects: Vec<Toml>,
+    pub enums: &'static [EnumDomain],
 }
 
 impl SchemaFragment {
@@ -27,9 +31,34 @@ impl SchemaFragment {
             name,
             value,
             objects,
+            enums: &[],
         }
     }
+
+    pub fn with_enums(mut self, enums: &'static [EnumDomain]) -> Self {
+        self.enums = enums;
+        self
+    }
 }
+
+static COMPONENT_ENUMS: &[EnumDomain] = &[
+    EnumDomain {
+        name: "audio_filter_kind",
+        values: FilterKind::NAMES,
+    },
+    EnumDomain {
+        name: "body_kind",
+        values: BodyKind::NAMES,
+    },
+    EnumDomain {
+        name: "collider_shape",
+        values: crate::collider::ShapeKind::NAMES,
+    },
+    EnumDomain {
+        name: "joint_kind",
+        values: JointKind::NAMES,
+    },
+];
 
 fn observed_conditions(spec: &dome_scene::ComponentSpec) -> Toml {
     Toml::object(spec.observed_conditions.iter().map(|condition| {
@@ -164,40 +193,72 @@ impl Registry {
     }
 
     pub fn schema_with(&self, fragments: impl IntoIterator<Item = SchemaFragment>) -> Toml {
-        let mut components = self
-            .registrations()
-            .iter()
-            .map(|registration| {
-                let spec = registration.spec;
-                let runtime = spec
-                    .runtime_fields
-                    .iter()
-                    .map(|field| field.pattern)
-                    .collect::<Vec<_>>();
-                let writable = spec.runtime_names(RuntimeAccess::Writable);
-                let read_only = spec.runtime_names(RuntimeAccess::ReadOnly);
-                let mut fields = vec![
-                    ("name", Toml::string(spec.name)),
-                    ("required", Toml::boolean(spec.required)),
-                    ("reach", Toml::string(spec.reach.name())),
-                    ("fields", strings(spec.fields)),
-                    ("runtime_fields", strings(&runtime)),
-                    ("runtime_writable_fields", strings(&writable)),
-                    ("runtime_readonly_fields", strings(&read_only)),
-                    ("observed_fields", strings(spec.observed_fields)),
-                ];
-                if !spec.observed_conditions.is_empty() {
-                    fields.push(("observed_conditions", observed_conditions(spec)));
-                }
-                (spec.name, Toml::object(fields))
-            })
-            .collect::<Vec<_>>();
+        let fragments = fragments.into_iter().collect::<Vec<_>>();
+        let mut components =
+            self.registrations()
+                .iter()
+                .map(|registration| {
+                    let spec = registration.spec;
+                    let runtime = spec
+                        .runtime_fields
+                        .iter()
+                        .map(|field| field.pattern)
+                        .collect::<Vec<_>>();
+                    let writable = spec.runtime_names(RuntimeAccess::Writable);
+                    let read_only = spec.runtime_names(RuntimeAccess::ReadOnly);
+                    let field_names = spec.field_names();
+                    let required_fields = spec.required_fields();
+                    let defaults = Toml::object(spec.fields.iter().filter_map(|field| {
+                        field.default.map(|default| (field.name, default.toml()))
+                    }));
+                    let domains = spec
+                        .fields
+                        .iter()
+                        .filter_map(|field| {
+                            field
+                                .domain
+                                .map(|domain| (field.name, Toml::string(domain)))
+                        })
+                        .collect::<Vec<_>>();
+                    let mut fields = vec![
+                        ("name", Toml::string(spec.name)),
+                        ("required", Toml::boolean(spec.required)),
+                        ("reach", Toml::string(spec.reach.name())),
+                        ("fields", strings(&field_names)),
+                        ("required_fields", strings(&required_fields)),
+                        ("defaults", defaults),
+                        ("runtime_fields", strings(&runtime)),
+                        ("runtime_writable_fields", strings(&writable)),
+                        ("runtime_readonly_fields", strings(&read_only)),
+                        ("observed_fields", strings(spec.observed_fields)),
+                    ];
+                    if !domains.is_empty() {
+                        fields.push(("enums", Toml::object(domains)));
+                    }
+                    if !spec.observed_conditions.is_empty() {
+                        fields.push(("observed_conditions", observed_conditions(spec)));
+                    }
+                    (spec.name, Toml::object(fields))
+                })
+                .collect::<Vec<_>>();
         components.sort_by_key(|(name, _)| *name);
         let mut objects = dome_scene::object_schema()
             .array_items("the objects")
             .expect("the scene schema lists objects");
         objects.extend(dome_scene::scene_objects());
         objects.extend(runtime_objects(self));
+        let mut enums = BTreeMap::new();
+        for domain in dome_scene::enum_domains()
+            .iter()
+            .chain(COMPONENT_ENUMS)
+            .chain(fragments.iter().flat_map(|fragment| fragment.enums))
+        {
+            assert!(
+                enums.insert(domain.name, domain.values).is_none(),
+                "the schema declares the enum domain {} twice",
+                domain.name,
+            );
+        }
         let mut fields = vec![
             ("format", Toml::string("dome_schema")),
             ("scene", dome_scene::scene_schema()),
@@ -210,6 +271,14 @@ impl Registry {
             extra.push((fragment.name, fragment.value));
         }
         fields.push(("objects", Toml::array(objects)));
+        fields.push((
+            "enums",
+            Toml::object(
+                enums
+                    .into_iter()
+                    .map(|(name, values)| (name, strings(values))),
+            ),
+        ));
         fields.push(("writes", writes_schema(self)));
         fields.push(("observe", observe_schema()));
         fields.extend(extra);
@@ -749,6 +818,7 @@ mod tests {
                 "prefab",
                 "assets",
                 "objects",
+                "enums",
                 "writes",
                 "observe",
                 "sample",
@@ -769,6 +839,325 @@ mod tests {
                 })
             })
         }));
+    }
+
+    #[test]
+    fn schema_declares_component_required_fields_and_defaults() {
+        let registry = Registry::default();
+        let document = registry.schema();
+        let fields = document.object_fields("the schema").unwrap();
+        let components = fields
+            .into_iter()
+            .find(|(name, _)| name == "components")
+            .unwrap()
+            .1
+            .array_items("the components")
+            .unwrap()
+            .into_iter()
+            .map(|component| component.object_fields("a component").unwrap())
+            .collect::<Vec<_>>();
+        for component in &components {
+            let name = field(component, "name").string_value("name").unwrap();
+            let held = list(field(component, "fields"));
+            let required = list(field(component, "required_fields"));
+            let defaults = field(component, "defaults")
+                .object_fields("component defaults")
+                .unwrap();
+            for item in &required {
+                assert!(held.contains(item), "{name} requires listed {item}");
+            }
+            for (item, _) in &defaults {
+                assert!(held.contains(item), "{name} defaults listed {item}");
+                assert!(!required.contains(item), "{name} defaults {item} once");
+            }
+            let mut union = required.clone();
+            union.extend(defaults.iter().map(|(item, _)| item.clone()));
+            let mut sorted = held.clone();
+            let mut sorted_union = union.clone();
+            sorted.sort();
+            sorted_union.sort();
+            assert_eq!(sorted_union, sorted, "{name} partitions its fields");
+            assert_eq!(union.len(), held.len(), "{name} lists each field once");
+        }
+        let find = |name: &str| {
+            components
+                .iter()
+                .find(|component| field(component, "name").string_value("name").unwrap() == name)
+                .unwrap_or_else(|| panic!("the schema lists {name}"))
+                .clone()
+        };
+        let camera = find("camera");
+        assert_eq!(
+            list(field(&camera, "required_fields")),
+            ["vertical_fov", "near", "far"]
+        );
+        assert!(
+            field(&camera, "defaults")
+                .object_fields("camera defaults")
+                .unwrap()
+                .is_empty()
+        );
+        let environment = find("environment");
+        assert_eq!(
+            list(field(&environment, "required_fields")),
+            ["environment", "intensity", "sky", "local", "blend"]
+        );
+        let defaults = field(&environment, "defaults")
+            .object_fields("environment defaults")
+            .unwrap();
+        assert_eq!(
+            field(&defaults, "fog_density").f32_value("fog").unwrap(),
+            0.0
+        );
+        assert_eq!(
+            field(&defaults, "fog_height").f32_value("fog").unwrap(),
+            0.0
+        );
+        assert_eq!(field(&defaults, "fog_scale").f32_value("fog").unwrap(), 4.0);
+        assert_eq!(
+            field(&defaults, "fog_volume").f32_value("fog").unwrap(),
+            0.0
+        );
+        let fog_color = list_numbers(field(&defaults, "fog_color"));
+        assert_eq!(fog_color, [0.45, 0.5, 0.55]);
+        let collider = find("collider");
+        let defaults = field(&collider, "defaults")
+            .object_fields("collider defaults")
+            .unwrap();
+        assert_eq!(field(&defaults, "mesh").string_value("mesh").unwrap(), "");
+        assert_eq!(
+            field(&defaults, "rolling_friction")
+                .f32_value("rolling friction")
+                .unwrap(),
+            dome_physics::DEFAULT_ROLLING_FRICTION
+        );
+        let audio_source = find("audio_source");
+        let defaults = field(&audio_source, "defaults")
+            .object_fields("audio source defaults")
+            .unwrap();
+        assert_eq!(field(&defaults, "bus").string_value("bus").unwrap(), "");
+        assert_eq!(
+            field(&defaults, "priority").u64_value("priority").unwrap(),
+            0
+        );
+        let mesh = find("mesh");
+        let defaults = field(&mesh, "defaults")
+            .object_fields("mesh defaults")
+            .unwrap();
+        assert!(
+            field(&defaults, "morph_weights")
+                .array_items("morph weights")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            field(&defaults, "instances")
+                .array_items("instances")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    fn list_numbers(value: Toml) -> Vec<f32> {
+        value
+            .array_items("numbers")
+            .unwrap()
+            .into_iter()
+            .map(|item| item.f32_value("number").unwrap())
+            .collect()
+    }
+
+    fn named(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| String::from(*value)).collect()
+    }
+
+    #[test]
+    fn schema_declares_enum_domains_and_field_references() {
+        let registry = Registry::default();
+        let document = registry.schema();
+        let fields = document.clone().object_fields("the schema").unwrap();
+        let enums = field(&fields, "enums").object_fields("the enums").unwrap();
+        let domain = |name: &str| list(field(&enums, name));
+        assert_eq!(domain("filter_mode"), named(&["linear", "nearest"]));
+        assert_eq!(domain("mip_filter"), named(&["none", "linear", "nearest"]));
+        assert_eq!(
+            domain("address_mode"),
+            named(&["repeat", "mirror", "clamp"])
+        );
+        assert_eq!(domain("alpha_mode"), named(dome_render::AlphaMode::NAMES));
+        assert_eq!(
+            domain("texture_coordinate"),
+            named(dome_render::TextureCoordinate::NAMES)
+        );
+        assert_eq!(domain("mesh_shape"), named(dome_scene::Shape::NAMES));
+        assert_eq!(
+            domain("comparison"),
+            named(dome_animation::Comparison::NAMES)
+        );
+        assert_eq!(domain("body_kind"), named(dome_physics::BodyKind::NAMES));
+        assert_eq!(domain("joint_kind"), named(dome_physics::JointKind::NAMES));
+        assert_eq!(
+            domain("audio_filter_kind"),
+            named(dome_audio::FilterKind::NAMES)
+        );
+        assert_eq!(
+            domain("collider_shape"),
+            named(crate::collider::ShapeKind::NAMES)
+        );
+        for name in dome_physics::BodyKind::NAMES {
+            assert!(dome_physics::BodyKind::of(name).is_some(), "{name}");
+        }
+        for name in dome_physics::JointKind::NAMES {
+            assert!(dome_physics::JointKind::of(name).is_some(), "{name}");
+        }
+        for name in dome_audio::FilterKind::NAMES {
+            assert!(dome_audio::FilterKind::of(name).is_some(), "{name}");
+        }
+        for name in crate::collider::ShapeKind::NAMES {
+            assert!(crate::collider::ShapeKind::of(name).is_some(), "{name}");
+        }
+        let components = field(&fields, "components")
+            .array_items("the components")
+            .unwrap()
+            .into_iter()
+            .map(|component| component.object_fields("a component").unwrap())
+            .collect::<Vec<_>>();
+        let component_enums = |name: &str| {
+            let component = components
+                .iter()
+                .find(|held| field(held, "name").string_value("name").unwrap() == name)
+                .unwrap_or_else(|| panic!("the schema lists {name}"));
+            field(component, "enums")
+                .object_fields("component enums")
+                .unwrap()
+        };
+        assert_eq!(
+            field(&component_enums("body"), "kind")
+                .string_value("kind")
+                .unwrap(),
+            "body_kind"
+        );
+        assert_eq!(
+            field(&component_enums("collider"), "shape")
+                .string_value("shape")
+                .unwrap(),
+            "collider_shape"
+        );
+        assert_eq!(
+            field(&component_enums("audio_filter"), "kind")
+                .string_value("kind")
+                .unwrap(),
+            "audio_filter_kind"
+        );
+        assert_eq!(
+            field(&component_enums("joint"), "kind")
+                .string_value("kind")
+                .unwrap(),
+            "joint_kind"
+        );
+        let known = enums
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>();
+        for section in ["objects", "assets", "components"] {
+            for entry in field(&fields, section)
+                .array_items(section)
+                .unwrap()
+                .into_iter()
+                .map(|entry| entry.object_fields("an entry").unwrap())
+            {
+                let Some(held) = entry.iter().find(|(name, _)| name == "enums") else {
+                    continue;
+                };
+                for (_, reference) in held.1.clone().object_fields("references").unwrap() {
+                    let reference = reference.string_value("enum domain").unwrap();
+                    assert!(
+                        known.contains(&reference),
+                        "{section} references the unknown enum domain {reference}",
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn component_parsing_applies_the_declared_defaults() {
+        use dome_scene::Schema;
+        let registry = Registry::default();
+        let parse = |name: &str, text: &str| {
+            registry.parse(
+                name,
+                Toml::parse(text, "the component").unwrap(),
+                "the component",
+            )
+        };
+        let environment = parse(
+            "environment",
+            "environment = \"env\"\nintensity = 1.0\nsky = true\nlocal = false\nblend = 1.0\n",
+        )
+        .expect("the environment defaults its fog");
+        let authored = environment
+            .observed()
+            .object_fields("the environment")
+            .unwrap();
+        assert_eq!(
+            field(&authored, "fog_density").f32_value("fog").unwrap(),
+            0.0
+        );
+        assert_eq!(field(&authored, "fog_scale").f32_value("fog").unwrap(), 4.0);
+        assert_eq!(
+            list_numbers(field(&authored, "fog_color")),
+            [0.45, 0.5, 0.55]
+        );
+        let collider = parse(
+            "collider",
+            "shape = \"sphere\"\nradius = 1.0\nhalf_extents = [1.0, 1.0, 1.0]\nhalf_height = 0.5\ncenter = [0.0, 0.0, 0.0]\nfriction = 0.5\nrestitution = 0.0\nsensor = false\nlayer = 0\nmask = 65535\n",
+        )
+        .expect("the collider defaults its mesh and rolling friction");
+        let authored = collider.observed().object_fields("the collider").unwrap();
+        assert_eq!(field(&authored, "mesh").string_value("mesh").unwrap(), "");
+        assert_eq!(
+            field(&authored, "rolling_friction")
+                .f32_value("rolling friction")
+                .unwrap(),
+            dome_physics::DEFAULT_ROLLING_FRICTION
+        );
+        let audio_source = parse(
+            "audio_source",
+            "sound = \"beep\"\ngain = 1.0\nlooping = false\nspatial = false\nmin_distance = 1.0\nmax_distance = 50.0\npitch = 1.0\nautoplay = true\n",
+        )
+        .expect("the audio source defaults its bus and priority");
+        let authored = audio_source
+            .observed()
+            .object_fields("the audio source")
+            .unwrap();
+        assert_eq!(field(&authored, "bus").string_value("bus").unwrap(), "");
+        assert_eq!(
+            field(&authored, "priority").u64_value("priority").unwrap(),
+            0
+        );
+        let mesh = parse(
+            "mesh",
+            "mesh = \"cube\"\nmaterial = \"grey\"\ntint = [1.0, 1.0, 1.0]\nmorph_weights = []\n",
+        )
+        .expect("the mesh defaults and accepts empty morph weights");
+        assert_eq!(mesh.observed().object_fields("the mesh").unwrap().len(), 3);
+        let audio_bus = parse(
+            "audio_bus",
+            "gain_db = 0.0\nmute = false\nsend_db = -60.0\n",
+        )
+        .expect("the audio bus defaults its parent and send");
+        let authored = audio_bus.observed().object_fields("the audio bus").unwrap();
+        assert_eq!(
+            field(&authored, "parent").string_value("parent").unwrap(),
+            ""
+        );
+        assert_eq!(field(&authored, "send").string_value("send").unwrap(), "");
+        let error = match parse("camera", "vertical_fov = 60.0\nnear = 0.1\n") {
+            Ok(_) => panic!("a required field stays required"),
+            Err(error) => error,
+        };
+        assert!(error.contains("far"), "{error}");
     }
 
     #[test]

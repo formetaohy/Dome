@@ -2,6 +2,12 @@ use crate::folder::Folder;
 use crate::scene::FORMAT;
 use dome_toml::Toml;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnumDomain {
+    pub name: &'static str,
+    pub values: &'static [&'static str],
+}
+
 const FORMAT_FIELDS: [&str; 10] = [
     "format",
     "models",

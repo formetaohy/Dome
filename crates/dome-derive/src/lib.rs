@@ -235,7 +235,7 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             }
         }
     };
-    let fields = quote! { &[#(#field_names),*] };
+    let fields = quote! { &[#(::dome_scene::__private::ComponentField::required(#field_names)),*] };
     let runtime_fields = quote! { &[#(#runtime),*] };
     let observed_fields = quote! { &[#(#observed_fields),*] };
     let reach = match options.reach.map(|(reach, _)| reach).unwrap_or(Reach::None) {
@@ -252,7 +252,7 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     Ok(quote! {
         impl ::dome_schema::SceneComponent for #ident {
             const SPEC: &'static ::dome_scene::__private::ComponentSpec = {
-                const FIELDS: &[&str] = #fields;
+                const FIELDS: &[::dome_scene::__private::ComponentField] = #fields;
                 const RUNTIME_FIELDS: &[::dome_scene::__private::RuntimeField] = #runtime_fields;
                 const OBSERVED_FIELDS: &[&str] = #observed_fields;
                 &::dome_scene::__private::ComponentSpec {

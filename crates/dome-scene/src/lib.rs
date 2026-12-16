@@ -31,11 +31,11 @@ mod validation;
 mod value;
 
 pub use animation::{AnimationAsset, AnimationEntry};
-pub use asset_schema::{asset_schema, object_schema};
+pub use asset_schema::{asset_schema, enum_domains, object_schema};
 pub use change::Changed;
 pub use component::{
-    Component, ComponentSpec, ObservedBranch, ObservedCondition, Reach, ReferenceKind,
-    RuntimeAccess, RuntimeField, Schema,
+    Component, ComponentField, ComponentFields, ComponentSpec, FieldDefault, ObservedBranch,
+    ObservedCondition, Reach, ReferenceKind, RuntimeAccess, RuntimeField, Schema,
 };
 pub use diff::diff;
 pub use dome_render::environment::Atmosphere;
@@ -57,7 +57,7 @@ pub use reference::{
 };
 pub use scene::Scene;
 pub use scene_value::SceneValue;
-pub use schema::{prefab_schema, scene_objects, scene_schema};
+pub use schema::{EnumDomain, prefab_schema, scene_objects, scene_schema};
 pub use shape::Shape;
 pub use skin::{SkinAsset, SkinData, SkinEntry, SkinJoint};
 pub use sound::SoundEntry;
@@ -66,8 +66,8 @@ pub use value::{Effect, Value};
 #[doc(hidden)]
 pub mod __private {
     pub use crate::{
-        Axis, ComponentSpec, Effect, ObservedBranch, ObservedCondition, Reach, RuntimeAccess,
-        RuntimeField, Scene, SceneValue, Value,
+        Axis, ComponentField, ComponentFields, ComponentSpec, Effect, FieldDefault, ObservedBranch,
+        ObservedCondition, Reach, RuntimeAccess, RuntimeField, Scene, SceneValue, Value,
     };
     pub use dome_toml::{Fields, Toml, floats};
 }

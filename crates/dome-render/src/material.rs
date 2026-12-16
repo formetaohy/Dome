@@ -26,6 +26,8 @@ pub enum AlphaMode {
 }
 
 impl AlphaMode {
+    pub const NAMES: &'static [&'static str] = &["opaque", "mask", "blend"];
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::Opaque => "opaque",
@@ -59,6 +61,23 @@ pub enum TextureCoordinate {
 }
 
 impl TextureCoordinate {
+    pub const NAMES: &'static [&'static str] = &["first", "second"];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::First => "first",
+            Self::Second => "second",
+        }
+    }
+
+    pub fn of(name: &str) -> Option<Self> {
+        match name {
+            "first" => Some(Self::First),
+            "second" => Some(Self::Second),
+            _ => None,
+        }
+    }
+
     pub const fn index(self) -> u32 {
         match self {
             Self::First => crate::abi::TEXTURE_COORDINATE_FIRST,

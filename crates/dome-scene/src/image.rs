@@ -65,6 +65,10 @@ pub fn material_sampler() -> SamplerDesc {
     }
 }
 
+pub const FILTER_NAMES: &[&str] = &["linear", "nearest"];
+pub const MIP_FILTER_NAMES: &[&str] = &["none", "linear", "nearest"];
+pub const ADDRESS_NAMES: &[&str] = &["repeat", "mirror", "clamp"];
+
 pub fn filter_of(name: &str) -> Option<FilterMode> {
     match name {
         "linear" => Some(FilterMode::Linear),

@@ -17,6 +17,14 @@ impl FilterKind {
         Self::LowShelf,
         Self::HighShelf,
     ];
+    pub const NAMES: &'static [&'static str] = &[
+        "low_pass",
+        "high_pass",
+        "band_pass",
+        "peaking",
+        "low_shelf",
+        "high_shelf",
+    ];
 
     pub const fn name(self) -> &'static str {
         match self {

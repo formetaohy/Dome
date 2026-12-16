@@ -10,9 +10,12 @@ use dome_scene::MeshId;
 use dome_scene::Scene;
 use dome_scene::field::{Axis, finite, no_axis, number, positive, vector_toml, whole, with_axis};
 use dome_scene::valid_id;
-use dome_scene::{ComponentSpec, ObservedBranch, ObservedCondition, Reach, ReferenceKind};
+use dome_scene::{
+    ComponentField, ComponentFields, ComponentSpec, FieldDefault, ObservedBranch,
+    ObservedCondition, Reach, ReferenceKind,
+};
 use dome_scene::{Effect, Value};
-use dome_toml::{Fields, Toml, floats};
+use dome_toml::{Toml, floats};
 
 static OBSERVED_FIELDS: &[&str] = &[
     "shape",
@@ -51,18 +54,21 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "collider",
     required: false,
     fields: &[
-        "shape",
-        "mesh",
-        "radius",
-        "half_extents",
-        "half_height",
-        "center",
-        "friction",
-        "rolling_friction",
-        "restitution",
-        "sensor",
-        "layer",
-        "mask",
+        ComponentField::required("shape").domain("collider_shape"),
+        ComponentField::default("mesh", FieldDefault::Text("")),
+        ComponentField::required("radius"),
+        ComponentField::required("half_extents"),
+        ComponentField::required("half_height"),
+        ComponentField::required("center"),
+        ComponentField::required("friction"),
+        ComponentField::default(
+            "rolling_friction",
+            FieldDefault::Number(DEFAULT_ROLLING_FRICTION),
+        ),
+        ComponentField::required("restitution"),
+        ComponentField::required("sensor"),
+        ComponentField::required("layer"),
+        ComponentField::required("mask"),
     ],
     runtime_fields: &[],
     observed_fields: OBSERVED_FIELDS,
@@ -368,62 +374,59 @@ impl SceneComponent for ColliderRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = Fields::of(value, what)?;
+        let mut fields = ComponentFields::of(value, what, &SPEC)?;
         let shape = fields
-            .need("shape")?
+            .take("shape")?
             .string_value(&format!("the shape of {what}"))?;
         let shape =
             ShapeKind::of(&shape).ok_or_else(|| format!("{what} holds the shape {shape}"))?;
-        let mesh = match fields.take("mesh") {
-            Some(value) => {
-                let id = value.string_value(&format!("the mesh of {what}"))?;
-                if id.is_empty() {
-                    None
-                } else {
-                    if !valid_id(&id) {
-                        return Err(format!("{what} holds the mesh id {id}"));
-                    }
-                    Some(MeshId::new(id))
+        let mesh = {
+            let value = fields.take("mesh")?;
+            let id = value.string_value(&format!("the mesh of {what}"))?;
+            if id.is_empty() {
+                None
+            } else {
+                if !valid_id(&id) {
+                    return Err(format!("{what} holds the mesh id {id}"));
                 }
+                Some(MeshId::new(id))
             }
-            None => None,
         };
         let radius = fields
-            .need("radius")?
+            .take("radius")?
             .f32_value(&format!("the radius of {what}"))?;
         let half_extents = Vec3::from_array(floats::<3>(
-            fields.need("half_extents")?,
+            fields.take("half_extents")?,
             &format!("the half extents of {what}"),
         )?);
         let half_height = fields
-            .need("half_height")?
+            .take("half_height")?
             .f32_value(&format!("the half height of {what}"))?;
         let center = Vec3::from_array(floats::<3>(
-            fields.need("center")?,
+            fields.take("center")?,
             &format!("the center of {what}"),
         )?);
         let friction = fields
-            .need("friction")?
+            .take("friction")?
             .f32_value(&format!("the friction of {what}"))?;
-        let rolling_friction = match fields.take("rolling_friction") {
-            Some(value) => value.f32_value(&format!("the rolling friction of {what}"))?,
-            None => DEFAULT_ROLLING_FRICTION,
-        };
+        let rolling_friction = fields
+            .take("rolling_friction")?
+            .f32_value(&format!("the rolling friction of {what}"))?;
         let restitution = fields
-            .need("restitution")?
+            .take("restitution")?
             .f32_value(&format!("the restitution of {what}"))?;
         let sensor = fields
-            .need("sensor")?
+            .take("sensor")?
             .boolean_value(&format!("the sensor of {what}"))?;
         let layer = u16::try_from(
             fields
-                .need("layer")?
+                .take("layer")?
                 .u64_value(&format!("the layer of {what}"))?,
         )
         .map_err(|_| format!("{what} holds a layer beyond {LAYER_COUNT}"))?;
         let mask = u16::try_from(
             fields
-                .need("mask")?
+                .take("mask")?
                 .u64_value(&format!("the mask of {what}"))?,
         )
         .map_err(|_| format!("{what} holds a mask beyond {ALL_LAYERS}"))?;

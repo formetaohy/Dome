@@ -4,9 +4,9 @@ use dome_audio::AudioListener as Held;
 use dome_ecs::{Entity, World};
 use dome_scene::Scene;
 use dome_scene::field::Axis;
-use dome_scene::{ComponentSpec, Reach};
+use dome_scene::{ComponentFields, ComponentSpec, Reach};
 use dome_scene::{Effect, Value};
-use dome_toml::{Fields, Toml};
+use dome_toml::Toml;
 
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "audio_listener",
@@ -61,7 +61,7 @@ impl SceneComponent for AudioListenerRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let fields = Fields::of(value, what)?;
+        let fields = ComponentFields::of(value, what, &SPEC)?;
         fields.done()?;
         Ok(Self)
     }

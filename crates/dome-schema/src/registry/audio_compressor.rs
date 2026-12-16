@@ -5,9 +5,9 @@ use dome_audio::AudioCompressor as Held;
 use dome_ecs::{Entity, World};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, number};
-use dome_scene::{ComponentSpec, Reach, RuntimeField};
+use dome_scene::{ComponentField, ComponentFields, ComponentSpec, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
-use dome_toml::{Fields, Toml};
+use dome_toml::Toml;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[
     RuntimeField::writable("enabled"),
@@ -30,12 +30,12 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "audio_compressor",
     required: false,
     fields: &[
-        "enabled",
-        "threshold_db",
-        "ratio",
-        "attack_ms",
-        "release_ms",
-        "makeup_db",
+        ComponentField::required("enabled"),
+        ComponentField::required("threshold_db"),
+        ComponentField::required("ratio"),
+        ComponentField::required("attack_ms"),
+        ComponentField::required("release_ms"),
+        ComponentField::required("makeup_db"),
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
@@ -184,24 +184,24 @@ impl SceneComponent for AudioCompressorRef {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = Fields::of(value, what)?;
+        let mut fields = ComponentFields::of(value, what, &SPEC)?;
         let enabled = fields
-            .need("enabled")?
+            .take("enabled")?
             .boolean_value(&format!("the enabled state of {what}"))?;
         let threshold_db = fields
-            .need("threshold_db")?
+            .take("threshold_db")?
             .f32_value(&format!("the threshold of {what}"))?;
         let ratio = fields
-            .need("ratio")?
+            .take("ratio")?
             .f32_value(&format!("the ratio of {what}"))?;
         let attack_ms = fields
-            .need("attack_ms")?
+            .take("attack_ms")?
             .f32_value(&format!("the attack of {what}"))?;
         let release_ms = fields
-            .need("release_ms")?
+            .take("release_ms")?
             .f32_value(&format!("the release of {what}"))?;
         let makeup_db = fields
-            .need("makeup_db")?
+            .take("makeup_db")?
             .f32_value(&format!("the makeup of {what}"))?;
         fields.done()?;
         Ok(Self {

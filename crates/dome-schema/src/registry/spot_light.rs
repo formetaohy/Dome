@@ -5,9 +5,9 @@ use dome_math::Vec3;
 use dome_render::{SpotLight, effective_radiance, effective_range, effective_spot_cone};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, positive, unit, vector_toml, with_axis};
-use dome_scene::{ComponentSpec, Reach, RuntimeField};
+use dome_scene::{ComponentField, ComponentFields, ComponentSpec, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
-use dome_toml::{Fields, Toml, floats};
+use dome_toml::{Toml, floats};
 use std::f32::consts::FRAC_PI_2;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[
@@ -42,7 +42,13 @@ fn check(
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "spot_light",
     required: false,
-    fields: &["color", "intensity", "range", "inner", "outer"],
+    fields: &[
+        ComponentField::required("color"),
+        ComponentField::required("intensity"),
+        ComponentField::required("range"),
+        ComponentField::required("inner"),
+        ComponentField::required("outer"),
+    ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
     observed_conditions: &[],
@@ -138,22 +144,22 @@ impl SceneComponent for SpotLight {
     }
 
     fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
-        let mut fields = Fields::of(value, what)?;
+        let mut fields = ComponentFields::of(value, what, &SPEC)?;
         let color = Vec3::from_array(floats::<3>(
-            fields.need("color")?,
+            fields.take("color")?,
             &format!("the color of {what}"),
         )?);
         let intensity = fields
-            .need("intensity")?
+            .take("intensity")?
             .f32_value(&format!("the intensity of {what}"))?;
         let range = fields
-            .need("range")?
+            .take("range")?
             .f32_value(&format!("the range of {what}"))?;
         let inner = fields
-            .need("inner")?
+            .take("inner")?
             .f32_value(&format!("the inner cone angle of {what}"))?;
         let outer = fields
-            .need("outer")?
+            .take("outer")?
             .f32_value(&format!("the outer cone angle of {what}"))?;
         fields.done()?;
         check(color, intensity, range, inner, outer, what)?;
