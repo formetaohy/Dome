@@ -141,6 +141,13 @@ impl Toml {
         }
     }
 
+    pub fn f32_unbounded(self, what: &str) -> Result<f32, String> {
+        match self.0 {
+            Value::Float(value) if value.is_infinite() => Ok(value as f32),
+            other => Self(other).f32_value(what),
+        }
+    }
+
     pub fn u64_value(self, what: &str) -> Result<u64, String> {
         match self.0 {
             Value::Integer(value) => u64::try_from(value)

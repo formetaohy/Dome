@@ -11,10 +11,10 @@ use dome_physics::{BodyKind, Coordinate, Joint, JointKind};
 use dome_scene::NodeId;
 use dome_scene::Scene;
 use dome_scene::SceneValue;
-use dome_scene::field::{Axis, finite, no_axis, number, vector_toml, with_axis};
+use dome_scene::field::{Axis, no_axis, number, vector_toml, with_axis};
 use dome_scene::valid_id;
 use dome_scene::{
-    ComponentField, ComponentFields, ComponentSpec, FieldDefault, Reach, ReferenceKind,
+    ComponentField, ComponentFields, ComponentSpec, FieldDefault, FieldRange, Reach, ReferenceKind,
     RuntimeField,
 };
 use dome_scene::{Effect, Value};
@@ -45,20 +45,22 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "joint",
     required: false,
     fields: &[
-        ComponentField::default("other", FieldDefault::Text("")),
-        ComponentField::required("kind").domain("joint_kind"),
-        ComponentField::required("anchor"),
-        ComponentField::required("other_anchor"),
-        ComponentField::required("axis"),
-        ComponentField::required("rest_length"),
-        ComponentField::required("collide"),
-        ComponentField::required("limit"),
-        ComponentField::required("lower"),
-        ComponentField::required("upper"),
-        ComponentField::required("cone"),
-        ComponentField::required("motor"),
-        ComponentField::required("motor_speed"),
-        ComponentField::required("motor_force"),
+        ComponentField::default("other", FieldDefault::Text(""))
+            .text()
+            .reference(ReferenceKind::Node),
+        ComponentField::required("kind").text().domain("joint_kind"),
+        ComponentField::required("anchor").vector(FieldRange::finite()),
+        ComponentField::required("other_anchor").vector(FieldRange::finite()),
+        ComponentField::required("axis").vector(FieldRange::finite()),
+        ComponentField::required("rest_length").number(FieldRange::non_negative()),
+        ComponentField::required("collide").boolean(),
+        ComponentField::required("limit").boolean(),
+        ComponentField::required("lower").number(FieldRange::finite()),
+        ComponentField::required("upper").number(FieldRange::finite()),
+        ComponentField::required("cone").number(FieldRange::between(0.0, 180.0)),
+        ComponentField::required("motor").boolean(),
+        ComponentField::required("motor_speed").number(FieldRange::finite()),
+        ComponentField::required("motor_force").number(FieldRange::positive()),
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
@@ -117,25 +119,23 @@ impl SceneComponent for JointRef {
             }
             "anchor" => {
                 let anchor = with_axis(self.anchor, axis, value, "the joint anchor")?;
-                finite(anchor, "the joint anchor")?;
+                SPEC.check_vector("anchor", anchor, "the joint")?;
                 self.anchor = anchor;
             }
             "other_anchor" => {
                 let anchor = with_axis(self.other_anchor, axis, value, "the joint other anchor")?;
-                finite(anchor, "the joint other anchor")?;
+                SPEC.check_vector("other_anchor", anchor, "the joint")?;
                 self.other_anchor = anchor;
             }
             "axis" => {
                 let direction = with_axis(self.axis, axis, value, "the joint axis")?;
-                finite(direction, "the joint axis")?;
+                SPEC.check_vector("axis", direction, "the joint")?;
                 self.axis = direction;
             }
             "rest_length" => {
                 no_axis(axis, "the joint rest length")?;
                 let length = number(value, "the joint rest length")?;
-                if length < 0.0 {
-                    return Err(format!("the joint holds the rest length {length}"));
-                }
+                SPEC.check_number("rest_length", length, "the joint")?;
                 self.rest_length = length;
             }
             "collide" => {
@@ -148,15 +148,21 @@ impl SceneComponent for JointRef {
             }
             "lower" => {
                 no_axis(axis, "the joint lower limit")?;
-                self.lower = angle_to(self.primary(), number(value, "the joint lower limit")?);
+                let limit = number(value, "the joint lower limit")?;
+                SPEC.check_number("lower", limit, "the joint")?;
+                self.lower = angle_to(self.primary(), limit);
             }
             "upper" => {
                 no_axis(axis, "the joint upper limit")?;
-                self.upper = angle_to(self.primary(), number(value, "the joint upper limit")?);
+                let limit = number(value, "the joint upper limit")?;
+                SPEC.check_number("upper", limit, "the joint")?;
+                self.upper = angle_to(self.primary(), limit);
             }
             "cone" => {
                 no_axis(axis, "the joint cone")?;
-                self.cone = radians(number(value, "the joint cone")?);
+                let cone = number(value, "the joint cone")?;
+                SPEC.check_number("cone", cone, "the joint")?;
+                self.cone = radians(cone);
             }
             "motor" => {
                 no_axis(axis, "the joint motor")?;
@@ -164,15 +170,14 @@ impl SceneComponent for JointRef {
             }
             "motor_speed" => {
                 no_axis(axis, "the joint motor speed")?;
-                self.motor_speed =
-                    angle_to(self.primary(), number(value, "the joint motor speed")?);
+                let speed = number(value, "the joint motor speed")?;
+                SPEC.check_number("motor_speed", speed, "the joint")?;
+                self.motor_speed = angle_to(self.primary(), speed);
             }
             "motor_force" => {
                 no_axis(axis, "the joint motor force")?;
                 let force = number(value, "the joint motor force")?;
-                if force <= 0.0 {
-                    return Err(format!("the joint holds the motor force {force}"));
-                }
+                SPEC.check_number("motor_force", force, "the joint")?;
                 self.motor_force = force;
             }
             _ => return Err(format!("the joint holds no property {field}")),
@@ -323,12 +328,10 @@ impl SceneComponent for JointRef {
     }
 
     fn validate(&self, scene: &Scene, node: &str) -> Result<(), String> {
-        finite(self.anchor, &format!("the anchor of joint {node}"))?;
-        finite(
-            self.other_anchor,
-            &format!("the other anchor of joint {node}"),
-        )?;
-        finite(self.axis, &format!("the axis of joint {node}"))?;
+        let what = format!("the joint of node {node}");
+        SPEC.check_vector("anchor", self.anchor, &what)?;
+        SPEC.check_vector("other_anchor", self.other_anchor, &what)?;
+        SPEC.check_vector("axis", self.axis, &what)?;
         if matches!(
             self.kind,
             JointKind::Hinge | JointKind::Prismatic | JointKind::Spherical
@@ -336,15 +339,8 @@ impl SceneComponent for JointRef {
         {
             return Err(format!("the joint {node} holds an axis of no direction"));
         }
-        if !(self.rest_length.is_finite() && self.rest_length >= 0.0) {
-            return Err(format!(
-                "the joint {node} holds the rest length {}",
-                self.rest_length,
-            ));
-        }
-        if !(self.cone.is_finite() && (0.0..=PI).contains(&self.cone)) {
-            return Err(format!("the joint {node} holds the cone {}", self.cone));
-        }
+        SPEC.check_number("rest_length", self.rest_length, &what)?;
+        SPEC.check_number("cone", degrees(self.cone), &what)?;
         if self.cone > 0.0 && self.kind != JointKind::Spherical {
             return Err(format!(
                 "the joint {node} holds a cone of a {} joint",
@@ -358,7 +354,9 @@ impl SceneComponent for JointRef {
                     self.kind.name(),
                 ));
             }
-            if !(self.lower.is_finite() && self.upper.is_finite() && self.lower <= self.upper) {
+            SPEC.check_number("lower", angle_of(self.primary(), self.lower), &what)?;
+            SPEC.check_number("upper", angle_of(self.primary(), self.upper), &what)?;
+            if self.lower > self.upper {
                 return Err(format!(
                     "the joint {node} holds the limits {} to {}",
                     self.lower, self.upper,
@@ -383,18 +381,12 @@ impl SceneComponent for JointRef {
                     self.kind.name(),
                 ));
             }
-            if !self.motor_speed.is_finite() {
-                return Err(format!(
-                    "the joint {node} holds the motor speed {}",
-                    self.motor_speed,
-                ));
-            }
-            if !(self.motor_force.is_finite() && self.motor_force > 0.0) {
-                return Err(format!(
-                    "the joint {node} holds the motor force {}",
-                    self.motor_force,
-                ));
-            }
+            SPEC.check_number(
+                "motor_speed",
+                angle_of(self.primary(), self.motor_speed),
+                &what,
+            )?;
+            SPEC.check_number("motor_force", self.motor_force, &what)?;
         }
         let self_index = scene
             .node_index(node)

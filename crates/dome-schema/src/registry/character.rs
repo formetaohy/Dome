@@ -5,8 +5,8 @@ use dome_ecs::{Entity, World};
 use dome_math::Vec3;
 use dome_physics::{Character, Collider};
 use dome_scene::Scene;
-use dome_scene::field::{Axis, finite, no_axis, number, positive, vector_toml, with_axis};
-use dome_scene::{ComponentField, ComponentFields, ComponentSpec, Reach, RuntimeField};
+use dome_scene::field::{Axis, finite, no_axis, number, vector_toml, with_axis};
+use dome_scene::{ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_toml::Toml;
 
@@ -21,11 +21,11 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "character",
     required: false,
     fields: &[
-        ComponentField::required("radius"),
-        ComponentField::required("half_height"),
-        ComponentField::required("step_height"),
-        ComponentField::required("max_slope"),
-        ComponentField::required("snap_distance"),
+        ComponentField::required("radius").number(FieldRange::positive()),
+        ComponentField::required("half_height").number(FieldRange::non_negative()),
+        ComponentField::required("step_height").number(FieldRange::non_negative()),
+        ComponentField::required("max_slope").number(FieldRange::between(0.0, 90.0)),
+        ComponentField::required("snap_distance").number(FieldRange::non_negative()),
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
@@ -54,43 +54,32 @@ impl SceneComponent for CharacterRef {
         match field {
             "radius" => {
                 no_axis(axis, "the character radius")?;
-                self.radius = positive(
-                    number(value, "the character radius")?,
-                    "the character radius",
-                )?;
+                let radius = number(value, "the character radius")?;
+                SPEC.check_number("radius", radius, "the character")?;
+                self.radius = radius;
             }
             "half_height" => {
                 no_axis(axis, "the character half height")?;
                 let half_height = number(value, "the character half height")?;
-                if half_height < 0.0 {
-                    return Err(format!("the character holds the half height {half_height}"));
-                }
+                SPEC.check_number("half_height", half_height, "the character")?;
                 self.half_height = half_height;
             }
             "step_height" => {
                 no_axis(axis, "the character step height")?;
                 let step_height = number(value, "the character step height")?;
-                if step_height < 0.0 {
-                    return Err(format!("the character holds the step height {step_height}"));
-                }
+                SPEC.check_number("step_height", step_height, "the character")?;
                 self.step_height = step_height;
             }
             "max_slope" => {
                 no_axis(axis, "the character slope")?;
                 let slope = number(value, "the character slope")?;
-                if !(0.0..=90.0).contains(&slope) {
-                    return Err(format!("the character holds the slope {slope}"));
-                }
+                SPEC.check_number("max_slope", slope, "the character")?;
                 self.max_slope = slope;
             }
             "snap_distance" => {
                 no_axis(axis, "the character snap distance")?;
                 let snap_distance = number(value, "the character snap distance")?;
-                if snap_distance < 0.0 {
-                    return Err(format!(
-                        "the character holds the snap distance {snap_distance}"
-                    ));
-                }
+                SPEC.check_number("snap_distance", snap_distance, "the character")?;
                 self.snap_distance = snap_distance;
             }
             _ => return Err(format!("the character holds no property {field}")),
@@ -134,28 +123,15 @@ impl SceneComponent for CharacterRef {
     }
 
     fn validate(&self, scene: &Scene, node: &str) -> Result<(), String> {
-        if !(self.radius.is_finite() && self.radius > 0.0) {
-            return Err(format!(
-                "the character of node {node} holds the radius {}",
-                self.radius,
-            ));
-        }
-        for (name, value) in [
-            ("half height", self.half_height),
-            ("step height", self.step_height),
-            ("snap distance", self.snap_distance),
+        let what = format!("the character of node {node}");
+        for (field, value) in [
+            ("radius", self.radius),
+            ("half_height", self.half_height),
+            ("step_height", self.step_height),
+            ("max_slope", self.max_slope),
+            ("snap_distance", self.snap_distance),
         ] {
-            if !(value.is_finite() && value >= 0.0) {
-                return Err(format!(
-                    "the character of node {node} holds the {name} {value}",
-                ));
-            }
-        }
-        if !(self.max_slope.is_finite() && (0.0..=90.0).contains(&self.max_slope)) {
-            return Err(format!(
-                "the character of node {node} holds the slope {}",
-                self.max_slope,
-            ));
+            SPEC.check_number(field, value, &what)?;
         }
         if self.step_height >= 2.0 * (self.radius + self.half_height) {
             return Err(format!("the character of node {node} steps above itself",));

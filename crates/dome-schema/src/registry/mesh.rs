@@ -6,9 +6,9 @@ use dome_math::{Transform, Vec3};
 use dome_render::{MaterialBinding, MeshInstance};
 use dome_scene::Scene;
 use dome_scene::SceneValue;
-use dome_scene::field::{Axis, non_negative, vector_toml, with_axis};
+use dome_scene::field::{Axis, vector_toml, with_axis};
 use dome_scene::{
-    ComponentField, ComponentFields, ComponentSpec, FieldDefault, Reach, ReferenceKind,
+    ComponentField, ComponentFields, ComponentSpec, FieldDefault, FieldRange, Reach, ReferenceKind,
     RuntimeField,
 };
 use dome_scene::{Effect, Value};
@@ -24,11 +24,16 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "mesh",
     required: false,
     fields: &[
-        ComponentField::required("mesh"),
-        ComponentField::required("material"),
-        ComponentField::required("tint"),
-        ComponentField::default("morph_weights", FieldDefault::Numbers(&[])),
-        ComponentField::default("instances", FieldDefault::Numbers(&[])),
+        ComponentField::required("mesh")
+            .text()
+            .reference(ReferenceKind::Mesh),
+        ComponentField::required("material")
+            .text()
+            .reference(ReferenceKind::Material),
+        ComponentField::required("tint").vector(FieldRange::non_negative()),
+        ComponentField::default("morph_weights", FieldDefault::Numbers(&[]))
+            .numbers(FieldRange::finite()),
+        ComponentField::default("instances", FieldDefault::Numbers(&[])).objects(),
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
@@ -65,7 +70,7 @@ impl SceneComponent for MeshRef {
             }
             "tint" => {
                 let tint = with_axis(self.tint, axis, value, "the tint")?;
-                non_negative(tint, "the tint")?;
+                SPEC.check_vector("tint", tint, "the mesh")?;
                 self.tint = tint;
                 Ok(Effect::Value)
             }
@@ -170,13 +175,13 @@ impl SceneComponent for MeshRef {
     }
 
     fn validate(&self, scene: &Scene, node: &str) -> Result<(), String> {
-        self.mesh
-            .validate(scene, &format!("the mesh of node {node}"))?;
-        self.material
-            .validate(scene, &format!("the material of node {node}"))?;
-        non_negative(self.tint, &format!("the tint of node {node}"))?;
+        let what = format!("the mesh of node {node}");
+        self.mesh.validate(scene, &what)?;
+        self.material.validate(scene, &what)?;
+        SPEC.check_vector("tint", self.tint, &what)?;
         for (at, instance) in self.instances.iter().enumerate() {
-            non_negative(
+            SPEC.check_vector(
+                "tint",
                 instance.tint,
                 &format!("the tint of instance {at} of node {node}"),
             )?;
@@ -184,12 +189,8 @@ impl SceneComponent for MeshRef {
                 format!("the mesh of node {node} holds the instance {at} {error}")
             })?;
         }
-        if let Some(weights) = &self.morph_weights
-            && !weights.iter().all(|value| value.is_finite())
-        {
-            return Err(format!(
-                "the mesh of node {node} holds a morph weight of no finite number"
-            ));
+        if let Some(weights) = &self.morph_weights {
+            SPEC.check_numbers("morph_weights", weights, &what)?;
         }
         Ok(())
     }
@@ -244,11 +245,6 @@ impl SceneComponent for MeshRef {
                 let mut held = [0.0f32; 4];
                 for (at, item) in items.into_iter().enumerate() {
                     held[at] = item.f32_value(&format!("the morph weight of {what}"))?;
-                }
-                if !held.iter().all(|value| value.is_finite()) {
-                    return Err(format!(
-                        "the mesh of {what} holds a morph weight of no finite number"
-                    ));
                 }
                 Some(held)
             }
@@ -331,7 +327,7 @@ impl SceneComponent for MeshRef {
             .get::<MeshInstance>(entity)
             .ok_or_else(|| format!("the runtime node {} renders no mesh", entity.index()))?;
         let tint = with_axis(instance.tint, axis, value, "the tint")?;
-        non_negative(tint, "the tint")?;
+        SPEC.check_vector("tint", tint, "the mesh")?;
         instance.tint = tint;
         world.insert(entity, instance);
         Ok(())

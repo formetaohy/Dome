@@ -1,8 +1,10 @@
 use crate::field::Axis;
+use crate::field_schema::{FieldRange, FieldType};
 use crate::model::ModelEntry;
 use crate::node::Node;
 use crate::scene::Scene;
 use crate::value::{Effect, Value};
+use dome_math::Vec3;
 use dome_toml::{Fields, Toml};
 use std::any::Any;
 
@@ -160,6 +162,9 @@ pub struct ComponentField {
     pub name: &'static str,
     pub default: Option<FieldDefault>,
     pub domain: Option<&'static str>,
+    pub kind: FieldType,
+    pub range: Option<FieldRange>,
+    pub reference: Option<ReferenceKind>,
 }
 
 impl ComponentField {
@@ -168,15 +173,70 @@ impl ComponentField {
             name,
             default: None,
             domain: None,
+            kind: FieldType::Text,
+            range: None,
+            reference: None,
         }
     }
 
     pub const fn default(name: &'static str, value: FieldDefault) -> Self {
+        let kind = match value {
+            FieldDefault::Bool(_) => FieldType::Bool,
+            FieldDefault::Whole(_) => FieldType::Whole,
+            FieldDefault::Number(_) => FieldType::Number,
+            FieldDefault::Text(_) => FieldType::Text,
+            FieldDefault::Numbers(_) => FieldType::Numbers,
+        };
         Self {
             name,
             default: Some(value),
             domain: None,
+            kind,
+            range: None,
+            reference: None,
         }
+    }
+
+    pub const fn number(mut self, range: FieldRange) -> Self {
+        self.kind = FieldType::Number;
+        self.range = Some(range);
+        self
+    }
+
+    pub const fn whole(mut self, range: FieldRange) -> Self {
+        self.kind = FieldType::Whole;
+        self.range = Some(range);
+        self
+    }
+
+    pub const fn boolean(mut self) -> Self {
+        self.kind = FieldType::Bool;
+        self.range = None;
+        self
+    }
+
+    pub const fn text(mut self) -> Self {
+        self.kind = FieldType::Text;
+        self.range = None;
+        self
+    }
+
+    pub const fn vector(mut self, range: FieldRange) -> Self {
+        self.kind = FieldType::Vector;
+        self.range = Some(range);
+        self
+    }
+
+    pub const fn numbers(mut self, range: FieldRange) -> Self {
+        self.kind = FieldType::Numbers;
+        self.range = Some(range);
+        self
+    }
+
+    pub const fn objects(mut self) -> Self {
+        self.kind = FieldType::Objects;
+        self.range = None;
+        self
     }
 
     pub const fn domain(self, domain: &'static str) -> Self {
@@ -184,7 +244,20 @@ impl ComponentField {
             name: self.name,
             default: self.default,
             domain: Some(domain),
+            kind: self.kind,
+            range: self.range,
+            reference: self.reference,
         }
+    }
+
+    pub const fn reference(mut self, kind: ReferenceKind) -> Self {
+        self.reference = Some(kind);
+        self
+    }
+
+    pub fn check_value(&self, value: &Toml, what: &str) -> Result<(), String> {
+        self.kind
+            .check_value(value, self.range, &format!("the {} of {what}", self.name))
     }
 }
 
@@ -224,13 +297,16 @@ impl ComponentFields {
             self.spec.name,
         );
         if let Some(value) = self.fields.take(name) {
+            field.check_value(&value, &self.what)?;
             self.taken.push(field.name);
             return Ok(value);
         }
         match field.default {
             Some(default) => {
+                let value = default.toml();
+                field.check_value(&value, &self.what)?;
                 self.taken.push(field.name);
-                Ok(default.toml())
+                Ok(value)
             }
             None => Err(format!("{} holds no `{name}`", self.what)),
         }
@@ -265,6 +341,117 @@ pub struct ComponentSpec {
 impl ComponentSpec {
     pub fn field(&self, field: &str) -> Option<&'static ComponentField> {
         self.fields.iter().find(|held| held.name == field)
+    }
+
+    fn held(&self, field: &str, kind: FieldType) -> &'static ComponentField {
+        let held = self
+            .field(field)
+            .unwrap_or_else(|| panic!("the {} component spec holds no field {field}", self.name));
+        assert_eq!(
+            held.kind,
+            kind,
+            "the {} field {field} is no {}",
+            self.name,
+            kind.name(),
+        );
+        held
+    }
+
+    pub fn check_number(&self, field: &str, value: f32, what: &str) -> Result<(), String> {
+        let held = self.held(field, FieldType::Number);
+        let range = held
+            .range
+            .unwrap_or_else(|| panic!("the {} field {field} declares no range", self.name));
+        if range.contains(value) {
+            Ok(())
+        } else {
+            Err(format!("{what} holds the {field} {value}"))
+        }
+    }
+
+    pub fn check_vector(&self, field: &str, value: Vec3, what: &str) -> Result<(), String> {
+        let held = self.held(field, FieldType::Vector);
+        let range = held
+            .range
+            .unwrap_or_else(|| panic!("the {} field {field} declares no range", self.name));
+        let values = value.to_array();
+        if values.iter().all(|value| range.contains(*value)) {
+            Ok(())
+        } else {
+            Err(format!("{what} holds the {field} {value:?}"))
+        }
+    }
+
+    pub fn check_numbers(&self, field: &str, values: &[f32], what: &str) -> Result<(), String> {
+        let held = self.held(field, FieldType::Numbers);
+        let range = held
+            .range
+            .unwrap_or_else(|| panic!("the {} field {field} declares no range", self.name));
+        if values.iter().all(|value| range.contains(*value)) {
+            Ok(())
+        } else {
+            Err(format!("{what} holds the {field} {values:?}"))
+        }
+    }
+
+    pub fn check_whole(&self, field: &str, value: u64, what: &str) -> Result<(), String> {
+        let held = self.held(field, FieldType::Whole);
+        let range = held
+            .range
+            .unwrap_or_else(|| panic!("the {} field {field} declares no range", self.name));
+        if range.contains(value as f32) {
+            Ok(())
+        } else {
+            Err(format!("{what} holds the {field} {value}"))
+        }
+    }
+
+    pub fn whole(&self, field: &str, value: &Value, what: &str) -> Result<u16, String> {
+        let held = self.held(field, FieldType::Whole);
+        let range = held
+            .range
+            .unwrap_or_else(|| panic!("the {} field {field} declares no range", self.name));
+        let number = crate::field::number(value, what)?;
+        if number < 0.0 || number.fract() != 0.0 || !range.contains(number) {
+            return Err(format!("{what} holds the {field} {number}"));
+        }
+        Ok(number as u16)
+    }
+
+    pub fn check(&self, scene: &Scene, authored: &Toml, what: &str) -> Result<(), String> {
+        let fields = authored.clone().object_fields(what)?;
+        for field in self.fields {
+            let Some((_, value)) = fields.iter().find(|(name, _)| name == field.name) else {
+                continue;
+            };
+            field
+                .kind
+                .check_value(value, field.range, &format!("the {} of {what}", field.name))?;
+            let Some(kind) = field.reference else {
+                continue;
+            };
+            let id = value
+                .clone()
+                .string_value(&format!("the {} of {what}", field.name))?;
+            if id.is_empty() {
+                continue;
+            }
+            if !crate::valid_id(&id) {
+                return Err(format!(
+                    "the {} of {what} holds the {} id {id}",
+                    field.name,
+                    kind.name(),
+                ));
+            }
+            if !scene.holds_reference(kind, &id) {
+                return Err(format!(
+                    "the {} of {what} names the {} {id}, which the scene does not hold",
+                    field.name,
+                    kind.name(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub fn field_names(&self) -> Vec<&'static str> {

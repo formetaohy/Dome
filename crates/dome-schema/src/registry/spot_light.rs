@@ -4,8 +4,8 @@ use dome_ecs::{Entity, World};
 use dome_math::Vec3;
 use dome_render::{SpotLight, effective_radiance, effective_range, effective_spot_cone};
 use dome_scene::Scene;
-use dome_scene::field::{Axis, no_axis, positive, unit, vector_toml, with_axis};
-use dome_scene::{ComponentField, ComponentFields, ComponentSpec, Reach, RuntimeField};
+use dome_scene::field::{Axis, no_axis, vector_toml, with_axis};
+use dome_scene::{ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_toml::{Toml, floats};
 use std::f32::consts::FRAC_PI_2;
@@ -27,13 +27,12 @@ fn check(
     outer: f32,
     what: &str,
 ) -> Result<(), String> {
-    unit(color, &format!("the color of {what}"))?;
-    positive(intensity, &format!("the intensity of {what}"))?;
-    positive(range, &format!("the range of {what}"))?;
-    if !inner.is_finite() || inner < 0.0 || inner > FRAC_PI_2 {
-        return Err(format!("the inner cone angle of {what} is {inner}"));
-    }
-    if !outer.is_finite() || outer <= 0.0 || outer > FRAC_PI_2 || inner > outer {
+    SPEC.check_vector("color", color, what)?;
+    SPEC.check_number("intensity", intensity, what)?;
+    SPEC.check_number("range", range, what)?;
+    SPEC.check_number("inner", inner, what)?;
+    SPEC.check_number("outer", outer, what)?;
+    if inner > outer {
         return Err(format!("the outer cone angle of {what} is {outer}"));
     }
     Ok(())
@@ -43,11 +42,11 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "spot_light",
     required: false,
     fields: &[
-        ComponentField::required("color"),
-        ComponentField::required("intensity"),
-        ComponentField::required("range"),
-        ComponentField::required("inner"),
-        ComponentField::required("outer"),
+        ComponentField::required("color").vector(FieldRange::unit()),
+        ComponentField::required("intensity").number(FieldRange::positive()),
+        ComponentField::required("range").number(FieldRange::positive()),
+        ComponentField::required("inner").number(FieldRange::between(0.0, FRAC_PI_2)),
+        ComponentField::required("outer").number(FieldRange::positive().with_max(FRAC_PI_2)),
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
@@ -78,15 +77,14 @@ impl SceneComponent for SpotLight {
         match field {
             "color" => {
                 color = with_axis(color, axis, value, "the light color")?;
-                unit(color, "the light color")?;
             }
             "intensity" => {
                 no_axis(axis, "the light intensity")?;
-                intensity = positive(value.number()?, "the light intensity")?;
+                intensity = value.number()?;
             }
             "range" => {
                 no_axis(axis, "the light range")?;
-                range = positive(value.number()?, "the light range")?;
+                range = value.number()?;
             }
             "inner" => {
                 no_axis(axis, "the inner cone angle")?;

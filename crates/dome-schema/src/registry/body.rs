@@ -6,7 +6,7 @@ use dome_math::Vec3;
 use dome_physics::{BodyKind, RigidBody};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, number, vector_toml, with_axis};
-use dome_scene::{ComponentField, ComponentFields, ComponentSpec, Reach, RuntimeField};
+use dome_scene::{ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_toml::{Toml, floats};
 
@@ -21,14 +21,14 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "body",
     required: false,
     fields: &[
-        ComponentField::required("kind").domain("body_kind"),
-        ComponentField::required("mass"),
-        ComponentField::required("gravity_scale"),
-        ComponentField::required("linear_damping"),
-        ComponentField::required("angular_damping"),
-        ComponentField::required("linear_velocity"),
-        ComponentField::required("angular_velocity"),
-        ComponentField::required("can_sleep"),
+        ComponentField::required("kind").text().domain("body_kind"),
+        ComponentField::required("mass").number(FieldRange::positive()),
+        ComponentField::required("gravity_scale").number(FieldRange::finite()),
+        ComponentField::required("linear_damping").number(FieldRange::non_negative()),
+        ComponentField::required("angular_damping").number(FieldRange::non_negative()),
+        ComponentField::required("linear_velocity").vector(FieldRange::finite()),
+        ComponentField::required("angular_velocity").vector(FieldRange::finite()),
+        ComponentField::required("can_sleep").boolean(),
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
@@ -66,29 +66,25 @@ impl SceneComponent for BodyRef {
             "mass" => {
                 no_axis(axis, "the body mass")?;
                 let mass = number(value, "the body mass")?;
-                if mass <= 0.0 {
-                    return Err(format!("the body holds the mass {mass}"));
-                }
+                SPEC.check_number("mass", mass, "the body")?;
                 self.mass = mass;
             }
             "gravity_scale" => {
                 no_axis(axis, "the body gravity scale")?;
-                self.gravity_scale = number(value, "the body gravity scale")?;
+                let gravity_scale = number(value, "the body gravity scale")?;
+                SPEC.check_number("gravity_scale", gravity_scale, "the body")?;
+                self.gravity_scale = gravity_scale;
             }
             "linear_damping" => {
                 no_axis(axis, "the body linear damping")?;
                 let damping = number(value, "the body linear damping")?;
-                if damping < 0.0 {
-                    return Err(format!("the body holds the linear damping {damping}"));
-                }
+                SPEC.check_number("linear_damping", damping, "the body")?;
                 self.linear_damping = damping;
             }
             "angular_damping" => {
                 no_axis(axis, "the body angular damping")?;
                 let damping = number(value, "the body angular damping")?;
-                if damping < 0.0 {
-                    return Err(format!("the body holds the angular damping {damping}"));
-                }
+                SPEC.check_number("angular_damping", damping, "the body")?;
                 self.angular_damping = damping;
             }
             "linear_velocity" => {
@@ -98,9 +94,7 @@ impl SceneComponent for BodyRef {
                     value,
                     "the body linear velocity",
                 )?;
-                if !finite(velocity) {
-                    return Err(format!("the body holds the linear velocity {velocity:?}"));
-                }
+                SPEC.check_vector("linear_velocity", velocity, "the body")?;
                 self.linear_velocity = velocity;
             }
             "angular_velocity" => {
@@ -110,9 +104,7 @@ impl SceneComponent for BodyRef {
                     value,
                     "the body angular velocity",
                 )?;
-                if !finite(velocity) {
-                    return Err(format!("the body holds the angular velocity {velocity:?}"));
-                }
+                SPEC.check_vector("angular_velocity", velocity, "the body")?;
                 self.angular_velocity = velocity;
             }
             "can_sleep" => {
@@ -173,38 +165,17 @@ impl SceneComponent for BodyRef {
     }
 
     fn validate(&self, scene: &Scene, node: &str) -> Result<(), String> {
-        if !(self.mass.is_finite() && self.mass > 0.0) {
-            return Err(format!(
-                "the body of node {node} holds the mass {}",
-                self.mass
-            ));
-        }
-        if !self.gravity_scale.is_finite() {
-            return Err(format!(
-                "the body of node {node} holds the gravity scale {}",
-                self.gravity_scale,
-            ));
-        }
-        for (name, damping) in [
-            ("linear", self.linear_damping),
-            ("angular", self.angular_damping),
+        let what = format!("the body of node {node}");
+        for (field, value) in [
+            ("mass", self.mass),
+            ("gravity_scale", self.gravity_scale),
+            ("linear_damping", self.linear_damping),
+            ("angular_damping", self.angular_damping),
         ] {
-            if !(damping.is_finite() && damping >= 0.0) {
-                return Err(format!(
-                    "the body of node {node} holds the {name} damping {damping}",
-                ));
-            }
+            SPEC.check_number(field, value, &what)?;
         }
-        for (name, velocity) in [
-            ("linear", self.linear_velocity),
-            ("angular", self.angular_velocity),
-        ] {
-            if !finite(velocity) {
-                return Err(format!(
-                    "the body of node {node} holds the {name} velocity {velocity:?}",
-                ));
-            }
-        }
+        SPEC.check_vector("linear_velocity", self.linear_velocity, &what)?;
+        SPEC.check_vector("angular_velocity", self.angular_velocity, &what)?;
         let index = scene
             .node_index(node)
             .ok_or_else(|| format!("the scene holds no node {node}"))?;
@@ -328,9 +299,7 @@ impl SceneComponent for BodyRef {
                     value,
                     "the body linear velocity",
                 )?;
-                if !finite(velocity) {
-                    return Err(format!("the body holds the linear velocity {velocity:?}"));
-                }
+                SPEC.check_vector("linear_velocity", velocity, "the body")?;
                 body.set_linear_velocity(velocity);
             }
             "angular_velocity" => {
@@ -340,9 +309,7 @@ impl SceneComponent for BodyRef {
                     value,
                     "the body angular velocity",
                 )?;
-                if !finite(velocity) {
-                    return Err(format!("the body holds the angular velocity {velocity:?}"));
-                }
+                SPEC.check_vector("angular_velocity", velocity, "the body")?;
                 body.set_angular_velocity(velocity);
             }
             "sleeping" => {
@@ -353,8 +320,4 @@ impl SceneComponent for BodyRef {
         }
         Ok(())
     }
-}
-
-fn finite(vector: Vec3) -> bool {
-    vector.x.is_finite() && vector.y.is_finite() && vector.z.is_finite()
 }

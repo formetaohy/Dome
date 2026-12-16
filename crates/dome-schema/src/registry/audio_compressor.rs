@@ -5,7 +5,7 @@ use dome_audio::AudioCompressor as Held;
 use dome_ecs::{Entity, World};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, number};
-use dome_scene::{ComponentField, ComponentFields, ComponentSpec, Reach, RuntimeField};
+use dome_scene::{ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_toml::Toml;
 
@@ -30,12 +30,12 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "audio_compressor",
     required: false,
     fields: &[
-        ComponentField::required("enabled"),
-        ComponentField::required("threshold_db"),
-        ComponentField::required("ratio"),
-        ComponentField::required("attack_ms"),
-        ComponentField::required("release_ms"),
-        ComponentField::required("makeup_db"),
+        ComponentField::required("enabled").boolean(),
+        ComponentField::required("threshold_db").number(FieldRange::between(-60.0, 0.0)),
+        ComponentField::required("ratio").number(FieldRange::between(1.0, 20.0)),
+        ComponentField::required("attack_ms").number(FieldRange::between(0.1, 1_000.0)),
+        ComponentField::required("release_ms").number(FieldRange::between(1.0, 5_000.0)),
+        ComponentField::required("makeup_db").number(FieldRange::between(0.0, 24.0)),
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
@@ -282,49 +282,21 @@ impl SceneComponent for AudioCompressorRef {
 }
 
 fn check_threshold(threshold: f32) -> Result<(), String> {
-    if threshold.is_finite() && (-60.0..=0.0).contains(&threshold) {
-        Ok(())
-    } else {
-        Err(format!(
-            "the audio compressor holds the threshold {threshold} decibels",
-        ))
-    }
+    SPEC.check_number("threshold_db", threshold, "the audio compressor")
 }
 
 fn check_ratio(ratio: f32) -> Result<(), String> {
-    if ratio.is_finite() && (1.0..=20.0).contains(&ratio) {
-        Ok(())
-    } else {
-        Err(format!("the audio compressor holds the ratio {ratio}"))
-    }
+    SPEC.check_number("ratio", ratio, "the audio compressor")
 }
 
 fn check_attack(attack: f32) -> Result<(), String> {
-    if attack.is_finite() && (0.1..=1_000.0).contains(&attack) {
-        Ok(())
-    } else {
-        Err(format!(
-            "the audio compressor holds the attack {attack} milliseconds",
-        ))
-    }
+    SPEC.check_number("attack_ms", attack, "the audio compressor")
 }
 
 fn check_release(release: f32) -> Result<(), String> {
-    if release.is_finite() && (1.0..=5_000.0).contains(&release) {
-        Ok(())
-    } else {
-        Err(format!(
-            "the audio compressor holds the release {release} milliseconds",
-        ))
-    }
+    SPEC.check_number("release_ms", release, "the audio compressor")
 }
 
 fn check_makeup(makeup: f32) -> Result<(), String> {
-    if makeup.is_finite() && (0.0..=24.0).contains(&makeup) {
-        Ok(())
-    } else {
-        Err(format!(
-            "the audio compressor holds the makeup {makeup} decibels",
-        ))
-    }
+    SPEC.check_number("makeup_db", makeup, "the audio compressor")
 }

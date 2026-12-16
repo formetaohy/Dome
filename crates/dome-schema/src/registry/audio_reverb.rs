@@ -5,7 +5,7 @@ use dome_audio::AudioReverb as Held;
 use dome_ecs::{Entity, World};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, number};
-use dome_scene::{ComponentField, ComponentFields, ComponentSpec, Reach, RuntimeField};
+use dome_scene::{ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_toml::Toml;
 
@@ -21,10 +21,10 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "audio_reverb",
     required: false,
     fields: &[
-        ComponentField::required("enabled"),
-        ComponentField::required("room"),
-        ComponentField::required("damping"),
-        ComponentField::required("mix"),
+        ComponentField::required("enabled").boolean(),
+        ComponentField::required("room").number(FieldRange::unit()),
+        ComponentField::required("damping").number(FieldRange::unit()),
+        ComponentField::required("mix").number(FieldRange::unit()),
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
@@ -80,19 +80,19 @@ impl SceneComponent for AudioReverbRef {
             "room" => {
                 no_axis(axis, "the audio reverb room")?;
                 let room = number(value, "the audio reverb room")?;
-                check(room, "room")?;
+                check("room", room)?;
                 self.room = room;
             }
             "damping" => {
                 no_axis(axis, "the audio reverb damping")?;
                 let damping = number(value, "the audio reverb damping")?;
-                check(damping, "damping")?;
+                check("damping", damping)?;
                 self.damping = damping;
             }
             "mix" => {
                 no_axis(axis, "the audio reverb mix")?;
                 let mix = number(value, "the audio reverb mix")?;
-                check(mix, "mix")?;
+                check("mix", mix)?;
                 self.mix = mix;
             }
             _ => return Err(format!("the audio reverb holds no property {field}")),
@@ -133,9 +133,9 @@ impl SceneComponent for AudioReverbRef {
 
     fn validate(&self, scene: &Scene, node: &str) -> Result<(), String> {
         require_bus(scene, node, "audio reverb")?;
-        check(self.room, "room")?;
-        check(self.damping, "damping")?;
-        check(self.mix, "mix")?;
+        check("room", self.room)?;
+        check("damping", self.damping)?;
+        check("mix", self.mix)?;
         Ok(())
     }
 
@@ -193,19 +193,19 @@ impl SceneComponent for AudioReverbRef {
             "room" => {
                 no_axis(axis, "the audio reverb room")?;
                 let room = number(value, "the audio reverb room")?;
-                check(room, "room")?;
+                check("room", room)?;
                 reverb.set_room(room);
             }
             "damping" => {
                 no_axis(axis, "the audio reverb damping")?;
                 let damping = number(value, "the audio reverb damping")?;
-                check(damping, "damping")?;
+                check("damping", damping)?;
                 reverb.set_damping(damping);
             }
             "mix" => {
                 no_axis(axis, "the audio reverb mix")?;
                 let mix = number(value, "the audio reverb mix")?;
-                check(mix, "mix")?;
+                check("mix", mix)?;
                 reverb.set_mix(mix);
             }
             _ => {
@@ -219,10 +219,6 @@ impl SceneComponent for AudioReverbRef {
     }
 }
 
-fn check(value: f32, name: &str) -> Result<(), String> {
-    if value.is_finite() && (0.0..=1.0).contains(&value) {
-        Ok(())
-    } else {
-        Err(format!("the audio reverb holds the {name} {value}"))
-    }
+fn check(field: &str, value: f32) -> Result<(), String> {
+    SPEC.check_number(field, value, "the audio reverb")
 }

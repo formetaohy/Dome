@@ -517,6 +517,34 @@ mod tests {
     }
 
     #[test]
+    fn dangling_component_references_fail_validation() {
+        let text = "\
+format = \"dome_scene\"
+images = []
+meshes = [{ id = \"cube\", shape = \"cube\" }]
+materials = [{ id = \"grey\", base_color = [1.0, 1.0, 1.0], alpha = 1.0, alpha_mode = \"opaque\", alpha_cutoff = 0.5, metallic = 0.0, roughness = 0.6, normal_scale = 1.0, occlusion_strength = 1.0, emissive = [0.0, 0.0, 0.0] }]
+nodes = [
+  { id = \"main\", camera = { vertical_fov = 60.0, near = 0.1, far = 100.0 } },
+  { id = \"cube\", mesh = { mesh = \"cube\", material = \"missing\", tint = [1.0, 1.0, 1.0] } },
+]
+";
+        let error = parse(text).expect_err("a missing material fails validation");
+        assert!(error.contains("missing"), "{error}");
+        let text = "\
+format = \"dome_scene\"
+images = []
+meshes = [{ id = \"cube\", shape = \"cube\" }]
+materials = [{ id = \"grey\", base_color = [1.0, 1.0, 1.0], alpha = 1.0, alpha_mode = \"opaque\", alpha_cutoff = 0.5, metallic = 0.0, roughness = 0.6, normal_scale = 1.0, occlusion_strength = 1.0, emissive = [0.0, 0.0, 0.0] }]
+nodes = [
+  { id = \"main\", camera = { vertical_fov = 60.0, near = 0.1, far = 100.0 } },
+  { id = \"floor\", collider = { shape = \"sphere\", mesh = \"missing\", radius = 1.0, half_extents = [1.0, 1.0, 1.0], half_height = 0.5, center = [0.0, 0.0, 0.0], friction = 0.5, restitution = 0.0, sensor = false, layer = 0, mask = 65535 } },
+]
+";
+        let error = parse(text).expect_err("a missing mesh fails validation");
+        assert!(error.contains("missing"), "{error}");
+    }
+
+    #[test]
     fn authored_instances_expand_to_child_nodes() {
         let text = format!(
             "format = \"dome_scene\"\nmodels = []\nimages = []\nsounds = []\nenvironments = []\nanimations = []\ngraphs = []\n\

@@ -220,6 +220,19 @@ impl Registry {
                                 .map(|domain| (field.name, Toml::string(domain)))
                         })
                         .collect::<Vec<_>>();
+                    let types = spec
+                        .fields
+                        .iter()
+                        .map(|field| (field.name, Toml::string(field.kind.name())));
+                    let ranges = spec
+                        .fields
+                        .iter()
+                        .filter_map(|field| field.range.map(|range| (field.name, range.toml())));
+                    let references = spec.fields.iter().filter_map(|field| {
+                        field
+                            .reference
+                            .map(|kind| (field.name, Toml::array(vec![Toml::string(kind.name())])))
+                    });
                     let mut fields = vec![
                         ("name", Toml::string(spec.name)),
                         ("required", Toml::boolean(spec.required)),
@@ -227,6 +240,9 @@ impl Registry {
                         ("fields", strings(&field_names)),
                         ("required_fields", strings(&required_fields)),
                         ("defaults", defaults),
+                        ("types", Toml::object(types)),
+                        ("ranges", Toml::object(ranges)),
+                        ("references", Toml::object(references)),
                         ("runtime_fields", strings(&runtime)),
                         ("runtime_writable_fields", strings(&writable)),
                         ("runtime_readonly_fields", strings(&read_only)),
@@ -1158,6 +1174,236 @@ mod tests {
             Err(error) => error,
         };
         assert!(error.contains("far"), "{error}");
+    }
+
+    #[test]
+    fn schema_declares_component_field_types_ranges_and_references() {
+        let registry = Registry::default();
+        let document = registry.schema();
+        let fields = document.object_fields("the schema").unwrap();
+        let components = field(&fields, "components")
+            .array_items("the components")
+            .unwrap()
+            .into_iter()
+            .map(|component| component.object_fields("a component").unwrap())
+            .collect::<Vec<_>>();
+        let find = |name: &str| {
+            components
+                .iter()
+                .find(|component| field(component, "name").string_value("name").unwrap() == name)
+                .unwrap_or_else(|| panic!("the schema lists {name}"))
+                .clone()
+        };
+        let known = dome_scene::ReferenceKind::ALL
+            .iter()
+            .map(|kind| kind.name())
+            .collect::<Vec<_>>();
+        for component in &components {
+            let name = field(component, "name").string_value("name").unwrap();
+            let names = list(field(component, "fields"));
+            let types = field(component, "types")
+                .object_fields("component types")
+                .unwrap();
+            assert_eq!(
+                types
+                    .iter()
+                    .map(|(key, _)| key.as_str())
+                    .collect::<Vec<_>>(),
+                names.iter().map(String::as_str).collect::<Vec<_>>(),
+                "{name} types every field",
+            );
+            let ranges = field(component, "ranges")
+                .object_fields("component ranges")
+                .unwrap();
+            for (key, kind) in &types {
+                let kind = kind.clone().string_value("type").unwrap();
+                if ["number", "vector", "numbers"].contains(&kind.as_str()) {
+                    assert!(
+                        ranges.iter().any(|(held, _)| held == key),
+                        "{name} ranges its {kind} field {key}",
+                    );
+                }
+            }
+            let references = field(component, "references")
+                .object_fields("component references")
+                .unwrap();
+            for (key, kinds) in &references {
+                assert!(names.contains(key), "{name} references listed field {key}");
+                for kind in kinds.clone().array_items("reference kinds").unwrap() {
+                    let kind = kind.string_value("kind").unwrap();
+                    assert!(known.contains(&kind.as_str()), "{name} names kind {kind}");
+                }
+            }
+        }
+        let types = |component: &str| {
+            field(&find(component), "types")
+                .object_fields("component types")
+                .unwrap()
+        };
+        let kind = |component: &str, name: &str| {
+            types(component)
+                .into_iter()
+                .find(|(key, _)| key == name)
+                .unwrap()
+                .1
+                .string_value("type")
+                .unwrap()
+        };
+        assert_eq!(kind("camera", "vertical_fov"), "number");
+        assert_eq!(kind("camera", "near"), "number");
+        assert_eq!(kind("collider", "half_extents"), "vector");
+        assert_eq!(kind("collider", "sensor"), "boolean");
+        assert_eq!(kind("collider", "layer"), "whole");
+        assert_eq!(kind("collider", "mesh"), "text");
+        assert_eq!(kind("mesh", "morph_weights"), "numbers");
+        assert_eq!(kind("mesh", "instances"), "objects");
+        assert_eq!(kind("environment", "fog_color"), "vector");
+        let range = |component: &str, name: &str| {
+            field(&find(component), "ranges")
+                .object_fields("component ranges")
+                .unwrap()
+                .into_iter()
+                .find(|(key, _)| key == name)
+                .unwrap_or_else(|| panic!("{component} ranges {name}"))
+                .1
+                .object_fields("range")
+                .unwrap()
+        };
+        let number = |fields: &[(String, Toml)], name: &str| {
+            fields
+                .iter()
+                .find(|(key, _)| key == name)
+                .unwrap_or_else(|| panic!("range holds {name}"))
+                .1
+                .clone()
+                .f32_value(name)
+                .unwrap()
+        };
+        let flag = |fields: &[(String, Toml)], name: &str| {
+            fields
+                .iter()
+                .find(|(key, _)| key == name)
+                .unwrap_or_else(|| panic!("range holds {name}"))
+                .1
+                .clone()
+                .boolean_value(name)
+                .unwrap()
+        };
+        let fov = range("camera", "vertical_fov");
+        assert_eq!(number(&fov, "min"), 1.0);
+        assert_eq!(number(&fov, "max"), 179.0);
+        assert!(flag(&fov, "finite"));
+        let near = range("camera", "near");
+        assert_eq!(number(&near, "min"), dome_render::abi::MIN_NEAR_PLANE);
+        let far = range("camera", "far");
+        assert_eq!(number(&far, "min"), dome_render::abi::MIN_NEAR_PLANE);
+        assert!(flag(&far, "min_exclusive"));
+        let color = range("point_light", "color");
+        assert_eq!(number(&color, "min"), 0.0);
+        assert_eq!(number(&color, "max"), 1.0);
+        let outer = range("spot_light", "outer");
+        assert_eq!(number(&outer, "max"), std::f32::consts::FRAC_PI_2);
+        assert!(flag(&outer, "min_exclusive"));
+        let layer = range("collider", "layer");
+        assert_eq!(
+            number(&layer, "max"),
+            f32::from(dome_physics::LAYER_COUNT - 1)
+        );
+        let mask = range("collider", "mask");
+        assert_eq!(number(&mask, "max"), f32::from(dome_physics::ALL_LAYERS));
+        let extents = range("collider", "half_extents");
+        assert!(flag(&extents, "min_exclusive"));
+        let cone = range("joint", "cone");
+        assert_eq!(number(&cone, "max"), 180.0);
+        let gain = range("audio_bus", "gain_db");
+        assert_eq!(number(&gain, "min"), -60.0);
+        assert_eq!(number(&gain, "max"), 12.0);
+        let references = |component: &str| {
+            field(&find(component), "references")
+                .object_fields("component references")
+                .unwrap()
+        };
+        let kinds = |component: &str, name: &str| {
+            references(component)
+                .into_iter()
+                .find(|(key, _)| key == name)
+                .unwrap_or_else(|| panic!("{component} references {name}"))
+                .1
+                .array_items("reference kinds")
+                .unwrap()
+                .into_iter()
+                .map(|kind| kind.string_value("kind").unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kinds("mesh", "mesh"), ["mesh"]);
+        assert_eq!(kinds("mesh", "material"), ["material"]);
+        assert_eq!(kinds("collider", "mesh"), ["mesh"]);
+        assert_eq!(kinds("skin", "skin"), ["skin"]);
+        assert_eq!(kinds("animation", "graph"), ["graph"]);
+        assert_eq!(kinds("audio_source", "sound"), ["sound"]);
+        assert_eq!(kinds("audio_source", "bus"), ["audio_bus"]);
+        assert_eq!(kinds("audio_bus", "parent"), ["audio_bus"]);
+        assert_eq!(kinds("audio_bus", "send"), ["audio_bus"]);
+        assert_eq!(kinds("environment", "environment"), ["environment"]);
+        assert_eq!(kinds("joint", "other"), ["node"]);
+    }
+
+    #[test]
+    fn component_parsing_rejects_values_outside_the_declared_range() {
+        use dome_scene::Schema;
+        let registry = Registry::default();
+        let parse = |name: &str, text: &str| {
+            registry.parse(
+                name,
+                Toml::parse(text, "the component").unwrap(),
+                "the test component",
+            )
+        };
+        let error = match parse("camera", "vertical_fov = 200.0\nnear = 0.1\nfar = 100.0\n") {
+            Ok(_) => panic!("the camera fov stays below 180"),
+            Err(error) => error,
+        };
+        assert!(error.contains("vertical_fov"), "{error}");
+        let error = match parse(
+            "camera",
+            "vertical_fov = 60.0\nnear = 0.000005\nfar = 100.0\n",
+        ) {
+            Ok(_) => panic!("the camera near stays above its floor"),
+            Err(error) => error,
+        };
+        assert!(error.contains("near"), "{error}");
+        let error = match parse(
+            "audio_source",
+            "sound = \"beep\"\ngain = 1.0\nlooping = false\nspatial = false\nmin_distance = 1.0\nmax_distance = 50.0\npitch = 1.0\npriority = 1.5\nautoplay = true\n",
+        ) {
+            Ok(_) => panic!("the audio priority stays whole"),
+            Err(error) => error,
+        };
+        assert!(error.contains("priority"), "{error}");
+        let error = match parse(
+            "collider",
+            "shape = \"sphere\"\nradius = 1.0\nhalf_extents = [1.0, 1.0, 1.0]\nhalf_height = 0.5\ncenter = [0.0, 0.0, 0.0]\nfriction = 0.5\nrestitution = 0.0\nsensor = false\nlayer = 16\nmask = 65535\n",
+        ) {
+            Ok(_) => panic!("the collider layer stays inside the layer count"),
+            Err(error) => error,
+        };
+        assert!(error.contains("layer"), "{error}");
+        let error = match parse(
+            "point_light",
+            "color = [1.0, 1.0, 1.0]\nintensity = 1.0\nrange = 0.0\n",
+        ) {
+            Ok(_) => panic!("the point light range stays positive"),
+            Err(error) => error,
+        };
+        assert!(error.contains("range"), "{error}");
+        let error = match parse(
+            "mesh",
+            "mesh = \"cube\"\nmaterial = \"grey\"\ntint = [1.0, -1.0, 1.0]\n",
+        ) {
+            Ok(_) => panic!("the tint stays non-negative"),
+            Err(error) => error,
+        };
+        assert!(error.contains("tint"), "{error}");
     }
 
     #[test]

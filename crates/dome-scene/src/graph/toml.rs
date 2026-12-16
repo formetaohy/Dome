@@ -6,6 +6,7 @@ use dome_animation::{Comparison, Parameter};
 use dome_toml::{Fields, Toml};
 
 pub(crate) fn parse(value: Toml, what: &str) -> Result<GraphEntry, String> {
+    crate::asset_schema::check_entry("graphs", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let id = fields
         .need("id")?
@@ -52,6 +53,7 @@ pub(crate) fn parse(value: Toml, what: &str) -> Result<GraphEntry, String> {
 }
 
 fn parameter_of(value: Toml, what: &str) -> Result<GraphParameter, String> {
+    crate::asset_schema::check_entry("graph.parameter", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let name = fields
         .need("name")?
@@ -70,6 +72,7 @@ fn parameter_value(fields: &mut Fields, what: &str) -> Result<Parameter, String>
 }
 
 fn state_of(value: Toml, what: &str) -> Result<GraphState, String> {
+    crate::asset_schema::check_entry("graph.state", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let id = fields
         .need("id")?
@@ -86,6 +89,7 @@ fn state_of(value: Toml, what: &str) -> Result<GraphState, String> {
 }
 
 fn transition_of(value: Toml, what: &str) -> Result<GraphTransition, String> {
+    crate::asset_schema::check_entry("graph.transition", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let from = fields
         .need("from")?
@@ -113,6 +117,7 @@ fn transition_of(value: Toml, what: &str) -> Result<GraphTransition, String> {
 }
 
 fn condition_of(value: Toml, what: &str) -> Result<GraphCondition, String> {
+    crate::asset_schema::check_entry("graph.condition", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let parameter = fields
         .need("parameter")?

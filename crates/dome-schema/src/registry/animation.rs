@@ -10,7 +10,7 @@ use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::field::{Axis, no_axis, number};
 use dome_scene::{
-    ComponentField, ComponentFields, ComponentSpec, Reach, ReferenceKind, RuntimeField,
+    ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, ReferenceKind, RuntimeField,
 };
 use dome_scene::{Effect, Value};
 use dome_toml::Toml;
@@ -27,9 +27,11 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "animation",
     required: false,
     fields: &[
-        ComponentField::required("graph"),
-        ComponentField::required("playing"),
-        ComponentField::required("fade"),
+        ComponentField::required("graph")
+            .text()
+            .reference(ReferenceKind::Graph),
+        ComponentField::required("playing").boolean(),
+        ComponentField::required("fade").number(FieldRange::non_negative()),
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
@@ -69,9 +71,7 @@ impl SceneComponent for AnimationRef {
             "fade" => {
                 no_axis(axis, "the animation fade")?;
                 let fade = number(value, "the animation fade")?;
-                if fade < 0.0 {
-                    return Err(format!("the animation fades over {fade}"));
-                }
+                SPEC.check_number("fade", fade, "the animation")?;
                 self.fade = fade;
                 Ok(Effect::Value)
             }
@@ -136,12 +136,9 @@ impl SceneComponent for AnimationRef {
     }
 
     fn validate(&self, scene: &Scene, node: &str) -> Result<(), String> {
-        self.graph
-            .validate(scene, &format!("the animation of node {node}"))?;
-        if !self.fade.is_finite() || self.fade < 0.0 {
-            let fade = self.fade;
-            return Err(format!("the animation of node {node} fades over {fade}"));
-        }
+        let what = format!("the animation of node {node}");
+        self.graph.validate(scene, &what)?;
+        SPEC.check_number("fade", self.fade, &what)?;
         Ok(())
     }
 

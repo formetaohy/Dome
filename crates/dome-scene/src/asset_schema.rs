@@ -1,14 +1,41 @@
+use crate::component::ReferenceKind;
+use crate::field_schema::{FieldRange, FieldType};
 use crate::schema::EnumDomain;
 use dome_toml::Toml;
+use std::sync::LazyLock;
+
+const MODEL_REF: &[ReferenceKind] = &[ReferenceKind::Model];
+const IMAGE_REF: &[ReferenceKind] = &[ReferenceKind::Image];
+const ANIMATION_REF: &[ReferenceKind] = &[ReferenceKind::Animation];
+const ANIMATION_TARGET_REFS: &[ReferenceKind] = &[ReferenceKind::Node, ReferenceKind::Material];
+
+struct AssetField {
+    name: String,
+    kind: FieldType,
+    range: Option<FieldRange>,
+    domain: Option<&'static str>,
+    references: &'static [ReferenceKind],
+}
+
+impl AssetField {
+    fn new(name: impl Into<String>, kind: FieldType) -> Self {
+        Self {
+            name: name.into(),
+            kind,
+            range: None,
+            domain: None,
+            references: &[],
+        }
+    }
+}
 
 struct Entry {
     name: &'static str,
     required: Option<bool>,
-    fields: Vec<String>,
+    fields: Vec<AssetField>,
     required_fields: Vec<String>,
     defaults: Vec<(String, Toml)>,
     one_of: Vec<Vec<String>>,
-    enums: Vec<(String, &'static str)>,
     objects: Vec<String>,
 }
 
@@ -21,12 +48,11 @@ impl Entry {
             required_fields: Vec::new(),
             defaults: Vec::new(),
             one_of: Vec::new(),
-            enums: Vec::new(),
             objects: Vec::new(),
         }
     }
 
-    fn object(name: &'static str) -> Self {
+    fn schema_object(name: &'static str) -> Self {
         Self {
             name,
             required: None,
@@ -34,24 +60,73 @@ impl Entry {
             required_fields: Vec::new(),
             defaults: Vec::new(),
             one_of: Vec::new(),
-            enums: Vec::new(),
             objects: Vec::new(),
         }
     }
 
-    fn enum_field(mut self, field: impl Into<String>, domain: &'static str) -> Self {
-        self.enums.push((field.into(), domain));
+    fn push(mut self, field: AssetField) -> Self {
+        self.fields.push(field);
         self
     }
 
-    fn fields(mut self, names: &[&str]) -> Self {
-        self.fields = names.iter().map(|name| String::from(*name)).collect();
+    fn text(self, name: &str) -> Self {
+        self.push(AssetField::new(name, FieldType::Text))
+    }
+
+    fn enum_text(self, name: &str, domain: &'static str) -> Self {
+        let mut field = AssetField::new(name, FieldType::Text);
+        field.domain = Some(domain);
+        self.push(field)
+    }
+
+    fn reference_text(self, name: &str, references: &'static [ReferenceKind]) -> Self {
+        let mut field = AssetField::new(name, FieldType::Text);
+        field.references = references;
+        self.push(field)
+    }
+
+    fn number(self, name: &str, range: FieldRange) -> Self {
+        let mut field = AssetField::new(name, FieldType::Number);
+        field.range = Some(range);
+        self.push(field)
+    }
+
+    fn whole(self, name: &str) -> Self {
+        self.push(AssetField::new(name, FieldType::Whole))
+    }
+
+    fn boolean(self, name: &str) -> Self {
+        self.push(AssetField::new(name, FieldType::Bool))
+    }
+
+    fn vector(self, name: &str, range: FieldRange) -> Self {
+        let mut field = AssetField::new(name, FieldType::Vector);
+        field.range = Some(range);
+        self.push(field)
+    }
+
+    fn texts(self, name: &str) -> Self {
+        self.push(AssetField::new(name, FieldType::Texts))
+    }
+
+    fn object(self, name: &str) -> Self {
+        self.push(AssetField::new(name, FieldType::Object))
+    }
+
+    fn object_list(self, name: &str) -> Self {
+        self.push(AssetField::new(name, FieldType::Objects))
+    }
+
+    fn references(mut self, name: &str, references: &'static [ReferenceKind]) -> Self {
+        self.field_mut(name).references = references;
         self
     }
 
-    fn owned_fields(mut self, names: Vec<String>) -> Self {
-        self.fields = names;
-        self
+    fn field_mut(&mut self, name: &str) -> &mut AssetField {
+        self.fields
+            .iter_mut()
+            .find(|field| field.name == name)
+            .unwrap_or_else(|| panic!("the schema entry {} holds no field {name}", self.name))
     }
 
     fn required_fields(mut self, names: &[&str]) -> Self {
@@ -72,38 +147,55 @@ impl Entry {
         self
     }
 
-    fn objects(mut self, names: &[&str]) -> Self {
+    fn nested_objects(mut self, names: &[&str]) -> Self {
         self.objects = names.iter().map(|name| String::from(*name)).collect();
         self
     }
 
-    fn render(self) -> Toml {
+    fn render(&self) -> Toml {
+        let names = self
+            .fields
+            .iter()
+            .map(|field| field.name.clone())
+            .collect::<Vec<_>>();
+        let types = self
+            .fields
+            .iter()
+            .map(|field| (field.name.as_str(), Toml::string(field.kind.name())));
+        let ranges = self
+            .fields
+            .iter()
+            .filter_map(|field| field.range.map(|range| (field.name.as_str(), range.toml())));
+        let enums = self.fields.iter().filter_map(|field| {
+            field
+                .domain
+                .map(|domain| (field.name.as_str(), Toml::string(domain)))
+        });
+        let references = self.fields.iter().map(|field| {
+            (
+                field.name.as_str(),
+                Toml::array(
+                    field
+                        .references
+                        .iter()
+                        .map(|kind| Toml::string(kind.name()))
+                        .collect(),
+                ),
+            )
+        });
+        let one_of = self.one_of.iter().map(|group| strings(group)).collect();
         let mut fields = vec![("name", Toml::string(self.name))];
         if let Some(required) = self.required {
             fields.push(("required", Toml::boolean(required)));
         }
-        fields.push(("fields", strings(&self.fields)));
+        fields.push(("fields", strings(&names)));
         fields.push(("required_fields", strings(&self.required_fields)));
-        fields.push(("defaults", Toml::object(self.defaults)));
-        fields.push((
-            "one_of",
-            Toml::array(
-                self.one_of
-                    .into_iter()
-                    .map(|group| strings(&group))
-                    .collect(),
-            ),
-        ));
-        if !self.enums.is_empty() {
-            fields.push((
-                "enums",
-                Toml::object(
-                    self.enums
-                        .iter()
-                        .map(|(field, domain)| (field.as_str(), Toml::string(*domain))),
-                ),
-            ));
-        }
+        fields.push(("defaults", Toml::object(self.defaults.clone())));
+        fields.push(("one_of", Toml::array(one_of)));
+        fields.push(("types", Toml::object(types)));
+        fields.push(("ranges", Toml::object(ranges)));
+        fields.push(("enums", Toml::object(enums)));
+        fields.push(("references", Toml::object(references)));
         if self.required.is_some() {
             fields.push(("objects", strings(&self.objects)));
         }
@@ -153,49 +245,43 @@ const TEXTURE_SLOTS: [&str; 17] = [
 ];
 
 fn material_entry() -> Entry {
-    let mut fields = vec![
-        String::from("id"),
-        String::from("base_color"),
-        String::from("alpha"),
-        String::from("alpha_mode"),
-        String::from("alpha_cutoff"),
-        String::from("double_sided"),
-        String::from("metallic"),
-        String::from("roughness"),
-        String::from("normal_scale"),
-        String::from("occlusion_strength"),
-        String::from("emissive"),
-        String::from("emissive_strength"),
-        String::from("dielectric"),
-        String::from("unlit"),
-        String::from("clearcoat"),
-        String::from("clearcoat_roughness"),
-        String::from("clearcoat_normal_scale"),
-        String::from("specular"),
-        String::from("specular_color"),
-        String::from("sheen_color"),
-        String::from("sheen_roughness"),
-        String::from("anisotropy"),
-        String::from("anisotropy_rotation"),
-        String::from("ior"),
-        String::from("transmission"),
-        String::from("thickness"),
-        String::from("attenuation_color"),
-        String::from("attenuation_distance"),
-        String::from("iridescence"),
-        String::from("iridescence_ior"),
-        String::from("iridescence_thickness_minimum"),
-        String::from("iridescence_thickness_maximum"),
-        String::from("dispersion"),
-    ];
-    for slot in TEXTURE_SLOTS {
-        for suffix in ["_image", "_coordinate", "_transform"] {
-            fields.push(format!("{slot}{suffix}"));
-        }
-    }
     let mut entry = Entry::asset("materials", true)
-        .owned_fields(fields)
-        .enum_field("alpha_mode", "alpha_mode")
+        .text("id")
+        .vector("base_color", FieldRange::unit())
+        .number("alpha", FieldRange::unit())
+        .enum_text("alpha_mode", "alpha_mode")
+        .number("alpha_cutoff", FieldRange::unit())
+        .boolean("double_sided")
+        .number("metallic", FieldRange::unit())
+        .number("roughness", FieldRange::unit())
+        .number("normal_scale", FieldRange::finite())
+        .number("occlusion_strength", FieldRange::unit())
+        .vector("emissive", FieldRange::unit())
+        .number("emissive_strength", FieldRange::non_negative())
+        .number("dielectric", FieldRange::unit())
+        .boolean("unlit")
+        .number("clearcoat", FieldRange::unit())
+        .number("clearcoat_roughness", FieldRange::unit())
+        .number("clearcoat_normal_scale", FieldRange::finite())
+        .number("specular", FieldRange::unit())
+        .vector("specular_color", FieldRange::non_negative())
+        .vector("sheen_color", FieldRange::unit())
+        .number("sheen_roughness", FieldRange::unit())
+        .number("anisotropy", FieldRange::unit())
+        .number("anisotropy_rotation", FieldRange::finite())
+        .number("ior", FieldRange::at_least(1.0))
+        .number("transmission", FieldRange::unit())
+        .number("thickness", FieldRange::non_negative())
+        .vector("attenuation_color", FieldRange::unit())
+        .number(
+            "attenuation_distance",
+            FieldRange::positive().infinite_allowed(),
+        )
+        .number("iridescence", FieldRange::unit())
+        .number("iridescence_ior", FieldRange::at_least(1.0))
+        .number("iridescence_thickness_minimum", FieldRange::non_negative())
+        .number("iridescence_thickness_maximum", FieldRange::non_negative())
+        .number("dispersion", FieldRange::non_negative())
         .required_fields(&[
             "id",
             "base_color",
@@ -231,12 +317,17 @@ fn material_entry() -> Entry {
         .default("iridescence_thickness_minimum", Toml::from(100.0))
         .default("iridescence_thickness_maximum", Toml::from(400.0))
         .default("dispersion", Toml::from(0.0))
-        .objects(&["material.texture_transform"]);
+        .nested_objects(&["material.texture_transform"]);
     for slot in TEXTURE_SLOTS {
+        let image = format!("{slot}_image");
+        let coordinate = format!("{slot}_coordinate");
+        let held = format!("{slot}_transform");
         entry = entry
-            .default(format!("{slot}_coordinate"), Toml::string("first"))
-            .default(format!("{slot}_transform"), transform())
-            .enum_field(format!("{slot}_coordinate"), "texture_coordinate");
+            .reference_text(&image, IMAGE_REF)
+            .enum_text(&coordinate, "texture_coordinate")
+            .object(&held)
+            .default(coordinate, Toml::string("first"))
+            .default(held, transform());
     }
     entry
 }
@@ -244,20 +335,19 @@ fn material_entry() -> Entry {
 fn entries() -> Vec<Entry> {
     vec![
         Entry::asset("models", false)
-            .fields(&["id", "path"])
+            .text("id")
+            .text("path")
             .required_fields(&["id", "path"]),
         Entry::asset("images", true)
-            .fields(&[
-                "id",
-                "path",
-                "model",
-                "image",
-                "min_filter",
-                "mag_filter",
-                "mip_filter",
-                "wrap_u",
-                "wrap_v",
-            ])
+            .text("id")
+            .text("path")
+            .reference_text("model", MODEL_REF)
+            .whole("image")
+            .enum_text("min_filter", "filter_mode")
+            .enum_text("mag_filter", "filter_mode")
+            .enum_text("mip_filter", "mip_filter")
+            .enum_text("wrap_u", "address_mode")
+            .enum_text("wrap_v", "address_mode")
             .required_fields(&[
                 "id",
                 "min_filter",
@@ -266,38 +356,50 @@ fn entries() -> Vec<Entry> {
                 "wrap_u",
                 "wrap_v",
             ])
-            .enum_field("min_filter", "filter_mode")
-            .enum_field("mag_filter", "filter_mode")
-            .enum_field("mip_filter", "mip_filter")
-            .enum_field("wrap_u", "address_mode")
-            .enum_field("wrap_v", "address_mode")
             .one_of(&[&["path"], &["model", "image"]]),
         Entry::asset("sounds", false)
-            .fields(&["id", "path", "stream"])
+            .text("id")
+            .text("path")
+            .boolean("stream")
             .required_fields(&["id", "path"])
             .default("stream", Toml::boolean(false)),
         Entry::asset("environments", false)
-            .fields(&["id", "path", "atmosphere", "capture"])
+            .text("id")
+            .text("path")
+            .object("atmosphere")
+            .boolean("capture")
             .required_fields(&["id"])
             .default("capture", Toml::boolean(false))
             .one_of(&[&["path"], &["atmosphere"], &["capture"]])
-            .objects(&["environment.atmosphere"]),
+            .nested_objects(&["environment.atmosphere"]),
         Entry::asset("meshes", true)
-            .fields(&["id", "shape", "vertices", "model", "mesh", "primitive"])
+            .text("id")
+            .enum_text("shape", "mesh_shape")
+            .object_list("vertices")
+            .reference_text("model", MODEL_REF)
+            .whole("mesh")
+            .whole("primitive")
             .required_fields(&["id"])
-            .enum_field("shape", "mesh_shape")
             .one_of(&[&["shape"], &["vertices"], &["model", "mesh", "primitive"]])
-            .objects(&["mesh.vertex"]),
+            .nested_objects(&["mesh.vertex"]),
         material_entry(),
         Entry::asset("animations", false)
-            .fields(&["id", "model", "animation", "targets"])
+            .text("id")
+            .reference_text("model", MODEL_REF)
+            .whole("animation")
+            .texts("targets")
+            .references("targets", ANIMATION_TARGET_REFS)
             .required_fields(&["id", "model", "animation", "targets"]),
         Entry::asset("graphs", false)
-            .fields(&["id", "entry", "parameters", "states", "transitions"])
+            .text("id")
+            .text("entry")
+            .object_list("parameters")
+            .object_list("states")
+            .object_list("transitions")
             .required_fields(&["id", "entry", "states"])
             .default("parameters", Toml::array(Vec::new()))
             .default("transitions", Toml::array(Vec::new()))
-            .objects(&[
+            .nested_objects(&[
                 "graph.parameter",
                 "graph.state",
                 "graph.transition",
@@ -308,29 +410,38 @@ fn entries() -> Vec<Entry> {
 
 fn objects() -> Vec<Entry> {
     vec![
-        Entry::object("mesh.vertex")
-            .fields(&["position", "normal", "uv", "uv1", "color", "tangent"])
+        Entry::schema_object("mesh.vertex")
+            .vector("position", FieldRange::finite())
+            .vector("normal", FieldRange::finite())
+            .vector("uv", FieldRange::finite())
+            .vector("uv1", FieldRange::finite())
+            .vector("color", FieldRange::finite())
+            .vector("tangent", FieldRange::finite())
             .required_fields(&["position", "normal", "uv"])
             .default("uv1", numbers(&[0.0, 0.0]))
             .default("color", numbers(&[1.0, 1.0, 1.0, 1.0]))
             .default("tangent", numbers(&[0.0, 0.0, 0.0, 0.0])),
-        Entry::object("material.texture_transform")
-            .fields(&["offset", "rotation", "scale"])
+        Entry::schema_object("material.texture_transform")
+            .vector("offset", FieldRange::finite())
+            .number("rotation", FieldRange::finite())
+            .vector("scale", FieldRange::finite())
             .default("offset", numbers(&[0.0, 0.0]))
             .default("rotation", Toml::from(0.0))
             .default("scale", numbers(&[1.0, 1.0])),
-        Entry::object("environment.atmosphere")
-            .fields(&[
-                "sun_elevation",
-                "sun_azimuth",
-                "sun_intensity",
-                "rayleigh",
-                "mie",
-                "mie_anisotropy",
-                "ozone",
-                "ground_albedo",
+        Entry::schema_object("environment.atmosphere")
+            .number("sun_elevation", FieldRange::between(-90.0, 90.0))
+            .number("sun_azimuth", FieldRange::finite())
+            .number("sun_intensity", FieldRange::positive())
+            .number("rayleigh", FieldRange::non_negative())
+            .number("mie", FieldRange::non_negative())
+            .number("mie_anisotropy", FieldRange::exclusive_between(-1.0, 1.0))
+            .number("ozone", FieldRange::non_negative())
+            .vector("ground_albedo", FieldRange::unit())
+            .number(
                 "altitude",
-            ])
+                FieldRange::at_least(0.0)
+                    .with_max_exclusive(dome_render::abi::ATMOSPHERE_THICKNESS * 1000.0),
+            )
             .required_fields(&[
                 "sun_elevation",
                 "sun_azimuth",
@@ -342,27 +453,62 @@ fn objects() -> Vec<Entry> {
                 "ground_albedo",
                 "altitude",
             ]),
-        Entry::object("graph.parameter")
-            .fields(&["name", "number", "boolean"])
+        Entry::schema_object("graph.parameter")
+            .text("name")
+            .number("number", FieldRange::finite())
+            .boolean("boolean")
             .required_fields(&["name"])
             .one_of(&[&["number"], &["boolean"]]),
-        Entry::object("graph.state")
-            .fields(&["id", "clip", "speed", "looped"])
+        Entry::schema_object("graph.state")
+            .text("id")
+            .reference_text("clip", ANIMATION_REF)
+            .number("speed", FieldRange::finite())
+            .boolean("looped")
             .required_fields(&["id", "clip", "speed", "looped"]),
-        Entry::object("graph.transition")
-            .fields(&["from", "to", "fade", "exit", "conditions"])
+        Entry::schema_object("graph.transition")
+            .text("from")
+            .text("to")
+            .number("fade", FieldRange::non_negative())
+            .number("exit", FieldRange::unit())
+            .object_list("conditions")
             .required_fields(&["from", "to", "fade", "exit"])
             .default("conditions", Toml::array(Vec::new())),
-        Entry::object("graph.condition")
-            .fields(&["parameter", "comparison", "number", "boolean"])
+        Entry::schema_object("graph.condition")
+            .text("parameter")
+            .enum_text("comparison", "comparison")
+            .number("number", FieldRange::finite())
+            .boolean("boolean")
             .required_fields(&["parameter", "comparison"])
-            .enum_field("comparison", "comparison")
             .one_of(&[&["number"], &["boolean"]]),
     ]
 }
 
+static ENTRIES: LazyLock<Vec<Entry>> = LazyLock::new(entries);
+static OBJECTS: LazyLock<Vec<Entry>> = LazyLock::new(objects);
+
+fn entry_of(name: &str) -> &'static Entry {
+    ENTRIES
+        .iter()
+        .chain(OBJECTS.iter())
+        .find(|entry| entry.name == name)
+        .unwrap_or_else(|| panic!("the schema holds no entry {name}"))
+}
+
+pub(crate) fn check_entry(name: &str, value: &Toml, what: &str) -> Result<(), String> {
+    let entry = entry_of(name);
+    for (key, held) in value.clone().object_fields(what)? {
+        let Some(field) = entry.fields.iter().find(|field| field.name == key) else {
+            continue;
+        };
+        field
+            .kind
+            .check_value(&held, field.range, &format!("the {key} of {what}"))?;
+    }
+    Ok(())
+}
+
 pub fn asset_schema() -> Toml {
-    Toml::array(entries().into_iter().map(Entry::render).collect())
+    Toml::array(ENTRIES.iter().map(Entry::render).collect())
 }
 
 static ENUM_DOMAINS: &[EnumDomain] = &[
@@ -401,7 +547,7 @@ pub fn enum_domains() -> &'static [EnumDomain] {
 }
 
 pub fn object_schema() -> Toml {
-    Toml::array(objects().into_iter().map(Entry::render).collect())
+    Toml::array(OBJECTS.iter().map(Entry::render).collect())
 }
 
 #[cfg(test)]
@@ -680,5 +826,286 @@ mod tests {
         for domain in domains {
             assert!(!domain.values.is_empty(), "{} lists values", domain.name);
         }
+    }
+
+    #[test]
+    fn asset_fields_declare_types_ranges_and_references() {
+        let known = ReferenceKind::ALL
+            .iter()
+            .map(|kind| kind.name())
+            .collect::<Vec<_>>();
+        for (name, fields) in by_name(asset_schema())
+            .into_iter()
+            .chain(by_name(object_schema()))
+        {
+            let list = |key: &str| {
+                fields
+                    .iter()
+                    .find(|(name, _)| name == key)
+                    .unwrap_or_else(|| panic!("{name} holds {key}"))
+                    .1
+                    .clone()
+            };
+            let names = list("fields")
+                .array_items("fields")
+                .unwrap()
+                .into_iter()
+                .map(|item| item.string_value("field").unwrap())
+                .collect::<Vec<_>>();
+            let types = list("types").object_fields("types").unwrap();
+            assert_eq!(
+                types
+                    .iter()
+                    .map(|(key, _)| key.as_str())
+                    .collect::<Vec<_>>(),
+                names.iter().map(String::as_str).collect::<Vec<_>>(),
+                "{name} types every field",
+            );
+            for (_, kind) in types {
+                let kind = kind.string_value("type").unwrap();
+                assert!(
+                    [
+                        "number", "whole", "boolean", "text", "vector", "numbers", "texts",
+                        "object", "objects"
+                    ]
+                    .contains(&kind.as_str()),
+                    "{name} declares the type {kind}",
+                );
+            }
+            let types = list("types").object_fields("types").unwrap();
+            let ranges = list("ranges").object_fields("ranges").unwrap();
+            for (key, _) in &ranges {
+                assert!(names.contains(key), "{name} ranges listed field {key}");
+            }
+            for (key, kind) in &types {
+                let kind = kind.clone().string_value("type").unwrap();
+                if ["number", "vector", "numbers"].contains(&kind.as_str()) {
+                    assert!(
+                        ranges.iter().any(|(held, _)| held == key),
+                        "{name} ranges its {kind} field {key}",
+                    );
+                }
+            }
+            let references = list("references").object_fields("references").unwrap();
+            for (key, kinds) in references {
+                assert!(names.contains(&key), "{name} references listed field {key}");
+                for kind in kinds.array_items("reference kinds").unwrap() {
+                    let kind = kind.string_value("kind").unwrap();
+                    assert!(known.contains(&kind.as_str()), "{name} names kind {kind}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn material_fields_declare_their_types_ranges_and_references() {
+        let entries = by_name(asset_schema());
+        let material = entries
+            .iter()
+            .find(|(name, _)| name == "materials")
+            .unwrap()
+            .1
+            .clone();
+        let field = |key: &str| {
+            material
+                .iter()
+                .find(|(name, _)| name == key)
+                .unwrap()
+                .1
+                .clone()
+        };
+        let types = field("types").object_fields("types").unwrap();
+        let kind = |name: &str| {
+            types
+                .iter()
+                .find(|(key, _)| key == name)
+                .unwrap()
+                .1
+                .clone()
+                .string_value("type")
+                .unwrap()
+        };
+        assert_eq!(kind("base_color"), "vector");
+        assert_eq!(kind("alpha"), "number");
+        assert_eq!(kind("double_sided"), "boolean");
+        assert_eq!(kind("alpha_mode"), "text");
+        assert_eq!(kind("base_color_image"), "text");
+        assert_eq!(kind("base_color_transform"), "object");
+        let ranges = field("ranges").object_fields("ranges").unwrap();
+        let range = |name: &str| {
+            ranges
+                .iter()
+                .find(|(key, _)| key == name)
+                .unwrap_or_else(|| panic!("materials range {name}"))
+                .1
+                .clone()
+                .object_fields("range")
+                .unwrap()
+        };
+        let bound = |fields: &[(String, Toml)], key: &str| {
+            fields
+                .iter()
+                .find(|(name, _)| name == key)
+                .unwrap()
+                .1
+                .clone()
+                .f32_value(key)
+                .unwrap()
+        };
+        let unit = range("alpha");
+        assert_eq!(bound(&unit, "min"), 0.0);
+        assert_eq!(bound(&unit, "max"), 1.0);
+        let ior = range("ior");
+        assert_eq!(bound(&ior, "min"), 1.0);
+        let distance = range("attenuation_distance");
+        assert_eq!(bound(&distance, "min"), 0.0);
+        assert!(
+            !distance
+                .iter()
+                .find(|(key, _)| key == "finite")
+                .unwrap()
+                .1
+                .clone()
+                .boolean_value("finite")
+                .unwrap()
+        );
+        assert!(
+            distance
+                .iter()
+                .find(|(key, _)| key == "min_exclusive")
+                .unwrap()
+                .1
+                .clone()
+                .boolean_value("min_exclusive")
+                .unwrap()
+        );
+        let references = field("references").object_fields("references").unwrap();
+        for slot in TEXTURE_SLOTS {
+            let held = references
+                .iter()
+                .find(|(name, _)| name == &format!("{slot}_image"))
+                .unwrap();
+            let kinds = held
+                .1
+                .clone()
+                .array_items("reference kinds")
+                .unwrap()
+                .into_iter()
+                .map(|item| item.string_value("kind").unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(kinds, ["image"]);
+        }
+    }
+
+    #[test]
+    fn asset_entries_declare_their_references() {
+        let entries = by_name(asset_schema());
+        let entry = |name: &str| {
+            entries
+                .iter()
+                .find(|(held, _)| held == name)
+                .unwrap()
+                .1
+                .clone()
+        };
+        let references = |entry: &[(String, Toml)]| {
+            entry
+                .iter()
+                .find(|(key, _)| key == "references")
+                .unwrap()
+                .1
+                .clone()
+                .object_fields("references")
+                .unwrap()
+        };
+        let kinds = |fields: &[(String, Toml)], name: &str| {
+            fields
+                .iter()
+                .find(|(key, _)| key == name)
+                .unwrap_or_else(|| panic!("references hold {name}"))
+                .1
+                .clone()
+                .array_items("kinds")
+                .unwrap()
+                .into_iter()
+                .map(|item| item.string_value("kind").unwrap())
+                .collect::<Vec<_>>()
+        };
+        let images = references(&entry("images"));
+        assert_eq!(kinds(&images, "model"), ["model"]);
+        let meshes = references(&entry("meshes"));
+        assert_eq!(kinds(&meshes, "model"), ["model"]);
+        let animations = references(&entry("animations"));
+        assert_eq!(kinds(&animations, "model"), ["model"]);
+        assert_eq!(kinds(&animations, "targets"), ["node", "material"]);
+        let objects = by_name(object_schema());
+        let state = objects
+            .iter()
+            .find(|(name, _)| name == "graph.state")
+            .unwrap()
+            .1
+            .clone();
+        let state_references = references(&state);
+        assert_eq!(kinds(&state_references, "clip"), ["animation"]);
+    }
+
+    #[test]
+    fn checking_an_entry_rejects_out_of_range_and_mistyped_fields() {
+        assert!(
+            check_entry(
+                "materials",
+                &Toml::object([("alpha", Toml::from(0.5))]),
+                "m"
+            )
+            .is_ok()
+        );
+        assert!(
+            check_entry(
+                "materials",
+                &Toml::object([("alpha", Toml::from(1.5))]),
+                "m"
+            )
+            .is_err()
+        );
+        assert!(
+            check_entry(
+                "materials",
+                &Toml::object([("alpha", Toml::string("half"))]),
+                "m",
+            )
+            .is_err()
+        );
+        assert!(
+            check_entry(
+                "materials",
+                &Toml::object([("base_color", numbers(&[1.0, 0.2, 0.3]))]),
+                "m",
+            )
+            .is_ok()
+        );
+        assert!(
+            check_entry(
+                "materials",
+                &Toml::object([("base_color", numbers(&[2.0, 0.2, 0.3]))]),
+                "m",
+            )
+            .is_err()
+        );
+        assert!(
+            check_entry(
+                "graphs",
+                &Toml::object([("states", Toml::array(Vec::new()))]),
+                "g",
+            )
+            .is_ok()
+        );
+        assert!(
+            check_entry(
+                "graphs",
+                &Toml::object([("states", Toml::string("idle"))]),
+                "g",
+            )
+            .is_err()
+        );
     }
 }

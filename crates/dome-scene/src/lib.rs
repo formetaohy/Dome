@@ -6,6 +6,7 @@ mod component;
 mod diff;
 mod environment;
 pub mod field;
+mod field_schema;
 mod folder;
 mod graph;
 mod image;
@@ -41,6 +42,7 @@ pub use diff::diff;
 pub use dome_render::environment::Atmosphere;
 pub use environment::{EnvironmentEntry, EnvironmentSource};
 pub use field::Axis;
+pub use field_schema::{FieldRange, FieldType};
 pub use folder::{Folder, relative_path};
 pub use graph::{
     GraphAsset, GraphCondition, GraphEntry, GraphParameter, GraphState, GraphTransition,
@@ -66,8 +68,9 @@ pub use value::{Effect, Value};
 #[doc(hidden)]
 pub mod __private {
     pub use crate::{
-        Axis, ComponentField, ComponentFields, ComponentSpec, Effect, FieldDefault, ObservedBranch,
-        ObservedCondition, Reach, RuntimeAccess, RuntimeField, Scene, SceneValue, Value,
+        Axis, ComponentField, ComponentFields, ComponentSpec, Effect, FieldDefault, FieldRange,
+        FieldType, ObservedBranch, ObservedCondition, Reach, RuntimeAccess, RuntimeField, Scene,
+        SceneValue, Value,
     };
     pub use dome_toml::{Fields, Toml, floats};
 }

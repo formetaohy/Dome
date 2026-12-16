@@ -8,7 +8,7 @@ use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::field::{Axis, no_axis, number};
 use dome_scene::{
-    ComponentField, ComponentFields, ComponentSpec, Reach, ReferenceKind, RuntimeField,
+    ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, ReferenceKind, RuntimeField,
 };
 use dome_scene::{Effect, Value};
 use dome_toml::Toml;
@@ -24,11 +24,15 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "audio_bus",
     required: false,
     fields: &[
-        ComponentField::default("parent", FieldDefault::Text("")),
-        ComponentField::default("send", FieldDefault::Text("")),
-        ComponentField::required("gain_db"),
-        ComponentField::required("mute"),
-        ComponentField::required("send_db"),
+        ComponentField::default("parent", FieldDefault::Text(""))
+            .text()
+            .reference(ReferenceKind::AudioBus),
+        ComponentField::default("send", FieldDefault::Text(""))
+            .text()
+            .reference(ReferenceKind::AudioBus),
+        ComponentField::required("gain_db").number(FieldRange::between(-60.0, 12.0)),
+        ComponentField::required("mute").boolean(),
+        ComponentField::required("send_db").number(FieldRange::between(-60.0, 0.0)),
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
@@ -96,7 +100,7 @@ impl SceneComponent for AudioBusRef {
             "gain_db" => {
                 no_axis(axis, "the audio bus gain")?;
                 let gain = number(value, "the audio bus gain")?;
-                check_gain(gain)?;
+                check_gain(gain, "the audio bus")?;
                 self.gain_db = gain;
                 Ok(Effect::Value)
             }
@@ -108,7 +112,7 @@ impl SceneComponent for AudioBusRef {
             "send_db" => {
                 no_axis(axis, "the audio bus send")?;
                 let send = number(value, "the audio bus send")?;
-                check_send(send)?;
+                check_send(send, "the audio bus")?;
                 self.send_db = send;
                 Ok(Effect::Value)
             }
@@ -173,8 +177,9 @@ impl SceneComponent for AudioBusRef {
                 return Err(format!("the audio bus {node} {kind}s to itself"));
             }
         }
-        check_gain(self.gain_db).map_err(|error| format!("the audio bus {node} holds {error}"))?;
-        check_send(self.send_db).map_err(|error| format!("the audio bus {node} holds {error}"))?;
+        let what = format!("the audio bus {node}");
+        check_gain(self.gain_db, &what)?;
+        check_send(self.send_db, &what)?;
         Ok(())
     }
 
@@ -253,7 +258,7 @@ impl SceneComponent for AudioBusRef {
             "gain_db" => {
                 no_axis(axis, "the audio bus gain")?;
                 let gain = number(value, "the audio bus gain")?;
-                check_gain(gain)?;
+                check_gain(gain, "the audio bus")?;
                 bus.set_gain_db(gain);
             }
             "mute" => {
@@ -263,7 +268,7 @@ impl SceneComponent for AudioBusRef {
             "send_db" => {
                 no_axis(axis, "the audio bus send")?;
                 let send = number(value, "the audio bus send")?;
-                check_send(send)?;
+                check_send(send, "the audio bus")?;
                 bus.set_send_db(send);
             }
             _ => {
@@ -308,18 +313,10 @@ fn parse_optional(value: Toml, what: &str) -> Result<Option<AudioBusId>, String>
     Ok(Some(AudioBusId::new(id)))
 }
 
-fn check_gain(gain: f32) -> Result<(), String> {
-    if gain.is_finite() && (-60.0..=12.0).contains(&gain) {
-        Ok(())
-    } else {
-        Err(format!("the gain {gain} decibels"))
-    }
+fn check_gain(gain: f32, what: &str) -> Result<(), String> {
+    SPEC.check_number("gain_db", gain, what)
 }
 
-fn check_send(send: f32) -> Result<(), String> {
-    if send.is_finite() && (-60.0..=0.0).contains(&send) {
-        Ok(())
-    } else {
-        Err(format!("the send {send} decibels"))
-    }
+fn check_send(send: f32, what: &str) -> Result<(), String> {
+    SPEC.check_number("send_db", send, what)
 }

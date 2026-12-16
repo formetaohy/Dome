@@ -4,8 +4,8 @@ use dome_ecs::{Entity, World};
 use dome_math::Vec3;
 use dome_render::{DirectionalLight, effective_radiance};
 use dome_scene::Scene;
-use dome_scene::field::{Axis, no_axis, positive, unit, vector_toml, with_axis};
-use dome_scene::{ComponentField, ComponentFields, ComponentSpec, Reach, RuntimeField};
+use dome_scene::field::{Axis, no_axis, number, vector_toml, with_axis};
+use dome_scene::{ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_toml::{Toml, floats};
 
@@ -17,9 +17,9 @@ static RUNTIME_FIELDS: &[RuntimeField] = &[
 static OBSERVED_FIELDS: &[&str] = &["color", "intensity", "shadow_distance"];
 
 fn check(color: Vec3, intensity: f32, shadow_distance: f32, what: &str) -> Result<(), String> {
-    unit(color, &format!("the color of {what}"))?;
-    positive(intensity, &format!("the intensity of {what}"))?;
-    positive(shadow_distance, &format!("the shadow distance of {what}"))?;
+    SPEC.check_vector("color", color, what)?;
+    SPEC.check_number("intensity", intensity, what)?;
+    SPEC.check_number("shadow_distance", shadow_distance, what)?;
     Ok(())
 }
 
@@ -27,9 +27,9 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "directional_light",
     required: false,
     fields: &[
-        ComponentField::required("color"),
-        ComponentField::required("intensity"),
-        ComponentField::required("shadow_distance"),
+        ComponentField::required("color").vector(FieldRange::unit()),
+        ComponentField::required("intensity").number(FieldRange::positive()),
+        ComponentField::required("shadow_distance").number(FieldRange::positive()),
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
@@ -56,15 +56,17 @@ impl SceneComponent for DirectionalLight {
         match field {
             "color" => {
                 color = with_axis(color, axis, value, "the light color")?;
-                unit(color, "the light color")?;
+                SPEC.check_vector("color", color, "the directional light")?;
             }
             "intensity" => {
                 no_axis(axis, "the light intensity")?;
-                intensity = positive(value.number()?, "the light intensity")?;
+                intensity = number(value, "the directional light intensity")?;
+                SPEC.check_number("intensity", intensity, "the directional light")?;
             }
             "shadow_distance" => {
                 no_axis(axis, "the shadow distance")?;
-                shadow_distance = positive(value.number()?, "the shadow distance")?;
+                shadow_distance = number(value, "the directional light shadow distance")?;
+                SPEC.check_number("shadow_distance", shadow_distance, "the directional light")?;
             }
             _ => return Err(format!("the directional light holds no property {field}")),
         }

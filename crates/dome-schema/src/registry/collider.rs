@@ -8,10 +8,10 @@ use dome_math::Vec3;
 use dome_physics::{ALL_LAYERS, BodyKind, Collider, DEFAULT_ROLLING_FRICTION, LAYER_COUNT};
 use dome_scene::MeshId;
 use dome_scene::Scene;
-use dome_scene::field::{Axis, finite, no_axis, number, positive, vector_toml, whole, with_axis};
+use dome_scene::field::{Axis, no_axis, number, vector_toml, with_axis};
 use dome_scene::valid_id;
 use dome_scene::{
-    ComponentField, ComponentFields, ComponentSpec, FieldDefault, ObservedBranch,
+    ComponentField, ComponentFields, ComponentSpec, FieldDefault, FieldRange, ObservedBranch,
     ObservedCondition, Reach, ReferenceKind,
 };
 use dome_scene::{Effect, Value};
@@ -54,21 +54,26 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "collider",
     required: false,
     fields: &[
-        ComponentField::required("shape").domain("collider_shape"),
-        ComponentField::default("mesh", FieldDefault::Text("")),
-        ComponentField::required("radius"),
-        ComponentField::required("half_extents"),
-        ComponentField::required("half_height"),
-        ComponentField::required("center"),
-        ComponentField::required("friction"),
+        ComponentField::required("shape")
+            .text()
+            .domain("collider_shape"),
+        ComponentField::default("mesh", FieldDefault::Text(""))
+            .text()
+            .reference(ReferenceKind::Mesh),
+        ComponentField::required("radius").number(FieldRange::positive()),
+        ComponentField::required("half_extents").vector(FieldRange::positive()),
+        ComponentField::required("half_height").number(FieldRange::non_negative()),
+        ComponentField::required("center").vector(FieldRange::finite()),
+        ComponentField::required("friction").number(FieldRange::unit()),
         ComponentField::default(
             "rolling_friction",
             FieldDefault::Number(DEFAULT_ROLLING_FRICTION),
-        ),
-        ComponentField::required("restitution"),
-        ComponentField::required("sensor"),
-        ComponentField::required("layer"),
-        ComponentField::required("mask"),
+        )
+        .number(FieldRange::unit()),
+        ComponentField::required("restitution").number(FieldRange::unit()),
+        ComponentField::required("sensor").boolean(),
+        ComponentField::required("layer").whole(FieldRange::between(0.0, (LAYER_COUNT - 1) as f32)),
+        ComponentField::required("mask").whole(FieldRange::between(0.0, ALL_LAYERS as f32)),
     ],
     runtime_fields: &[],
     observed_fields: OBSERVED_FIELDS,
@@ -133,52 +138,43 @@ impl SceneComponent for ColliderRef {
             }
             "radius" => {
                 no_axis(axis, "the collider radius")?;
-                self.radius =
-                    positive(number(value, "the collider radius")?, "the collider radius")?;
+                let radius = number(value, "the collider radius")?;
+                SPEC.check_number("radius", radius, "the collider")?;
+                self.radius = radius;
             }
             "half_extents" => {
                 let half_extents =
                     with_axis(self.half_extents, axis, value, "the collider half extents")?;
-                for extent in half_extents.to_array() {
-                    positive(extent, "the collider half extent")?;
-                }
+                SPEC.check_vector("half_extents", half_extents, "the collider")?;
                 self.half_extents = half_extents;
             }
             "half_height" => {
                 no_axis(axis, "the collider half height")?;
                 let half_height = number(value, "the collider half height")?;
-                if half_height < 0.0 {
-                    return Err(format!("the collider holds the half height {half_height}"));
-                }
+                SPEC.check_number("half_height", half_height, "the collider")?;
                 self.half_height = half_height;
             }
             "center" => {
                 let center = with_axis(self.center, axis, value, "the collider center")?;
-                finite(center, "the collider center")?;
+                SPEC.check_vector("center", center, "the collider")?;
                 self.center = center;
             }
             "friction" => {
                 no_axis(axis, "the collider friction")?;
                 let friction = number(value, "the collider friction")?;
-                if !(0.0..=1.0).contains(&friction) {
-                    return Err(format!("the collider holds the friction {friction}"));
-                }
+                SPEC.check_number("friction", friction, "the collider")?;
                 self.friction = friction;
             }
             "rolling_friction" => {
                 no_axis(axis, "the collider rolling friction")?;
                 let rolling = number(value, "the collider rolling friction")?;
-                if !(0.0..=1.0).contains(&rolling) {
-                    return Err(format!("the collider holds the rolling friction {rolling}"));
-                }
+                SPEC.check_number("rolling_friction", rolling, "the collider")?;
                 self.rolling_friction = rolling;
             }
             "restitution" => {
                 no_axis(axis, "the collider restitution")?;
                 let restitution = number(value, "the collider restitution")?;
-                if !(0.0..=1.0).contains(&restitution) {
-                    return Err(format!("the collider holds the restitution {restitution}"));
-                }
+                SPEC.check_number("restitution", restitution, "the collider")?;
                 self.restitution = restitution;
             }
             "sensor" => {
@@ -187,20 +183,11 @@ impl SceneComponent for ColliderRef {
             }
             "layer" => {
                 no_axis(axis, "the collider layer")?;
-                let layer = match value {
-                    Value::Text(text) => text
-                        .parse::<u16>()
-                        .map_err(|_| format!("the collider holds the layer {text}"))?,
-                    other => whole(other, LAYER_COUNT - 1, "the collider layer")?,
-                };
-                if layer >= LAYER_COUNT {
-                    return Err(format!("the collider holds the layer {layer}"));
-                }
-                self.layer = layer;
+                self.layer = SPEC.whole("layer", value, "the collider")?;
             }
             "mask" => {
                 no_axis(axis, "the collider mask")?;
-                self.mask = whole(value, ALL_LAYERS, "the collider mask")?;
+                self.mask = SPEC.whole("mask", value, "the collider")?;
             }
             _ => return Err(format!("the collider holds no property {field}")),
         }
@@ -299,43 +286,20 @@ impl SceneComponent for ColliderRef {
                 "the collider of node {node} shares its transform with an animation",
             ));
         }
-        if !(self.radius.is_finite() && self.radius > 0.0) {
-            return Err(format!(
-                "the collider of node {node} holds the radius {}",
-                self.radius,
-            ));
-        }
-        for extent in self.half_extents.to_array() {
-            if !(extent.is_finite() && extent > 0.0) {
-                return Err(format!(
-                    "the collider of node {node} holds the half extent {extent}",
-                ));
-            }
-        }
-        if !(self.half_height.is_finite() && self.half_height >= 0.0) {
-            return Err(format!(
-                "the collider of node {node} holds the half height {}",
-                self.half_height,
-            ));
-        }
-        finite(self.center, &format!("the center of node {node}"))?;
-        if self.layer >= LAYER_COUNT {
-            return Err(format!(
-                "the collider of node {node} holds the layer {}",
-                self.layer,
-            ));
-        }
-        for (name, value) in [
+        let what = format!("the collider of node {node}");
+        for (field, value) in [
+            ("radius", self.radius),
+            ("half_height", self.half_height),
             ("friction", self.friction),
             ("rolling_friction", self.rolling_friction),
             ("restitution", self.restitution),
         ] {
-            if !(value.is_finite() && (0.0..=1.0).contains(&value)) {
-                return Err(format!(
-                    "the collider of node {node} holds the {name} {value}",
-                ));
-            }
+            SPEC.check_number(field, value, &what)?;
         }
+        SPEC.check_vector("half_extents", self.half_extents, &what)?;
+        SPEC.check_vector("center", self.center, &what)?;
+        SPEC.check_whole("layer", u64::from(self.layer), &what)?;
+        SPEC.check_whole("mask", u64::from(self.mask), &what)?;
         if self.shape == ShapeKind::Mesh {
             let mesh = self
                 .mesh

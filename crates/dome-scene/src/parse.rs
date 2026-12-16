@@ -109,6 +109,7 @@ fn read_models(value: Toml, what: &str) -> Result<Vec<ModelEntry>, String> {
 }
 
 fn model(value: Toml, what: &str) -> Result<ModelEntry, String> {
+    crate::asset_schema::check_entry("models", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let id = fields
         .need("id")?
@@ -137,6 +138,7 @@ fn sounds(value: Toml, what: &str) -> Result<Vec<SoundEntry>, String> {
 }
 
 fn sound(value: Toml, what: &str) -> Result<SoundEntry, String> {
+    crate::asset_schema::check_entry("sounds", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let id = fields
         .need("id")?
@@ -164,6 +166,7 @@ fn environments(value: Toml, what: &str) -> Result<Vec<EnvironmentEntry>, String
 }
 
 fn environment(value: Toml, what: &str) -> Result<EnvironmentEntry, String> {
+    crate::asset_schema::check_entry("environments", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let id = fields
         .need("id")?
@@ -199,6 +202,7 @@ fn environment(value: Toml, what: &str) -> Result<EnvironmentEntry, String> {
 }
 
 fn atmosphere_asset(value: Toml, what: &str) -> Result<Atmosphere, String> {
+    crate::asset_schema::check_entry("environment.atmosphere", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let sun_elevation = fields
         .need("sun_elevation")?
@@ -254,6 +258,7 @@ fn images(value: Toml, what: &str) -> Result<Vec<ImageEntry>, String> {
 }
 
 fn image(value: Toml, what: &str) -> Result<ImageEntry, String> {
+    crate::asset_schema::check_entry("images", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let id = fields
         .need("id")?
@@ -312,6 +317,7 @@ fn meshes(value: Toml, what: &str) -> Result<Vec<MeshEntry>, String> {
 }
 
 fn mesh(value: Toml, what: &str) -> Result<MeshEntry, String> {
+    crate::asset_schema::check_entry("meshes", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let id = fields
         .need("id")?
@@ -365,6 +371,7 @@ fn index_count(value: Toml, what: &str) -> Result<u32, String> {
 }
 
 fn vertex(value: Toml, what: &str) -> Result<Vertex, String> {
+    crate::asset_schema::check_entry("mesh.vertex", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let position = floats(fields.need("position")?, &format!("the position of {what}"))?;
     let normal = floats(fields.need("normal")?, &format!("the normal of {what}"))?;
@@ -402,6 +409,7 @@ fn animations(value: Toml, what: &str) -> Result<Vec<AnimationEntry>, String> {
 }
 
 fn animation(value: Toml, what: &str) -> Result<AnimationEntry, String> {
+    crate::asset_schema::check_entry("animations", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let id = fields
         .need("id")?
@@ -450,20 +458,18 @@ fn materials(value: Toml, what: &str) -> Result<Vec<MaterialEntry>, String> {
 }
 
 fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
+    crate::asset_schema::check_entry("materials", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let id = fields
         .need("id")?
         .string_value(&format!("the id of {what}"))?;
-    let base_color = color(
+    let base_color = vec3(
         fields.need("base_color")?,
         &format!("the base color of {what}"),
     )?;
     let alpha = fields
         .need("alpha")?
         .f32_value(&format!("the alpha of {what}"))?;
-    if !(0.0..=1.0).contains(&alpha) {
-        return Err(format!("the alpha of {what} lies outside the unit range"));
-    }
     let alpha_mode = alpha_mode(
         fields.need("alpha_mode")?,
         &format!("the alpha mode of {what}"),
@@ -471,11 +477,6 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
     let alpha_cutoff = fields
         .need("alpha_cutoff")?
         .f32_value(&format!("the alpha cutoff of {what}"))?;
-    if !(0.0..=1.0).contains(&alpha_cutoff) {
-        return Err(format!(
-            "the alpha cutoff of {what} lies outside the unit range",
-        ));
-    }
     let double_sided = match fields.take("double_sided") {
         Some(value) => value.boolean_value(&format!("the double sided flag of {what}"))?,
         None => false,
@@ -496,7 +497,7 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
     let occlusion_strength = fields
         .need("occlusion_strength")?
         .f32_value(&format!("the occlusion strength of {what}"))?;
-    let emissive = color(fields.need("emissive")?, &format!("the emissive of {what}"))?;
+    let emissive = vec3(fields.need("emissive")?, &format!("the emissive of {what}"))?;
     let emissive_image = material_texture(&mut fields, "emissive", what)?;
     let emissive_strength = match fields.take("emissive_strength") {
         Some(value) => value.f32_value(&format!("the emissive strength of {what}"))?,
@@ -536,7 +537,7 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
         None => 1.0,
     };
     let sheen_color = match fields.take("sheen_color") {
-        Some(value) => color(value, &format!("the sheen color of {what}"))?,
+        Some(value) => vec3(value, &format!("the sheen color of {what}"))?,
         None => dome_math::Vec3::ZERO,
     };
     let sheen_roughness = match fields.take("sheen_roughness") {
@@ -569,7 +570,7 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
     };
     let thickness_image = material_texture(&mut fields, "thickness", what)?;
     let attenuation_color = match fields.take("attenuation_color") {
-        Some(value) => color(value, &format!("the attenuation color of {what}"))?,
+        Some(value) => vec3(value, &format!("the attenuation color of {what}"))?,
         None => dome_math::Vec3::ONE,
     };
     let attenuation_distance = match fields.take("attenuation_distance") {
@@ -694,6 +695,7 @@ fn texture_coordinate(value: Toml, what: &str) -> Result<TextureCoordinate, Stri
 }
 
 fn texture_transform(value: Toml, what: &str) -> Result<TextureTransform, String> {
+    crate::asset_schema::check_entry("material.texture_transform", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let offset = match fields.take("offset") {
         Some(value) => Vec2::from_array(floats(value, &format!("the offset of {what}"))?),
@@ -731,19 +733,6 @@ fn image_field(value: Option<Toml>, what: &str) -> Result<Option<ImageId>, Strin
 fn alpha_mode(value: Toml, what: &str) -> Result<AlphaMode, String> {
     let name = value.string_value(what)?;
     AlphaMode::of(&name).ok_or_else(|| format!("{what} holds the mode {name}"))
-}
-
-fn color(value: Toml, what: &str) -> Result<Vec3, String> {
-    let color = vec3(value, what)?;
-    if !(0.0..=1.0).contains(&color.x)
-        || !(0.0..=1.0).contains(&color.y)
-        || !(0.0..=1.0).contains(&color.z)
-    {
-        return Err(format!(
-            "{what} holds the color {color:?} outside the unit cube",
-        ));
-    }
-    Ok(color)
 }
 
 fn filter(value: Toml, what: &str) -> Result<dome_render::FilterMode, String> {

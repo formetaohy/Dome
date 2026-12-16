@@ -277,12 +277,18 @@ fn component_rule(scene: &Scene, node: &Node, what: &str) -> Result<(), String> 
         }
     }
     for (name, component) in node.components() {
-        if scene.schema.spec(name).is_none() {
+        let Some(spec) = scene.schema.spec(name) else {
             return Err(format!(
                 "{what} holds the component {name} on node {}, which its schema does not hold",
                 node.id,
             ));
-        }
+        };
+        spec.check(
+            scene,
+            &component.observed(),
+            &format!("the {name} of node {}", node.id),
+        )
+        .map_err(|error| format!("{what}: {error}"))?;
         component
             .validate(scene, &node.id)
             .map_err(|error| format!("{what}: {error}"))?;
@@ -407,154 +413,11 @@ fn mesh_rule(scene: &Scene, mesh: &MeshEntry, what: &str) -> Result<(), String> 
 }
 
 fn material_rule(scene: &Scene, material: &MaterialEntry, what: &str) -> Result<(), String> {
-    if !(0.0..=1.0).contains(&material.asset.alpha) {
-        return Err(format!(
-            "{what} holds the material {} of alpha {}",
-            material.id, material.asset.alpha,
-        ));
-    }
-    if !(0.0..=1.0).contains(&material.asset.alpha_cutoff) {
-        return Err(format!(
-            "{what} holds the material {} of alpha cutoff {}",
-            material.id, material.asset.alpha_cutoff,
-        ));
-    }
-    if !(0.0..=1.0).contains(&material.asset.metallic) {
-        return Err(format!(
-            "{what} holds the material {} of metallic {}",
-            material.id, material.asset.metallic,
-        ));
-    }
-    if !(0.0..=1.0).contains(&material.asset.roughness) {
-        return Err(format!(
-            "{what} holds the material {} of roughness {}",
-            material.id, material.asset.roughness,
-        ));
-    }
-    if !material.asset.normal_scale.is_finite() {
-        return Err(format!(
-            "{what} holds the material {} of normal scale {}",
-            material.id, material.asset.normal_scale,
-        ));
-    }
-    if !material.asset.emissive_strength.is_finite() || material.asset.emissive_strength < 0.0 {
-        return Err(format!(
-            "{what} holds the material {} of emissive strength {}",
-            material.id, material.asset.emissive_strength,
-        ));
-    }
-    if !(0.0..=1.0).contains(&material.asset.clearcoat)
-        || !(0.0..=1.0).contains(&material.asset.clearcoat_roughness)
-    {
-        return Err(format!(
-            "{what} holds the material {} of clearcoat {} and clearcoat roughness {}",
-            material.id, material.asset.clearcoat, material.asset.clearcoat_roughness,
-        ));
-    }
-    if !(0.0..=1.0).contains(&material.asset.dielectric) {
-        return Err(format!(
-            "{what} holds the material {} of dielectric reflectance {}",
-            material.id, material.asset.dielectric,
-        ));
-    }
-    if !(0.0..=1.0).contains(&material.asset.specular)
-        || !(0.0..=1.0).contains(&material.asset.sheen_roughness)
-        || !(0.0..=1.0).contains(&material.asset.anisotropy)
-    {
-        return Err(format!(
-            "{what} holds the material {} of specular {} sheen roughness {} anisotropy {}",
-            material.id,
-            material.asset.specular,
-            material.asset.sheen_roughness,
-            material.asset.anisotropy,
-        ));
-    }
-    if !(material.asset.specular_color.x >= 0.0
-        && material.asset.specular_color.y >= 0.0
-        && material.asset.specular_color.z >= 0.0
-        && material.asset.specular_color.x.is_finite()
-        && material.asset.specular_color.y.is_finite()
-        && material.asset.specular_color.z.is_finite())
-    {
-        return Err(format!(
-            "{what} holds the material {} of specular color {:?}",
-            material.id, material.asset.specular_color,
-        ));
-    }
-    if !material.asset.clearcoat_normal_scale.is_finite() {
-        return Err(format!(
-            "{what} holds the material {} of clearcoat normal scale {}",
-            material.id, material.asset.clearcoat_normal_scale,
-        ));
-    }
-    if !material.asset.anisotropy_rotation.is_finite() {
-        return Err(format!(
-            "{what} holds the material {} of anisotropy rotation {}",
-            material.id, material.asset.anisotropy_rotation,
-        ));
-    }
-    if !(0.0..=1.0).contains(&material.asset.transmission)
-        || !material.asset.ior.is_finite()
-        || material.asset.ior < 1.0
-        || !material.asset.thickness.is_finite()
-        || material.asset.thickness < 0.0
-        || material.asset.attenuation_distance.is_nan()
-        || material.asset.attenuation_distance <= 0.0
-    {
-        return Err(format!(
-            "{what} holds the material {} of transmission {} at index of refraction {} and thickness {} over attenuation distance {}",
-            material.id,
-            material.asset.transmission,
-            material.asset.ior,
-            material.asset.thickness,
-            material.asset.attenuation_distance,
-        ));
-    }
-    if !(0.0..=1.0).contains(&material.asset.iridescence)
-        || !material.asset.iridescence_ior.is_finite()
-        || material.asset.iridescence_ior < 1.0
-        || !material.asset.iridescence_thickness_minimum.is_finite()
-        || material.asset.iridescence_thickness_minimum < 0.0
-        || !material.asset.iridescence_thickness_maximum.is_finite()
-        || material.asset.iridescence_thickness_maximum < 0.0
-    {
-        return Err(format!(
-            "{what} holds the material {} of iridescence {} at index of refraction {} over thickness {}..{}",
-            material.id,
-            material.asset.iridescence,
-            material.asset.iridescence_ior,
-            material.asset.iridescence_thickness_minimum,
-            material.asset.iridescence_thickness_maximum,
-        ));
-    }
-    if !material.asset.dispersion.is_finite() || material.asset.dispersion < 0.0 {
-        return Err(format!(
-            "{what} holds the material {} of dispersion {}",
-            material.id, material.asset.dispersion,
-        ));
-    }
-    if !(0.0..=1.0).contains(&material.asset.occlusion_strength) {
-        return Err(format!(
-            "{what} holds the material {} of occlusion strength {}",
-            material.id, material.asset.occlusion_strength,
-        ));
-    }
-    for (name, color) in [
-        ("base color", material.asset.base_color),
-        ("emissive", material.asset.emissive),
-        ("sheen color", material.asset.sheen_color),
-        ("attenuation color", material.asset.attenuation_color),
-    ] {
-        if !(0.0..=1.0).contains(&color.x)
-            || !(0.0..=1.0).contains(&color.y)
-            || !(0.0..=1.0).contains(&color.z)
-        {
-            return Err(format!(
-                "{what} holds the material {} of {name} {color:?} outside the unit cube",
-                material.id,
-            ));
-        }
-    }
+    crate::asset_schema::check_entry(
+        "materials",
+        &material_fields(&material.asset),
+        &format!("the material {} of {what}", material.id),
+    )?;
     for held in material.asset.textures().into_iter().flatten() {
         if scene.image_index(held.image.as_str()).is_none() {
             return Err(format!(
@@ -564,6 +427,75 @@ fn material_rule(scene: &Scene, material: &MaterialEntry, what: &str) -> Result<
         }
     }
     Ok(())
+}
+
+fn material_fields(asset: &crate::material::MaterialAsset) -> dome_toml::Toml {
+    let vector = |value: dome_math::Vec3| crate::field::vector_toml(value.to_array());
+    let distance = if asset.attenuation_distance.is_finite() {
+        dome_toml::Toml::from(asset.attenuation_distance)
+    } else {
+        dome_toml::Toml::infinite()
+    };
+    dome_toml::Toml::object([
+        ("base_color", vector(asset.base_color)),
+        ("alpha", dome_toml::Toml::from(asset.alpha)),
+        ("alpha_cutoff", dome_toml::Toml::from(asset.alpha_cutoff)),
+        ("double_sided", dome_toml::Toml::boolean(asset.double_sided)),
+        ("metallic", dome_toml::Toml::from(asset.metallic)),
+        ("roughness", dome_toml::Toml::from(asset.roughness)),
+        ("normal_scale", dome_toml::Toml::from(asset.normal_scale)),
+        (
+            "occlusion_strength",
+            dome_toml::Toml::from(asset.occlusion_strength),
+        ),
+        ("emissive", vector(asset.emissive)),
+        (
+            "emissive_strength",
+            dome_toml::Toml::from(asset.emissive_strength),
+        ),
+        ("dielectric", dome_toml::Toml::from(asset.dielectric)),
+        ("unlit", dome_toml::Toml::boolean(asset.unlit)),
+        ("clearcoat", dome_toml::Toml::from(asset.clearcoat)),
+        (
+            "clearcoat_roughness",
+            dome_toml::Toml::from(asset.clearcoat_roughness),
+        ),
+        (
+            "clearcoat_normal_scale",
+            dome_toml::Toml::from(asset.clearcoat_normal_scale),
+        ),
+        ("specular", dome_toml::Toml::from(asset.specular)),
+        ("specular_color", vector(asset.specular_color)),
+        ("sheen_color", vector(asset.sheen_color)),
+        (
+            "sheen_roughness",
+            dome_toml::Toml::from(asset.sheen_roughness),
+        ),
+        ("anisotropy", dome_toml::Toml::from(asset.anisotropy)),
+        (
+            "anisotropy_rotation",
+            dome_toml::Toml::from(asset.anisotropy_rotation),
+        ),
+        ("ior", dome_toml::Toml::from(asset.ior)),
+        ("transmission", dome_toml::Toml::from(asset.transmission)),
+        ("thickness", dome_toml::Toml::from(asset.thickness)),
+        ("attenuation_color", vector(asset.attenuation_color)),
+        ("attenuation_distance", distance),
+        ("iridescence", dome_toml::Toml::from(asset.iridescence)),
+        (
+            "iridescence_ior",
+            dome_toml::Toml::from(asset.iridescence_ior),
+        ),
+        (
+            "iridescence_thickness_minimum",
+            dome_toml::Toml::from(asset.iridescence_thickness_minimum),
+        ),
+        (
+            "iridescence_thickness_maximum",
+            dome_toml::Toml::from(asset.iridescence_thickness_maximum),
+        ),
+        ("dispersion", dome_toml::Toml::from(asset.dispersion)),
+    ])
 }
 
 fn unique<'a, T: Identified + 'a>(

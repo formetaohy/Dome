@@ -3,8 +3,8 @@ use crate::component::SceneComponent;
 use dome_ecs::{Entity, World};
 use dome_render::Camera;
 use dome_scene::Scene;
-use dome_scene::field::{Axis, no_axis, positive};
-use dome_scene::{ComponentField, ComponentFields, ComponentSpec, Reach, RuntimeField};
+use dome_scene::field::{Axis, no_axis};
+use dome_scene::{ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_toml::Toml;
 
@@ -16,13 +16,10 @@ static RUNTIME_FIELDS: &[RuntimeField] = &[
 static OBSERVED_FIELDS: &[&str] = &["vertical_fov", "near", "far"];
 
 fn check(fov: f32, near: f32, far: f32, what: &str) -> Result<(), String> {
-    if !(1.0..=179.0).contains(&fov) {
-        return Err(format!("{what} holds the fov {fov}"));
-    }
-    if !(near.is_finite() && near >= dome_render::abi::MIN_NEAR_PLANE) {
-        return Err(format!("{what} holds the near {near}"));
-    }
-    if !(far.is_finite() && far > near) {
+    SPEC.check_number("vertical_fov", fov, what)?;
+    SPEC.check_number("near", near, what)?;
+    SPEC.check_number("far", far, what)?;
+    if far <= near {
         return Err(format!("{what} holds the near {near} and far {far}"));
     }
     Ok(())
@@ -34,9 +31,11 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "camera",
     required: false,
     fields: &[
-        ComponentField::required("vertical_fov"),
-        ComponentField::required("near"),
-        ComponentField::required("far"),
+        ComponentField::required("vertical_fov").number(FieldRange::between(1.0, 179.0)),
+        ComponentField::required("near")
+            .number(FieldRange::at_least(dome_render::abi::MIN_NEAR_PLANE)),
+        ComponentField::required("far")
+            .number(FieldRange::greater_than(dome_render::abi::MIN_NEAR_PLANE)),
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
@@ -64,8 +63,8 @@ impl SceneComponent for Camera {
         let mut far = self.far;
         match field {
             "vertical_fov" => fov = number,
-            "near" => near = positive(number, "the camera near")?,
-            "far" => far = positive(number, "the camera far")?,
+            "near" => near = number,
+            "far" => far = number,
             _ => return Err(format!("the camera holds no property {field}")),
         }
         check(fov, near, far, "the camera")?;

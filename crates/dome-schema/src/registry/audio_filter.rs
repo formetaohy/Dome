@@ -5,7 +5,7 @@ use dome_audio::{AudioFilter as Held, FilterKind};
 use dome_ecs::{Entity, World};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, number};
-use dome_scene::{ComponentField, ComponentFields, ComponentSpec, Reach, RuntimeField};
+use dome_scene::{ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_toml::Toml;
 
@@ -22,11 +22,13 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "audio_filter",
     required: false,
     fields: &[
-        ComponentField::required("enabled"),
-        ComponentField::required("kind").domain("audio_filter_kind"),
-        ComponentField::required("frequency"),
-        ComponentField::required("q"),
-        ComponentField::required("gain_db"),
+        ComponentField::required("enabled").boolean(),
+        ComponentField::required("kind")
+            .text()
+            .domain("audio_filter_kind"),
+        ComponentField::required("frequency").number(FieldRange::between(20.0, 20_000.0)),
+        ComponentField::required("q").number(FieldRange::between(0.1, 10.0)),
+        ComponentField::required("gain_db").number(FieldRange::between(-24.0, 24.0)),
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
@@ -254,25 +256,13 @@ impl SceneComponent for AudioFilterRef {
 }
 
 fn check_frequency(frequency: f32) -> Result<(), String> {
-    if frequency.is_finite() && (20.0..=20_000.0).contains(&frequency) {
-        Ok(())
-    } else {
-        Err(format!("the audio filter holds the frequency {frequency}"))
-    }
+    SPEC.check_number("frequency", frequency, "the audio filter")
 }
 
 fn check_q(q: f32) -> Result<(), String> {
-    if q.is_finite() && (0.1..=10.0).contains(&q) {
-        Ok(())
-    } else {
-        Err(format!("the audio filter holds the q {q}"))
-    }
+    SPEC.check_number("q", q, "the audio filter")
 }
 
 fn check_gain(gain: f32) -> Result<(), String> {
-    if gain.is_finite() && (-24.0..=24.0).contains(&gain) {
-        Ok(())
-    } else {
-        Err(format!("the audio filter holds the gain {gain} decibels"))
-    }
+    SPEC.check_number("gain_db", gain, "the audio filter")
 }
