@@ -108,6 +108,42 @@ impl Registry {
                 );
             }
         }
+        let mut names = Vec::new();
+        for access in T::ACCESS {
+            assert!(
+                spec.observed_field(access.name).is_some(),
+                "the {} component access table names the unknown field {}",
+                spec.name,
+                access.name,
+            );
+            assert!(
+                !names.contains(&access.name),
+                "the {} component access table names the field {} twice",
+                spec.name,
+                access.name,
+            );
+            names.push(access.name);
+        }
+        let mut expected = spec
+            .fields
+            .iter()
+            .map(|field| field.name)
+            .chain(
+                spec.runtime_fields
+                    .iter()
+                    .filter(|field| !field.pattern.ends_with(".*"))
+                    .map(|field| field.pattern),
+            )
+            .chain(spec.observed_derived.iter().map(|field| field.name))
+            .collect::<Vec<_>>();
+        expected.sort_unstable();
+        expected.dedup();
+        names.sort_unstable();
+        assert_eq!(
+            names, expected,
+            "the {} component access table misses or adds a field",
+            spec.name,
+        );
         self.specs.push(spec);
         self.registrations.push(ComponentRegistration {
             spec,
@@ -748,7 +784,7 @@ nodes = [
                     .iter()
                     .map(|field| (field.name, sample_field(spec, field))),
             );
-            let component = registry
+            let mut component = registry
                 .parse(spec.name, explicit, "the sample component")
                 .unwrap_or_else(|error| panic!("{}: {error}", spec.name));
             let observed = component
@@ -761,6 +797,23 @@ nodes = [
                     "the {} component observes the unknown field {name}",
                     spec.name,
                 );
+            }
+            assert_eq!(component.read("__missing"), None, "{}", spec.name);
+            let error = component
+                .write("__missing", None, &Value::Bool(false))
+                .expect_err("an unknown component field fails fast");
+            assert!(error.contains("__missing"), "{}: {error}", spec.name);
+            for field in spec.runtime_fields {
+                if field.access == RuntimeAccess::ReadOnly {
+                    let error = component
+                        .write(field.pattern, None, &Value::Number(1.0))
+                        .expect_err("a read-only runtime field rejects writes");
+                    assert!(
+                        error.contains("read-only") || error.contains("holds no property"),
+                        "{}: {error}",
+                        spec.name,
+                    );
+                }
             }
             let defaulted = Toml::object(
                 spec.fields

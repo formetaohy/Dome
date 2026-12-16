@@ -216,3 +216,19 @@ keys!(
     F34,
     F35,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_names_roundtrip_and_stay_unique() {
+        let mut seen = std::collections::HashSet::new();
+        for name in KEY_NAMES {
+            assert!(seen.insert(*name), "the key name {name} repeats");
+            let code = key_code(name).expect("every listed key parses");
+            assert_eq!(key_name(code), *name);
+        }
+        assert_eq!(key_code("NoSuchKey"), None);
+    }
+}

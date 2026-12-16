@@ -396,15 +396,12 @@ fn material_rule(scene: &Scene, material: &MaterialEntry, what: &str) -> Result<
     let transform_access = crate::asset_schema::access("material.texture_transform");
     for slot in dome_material::TextureSlot::ALL {
         if let Some(texture) = material.asset.texture(slot) {
-            let transform_what = format!("the {} transform of {what}", slot.name());
-            for (name, value) in crate::structured::texture_transform_fields(texture.transform) {
-                transform_access.check_scene(
-                    scene,
-                    name,
-                    &value,
-                    &format!("the {name} of {transform_what}"),
-                )?;
-            }
+            crate::check_structured(
+                scene,
+                &transform_access,
+                &texture.transform,
+                &format!("the {} transform of {what}", slot.name()),
+            )?;
         }
     }
     Ok(())
@@ -441,6 +438,36 @@ mod tests {
     };
     use dome_material::{TextureCoordinate, TextureTransform};
     use dome_math::Vec2;
+    use std::sync::Arc;
+
+    struct EmptySchema;
+
+    impl crate::Schema for EmptySchema {
+        fn specs(&self) -> &[&'static crate::ComponentSpec] {
+            &[]
+        }
+
+        fn spec(&self, _name: &str) -> Option<&'static crate::ComponentSpec> {
+            None
+        }
+
+        fn parse(
+            &self,
+            _name: &str,
+            _value: dome_toml::Toml,
+            _what: &str,
+        ) -> Result<Box<dyn crate::component::Component>, String> {
+            Err(String::from("the empty schema holds no components"))
+        }
+
+        fn create(
+            &self,
+            _scene: &Scene,
+            _name: &str,
+        ) -> Result<Box<dyn crate::component::Component>, String> {
+            Err(String::from("the empty schema holds no components"))
+        }
+    }
 
     fn full_material() -> MaterialEntry {
         let mut asset = crate::material::MaterialAsset::default();
@@ -543,6 +570,12 @@ mod tests {
             visited(&crate::Atmosphere::default()),
             declared("environment.atmosphere")
         );
+        let transform = TextureTransform {
+            offset: Vec2::new(0.25, 0.5),
+            rotation: 0.5,
+            scale: Vec2::new(2.0, 3.0),
+        };
+        assert_eq!(visited(&transform), declared("material.texture_transform"));
     }
 
     #[test]
@@ -665,7 +698,6 @@ mod tests {
             entry.visit_fields(&mut fields);
             fields
         };
-        let access = crate::asset_schema::access("material.texture_transform");
         let mut transforms = 0;
         for slot in dome_material::TextureSlot::ALL {
             let name = format!("{}_transform", slot.name());
@@ -674,17 +706,44 @@ mod tests {
                 .find(|(held, _)| *held == name)
                 .expect("the material visits every texture transform");
             assert_eq!(transform.1, FieldValue::Object);
-            let texture = entry
-                .asset
-                .texture(slot)
-                .expect("every slot holds its texture");
-            for (field, value) in crate::structured::texture_transform_fields(texture.transform) {
-                access
-                    .check(field, &value, "the texture transform")
-                    .expect("every material texture transform validates");
-            }
             transforms += 1;
         }
         assert_eq!(transforms, dome_material::TextureSlot::COUNT);
+        let mut scene = Scene::new(".", Arc::new(EmptySchema));
+        Arc::get_mut(&mut scene.images)
+            .expect("the fresh scene owns its image table")
+            .push(ImageEntry::new("img", "assets/a.png"));
+        let what = "the material";
+        material_rule(&scene, &entry, what).expect("every material texture transform validates");
+        for (field, invalid) in [
+            (
+                "offset",
+                TextureTransform {
+                    offset: Vec2::new(f32::NAN, 0.0),
+                    ..TextureTransform::IDENTITY
+                },
+            ),
+            (
+                "rotation",
+                TextureTransform {
+                    rotation: f32::INFINITY,
+                    ..TextureTransform::IDENTITY
+                },
+            ),
+            (
+                "scale",
+                TextureTransform {
+                    scale: Vec2::new(f32::NEG_INFINITY, 1.0),
+                    ..TextureTransform::IDENTITY
+                },
+            ),
+        ] {
+            let mut asset = entry.asset.clone();
+            asset.textures[dome_material::TextureSlot::BaseColor.index()] =
+                Some(MaterialTexture::new(ImageId::new("img")).transform(invalid));
+            let error = material_rule(&scene, &MaterialEntry::new("m", asset), what)
+                .expect_err("an invalid transform field is rejected");
+            assert!(error.contains(field), "{error}");
+        }
     }
 }

@@ -1,5 +1,5 @@
 use crate::assets::Assets;
-use crate::component::SceneComponent;
+use crate::component::{SceneComponent, component_access};
 use crate::environment::EnvironmentRef;
 use dome_ecs::{Entity, World};
 use dome_render::Environment;
@@ -69,80 +69,62 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     reach: Reach::World,
 };
 
+component_access!(
+    EnvironmentRef;
+    "environment": |held: &EnvironmentRef| Some(Value::Text(String::from(held.environment.as_str()))) => Some(|held: &mut EnvironmentRef, axis, value| {
+        held.environment = EnvironmentId::write(&held.environment, axis, value, "the environment")?;
+        Ok(Effect::Structure)
+    }),
+    "intensity": |held: &EnvironmentRef| Some(Value::Number(held.intensity)) => Some(|held: &mut EnvironmentRef, axis, value| {
+        no_axis(axis, "the environment intensity")?;
+        held.intensity = value.number()?;
+        Ok(Effect::Value)
+    }),
+    "sky": |held: &EnvironmentRef| Some(Value::Bool(held.sky)) => Some(|held: &mut EnvironmentRef, axis, value| {
+        no_axis(axis, "the environment sky")?;
+        held.sky = value.boolean()?;
+        Ok(Effect::Value)
+    }),
+    "local": |held: &EnvironmentRef| Some(Value::Bool(held.local)) => Some(|held: &mut EnvironmentRef, axis, value| {
+        no_axis(axis, "the environment local")?;
+        held.local = value.boolean()?;
+        Ok(Effect::Value)
+    }),
+    "blend": |held: &EnvironmentRef| Some(Value::Number(held.blend)) => Some(|held: &mut EnvironmentRef, axis, value| {
+        no_axis(axis, "the environment blend")?;
+        held.blend = value.number()?;
+        Ok(Effect::Value)
+    }),
+    "fog_density": |held: &EnvironmentRef| Some(Value::Number(held.fog_density)) => Some(|held: &mut EnvironmentRef, axis, value| {
+        no_axis(axis, "the environment fog density")?;
+        held.fog_density = number(value, "the environment fog density")?;
+        Ok(Effect::Value)
+    }),
+    "fog_height": |held: &EnvironmentRef| Some(Value::Number(held.fog_height)) => Some(|held: &mut EnvironmentRef, axis, value| {
+        no_axis(axis, "the environment fog height")?;
+        held.fog_height = number(value, "the environment fog height")?;
+        Ok(Effect::Value)
+    }),
+    "fog_scale": |held: &EnvironmentRef| Some(Value::Number(held.fog_scale)) => Some(|held: &mut EnvironmentRef, axis, value| {
+        no_axis(axis, "the environment fog scale")?;
+        held.fog_scale = number(value, "the environment fog scale")?;
+        Ok(Effect::Value)
+    }),
+    "fog_color": |held: &EnvironmentRef| Some(Value::Vector(held.fog_color)) => Some(|held: &mut EnvironmentRef, axis, value| {
+        held.fog_color = with_axis(held.fog_color, axis, value, "the environment fog color")?;
+        Ok(Effect::Value)
+    }),
+    "fog_volume": |held: &EnvironmentRef| Some(Value::Number(held.fog_volume)) => Some(|held: &mut EnvironmentRef, axis, value| {
+        no_axis(axis, "the environment volumetric fog density")?;
+        held.fog_volume = number(value, "the environment volumetric fog density")?;
+        Ok(Effect::Value)
+    }),
+);
+
 impl SceneComponent for EnvironmentRef {
     const SPEC: &'static ComponentSpec = &SPEC;
 
-    fn read(&self, field: &str) -> Option<Value> {
-        Some(match field {
-            "environment" => Value::Text(String::from(self.environment.as_str())),
-            "intensity" => Value::Number(self.intensity),
-            "sky" => Value::Bool(self.sky),
-            "local" => Value::Bool(self.local),
-            "blend" => Value::Number(self.blend),
-            "fog_density" => Value::Number(self.fog_density),
-            "fog_height" => Value::Number(self.fog_height),
-            "fog_scale" => Value::Number(self.fog_scale),
-            "fog_color" => Value::Vector(self.fog_color),
-            "fog_volume" => Value::Number(self.fog_volume),
-            _ => return None,
-        })
-    }
-
-    fn write(&mut self, field: &str, axis: Option<Axis>, value: &Value) -> Result<Effect, String> {
-        match field {
-            "environment" => {
-                self.environment =
-                    EnvironmentId::write(&self.environment, axis, value, "the environment")?;
-                Ok(Effect::Structure)
-            }
-            "intensity" => {
-                no_axis(axis, "the environment intensity")?;
-                self.intensity = value.number()?;
-                Ok(Effect::Value)
-            }
-            "sky" => {
-                no_axis(axis, "the environment sky")?;
-                self.sky = value.boolean()?;
-                Ok(Effect::Value)
-            }
-            "local" => {
-                no_axis(axis, "the environment local")?;
-                self.local = value.boolean()?;
-                Ok(Effect::Value)
-            }
-            "blend" => {
-                no_axis(axis, "the environment blend")?;
-                self.blend = value.number()?;
-                Ok(Effect::Value)
-            }
-            "fog_density" => {
-                no_axis(axis, "the environment fog density")?;
-                self.fog_density = number(value, "the environment fog density")?;
-                Ok(Effect::Value)
-            }
-            "fog_height" => {
-                no_axis(axis, "the environment fog height")?;
-                self.fog_height = number(value, "the environment fog height")?;
-                Ok(Effect::Value)
-            }
-            "fog_scale" => {
-                no_axis(axis, "the environment fog scale")?;
-                self.fog_scale = number(value, "the environment fog scale")?;
-                Ok(Effect::Value)
-            }
-            "fog_color" => {
-                self.fog_color =
-                    with_axis(self.fog_color, axis, value, "the environment fog color")?;
-                Ok(Effect::Value)
-            }
-            "fog_volume" => {
-                no_axis(axis, "the environment volumetric fog density")?;
-                self.fog_volume = number(value, "the environment volumetric fog density")?;
-                Ok(Effect::Value)
-            }
-            _ => Err(format!("the environment holds no property {field}")),
-        }
-    }
+    const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
     fn install(
         &self,

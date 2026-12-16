@@ -90,4 +90,16 @@ impl EntityAllocator {
                 generation: slot.generation,
             })
     }
+
+    pub(crate) fn feed_state(&self, state: &mut crate::StateHasher) {
+        state.feed_u64(self.slots.len() as u64);
+        for slot in &self.slots {
+            state.feed_bool(slot.alive);
+            state.feed_u64(slot.generation);
+        }
+        state.feed_u64(self.free.len() as u64);
+        for index in &self.free {
+            state.feed_u32(*index);
+        }
+    }
 }

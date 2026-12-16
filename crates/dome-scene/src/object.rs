@@ -309,18 +309,33 @@ pub fn check_field_scene(
 
 pub struct ObjectAccess {
     fields: Vec<FieldMetadata<'static>>,
+    required: &'static [&'static str],
     domains: &'static [EnumDomain],
 }
 
 impl ObjectAccess {
-    pub fn new(fields: Vec<FieldMetadata<'static>>, domains: &'static [EnumDomain]) -> Self {
-        for required in fields.iter() {
+    pub fn new(
+        fields: Vec<FieldMetadata<'static>>,
+        domains: &'static [EnumDomain],
+        required: &'static [&'static str],
+    ) -> Self {
+        for field in fields.iter() {
             assert!(
-                !required.name.is_empty(),
+                !field.name.is_empty(),
                 "an object schema field holds a name",
             );
         }
-        Self { fields, domains }
+        for name in required {
+            assert!(
+                fields.iter().any(|field| field.name == *name),
+                "the object schema requires no field named {name}",
+            );
+        }
+        Self {
+            fields,
+            required,
+            domains,
+        }
     }
 
     pub fn field(&self, name: &str) -> &FieldMetadata<'static> {
@@ -328,6 +343,10 @@ impl ObjectAccess {
             .iter()
             .find(|field| field.name == name)
             .unwrap_or_else(|| panic!("the object schema holds no field {name}"))
+    }
+
+    pub fn required(&self) -> &'static [&'static str] {
+        self.required
     }
 
     pub fn check(&self, field: &str, value: &FieldValue, what: &str) -> Result<(), String> {
@@ -359,6 +378,15 @@ pub fn check_structured(
 ) -> Result<(), String> {
     let mut fields = Vec::new();
     entry.visit_fields(&mut fields);
+    for name in access.required() {
+        assert!(
+            access.fields.iter().any(|field| field.name == *name),
+            "the object schema requires an undeclared field {name}",
+        );
+        if !fields.iter().any(|(held, _)| held == name) {
+            return Err(format!("{what} holds no {name}"));
+        }
+    }
     for (name, value) in fields {
         let field_what = format!("the {name} of {what}");
         access.check_scene(scene, name, &value, &field_what)?;

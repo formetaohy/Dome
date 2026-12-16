@@ -1,5 +1,5 @@
 use crate::assets::Assets;
-use crate::component::SceneComponent;
+use crate::component::{SceneComponent, component_access};
 use crate::node::SkinRef;
 use dome_ecs::Parent;
 use dome_ecs::{Entity, World};
@@ -7,7 +7,6 @@ use dome_render::{Skin, SkinAnchor};
 use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::SkinId;
-use dome_scene::field::Axis;
 use dome_scene::{ComponentField, ComponentSpec, ObjectFields, Reach, ReferenceKind};
 use dome_scene::{Effect, Value};
 use dome_toml::Toml;
@@ -29,23 +28,18 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     reach: Reach::Node,
 };
 
+component_access!(
+    SkinRef;
+    "skin": |held: &SkinRef| Some(Value::Text(String::from(held.skin.as_str()))) => Some(|held: &mut SkinRef, axis, value| {
+        held.skin = SkinId::write(&held.skin, axis, value, "the skin of the component")?;
+        Ok(Effect::Structure)
+    }),
+);
+
 impl SceneComponent for SkinRef {
     const SPEC: &'static ComponentSpec = &SPEC;
 
-    fn read(&self, field: &str) -> Option<Value> {
-        match field {
-            "skin" => Some(Value::Text(String::from(self.skin.as_str()))),
-            _ => None,
-        }
-    }
-
-    fn write(&mut self, field: &str, axis: Option<Axis>, value: &Value) -> Result<Effect, String> {
-        if field != "skin" {
-            return Err(format!("the skin holds no property {field}"));
-        }
-        self.skin = SkinId::write(&self.skin, axis, value, "the skin of the component")?;
-        Ok(Effect::Structure)
-    }
+    const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
     fn install(
         &self,

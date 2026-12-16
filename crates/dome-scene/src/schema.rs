@@ -304,7 +304,7 @@ pub(crate) fn check_object(name: &str, value: &Toml, what: &str) -> Result<(), S
 
 pub(crate) fn access(name: &str) -> crate::object::ObjectAccess {
     let spec = scene_object_spec(name);
-    crate::object::ObjectAccess::new(spec.fields.to_vec(), spec.domains)
+    crate::object::ObjectAccess::new(spec.fields.to_vec(), spec.domains, spec.required)
 }
 
 #[cfg(test)]

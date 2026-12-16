@@ -1,5 +1,5 @@
 use crate::assets::Assets;
-use crate::component::SceneComponent;
+use crate::component::{SceneComponent, component_access};
 use crate::graph_library::GraphLibrary;
 use crate::node::AnimationRef;
 use dome_animation::{AnimationMachine, Parameter, apply};
@@ -52,42 +52,35 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     reach: Reach::None,
 };
 
+component_access!(
+    AnimationRef;
+    "graph": |held: &AnimationRef| Some(Value::Text(String::from(held.graph.as_str()))) => Some(|held: &mut AnimationRef, axis, value| {
+        held.graph = GraphId::write(&held.graph, axis, value, "the graph of the component")?;
+        Ok(Effect::Structure)
+    }),
+    "playing": |held: &AnimationRef| Some(Value::Bool(held.playing)) => Some(|held: &mut AnimationRef, axis, value| {
+        no_axis(axis, "the animation playback")?;
+        held.playing = value.boolean()?;
+        Ok(Effect::Value)
+    }),
+    "fade": |held: &AnimationRef| Some(Value::Number(held.fade)) => Some(|held: &mut AnimationRef, axis, value| {
+        no_axis(axis, "the animation fade")?;
+        held.fade = number(value, "the animation fade")?;
+        Ok(Effect::Value)
+    }),
+    "state": |held: &AnimationRef| Some(Value::Text(String::from(held.state()))) => None,
+    "time": |held: &AnimationRef| Some(Value::Number(held.time())) => None,
+    "parameters": |_held: &AnimationRef| None => None,
+);
+
 impl SceneComponent for AnimationRef {
     const SPEC: &'static ComponentSpec = &SPEC;
 
-    fn read(&self, field: &str) -> Option<Value> {
-        if let Some(name) = field.strip_prefix("parameter.") {
-            return self.parameters().get(name).map(|value| value_of(*value));
-        }
-        Some(match field {
-            "graph" => Value::Text(String::from(self.graph.as_str())),
-            "playing" => Value::Bool(self.playing),
-            "fade" => Value::Number(self.fade),
-            "state" => Value::Text(String::from(self.state())),
-            "time" => Value::Number(self.time()),
-            _ => return None,
-        })
-    }
+    const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
-    fn write(&mut self, field: &str, axis: Option<Axis>, value: &Value) -> Result<Effect, String> {
-        match field {
-            "graph" => {
-                self.graph =
-                    GraphId::write(&self.graph, axis, value, "the graph of the component")?;
-                Ok(Effect::Structure)
-            }
-            "playing" => {
-                no_axis(axis, "the animation playback")?;
-                self.playing = value.boolean()?;
-                Ok(Effect::Value)
-            }
-            "fade" => {
-                no_axis(axis, "the animation fade")?;
-                self.fade = number(value, "the animation fade")?;
-                Ok(Effect::Value)
-            }
-            _ => Err(format!("the animation holds no property {field}")),
-        }
+    fn dynamic_read(&self, field: &str) -> Option<Value> {
+        let name = field.strip_prefix("parameter.")?;
+        self.parameters().get(name).map(|value| value_of(*value))
     }
 
     fn derived(&self, field: &str) -> Option<Toml> {

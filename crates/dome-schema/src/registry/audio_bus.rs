@@ -1,5 +1,5 @@
 use crate::assets::Assets;
-use crate::component::SceneComponent;
+use crate::component::{SceneComponent, component_access};
 use dome_audio::AudioBus as Held;
 use dome_ecs::{Entity, World};
 use dome_scene::AudioBusId;
@@ -66,60 +66,41 @@ impl AudioBusRef {
     }
 }
 
+component_access!(
+    AudioBusRef;
+    "parent": |held: &AudioBusRef| Some(Value::Text(held.parent.as_ref().map_or(String::new(), |parent| parent.as_str().to_owned()))) => Some(|held: &mut AudioBusRef, axis, value| {
+        no_axis(axis, "the audio bus parent")?;
+        let id = value.text()?;
+        held.parent = optional(id, "the audio bus parent")?;
+        Ok(Effect::Structure)
+    }),
+    "send": |held: &AudioBusRef| Some(Value::Text(held.send.as_ref().map_or(String::new(), |send| send.as_str().to_owned()))) => Some(|held: &mut AudioBusRef, axis, value| {
+        no_axis(axis, "the audio bus send")?;
+        let id = value.text()?;
+        held.send = optional(id, "the audio bus send")?;
+        Ok(Effect::Structure)
+    }),
+    "gain_db": |held: &AudioBusRef| Some(Value::Number(held.gain_db)) => Some(|held: &mut AudioBusRef, axis, value| {
+        no_axis(axis, "the audio bus gain")?;
+        held.gain_db = number(value, "the audio bus gain")?;
+        Ok(Effect::Value)
+    }),
+    "mute": |held: &AudioBusRef| Some(Value::Bool(held.mute)) => Some(|held: &mut AudioBusRef, axis, value| {
+        no_axis(axis, "the audio bus mute")?;
+        held.mute = value.boolean()?;
+        Ok(Effect::Value)
+    }),
+    "send_db": |held: &AudioBusRef| Some(Value::Number(held.send_db)) => Some(|held: &mut AudioBusRef, axis, value| {
+        no_axis(axis, "the audio bus send")?;
+        held.send_db = number(value, "the audio bus send")?;
+        Ok(Effect::Value)
+    }),
+);
+
 impl SceneComponent for AudioBusRef {
     const SPEC: &'static ComponentSpec = &SPEC;
 
-    fn read(&self, field: &str) -> Option<Value> {
-        Some(match field {
-            "parent" => Value::Text(
-                self.parent
-                    .as_ref()
-                    .map_or(String::new(), |parent| parent.as_str().to_owned()),
-            ),
-            "send" => Value::Text(
-                self.send
-                    .as_ref()
-                    .map_or(String::new(), |send| send.as_str().to_owned()),
-            ),
-            "gain_db" => Value::Number(self.gain_db),
-            "mute" => Value::Bool(self.mute),
-            "send_db" => Value::Number(self.send_db),
-            _ => return None,
-        })
-    }
-
-    fn write(&mut self, field: &str, axis: Option<Axis>, value: &Value) -> Result<Effect, String> {
-        match field {
-            "parent" => {
-                no_axis(axis, "the audio bus parent")?;
-                let id = value.text()?;
-                self.parent = optional(id, "the audio bus parent")?;
-                Ok(Effect::Structure)
-            }
-            "send" => {
-                no_axis(axis, "the audio bus send")?;
-                let id = value.text()?;
-                self.send = optional(id, "the audio bus send")?;
-                Ok(Effect::Structure)
-            }
-            "gain_db" => {
-                no_axis(axis, "the audio bus gain")?;
-                self.gain_db = number(value, "the audio bus gain")?;
-                Ok(Effect::Value)
-            }
-            "mute" => {
-                no_axis(axis, "the audio bus mute")?;
-                self.mute = value.boolean()?;
-                Ok(Effect::Value)
-            }
-            "send_db" => {
-                no_axis(axis, "the audio bus send")?;
-                self.send_db = number(value, "the audio bus send")?;
-                Ok(Effect::Value)
-            }
-            _ => Err(format!("the audio bus holds no property {field}")),
-        }
-    }
+    const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
     fn install(
         &self,

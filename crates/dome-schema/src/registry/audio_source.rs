@@ -1,5 +1,5 @@
 use crate::assets::Assets;
-use crate::component::SceneComponent;
+use crate::component::{SceneComponent, component_access};
 use dome_audio::AudioSource as Playing;
 use dome_ecs::{Entity, World};
 use dome_scene::Scene;
@@ -82,105 +82,80 @@ impl AudioSourceRef {
     }
 }
 
+component_access!(
+    AudioSourceRef;
+    "sound": |held: &AudioSourceRef| Some(Value::Text(String::from(held.sound.as_str()))) => Some(|held: &mut AudioSourceRef, axis, value| {
+        held.sound = SoundId::write(&held.sound, axis, value, "the sound of the audio source")?;
+        Ok(Effect::Structure)
+    }),
+    "bus": |held: &AudioSourceRef| Some(Value::Text(held.bus.as_ref().map_or(String::new(), |bus| bus.as_str().to_owned()))) => Some(|held: &mut AudioSourceRef, axis, value| {
+        no_axis(axis, "the audio source bus")?;
+        let id = value.text()?;
+        held.bus = if id.is_empty() {
+            None
+        } else {
+            if !dome_scene::valid_id(id) {
+                return Err(format!("the audio source bus holds the id {id}"));
+            }
+            Some(AudioBusId::new(id))
+        };
+        Ok(Effect::Structure)
+    }),
+    "gain": |held: &AudioSourceRef| Some(Value::Number(held.gain)) => Some(|held: &mut AudioSourceRef, axis, value| {
+        no_axis(axis, "the audio source gain")?;
+        held.gain = number(value, "the audio source gain")?;
+        Ok(Effect::Value)
+    }),
+    "looping": |held: &AudioSourceRef| Some(Value::Bool(held.looping)) => Some(|held: &mut AudioSourceRef, axis, value| {
+        no_axis(axis, "the audio source looping")?;
+        held.looping = value.boolean()?;
+        Ok(Effect::Value)
+    }),
+    "spatial": |held: &AudioSourceRef| Some(Value::Bool(held.spatial)) => Some(|held: &mut AudioSourceRef, axis, value| {
+        no_axis(axis, "the audio source spatial")?;
+        held.spatial = value.boolean()?;
+        Ok(Effect::Value)
+    }),
+    "min_distance": |held: &AudioSourceRef| Some(Value::Number(held.min_distance)) => Some(|held: &mut AudioSourceRef, axis, value| {
+        no_axis(axis, "the audio source minimum distance")?;
+        let distance = number(value, "the audio source minimum distance")?;
+        if distance >= held.max_distance {
+            return Err(format!("the audio source holds the minimum distance {distance}"));
+        }
+        held.min_distance = distance;
+        Ok(Effect::Value)
+    }),
+    "max_distance": |held: &AudioSourceRef| Some(Value::Number(held.max_distance)) => Some(|held: &mut AudioSourceRef, axis, value| {
+        no_axis(axis, "the audio source maximum distance")?;
+        let distance = number(value, "the audio source maximum distance")?;
+        if distance <= held.min_distance {
+            return Err(format!("the audio source holds the maximum distance {distance}"));
+        }
+        held.max_distance = distance;
+        Ok(Effect::Value)
+    }),
+    "pitch": |held: &AudioSourceRef| Some(Value::Number(held.pitch)) => Some(|held: &mut AudioSourceRef, axis, value| {
+        no_axis(axis, "the audio source pitch")?;
+        held.pitch = number(value, "the audio source pitch")?;
+        Ok(Effect::Value)
+    }),
+    "priority": |held: &AudioSourceRef| Some(Value::Number(f32::from(held.priority))) => Some(|held: &mut AudioSourceRef, axis, value| {
+        no_axis(axis, "the audio source priority")?;
+        held.priority = SPEC.whole("priority", value, "the audio source")? as u8;
+        Ok(Effect::Value)
+    }),
+    "autoplay": |held: &AudioSourceRef| Some(Value::Bool(held.autoplay)) => Some(|held: &mut AudioSourceRef, axis, value| {
+        no_axis(axis, "the audio source autoplay")?;
+        held.autoplay = value.boolean()?;
+        Ok(Effect::Value)
+    }),
+    "playing": |held: &AudioSourceRef| Some(Value::Bool(held.playing)) => None,
+);
+
 impl SceneComponent for AudioSourceRef {
     const SPEC: &'static ComponentSpec = &SPEC;
 
-    fn read(&self, field: &str) -> Option<Value> {
-        Some(match field {
-            "sound" => Value::Text(String::from(self.sound.as_str())),
-            "bus" => Value::Text(
-                self.bus
-                    .as_ref()
-                    .map_or(String::new(), |bus| bus.as_str().to_owned()),
-            ),
-            "gain" => Value::Number(self.gain),
-            "looping" => Value::Bool(self.looping),
-            "spatial" => Value::Bool(self.spatial),
-            "min_distance" => Value::Number(self.min_distance),
-            "max_distance" => Value::Number(self.max_distance),
-            "pitch" => Value::Number(self.pitch),
-            "priority" => Value::Number(f32::from(self.priority)),
-            "autoplay" => Value::Bool(self.autoplay),
-            "playing" => Value::Bool(self.playing),
-            _ => return None,
-        })
-    }
-
-    fn write(&mut self, field: &str, axis: Option<Axis>, value: &Value) -> Result<Effect, String> {
-        match field {
-            "sound" => {
-                self.sound =
-                    SoundId::write(&self.sound, axis, value, "the sound of the audio source")?;
-                Ok(Effect::Structure)
-            }
-            "bus" => {
-                no_axis(axis, "the audio source bus")?;
-                let id = value.text()?;
-                self.bus = if id.is_empty() {
-                    None
-                } else {
-                    if !dome_scene::valid_id(id) {
-                        return Err(format!("the audio source bus holds the id {id}"));
-                    }
-                    Some(AudioBusId::new(id))
-                };
-                Ok(Effect::Structure)
-            }
-            "gain" => {
-                no_axis(axis, "the audio source gain")?;
-                self.gain = number(value, "the audio source gain")?;
-                Ok(Effect::Value)
-            }
-            "looping" => {
-                no_axis(axis, "the audio source looping")?;
-                self.looping = value.boolean()?;
-                Ok(Effect::Value)
-            }
-            "spatial" => {
-                no_axis(axis, "the audio source spatial")?;
-                self.spatial = value.boolean()?;
-                Ok(Effect::Value)
-            }
-            "min_distance" => {
-                no_axis(axis, "the audio source minimum distance")?;
-                let distance = number(value, "the audio source minimum distance")?;
-                if distance >= self.max_distance {
-                    return Err(format!(
-                        "the audio source holds the minimum distance {distance}",
-                    ));
-                }
-                self.min_distance = distance;
-                Ok(Effect::Value)
-            }
-            "max_distance" => {
-                no_axis(axis, "the audio source maximum distance")?;
-                let distance = number(value, "the audio source maximum distance")?;
-                if distance <= self.min_distance {
-                    return Err(format!(
-                        "the audio source holds the maximum distance {distance}",
-                    ));
-                }
-                self.max_distance = distance;
-                Ok(Effect::Value)
-            }
-            "pitch" => {
-                no_axis(axis, "the audio source pitch")?;
-                self.pitch = number(value, "the audio source pitch")?;
-                Ok(Effect::Value)
-            }
-            "priority" => {
-                no_axis(axis, "the audio source priority")?;
-                self.priority = SPEC.whole("priority", value, "the audio source")? as u8;
-                Ok(Effect::Value)
-            }
-            "autoplay" => {
-                no_axis(axis, "the audio source autoplay")?;
-                self.autoplay = value.boolean()?;
-                Ok(Effect::Value)
-            }
-            _ => Err(format!("the audio source holds no property {field}")),
-        }
-    }
+    const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
     fn install(
         &self,

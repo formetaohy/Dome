@@ -630,7 +630,7 @@ pub(crate) fn spec(name: &str) -> &'static ObjectSpec {
 
 pub(crate) fn access(name: &str) -> crate::object::ObjectAccess {
     let spec = spec(name);
-    crate::object::ObjectAccess::new(spec.fields.to_vec(), spec.domains)
+    crate::object::ObjectAccess::new(spec.fields.to_vec(), spec.domains, spec.required)
 }
 
 #[cfg(test)]

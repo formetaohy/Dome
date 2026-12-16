@@ -222,6 +222,35 @@ impl Propagation {
         }
     }
 
+    pub(crate) fn feed_state(&self, world: &World, state: &mut crate::StateHasher) {
+        let mut dirty = self
+            .dirty
+            .iter()
+            .copied()
+            .filter(|entity| world.contains::<LocalTransform>(*entity))
+            .collect::<Vec<_>>();
+        dirty.sort_unstable();
+        dirty.dedup();
+        state.feed_u64(dirty.len() as u64);
+        for entity in dirty {
+            state.feed_entity(entity);
+        }
+        let mut changed = self
+            .changed
+            .iter()
+            .copied()
+            .filter(|entity| world.contains::<WorldTransform>(*entity))
+            .collect::<Vec<_>>();
+        changed.sort_unstable();
+        changed.dedup();
+        state.feed_u64(changed.len() as u64);
+        for entity in changed {
+            state.feed_entity(entity);
+        }
+        state.feed_bool(self.all);
+        state.feed_bool(self.snap);
+    }
+
     fn marked(&self, entity: Entity, epoch: u64) -> bool {
         self.marked
             .get(entity.index() as usize)
@@ -312,6 +341,12 @@ mod tests {
     use crate::{World, clear_parent, set_parent};
     use dome_math::{Transform, Vec3};
 
+    fn digest(world: &World) -> u64 {
+        let mut state = crate::StateHasher::new();
+        world.feed_state(&mut state);
+        state.finish()
+    }
+
     fn node(world: &mut World, x: f32) -> Entity {
         let entity = world.spawn();
         world.insert(
@@ -367,6 +402,38 @@ mod tests {
         assert!(!world.contains::<EffectiveHidden>(root));
         assert!(!world.contains::<EffectiveHidden>(child));
         assert!(!world.contains::<EffectiveHidden>(grandchild));
+    }
+
+    #[test]
+    fn propagation_state_fields_reach_the_digest() {
+        let sample = || {
+            let mut world = World::new();
+            let root = node(&mut world, 0.0);
+            let child = node(&mut world, 1.0);
+            set_parent(&mut world, child, root);
+            propagate_step(&mut world);
+            (world, root, child)
+        };
+        let (base, root, child) = sample();
+        let rest = digest(&base);
+        let (mut held, _, _) = sample();
+        held.propagation.dirty.push(child);
+        assert_ne!(rest, digest(&held), "dirty");
+        let (mut held, _, _) = sample();
+        held.propagation.all = true;
+        assert_ne!(rest, digest(&held), "all");
+        let (mut held, _, _) = sample();
+        held.propagation.snap = true;
+        assert_ne!(rest, digest(&held), "snap");
+        let (mut held, _, _) = sample();
+        held.propagation.changed.clear();
+        assert_ne!(rest, digest(&held), "changed");
+        let (mut held, _, _) = sample();
+        held.propagation.epoch += 1;
+        held.propagation.marked.push(Some((root, 0)));
+        held.propagation.stamped.push(Some((root, 0)));
+        held.propagation.changed_epoch += 1;
+        assert_eq!(rest, digest(&held));
     }
 
     #[test]

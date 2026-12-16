@@ -1,11 +1,9 @@
 use crate::assets::Assets;
-use crate::component::SceneComponent;
+use crate::component::{SceneComponent, component_access};
 use dome_audio::AudioListener as Held;
 use dome_ecs::{Entity, World};
 use dome_scene::Scene;
-use dome_scene::field::Axis;
 use dome_scene::{ComponentSpec, ObjectFields, Reach};
-use dome_scene::{Effect, Value};
 use dome_toml::Toml;
 
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
@@ -24,21 +22,12 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AudioListenerRef;
 
+component_access!(AudioListenerRef;);
+
 impl SceneComponent for AudioListenerRef {
     const SPEC: &'static ComponentSpec = &SPEC;
 
-    fn read(&self, _field: &str) -> Option<Value> {
-        None
-    }
-
-    fn write(
-        &mut self,
-        field: &str,
-        _axis: Option<Axis>,
-        _value: &Value,
-    ) -> Result<Effect, String> {
-        Err(format!("the audio listener holds no property {field}",))
-    }
+    const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
     fn install(
         &self,

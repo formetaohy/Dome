@@ -1,6 +1,6 @@
 use super::audio_bus::require_bus;
 use crate::assets::Assets;
-use crate::component::SceneComponent;
+use crate::component::{SceneComponent, component_access};
 use dome_audio::{AudioFilter as Held, FilterKind};
 use dome_ecs::{Entity, World};
 use dome_scene::Scene;
@@ -78,48 +78,40 @@ impl AudioFilterRef {
     }
 }
 
+component_access!(
+    AudioFilterRef;
+    "enabled": |held: &AudioFilterRef| Some(Value::Bool(held.enabled)) => Some(|held: &mut AudioFilterRef, axis, value| {
+        no_axis(axis, "the audio filter enabled")?;
+        held.enabled = value.boolean()?;
+        Ok(Effect::Value)
+    }),
+    "kind": |held: &AudioFilterRef| Some(Value::Text(String::from(held.kind.name()))) => Some(|held: &mut AudioFilterRef, axis, value| {
+        no_axis(axis, "the audio filter kind")?;
+        let name = value.text()?;
+        held.kind = FilterKind::of(name).ok_or_else(|| format!("the audio filter holds {name}"))?;
+        Ok(Effect::Value)
+    }),
+    "frequency": |held: &AudioFilterRef| Some(Value::Number(held.frequency)) => Some(|held: &mut AudioFilterRef, axis, value| {
+        no_axis(axis, "the audio filter frequency")?;
+        held.frequency = number(value, "the audio filter frequency")?;
+        Ok(Effect::Value)
+    }),
+    "q": |held: &AudioFilterRef| Some(Value::Number(held.q)) => Some(|held: &mut AudioFilterRef, axis, value| {
+        no_axis(axis, "the audio filter q")?;
+        held.q = number(value, "the audio filter q")?;
+        Ok(Effect::Value)
+    }),
+    "gain_db": |held: &AudioFilterRef| Some(Value::Number(held.gain_db)) => Some(|held: &mut AudioFilterRef, axis, value| {
+        no_axis(axis, "the audio filter gain")?;
+        held.gain_db = number(value, "the audio filter gain")?;
+        Ok(Effect::Value)
+    }),
+);
+
 impl SceneComponent for AudioFilterRef {
     const SPEC: &'static ComponentSpec = &SPEC;
 
-    fn read(&self, field: &str) -> Option<Value> {
-        Some(match field {
-            "enabled" => Value::Bool(self.enabled),
-            "kind" => Value::Text(String::from(self.kind.name())),
-            "frequency" => Value::Number(self.frequency),
-            "q" => Value::Number(self.q),
-            "gain_db" => Value::Number(self.gain_db),
-            _ => return None,
-        })
-    }
-
-    fn write(&mut self, field: &str, axis: Option<Axis>, value: &Value) -> Result<Effect, String> {
-        match field {
-            "enabled" => {
-                no_axis(axis, "the audio filter enabled")?;
-                self.enabled = value.boolean()?;
-            }
-            "kind" => {
-                no_axis(axis, "the audio filter kind")?;
-                let name = value.text()?;
-                self.kind =
-                    FilterKind::of(name).ok_or_else(|| format!("the audio filter holds {name}"))?;
-            }
-            "frequency" => {
-                no_axis(axis, "the audio filter frequency")?;
-                self.frequency = number(value, "the audio filter frequency")?;
-            }
-            "q" => {
-                no_axis(axis, "the audio filter q")?;
-                self.q = number(value, "the audio filter q")?;
-            }
-            "gain_db" => {
-                no_axis(axis, "the audio filter gain")?;
-                self.gain_db = number(value, "the audio filter gain")?;
-            }
-            _ => return Err(format!("the audio filter holds no property {field}")),
-        }
-        Ok(Effect::Value)
-    }
+    const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
     fn install(
         &self,

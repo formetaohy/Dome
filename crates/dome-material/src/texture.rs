@@ -1,4 +1,5 @@
 use crate::default as shared;
+use dome_ecs::{State, StateHasher};
 use dome_math::Vec2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -58,6 +59,20 @@ impl TextureTransform {
             && self.scale.x.is_finite()
             && self.scale.y.is_finite()
             && self.rotation.is_finite()
+    }
+}
+
+impl State for TextureCoordinate {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u32(self.index() as u32);
+    }
+}
+
+impl State for TextureTransform {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_vec2(self.offset);
+        state.feed_f32(self.rotation);
+        state.feed_vec2(self.scale);
     }
 }
 

@@ -1,3 +1,4 @@
+use dome_ecs::{State, StateHasher};
 use dome_image::ColorSpace;
 
 pub mod default;
@@ -34,6 +35,20 @@ impl AlphaMode {
 
     pub fn of(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|held| held.name() == name)
+    }
+
+    pub const fn code(self) -> u32 {
+        match self {
+            Self::Opaque => 0,
+            Self::Mask => 1,
+            Self::Blend => 2,
+        }
+    }
+}
+
+impl State for AlphaMode {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u32(self.code());
     }
 }
 

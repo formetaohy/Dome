@@ -180,6 +180,22 @@ impl<T> Column<T> {
         self.marks.drain(&self.entities, out);
     }
 
+    pub(crate) fn marked_entities(&self) -> Vec<Entity> {
+        let mut marked = Vec::new();
+        for (word, held) in self.marks.words.iter().enumerate() {
+            let mut rest = held.load(Ordering::Relaxed);
+            while rest != 0 {
+                let dense = word * WORD + rest.trailing_zeros() as usize;
+                rest &= rest - 1;
+                if let Some(entity) = self.entities.get(dense) {
+                    marked.push(*entity);
+                }
+            }
+        }
+        marked.sort_unstable();
+        marked
+    }
+
     fn dense(&self, entity: Entity) -> Option<usize> {
         let dense = *self.sparse.get(entity.index() as usize)?;
         if dense == VACANT {

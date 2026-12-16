@@ -1,6 +1,6 @@
 use crate::assets::Assets;
 use crate::body::BodyRef;
-use crate::component::SceneComponent;
+use crate::component::{SceneComponent, component_access};
 use dome_ecs::{Entity, World};
 use dome_math::Vec3;
 use dome_physics::{BodyKind, RigidBody};
@@ -46,73 +46,54 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     reach: Reach::None,
 };
 
+component_access!(
+    BodyRef;
+    "kind": |held: &BodyRef| Some(Value::Text(String::from(held.kind.name()))) => Some(|held: &mut BodyRef, axis, value| {
+        no_axis(axis, "the body kind")?;
+        let name = value.text()?;
+        held.kind = BodyKind::of(name).ok_or_else(|| format!("the body holds the kind {name}"))?;
+        Ok(Effect::Value)
+    }),
+    "mass": |held: &BodyRef| Some(Value::Number(held.mass)) => Some(|held: &mut BodyRef, axis, value| {
+        no_axis(axis, "the body mass")?;
+        held.mass = number(value, "the body mass")?;
+        Ok(Effect::Value)
+    }),
+    "gravity_scale": |held: &BodyRef| Some(Value::Number(held.gravity_scale)) => Some(|held: &mut BodyRef, axis, value| {
+        no_axis(axis, "the body gravity scale")?;
+        held.gravity_scale = number(value, "the body gravity scale")?;
+        Ok(Effect::Value)
+    }),
+    "linear_damping": |held: &BodyRef| Some(Value::Number(held.linear_damping)) => Some(|held: &mut BodyRef, axis, value| {
+        no_axis(axis, "the body linear damping")?;
+        held.linear_damping = number(value, "the body linear damping")?;
+        Ok(Effect::Value)
+    }),
+    "angular_damping": |held: &BodyRef| Some(Value::Number(held.angular_damping)) => Some(|held: &mut BodyRef, axis, value| {
+        no_axis(axis, "the body angular damping")?;
+        held.angular_damping = number(value, "the body angular damping")?;
+        Ok(Effect::Value)
+    }),
+    "linear_velocity": |held: &BodyRef| Some(Value::Vector(held.linear_velocity)) => Some(|held: &mut BodyRef, axis, value| {
+        held.linear_velocity = with_axis(held.linear_velocity, axis, value, "the body linear velocity")?;
+        Ok(Effect::Value)
+    }),
+    "angular_velocity": |held: &BodyRef| Some(Value::Vector(held.angular_velocity)) => Some(|held: &mut BodyRef, axis, value| {
+        held.angular_velocity = with_axis(held.angular_velocity, axis, value, "the body angular velocity")?;
+        Ok(Effect::Value)
+    }),
+    "can_sleep": |held: &BodyRef| Some(Value::Bool(held.can_sleep)) => Some(|held: &mut BodyRef, axis, value| {
+        no_axis(axis, "the body sleep")?;
+        held.can_sleep = value.boolean()?;
+        Ok(Effect::Value)
+    }),
+    "sleeping": |held: &BodyRef| Some(Value::Bool(held.sleeping)) => None,
+);
+
 impl SceneComponent for BodyRef {
     const SPEC: &'static ComponentSpec = &SPEC;
 
-    fn read(&self, field: &str) -> Option<Value> {
-        Some(match field {
-            "kind" => Value::Text(String::from(self.kind.name())),
-            "mass" => Value::Number(self.mass),
-            "gravity_scale" => Value::Number(self.gravity_scale),
-            "linear_damping" => Value::Number(self.linear_damping),
-            "angular_damping" => Value::Number(self.angular_damping),
-            "linear_velocity" => Value::Vector(self.linear_velocity),
-            "angular_velocity" => Value::Vector(self.angular_velocity),
-            "can_sleep" => Value::Bool(self.can_sleep),
-            "sleeping" => Value::Bool(self.sleeping),
-            _ => return None,
-        })
-    }
-
-    fn write(&mut self, field: &str, axis: Option<Axis>, value: &Value) -> Result<Effect, String> {
-        match field {
-            "kind" => {
-                no_axis(axis, "the body kind")?;
-                let name = value.text()?;
-                let kind =
-                    BodyKind::of(name).ok_or_else(|| format!("the body holds the kind {name}"))?;
-                self.kind = kind;
-            }
-            "mass" => {
-                no_axis(axis, "the body mass")?;
-                self.mass = number(value, "the body mass")?;
-            }
-            "gravity_scale" => {
-                no_axis(axis, "the body gravity scale")?;
-                self.gravity_scale = number(value, "the body gravity scale")?;
-            }
-            "linear_damping" => {
-                no_axis(axis, "the body linear damping")?;
-                self.linear_damping = number(value, "the body linear damping")?;
-            }
-            "angular_damping" => {
-                no_axis(axis, "the body angular damping")?;
-                self.angular_damping = number(value, "the body angular damping")?;
-            }
-            "linear_velocity" => {
-                self.linear_velocity = with_axis(
-                    self.linear_velocity,
-                    axis,
-                    value,
-                    "the body linear velocity",
-                )?;
-            }
-            "angular_velocity" => {
-                self.angular_velocity = with_axis(
-                    self.angular_velocity,
-                    axis,
-                    value,
-                    "the body angular velocity",
-                )?;
-            }
-            "can_sleep" => {
-                no_axis(axis, "the body sleep")?;
-                self.can_sleep = value.boolean()?;
-            }
-            _ => return Err(format!("the body holds no property {field}")),
-        }
-        Ok(Effect::Value)
-    }
+    const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
     fn install(
         &self,

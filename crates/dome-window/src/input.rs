@@ -455,3 +455,135 @@ impl dome_ecs::State for Input {
         self.edges.feed_state(state);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::{Gesture, GestureKind};
+
+    fn digest<T: dome_ecs::State>(value: &T) -> u64 {
+        let mut state = dome_ecs::StateHasher::new();
+        value.feed_state(&mut state);
+        state.finish()
+    }
+
+    fn assert_field<T: dome_ecs::State + Clone>(
+        name: &str,
+        sample: impl Fn() -> T,
+        change: impl Fn(&mut T),
+    ) {
+        let base = sample();
+        let mut held = sample();
+        change(&mut held);
+        assert_ne!(digest(&base), digest(&held), "{name}");
+    }
+
+    #[test]
+    fn every_window_input_field_reaches_the_digest() {
+        assert_field(
+            "pointer_source",
+            || PointerSource::Mouse,
+            |held| *held = PointerSource::Touch(7),
+        );
+        assert_field(
+            "pointer",
+            || Pointer {
+                source: PointerSource::Mouse,
+                pressed: false,
+            },
+            |held| held.pressed = true,
+        );
+        assert_field(
+            "pointer.source",
+            || Pointer {
+                source: PointerSource::Mouse,
+                pressed: false,
+            },
+            |held| held.source = PointerSource::Touch(3),
+        );
+        assert_field(
+            "preedit",
+            || Preedit {
+                text: String::from("a"),
+                cursor: None,
+            },
+            |held| held.cursor = Some((0, 1)),
+        );
+        assert_field(
+            "preedit.text",
+            || Preedit {
+                text: String::from("a"),
+                cursor: None,
+            },
+            |held| held.text = String::from("b"),
+        );
+        assert_field("edges.keys_pressed", FrameEdges::default, |held| {
+            held.keys_pressed.push(KeyCode::KeyA)
+        });
+        assert_field("edges.keys_released", FrameEdges::default, |held| {
+            held.keys_released.push(KeyCode::KeyA)
+        });
+        assert_field("edges.buttons_pressed", FrameEdges::default, |held| {
+            held.buttons_pressed.push(MouseButton::Left)
+        });
+        assert_field("edges.buttons_released", FrameEdges::default, |held| {
+            held.buttons_released.push(MouseButton::Left)
+        });
+        assert_field("edges.text", FrameEdges::default, |held| {
+            held.text.push('x')
+        });
+        assert_field("edges.cursor_delta", FrameEdges::default, |held| {
+            held.cursor_delta[0] = 1.0
+        });
+        assert_field("edges.scroll", FrameEdges::default, |held| {
+            held.scroll[1] = 1.0
+        });
+        assert_field("edges.scroll_phase", FrameEdges::default, |held| {
+            held.scroll_phase = Some(TouchPhase::Started)
+        });
+        assert_field("edges.gestures", FrameEdges::default, |held| {
+            held.gestures.push(Gesture {
+                kind: GestureKind::Pinch,
+                delta: [1.0, 0.0],
+                phase: TouchPhase::Moved,
+            })
+        });
+        assert_field("state.keys", InputState::default, |held| {
+            held.keys.push(KeyCode::KeyA)
+        });
+        assert_field("state.buttons", InputState::default, |held| {
+            held.buttons.push(MouseButton::Left)
+        });
+        assert_field("state.cursor", InputState::default, |held| {
+            held.cursor = Some([1.0, 2.0])
+        });
+        assert_field("state.pointer", InputState::default, |held| {
+            held.pointer.pressed = true
+        });
+        assert_field("state.touches", InputState::default, |held| {
+            held.touches.push((1, [2.0, 3.0]))
+        });
+        assert_field("state.modifiers", InputState::default, |held| {
+            held.modifiers = 1
+        });
+        assert_field("state.focused", InputState::default, |held| {
+            held.focused = true
+        });
+        assert_field("state.preedit", InputState::default, |held| {
+            held.preedit = Some(Preedit {
+                text: String::from("a"),
+                cursor: None,
+            })
+        });
+        let mut input = Input::default();
+        let rest = digest(&input);
+        input.handle(Event::Key {
+            code: Some(KeyCode::KeyA),
+            pressed: true,
+            repeat: false,
+            synthetic: false,
+            text: Some(String::from("a")),
+        });
+        assert_ne!(rest, digest(&input));
+    }
+}

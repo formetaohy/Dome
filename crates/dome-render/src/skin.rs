@@ -73,3 +73,55 @@ impl State for SkinAnchor {
         state.feed_entity(self.0);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dome_ecs::World;
+    use dome_math::Vec3;
+
+    fn digest<T: State>(value: &T) -> u64 {
+        let mut state = StateHasher::new();
+        value.feed_state(&mut state);
+        state.finish()
+    }
+
+    #[test]
+    fn every_skin_field_reaches_the_digest() {
+        let mut world = World::new();
+        let first = world.spawn();
+        let second = world.spawn();
+        let joint = Joint {
+            entity: first,
+            inverse_bind: Mat4::IDENTITY,
+        };
+        let rest = digest(&joint);
+        assert_ne!(
+            rest,
+            digest(&Joint {
+                entity: second,
+                inverse_bind: Mat4::IDENTITY
+            })
+        );
+        assert_ne!(
+            rest,
+            digest(&Joint {
+                entity: first,
+                inverse_bind: Mat4::from_translation(Vec3::X)
+            })
+        );
+        let skin = Skin::new("body", [(first, Mat4::IDENTITY)]);
+        let rest = digest(&skin);
+        assert_ne!(rest, digest(&Skin::new("other", [(first, Mat4::IDENTITY)])));
+        assert_ne!(rest, digest(&Skin::new("body", [(second, Mat4::IDENTITY)])));
+        assert_ne!(
+            rest,
+            digest(&Skin::new(
+                "body",
+                [(first, Mat4::IDENTITY), (second, Mat4::IDENTITY)]
+            ))
+        );
+        let anchor = SkinAnchor(first);
+        assert_ne!(digest(&anchor), digest(&SkinAnchor(second)));
+    }
+}

@@ -1,5 +1,5 @@
 use crate::assets::Assets;
-use crate::component::SceneComponent;
+use crate::component::{SceneComponent, component_access};
 use dome_ecs::{Entity, World};
 use dome_math::Vec3;
 use dome_render::{PointLight, effective_radiance, effective_range};
@@ -35,39 +35,31 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     reach: Reach::World,
 };
 
+component_access!(
+    PointLight;
+    "color": |held: &PointLight| Some(Value::Vector(held.color)) => Some(|held: &mut PointLight, axis, value| {
+        let color = with_axis(held.color, axis, value, "the light color")?;
+        *held = PointLight::new(color, held.intensity, held.range);
+        Ok(Effect::Value)
+    }),
+    "intensity": |held: &PointLight| Some(Value::Number(held.intensity)) => Some(|held: &mut PointLight, axis, value| {
+        no_axis(axis, "the light intensity")?;
+        let intensity = number(value, "the point light intensity")?;
+        *held = PointLight::new(held.color, intensity, held.range);
+        Ok(Effect::Value)
+    }),
+    "range": |held: &PointLight| Some(Value::Number(held.range)) => Some(|held: &mut PointLight, axis, value| {
+        no_axis(axis, "the light range")?;
+        let range = number(value, "the point light range")?;
+        *held = PointLight::new(held.color, held.intensity, range);
+        Ok(Effect::Value)
+    }),
+);
+
 impl SceneComponent for PointLight {
     const SPEC: &'static ComponentSpec = &SPEC;
 
-    fn read(&self, field: &str) -> Option<Value> {
-        Some(match field {
-            "color" => Value::Vector(self.color),
-            "intensity" => Value::Number(self.intensity),
-            "range" => Value::Number(self.range),
-            _ => return None,
-        })
-    }
-
-    fn write(&mut self, field: &str, axis: Option<Axis>, value: &Value) -> Result<Effect, String> {
-        let mut color = self.color;
-        let mut intensity = self.intensity;
-        let mut range = self.range;
-        match field {
-            "color" => {
-                color = with_axis(color, axis, value, "the light color")?;
-            }
-            "intensity" => {
-                no_axis(axis, "the light intensity")?;
-                intensity = number(value, "the point light intensity")?;
-            }
-            "range" => {
-                no_axis(axis, "the light range")?;
-                range = number(value, "the point light range")?;
-            }
-            _ => return Err(format!("the point light holds no property {field}")),
-        }
-        *self = Self::new(color, intensity, range);
-        Ok(Effect::Value)
-    }
+    const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
     fn install(
         &self,

@@ -121,18 +121,152 @@ impl dome_ecs::State for GraphLibrary {
         state.feed_u64(entries.len() as u64);
         for (id, graph) in entries {
             state.feed_text(id.as_str());
-            state.feed_text(graph.name());
-            state.feed_u64(graph.states().len() as u64);
-            for graph_state in graph.states() {
-                state.feed_text(graph_state.id());
-                state.feed_f32(graph_state.speed());
-                state.feed_bool(graph_state.looped());
-                state.feed_text(graph_state.source().name());
-            }
-            state.feed_u64(graph.parameters().count() as u64);
-            for (name, _) in graph.parameters() {
-                state.feed_text(name);
-            }
+            dome_ecs::State::feed_state(graph.as_ref(), state);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dome_animation::{
+        AnimationGraph, Clip, Comparison, ConditionDesc, Interpolation, Parameter, ParameterDesc,
+        Property, StateDesc, Track, TransitionDesc,
+    };
+    use dome_ecs::{State, StateHasher, World};
+
+    fn clip_source(target: dome_ecs::Entity, value: f32) -> Arc<dome_animation::ClipSource> {
+        let track = Track::new(
+            "node",
+            Property::Translation,
+            Interpolation::Linear,
+            vec![0.0, 1.0],
+            vec![0.0, 0.0, 0.0, value, 0.0, 0.0],
+        )
+        .expect("a translation track holds its samples");
+        Arc::new(dome_animation::ClipSource::new(
+            "clip",
+            Arc::new(Clip::new(vec![track])),
+            Arc::from([target]),
+        ))
+    }
+
+    fn graph_with(
+        source: Arc<dome_animation::ClipSource>,
+        fade: f32,
+        default: Parameter,
+        entry: usize,
+    ) -> Arc<AnimationGraph> {
+        Arc::new(AnimationGraph::new(
+            "graph",
+            vec![ParameterDesc {
+                name: String::from("speed"),
+                default,
+            }],
+            vec![
+                StateDesc {
+                    id: String::from("idle"),
+                    source: Arc::clone(&source),
+                    speed: 1.0,
+                    looped: true,
+                },
+                StateDesc {
+                    id: String::from("walk"),
+                    source,
+                    speed: 2.0,
+                    looped: false,
+                },
+            ],
+            vec![TransitionDesc {
+                from: String::from("idle"),
+                to: String::from("walk"),
+                fade,
+                exit: 0.5,
+                conditions: vec![ConditionDesc {
+                    parameter: String::from("speed"),
+                    comparison: Comparison::Above,
+                    value: Parameter::Number(0.0),
+                }],
+            }],
+            entry,
+        ))
+    }
+
+    fn library(graph: Arc<AnimationGraph>) -> GraphLibrary {
+        GraphLibrary {
+            graphs: HashMap::from([(String::from("graph"), graph)]),
+        }
+    }
+
+    fn digest(library: &GraphLibrary) -> u64 {
+        let mut state = StateHasher::new();
+        library.feed_state(&mut state);
+        state.finish()
+    }
+
+    #[test]
+    fn graph_library_state_tracks_graph_content() {
+        let mut world = World::new();
+        let target = world.spawn();
+        let source = clip_source(target, 1.0);
+        let base = library(graph_with(
+            Arc::clone(&source),
+            0.25,
+            Parameter::Number(0.0),
+            0,
+        ));
+        let rest = digest(&base);
+        assert_ne!(
+            rest,
+            digest(&library(
+                graph_with(source, 0.5, Parameter::Number(0.0), 0,)
+            ))
+        );
+        let source = clip_source(target, 1.0);
+        assert_ne!(
+            rest,
+            digest(&library(graph_with(
+                source,
+                0.25,
+                Parameter::Number(1.0),
+                0,
+            )))
+        );
+        let source = clip_source(target, 1.0);
+        assert_ne!(
+            rest,
+            digest(&library(graph_with(
+                source,
+                0.25,
+                Parameter::Number(0.0),
+                1,
+            )))
+        );
+        let source = clip_source(target, 2.0);
+        assert_ne!(
+            rest,
+            digest(&library(graph_with(
+                source,
+                0.25,
+                Parameter::Number(0.0),
+                0,
+            )))
+        );
+        let changed = AnimationGraph::new(
+            "graph",
+            vec![ParameterDesc {
+                name: String::from("speed"),
+                default: Parameter::Number(0.0),
+            }],
+            vec![StateDesc {
+                id: String::from("idle"),
+                source: clip_source(target, 1.0),
+                speed: 1.0,
+                looped: true,
+            }],
+            Vec::new(),
+            0,
+        );
+        assert_ne!(rest, digest(&library(Arc::new(changed))));
     }
 }

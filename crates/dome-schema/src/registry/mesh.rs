@@ -1,5 +1,5 @@
 use crate::assets::Assets;
-use crate::component::SceneComponent;
+use crate::component::{SceneComponent, component_access};
 use crate::node::{InstanceRef, MeshRef};
 use dome_ecs::{Entity, MorphWeights, World};
 use dome_math::Vec3;
@@ -114,40 +114,28 @@ fn instance_toml(instance: &InstanceRef) -> Toml {
     ])
 }
 
+component_access!(
+    MeshRef;
+    "mesh": |held: &MeshRef| Some(Value::Text(String::from(held.mesh.as_str()))) => Some(|held: &mut MeshRef, axis, value| {
+        held.mesh = MeshId::write(&held.mesh, axis, value, "the mesh of the component")?;
+        Ok(Effect::Structure)
+    }),
+    "material": |held: &MeshRef| Some(Value::Text(String::from(held.material.as_str()))) => Some(|held: &mut MeshRef, axis, value| {
+        held.material = MaterialId::write(&held.material, axis, value, "the material of the component")?;
+        Ok(Effect::Structure)
+    }),
+    "tint": |held: &MeshRef| Some(Value::Vector(held.tint)) => Some(|held: &mut MeshRef, axis, value| {
+        held.tint = with_axis(held.tint, axis, value, "the tint")?;
+        Ok(Effect::Value)
+    }),
+    "morph_weights": |_held: &MeshRef| None => None,
+    "instances": |_held: &MeshRef| None => None,
+);
+
 impl SceneComponent for MeshRef {
     const SPEC: &'static ComponentSpec = &SPEC;
 
-    fn read(&self, field: &str) -> Option<Value> {
-        Some(match field {
-            "mesh" => Value::Text(String::from(self.mesh.as_str())),
-            "material" => Value::Text(String::from(self.material.as_str())),
-            "tint" => Value::Vector(self.tint),
-            _ => return None,
-        })
-    }
-
-    fn write(&mut self, field: &str, axis: Option<Axis>, value: &Value) -> Result<Effect, String> {
-        match field {
-            "mesh" => {
-                self.mesh = MeshId::write(&self.mesh, axis, value, "the mesh of the component")?;
-                Ok(Effect::Structure)
-            }
-            "material" => {
-                self.material = MaterialId::write(
-                    &self.material,
-                    axis,
-                    value,
-                    "the material of the component",
-                )?;
-                Ok(Effect::Structure)
-            }
-            "tint" => {
-                self.tint = with_axis(self.tint, axis, value, "the tint")?;
-                Ok(Effect::Value)
-            }
-            _ => Err(format!("the mesh holds no property {field}")),
-        }
-    }
+    const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
     fn derived(&self, field: &str) -> Option<Toml> {
         match field {

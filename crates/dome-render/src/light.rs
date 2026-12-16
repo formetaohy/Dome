@@ -142,3 +142,47 @@ impl State for SpotLight {
         state.feed_f32(self.outer);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn digest<T: State>(value: &T) -> u64 {
+        let mut state = StateHasher::new();
+        value.feed_state(&mut state);
+        state.finish()
+    }
+
+    #[test]
+    fn every_light_field_reaches_the_digest() {
+        let sun = DirectionalLight::new(Vec3::ONE, 1.0, 100.0);
+        let rest = digest(&sun);
+        assert_ne!(rest, digest(&DirectionalLight::new(Vec3::X, 1.0, 100.0)));
+        assert_ne!(rest, digest(&DirectionalLight::new(Vec3::ONE, 2.0, 100.0)));
+        assert_ne!(rest, digest(&DirectionalLight::new(Vec3::ONE, 1.0, 200.0)));
+        let point = PointLight::new(Vec3::ONE, 1.0, 10.0);
+        let rest = digest(&point);
+        assert_ne!(rest, digest(&PointLight::new(Vec3::X, 1.0, 10.0)));
+        assert_ne!(rest, digest(&PointLight::new(Vec3::ONE, 2.0, 10.0)));
+        assert_ne!(rest, digest(&PointLight::new(Vec3::ONE, 1.0, 20.0)));
+        let spot = SpotLight::new(Vec3::ONE, 1.0, 10.0, 0.2, 0.5);
+        let rest = digest(&spot);
+        assert_ne!(rest, digest(&SpotLight::new(Vec3::X, 1.0, 10.0, 0.2, 0.5)));
+        assert_ne!(
+            rest,
+            digest(&SpotLight::new(Vec3::ONE, 2.0, 10.0, 0.2, 0.5))
+        );
+        assert_ne!(
+            rest,
+            digest(&SpotLight::new(Vec3::ONE, 1.0, 20.0, 0.2, 0.5))
+        );
+        assert_ne!(
+            rest,
+            digest(&SpotLight::new(Vec3::ONE, 1.0, 10.0, 0.1, 0.5))
+        );
+        assert_ne!(
+            rest,
+            digest(&SpotLight::new(Vec3::ONE, 1.0, 10.0, 0.2, 0.6))
+        );
+    }
+}

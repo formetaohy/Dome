@@ -52,11 +52,21 @@ fn transform_record(transform: TextureTransform) -> (Fvec4, Fvec4) {
 pub struct Material {
     index: u32,
     generation: u64,
+    fingerprint: u64,
 }
 
 impl Material {
     pub(crate) fn index(self) -> u32 {
         self.index
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulated(index: u32, generation: u64, fingerprint: u64) -> Self {
+        Self {
+            index,
+            generation,
+            fingerprint,
+        }
     }
 }
 
@@ -97,6 +107,7 @@ impl MaterialImage {
     }
 }
 
+#[derive(Clone)]
 pub struct MaterialDesc {
     factors: MaterialFactors,
     images: [Option<MaterialImage>; TextureSlot::COUNT],
@@ -638,6 +649,7 @@ struct Held {
 }
 struct Slot {
     generation: u64,
+    fingerprint: u64,
     held: Option<Held>,
 }
 
@@ -768,6 +780,7 @@ impl MaterialLibrary {
 
     pub(crate) fn add(&mut self, desc: MaterialDesc) -> Material {
         self.validate(&desc);
+        let fingerprint = material_fingerprint(&desc);
         let page = self.page_for(&desc);
         let record = self.pages[page as usize].record(&desc);
         let held = held_of(page, &desc);
@@ -784,6 +797,7 @@ impl MaterialLibrary {
                 self.records[at] = record;
                 self.slots[at] = Slot {
                     generation,
+                    fingerprint,
                     held: Some(held),
                 };
                 index
@@ -793,6 +807,7 @@ impl MaterialLibrary {
                 self.records.push(record);
                 self.slots.push(Slot {
                     generation: 1,
+                    fingerprint,
                     held: Some(held),
                 });
                 self.watch_at.push(UNWATCHED);
@@ -804,6 +819,7 @@ impl MaterialLibrary {
         Material {
             index,
             generation: self.slots[index as usize].generation,
+            fingerprint,
         }
     }
 
@@ -822,9 +838,10 @@ impl MaterialLibrary {
         self.touch(material.index);
     }
 
-    pub(crate) fn set(&mut self, material: Material, desc: MaterialDesc) {
+    pub(crate) fn set(&mut self, material: Material, desc: MaterialDesc) -> Material {
         self.validate(&desc);
         let previous = self.held(material).clone();
+        let fingerprint = material_fingerprint(&desc);
         let at = material.index as usize;
         let record = self.records[at];
         self.pages[previous.page as usize].release(&record);
@@ -835,8 +852,14 @@ impl MaterialLibrary {
             self.shadow_dirty.push(material.index);
         }
         self.slots[at].held = Some(held);
+        self.slots[at].fingerprint = fingerprint;
         self.watch(material.index);
         self.touch(material.index);
+        Material {
+            index: material.index,
+            generation: material.generation,
+            fingerprint,
+        }
     }
 
     fn watch(&mut self, index: u32) {
@@ -892,9 +915,11 @@ impl MaterialLibrary {
 
     fn assert_held(&self, material: Material) {
         assert!(
-            self.slots
-                .get(material.index as usize)
-                .is_some_and(|slot| slot.generation == material.generation && slot.held.is_some()),
+            self.slots.get(material.index as usize).is_some_and(|slot| {
+                slot.generation == material.generation
+                    && slot.fingerprint == material.fingerprint
+                    && slot.held.is_some()
+            }),
             "material {} belongs to another renderer",
             material.index
         );
@@ -1118,15 +1143,68 @@ fn vector(value: Vec3) -> Fvec4 {
 
 impl State for Material {
     fn feed_state(&self, state: &mut StateHasher) {
-        state.feed_u32(self.index);
-        state.feed_u64(self.generation);
+        state.feed_u64(self.fingerprint);
     }
+}
+
+fn material_fingerprint(desc: &MaterialDesc) -> u64 {
+    let mut state = StateHasher::new();
+    desc.factors.feed_state(&mut state);
+    for slot in TextureSlot::ALL {
+        match desc.images[slot.index()].as_ref() {
+            Some(image) => {
+                state.feed_bool(true);
+                crate::environment::TextureState::of(&image.texture).feed_state(&mut state);
+                crate::environment::sampler_state(&image.sampler).feed_state(&mut state);
+                image.coordinate.feed_state(&mut state);
+                image.transform.feed_state(&mut state);
+            }
+            None => state.feed_bool(false),
+        }
+    }
+    state.finish()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use dome_material::default as shared;
+
+    fn state_digest<T: State>(value: &T) -> u64 {
+        let mut state = StateHasher::new();
+        value.feed_state(&mut state);
+        state.finish()
+    }
+
+    #[test]
+    fn material_fingerprint_tracks_authored_content() {
+        let base = MaterialDesc::new(Vec3::splat(0.5));
+        assert_eq!(material_fingerprint(&base), material_fingerprint(&base));
+        for changed in [
+            MaterialDesc::new(Vec3::new(0.25, 0.5, 0.5)),
+            base.clone().roughness(0.75),
+            base.clone().metallic(0.25),
+            base.clone().alpha(0.5),
+            base.clone().alpha_mode(AlphaMode::Mask),
+            base.clone().double_sided(true),
+            base.clone().emissive(Vec3::X),
+            base.clone().clearcoat(0.4, 0.3),
+            base.clone().transmission(0.5, 1.4, 2.0, Vec3::ONE, 4.0),
+        ] {
+            assert_ne!(material_fingerprint(&base), material_fingerprint(&changed));
+        }
+    }
+
+    #[test]
+    fn material_state_ignores_slot_allocation_order() {
+        let first = Material::simulated(0, 1, 42);
+        let second = Material::simulated(9, 17, 42);
+        assert_eq!(state_digest(&first), state_digest(&second));
+        assert_ne!(
+            state_digest(&first),
+            state_digest(&Material::simulated(0, 1, 43))
+        );
+    }
 
     #[test]
     fn material_image_table_covers_every_texture_slot() {

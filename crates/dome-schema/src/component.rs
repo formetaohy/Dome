@@ -7,12 +7,59 @@ use dome_scene::{
 use dome_toml::Toml;
 use std::any::Any;
 
+pub type FieldReader<T> = fn(&T) -> Option<Value>;
+pub type FieldWriter<T> = fn(&mut T, Option<Axis>, &Value) -> Result<Effect, String>;
+
+pub struct FieldAccess<T> {
+    pub name: &'static str,
+    pub read: FieldReader<T>,
+    pub write: Option<FieldWriter<T>>,
+}
+
+macro_rules! component_access {
+    ($ty:ty; $($name:literal : $read:expr => $write:expr),* $(,)?) => {
+        static ACCESS: &[$crate::component::FieldAccess<$ty>] = &[
+            $(
+                $crate::component::FieldAccess {
+                    name: $name,
+                    read: $read,
+                    write: $write,
+                }
+            ),*
+        ];
+    };
+}
+
+pub(crate) use component_access;
+
 pub trait SceneComponent: Any + Clone + PartialEq + Send + Sync {
     const SPEC: &'static ComponentSpec;
 
-    fn read(&self, field: &str) -> Option<Value>;
+    const ACCESS: &'static [FieldAccess<Self>] = &[];
 
-    fn write(&mut self, field: &str, axis: Option<Axis>, value: &Value) -> Result<Effect, String>;
+    fn read(&self, field: &str) -> Option<Value> {
+        if let Some(access) = Self::ACCESS.iter().find(|held| held.name == field) {
+            return (access.read)(self);
+        }
+        self.dynamic_read(field)
+    }
+
+    fn write(&mut self, field: &str, axis: Option<Axis>, value: &Value) -> Result<Effect, String> {
+        let Some(access) = Self::ACCESS.iter().find(|held| held.name == field) else {
+            return Err(format!("the {} holds no property {field}", Self::SPEC.name));
+        };
+        match access.write {
+            Some(write) => write(self, axis, value),
+            None => Err(format!(
+                "the {} property {field} is read-only",
+                Self::SPEC.name
+            )),
+        }
+    }
+
+    fn dynamic_read(&self, _field: &str) -> Option<Value> {
+        None
+    }
 
     fn derived(&self, _field: &str) -> Option<Toml> {
         None

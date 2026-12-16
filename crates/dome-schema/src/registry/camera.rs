@@ -1,5 +1,5 @@
 use crate::assets::Assets;
-use crate::component::SceneComponent;
+use crate::component::{SceneComponent, component_access};
 use dome_ecs::{Entity, World};
 use dome_render::Camera;
 use dome_scene::Scene;
@@ -49,34 +49,35 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     reach: Reach::None,
 };
 
+component_access!(
+    Camera;
+    "vertical_fov": |camera: &Camera| Some(Value::Number(camera.vertical_fov.to_degrees())) => Some(|camera: &mut Camera, axis, value| {
+        no_axis(axis, "the camera vertical_fov")?;
+        let fov = value.number()?;
+        check(camera.near, camera.far, "the camera")?;
+        *camera = Camera::new(fov.to_radians(), camera.near, camera.far);
+        Ok(Effect::Value)
+    }),
+    "near": |camera: &Camera| Some(Value::Number(camera.near)) => Some(|camera: &mut Camera, axis, value| {
+        no_axis(axis, "the camera near")?;
+        let near = value.number()?;
+        check(near, camera.far, "the camera")?;
+        *camera = Camera::new(camera.vertical_fov, near, camera.far);
+        Ok(Effect::Value)
+    }),
+    "far": |camera: &Camera| Some(Value::Number(camera.far)) => Some(|camera: &mut Camera, axis, value| {
+        no_axis(axis, "the camera far")?;
+        let far = value.number()?;
+        check(camera.near, far, "the camera")?;
+        *camera = Camera::new(camera.vertical_fov, camera.near, far);
+        Ok(Effect::Value)
+    }),
+);
+
 impl SceneComponent for Camera {
     const SPEC: &'static ComponentSpec = &SPEC;
 
-    fn read(&self, field: &str) -> Option<Value> {
-        Some(Value::Number(match field {
-            "vertical_fov" => self.vertical_fov.to_degrees(),
-            "near" => self.near,
-            "far" => self.far,
-            _ => return None,
-        }))
-    }
-
-    fn write(&mut self, field: &str, axis: Option<Axis>, value: &Value) -> Result<Effect, String> {
-        no_axis(axis, &format!("the camera {field}"))?;
-        let number = value.number()?;
-        let mut fov = self.vertical_fov.to_degrees();
-        let mut near = self.near;
-        let mut far = self.far;
-        match field {
-            "vertical_fov" => fov = number,
-            "near" => near = number,
-            "far" => far = number,
-            _ => return Err(format!("the camera holds no property {field}")),
-        }
-        check(near, far, "the camera")?;
-        *self = Camera::new(fov.to_radians(), near, far);
-        Ok(Effect::Value)
-    }
+    const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
     fn install(
         &self,

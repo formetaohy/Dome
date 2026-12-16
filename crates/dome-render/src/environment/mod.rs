@@ -5,7 +5,7 @@ mod brdf;
 mod panorama;
 mod sample;
 
-use dome_gpu::{ResourceId, Sampler, Texture, TextureFormat, TextureFormatExt, TextureRange};
+use dome_gpu::{ResourceId, Sampler, Texture, TextureFormat, TextureRange};
 use dome_material::{AddressMode, CompareFunction, FilterMode, MipFilter, SamplerDesc};
 use dome_math::Vec3;
 
@@ -172,29 +172,25 @@ impl Environment {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct TextureState {
-    width: u32,
-    height: u32,
-    mip_count: u32,
-    format: TextureFormat,
-    usages: u64,
-    base: u32,
-    levels: u32,
-    revision: u64,
+pub(crate) struct TextureState {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) mip_count: u32,
+    pub(crate) format_code: u32,
+    pub(crate) base: u32,
+    pub(crate) levels: u32,
 }
 
 impl TextureState {
-    fn of(texture: &Texture) -> Self {
+    pub(crate) fn of(texture: &Texture) -> Self {
         let range = texture.range();
         Self {
             width: texture.width(),
             height: texture.height(),
             mip_count: texture.mip_count(),
-            format: texture.format(),
-            usages: texture.usages().bits() as u64,
+            format_code: texture.format_code(),
             base: range.base,
             levels: range.levels,
-            revision: texture.revision(),
         }
     }
 }
@@ -204,15 +200,13 @@ impl State for TextureState {
         state.feed_u32(self.width);
         state.feed_u32(self.height);
         state.feed_u32(self.mip_count);
-        state.feed_u32(self.format.stable_code());
-        state.feed_u64(self.usages);
+        state.feed_u32(self.format_code);
         state.feed_u32(self.base);
         state.feed_u32(self.levels);
-        state.feed_u64(self.revision);
     }
 }
 
-fn sampler_state(sampler: &Sampler) -> SamplerDesc {
+pub(crate) fn sampler_state(sampler: &Sampler) -> SamplerDesc {
     let desc = sampler.desc();
     SamplerDesc {
         min_filter: match desc.min_filter {
@@ -327,6 +321,7 @@ impl State for Environment {
 mod tests {
     use super::*;
     use dome_ecs::StateHasher;
+    use dome_gpu::TextureFormatExt;
 
     fn digest<T: State>(value: &T) -> u64 {
         let mut state = StateHasher::new();
@@ -339,11 +334,9 @@ mod tests {
             width: 4,
             height: 2,
             mip_count: 3,
-            format: TextureFormat::Rgba16Float,
-            usages: 2,
+            format_code: TextureFormat::Rgba16Float.stable_code(),
             base: 0,
             levels: 3,
-            revision: 4,
         }
     }
 
@@ -381,20 +374,29 @@ mod tests {
         held.mip_count += 1;
         assert_ne!(before, digest(&held), "mip_count");
         let mut held = texture();
-        held.format = TextureFormat::Rgba8Unorm;
-        assert_ne!(before, digest(&held), "format");
-        let mut held = texture();
-        held.usages += 1;
-        assert_ne!(before, digest(&held), "usages");
+        held.format_code = TextureFormat::Rgba8Unorm.stable_code();
+        assert_ne!(before, digest(&held), "format_code");
         let mut held = texture();
         held.base += 1;
         assert_ne!(before, digest(&held), "base");
         let mut held = texture();
         held.levels += 1;
         assert_ne!(before, digest(&held), "levels");
-        let mut held = texture();
-        held.revision += 1;
-        assert_ne!(before, digest(&held), "revision");
+    }
+
+    #[test]
+    fn identical_texture_content_states_share_a_digest() {
+        let held = TextureState {
+            width: 8,
+            height: 4,
+            mip_count: 4,
+            format_code: TextureFormat::Rgba16Float.stable_code(),
+            base: 1,
+            levels: 3,
+        };
+        assert_eq!(digest(&texture()), digest(&texture()));
+        assert_eq!(digest(&held), digest(&held));
+        assert_ne!(digest(&texture()), digest(&held));
     }
 
     #[test]

@@ -43,6 +43,7 @@ impl AnimationPlayer {
         for layer in &self.layers {
             layer.feed(state);
         }
+        self.pose.feed(state);
     }
 
     pub(crate) fn posed(&self) -> &[Entity] {
@@ -247,5 +248,64 @@ fn start_of(source: &ClipSource, speed: f32) -> f32 {
         source.clip().duration()
     } else {
         0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Clip, Interpolation, Property, Track};
+    use dome_ecs::StateHasher;
+
+    fn source(name: &str) -> Arc<ClipSource> {
+        let mut world = World::new();
+        let target = world.spawn();
+        let track = Track::new(
+            "node",
+            Property::Translation,
+            Interpolation::Linear,
+            vec![0.0, 1.0],
+            vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        )
+        .expect("a translation track holds its samples");
+        Arc::new(ClipSource::new(
+            name,
+            Arc::new(Clip::new(vec![track])),
+            Arc::from([target]),
+        ))
+    }
+
+    fn player() -> AnimationPlayer {
+        let mut player =
+            AnimationPlayer::new(String::from("idle"), source("idle"), 1.0, true, true);
+        player.fade_to(String::from("walk"), source("walk"), 1.0, false, 0.5, true);
+        player
+    }
+
+    fn digest(player: &AnimationPlayer) -> u64 {
+        let mut state = StateHasher::new();
+        player.feed(&mut state);
+        state.finish()
+    }
+
+    #[test]
+    fn every_player_field_reaches_the_digest() {
+        let base = player();
+        let rest = digest(&base);
+        let mut held = player();
+        held.layers[0].set_time(0.5);
+        assert_ne!(rest, digest(&held), "layers");
+        let mut held = player();
+        held.primary = 0;
+        assert_ne!(rest, digest(&held), "primary");
+        let mut held = player();
+        let mut world = World::new();
+        let target = world.spawn();
+        world.insert(
+            target,
+            dome_ecs::AuthoredTransform(dome_math::Transform::IDENTITY),
+        );
+        held.pose(&world);
+        assert_ne!(rest, digest(&held), "pose");
     }
 }

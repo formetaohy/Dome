@@ -228,3 +228,27 @@ impl State for SceneDamage {
         state.feed_bool(self.sky);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn digest(damage: &SceneDamage) -> u64 {
+        let mut state = StateHasher::new();
+        damage.feed_state(&mut state);
+        state.finish()
+    }
+
+    #[test]
+    fn every_scene_damage_field_reaches_the_digest() {
+        let mut world = World::new();
+        let one = world.spawn();
+        let two = world.spawn();
+        let base = SceneDamage::new(1, vec![one], false);
+        let rest = digest(&base);
+        assert_ne!(rest, digest(&SceneDamage::new(2, vec![one], false)));
+        assert_ne!(rest, digest(&SceneDamage::new(1, vec![two], false)));
+        assert_ne!(rest, digest(&SceneDamage::new(1, vec![one], true)));
+        assert_ne!(rest, digest(&SceneDamage::new(1, vec![one, two], false)));
+    }
+}

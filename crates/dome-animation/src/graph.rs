@@ -1,4 +1,5 @@
 use crate::ClipSource;
+use dome_ecs::{State as EcsState, StateHasher};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -440,4 +441,242 @@ fn assert_unique<'a>(
         "{what} holds the {kind} {id} twice",
     );
     String::from(id)
+}
+
+impl EcsState for Parameter {
+    fn feed_state(&self, state: &mut StateHasher) {
+        match self {
+            Self::Number(number) => {
+                state.feed_u32(0);
+                state.feed_f32(*number);
+            }
+            Self::Boolean(flag) => {
+                state.feed_u32(1);
+                state.feed_bool(*flag);
+            }
+        }
+    }
+}
+
+impl EcsState for State {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_text(&self.id);
+        EcsState::feed_state(self.source.as_ref(), state);
+        state.feed_f32(self.speed);
+        state.feed_bool(self.looped);
+    }
+}
+
+impl EcsState for Condition {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u64(self.parameter as u64);
+        state.feed_text(self.comparison.name());
+        self.value.feed_state(state);
+    }
+}
+
+impl EcsState for Transition {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u64(self.from as u64);
+        state.feed_u64(self.to as u64);
+        state.feed_f32(self.fade);
+        state.feed_f32(self.exit);
+        EcsState::feed_state(&self.conditions, state);
+    }
+}
+
+impl EcsState for AnimationGraph {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_text(&self.name);
+        state.feed_u64(self.entry as u64);
+        state.feed_u64(self.parameters.len() as u64);
+        for parameter in &self.parameters {
+            state.feed_text(&parameter.name);
+            parameter.default.feed_state(state);
+        }
+        EcsState::feed_state(&self.states, state);
+        EcsState::feed_state(&self.transitions, state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Clip, Interpolation, Property, Track};
+    use dome_ecs::World;
+
+    fn source(value: f32) -> Arc<ClipSource> {
+        let mut world = World::new();
+        let target = world.spawn();
+        let track = Track::new(
+            "node",
+            Property::Translation,
+            Interpolation::Linear,
+            vec![0.0, 1.0],
+            vec![0.0, 0.0, 0.0, value, 0.0, 0.0],
+        )
+        .expect("a translation track holds its samples");
+        Arc::new(ClipSource::new(
+            "clip",
+            Arc::new(Clip::new(vec![track])),
+            Arc::from([target]),
+        ))
+    }
+
+    fn sample() -> AnimationGraph {
+        AnimationGraph::new(
+            "graph",
+            vec![ParameterDesc {
+                name: String::from("speed"),
+                default: Parameter::Number(0.0),
+            }],
+            vec![
+                StateDesc {
+                    id: String::from("idle"),
+                    source: source(1.0),
+                    speed: 1.0,
+                    looped: true,
+                },
+                StateDesc {
+                    id: String::from("walk"),
+                    source: source(1.0),
+                    speed: 1.0,
+                    looped: true,
+                },
+            ],
+            vec![TransitionDesc {
+                from: String::from("idle"),
+                to: String::from("walk"),
+                fade: 0.25,
+                exit: 0.5,
+                conditions: vec![ConditionDesc {
+                    parameter: String::from("speed"),
+                    comparison: Comparison::Above,
+                    value: Parameter::Number(0.0),
+                }],
+            }],
+            0,
+        )
+    }
+
+    fn digest(graph: &AnimationGraph) -> u64 {
+        let mut state = StateHasher::new();
+        graph.feed_state(&mut state);
+        state.finish()
+    }
+
+    fn transition(
+        from: &str,
+        to: &str,
+        fade: f32,
+        exit: f32,
+        conditions: Vec<ConditionDesc>,
+    ) -> TransitionDesc {
+        TransitionDesc {
+            from: String::from(from),
+            to: String::from(to),
+            fade,
+            exit,
+            conditions,
+        }
+    }
+
+    #[test]
+    fn every_graph_field_reaches_the_digest() {
+        let base = sample();
+        let rest = digest(&base);
+        let source_value = source(2.0);
+        let changed = AnimationGraph::new(
+            "graph",
+            vec![ParameterDesc {
+                name: String::from("speed"),
+                default: Parameter::Number(0.0),
+            }],
+            vec![
+                StateDesc {
+                    id: String::from("idle"),
+                    source: source_value,
+                    speed: 1.0,
+                    looped: true,
+                },
+                StateDesc {
+                    id: String::from("walk"),
+                    source: source(1.0),
+                    speed: 1.0,
+                    looped: true,
+                },
+            ],
+            vec![transition(
+                "idle",
+                "walk",
+                0.25,
+                0.5,
+                vec![ConditionDesc {
+                    parameter: String::from("speed"),
+                    comparison: Comparison::Above,
+                    value: Parameter::Number(0.0),
+                }],
+            )],
+            0,
+        );
+        assert_ne!(rest, digest(&changed), "state source");
+        let mut graph = sample();
+        graph.states[0].speed = 2.0;
+        assert_ne!(rest, digest(&graph), "state speed");
+        let mut graph = sample();
+        graph.states[0].looped = false;
+        assert_ne!(rest, digest(&graph), "state looped");
+        let mut graph = sample();
+        graph.states[0].id = String::from("rest");
+        assert_ne!(rest, digest(&graph), "state id");
+        let mut graph = sample();
+        graph.parameters[0].default = Parameter::Number(1.0);
+        assert_ne!(rest, digest(&graph), "parameter default");
+        let mut graph = sample();
+        graph.parameters[0].name = String::from("pace");
+        assert_ne!(rest, digest(&graph), "parameter name");
+        let mut graph = sample();
+        graph.entry = 1;
+        assert_ne!(rest, digest(&graph), "entry");
+        let mut graph = sample();
+        graph.transitions[0].fade = 0.5;
+        assert_ne!(rest, digest(&graph), "transition fade");
+        let mut graph = sample();
+        graph.transitions[0].exit = 0.25;
+        assert_ne!(rest, digest(&graph), "transition exit");
+        let mut graph = sample();
+        graph.transitions[0].from = 1;
+        graph.transitions[0].to = 0;
+        assert_ne!(rest, digest(&graph), "transition endpoints");
+        let mut graph = sample();
+        graph.transitions[0].conditions[0].comparison = Comparison::Below;
+        assert_ne!(rest, digest(&graph), "condition comparison");
+        let mut graph = sample();
+        graph.transitions[0].conditions[0].value = Parameter::Number(1.0);
+        assert_ne!(rest, digest(&graph), "condition value");
+        let mut graph = sample();
+        graph.transitions[0].conditions.clear();
+        assert_ne!(rest, digest(&graph), "conditions");
+        let mut graph = AnimationGraph::new(
+            "graph",
+            vec![ParameterDesc {
+                name: String::from("flag"),
+                default: Parameter::Boolean(false),
+            }],
+            vec![StateDesc {
+                id: String::from("idle"),
+                source: source(1.0),
+                speed: 1.0,
+                looped: true,
+            }],
+            Vec::new(),
+            0,
+        );
+        let boolean = digest(&graph);
+        graph.parameters[0].default = Parameter::Boolean(true);
+        assert_ne!(boolean, digest(&graph), "boolean default");
+        let mut named = graph;
+        named.name = String::from("other");
+        assert_ne!(boolean, digest(&named), "name");
+    }
 }

@@ -1,3 +1,4 @@
+use dome_ecs::{State as EcsState, StateHasher};
 use dome_material::MaterialProperty;
 use dome_material::material_animated_properties;
 use dome_math::{Quat, Vec3};
@@ -481,6 +482,28 @@ impl Clip {
 
     pub fn is_empty(&self) -> bool {
         self.tracks.is_empty()
+    }
+}
+
+impl EcsState for Track {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_text(&self.target);
+        state.feed_text(self.property.name());
+        state.feed_text(self.interpolation.name());
+        state.feed_u64(self.times.len() as u64);
+        for time in &self.times {
+            state.feed_f32(*time);
+        }
+        state.feed_u64(self.values.len() as u64);
+        for value in &self.values {
+            state.feed_f32(*value);
+        }
+    }
+}
+
+impl EcsState for Clip {
+    fn feed_state(&self, state: &mut StateHasher) {
+        EcsState::feed_state(&self.tracks, state);
     }
 }
 

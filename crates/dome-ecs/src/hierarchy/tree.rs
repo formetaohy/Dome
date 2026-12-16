@@ -50,6 +50,26 @@ impl Tree {
         slot.owner = None;
     }
 
+    pub(crate) fn feed_state(&self, state: &mut crate::StateHasher) {
+        let mut edges = self
+            .slots
+            .iter()
+            .filter_map(|slot| {
+                let owner = slot.owner?;
+                (!slot.children.is_empty()).then_some((owner, slot.children.as_slice()))
+            })
+            .collect::<Vec<_>>();
+        edges.sort_unstable_by_key(|(owner, _)| *owner);
+        state.feed_u64(edges.len() as u64);
+        for (owner, children) in edges {
+            state.feed_entity(owner);
+            state.feed_u64(children.len() as u64);
+            for child in children {
+                state.feed_entity(*child);
+            }
+        }
+    }
+
     fn slot(&self, entity: Entity) -> Option<&Slot> {
         let slot = self.slots.get(entity.index() as usize)?;
         (slot.owner == Some(entity)).then_some(slot)

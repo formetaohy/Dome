@@ -1,6 +1,6 @@
 use crate::assets::Assets;
 use crate::character::CharacterRef;
-use crate::component::SceneComponent;
+use crate::component::{SceneComponent, component_access};
 use dome_ecs::{Entity, World};
 use dome_math::Vec3;
 use dome_physics::{Character, Collider};
@@ -38,49 +38,42 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     reach: Reach::None,
 };
 
+component_access!(
+    CharacterRef;
+    "radius": |held: &CharacterRef| Some(Value::Number(held.radius)) => Some(|held: &mut CharacterRef, axis, value| {
+        no_axis(axis, "the character radius")?;
+        held.radius = number(value, "the character radius")?;
+        Ok(Effect::Value)
+    }),
+    "half_height": |held: &CharacterRef| Some(Value::Number(held.half_height)) => Some(|held: &mut CharacterRef, axis, value| {
+        no_axis(axis, "the character half height")?;
+        held.half_height = number(value, "the character half height")?;
+        Ok(Effect::Value)
+    }),
+    "step_height": |held: &CharacterRef| Some(Value::Number(held.step_height)) => Some(|held: &mut CharacterRef, axis, value| {
+        no_axis(axis, "the character step height")?;
+        held.step_height = number(value, "the character step height")?;
+        Ok(Effect::Value)
+    }),
+    "max_slope": |held: &CharacterRef| Some(Value::Number(held.max_slope)) => Some(|held: &mut CharacterRef, axis, value| {
+        no_axis(axis, "the character slope")?;
+        held.max_slope = number(value, "the character slope")?;
+        Ok(Effect::Value)
+    }),
+    "snap_distance": |held: &CharacterRef| Some(Value::Number(held.snap_distance)) => Some(|held: &mut CharacterRef, axis, value| {
+        no_axis(axis, "the character snap distance")?;
+        held.snap_distance = number(value, "the character snap distance")?;
+        Ok(Effect::Value)
+    }),
+    "velocity": |held: &CharacterRef| Some(Value::Vector(held.velocity)) => None,
+    "grounded": |held: &CharacterRef| Some(Value::Bool(held.grounded)) => None,
+    "ground_normal": |held: &CharacterRef| Some(Value::Vector(held.ground_normal)) => None,
+);
+
 impl SceneComponent for CharacterRef {
     const SPEC: &'static ComponentSpec = &SPEC;
 
-    fn read(&self, field: &str) -> Option<Value> {
-        Some(match field {
-            "radius" => Value::Number(self.radius),
-            "half_height" => Value::Number(self.half_height),
-            "step_height" => Value::Number(self.step_height),
-            "max_slope" => Value::Number(self.max_slope),
-            "snap_distance" => Value::Number(self.snap_distance),
-            "velocity" => Value::Vector(self.velocity),
-            "grounded" => Value::Bool(self.grounded),
-            "ground_normal" => Value::Vector(self.ground_normal),
-            _ => return None,
-        })
-    }
-
-    fn write(&mut self, field: &str, axis: Option<Axis>, value: &Value) -> Result<Effect, String> {
-        match field {
-            "radius" => {
-                no_axis(axis, "the character radius")?;
-                self.radius = number(value, "the character radius")?;
-            }
-            "half_height" => {
-                no_axis(axis, "the character half height")?;
-                self.half_height = number(value, "the character half height")?;
-            }
-            "step_height" => {
-                no_axis(axis, "the character step height")?;
-                self.step_height = number(value, "the character step height")?;
-            }
-            "max_slope" => {
-                no_axis(axis, "the character slope")?;
-                self.max_slope = number(value, "the character slope")?;
-            }
-            "snap_distance" => {
-                no_axis(axis, "the character snap distance")?;
-                self.snap_distance = number(value, "the character snap distance")?;
-            }
-            _ => return Err(format!("the character holds no property {field}")),
-        }
-        Ok(Effect::Value)
-    }
+    const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
     fn install(
         &self,

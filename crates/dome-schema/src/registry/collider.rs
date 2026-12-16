@@ -2,13 +2,13 @@ use crate::assets::Assets;
 use crate::body::BodyRef;
 use crate::collider::{ColliderRef, ShapeKind};
 use crate::component::NodeComponents;
-use crate::component::SceneComponent;
+use crate::component::{SceneComponent, component_access};
 use dome_ecs::{Entity, World};
 use dome_math::Vec3;
 use dome_physics::{ALL_LAYERS, BodyKind, Collider, DEFAULT_ROLLING_FRICTION, LAYER_COUNT};
 use dome_scene::MeshId;
 use dome_scene::Scene;
-use dome_scene::field::{Axis, no_axis, number, with_axis};
+use dome_scene::field::{no_axis, number, with_axis};
 use dome_scene::valid_id;
 use dome_scene::{
     ComponentField, ComponentSpec, EnumDomain, FieldDefault, FieldRange, ObjectFields,
@@ -88,104 +88,89 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     reach: Reach::None,
 };
 
+component_access!(
+    ColliderRef;
+    "shape": |held: &ColliderRef| Some(Value::Text(String::from(held.shape.name()))) => Some(|held: &mut ColliderRef, axis, value| {
+        no_axis(axis, "the collider shape")?;
+        let name = value.text()?;
+        held.shape = ShapeKind::of(name).ok_or_else(|| format!("the collider holds the shape {name}"))?;
+        Ok(if held.shape == ShapeKind::Mesh {
+            Effect::Structure
+        } else {
+            Effect::Value
+        })
+    }),
+    "mesh": |held: &ColliderRef| Some(Value::Text(held.mesh.as_ref().map_or(String::new(), |mesh| mesh.as_str().to_owned()))) => Some(|held: &mut ColliderRef, axis, value| {
+        no_axis(axis, "the collider mesh")?;
+        let id = value.text()?;
+        held.mesh = if id.is_empty() {
+            None
+        } else {
+            if !valid_id(id) {
+                return Err(format!("the collider mesh holds the id {id}"));
+            }
+            Some(MeshId::new(id))
+        };
+        Ok(if held.shape == ShapeKind::Mesh {
+            Effect::Structure
+        } else {
+            Effect::Value
+        })
+    }),
+    "radius": |held: &ColliderRef| Some(Value::Number(held.radius)) => Some(|held: &mut ColliderRef, axis, value| {
+        no_axis(axis, "the collider radius")?;
+        held.radius = number(value, "the collider radius")?;
+        Ok(Effect::Value)
+    }),
+    "half_extents": |held: &ColliderRef| Some(Value::Vector(held.half_extents)) => Some(|held: &mut ColliderRef, axis, value| {
+        held.half_extents = with_axis(held.half_extents, axis, value, "the collider half extents")?;
+        Ok(Effect::Value)
+    }),
+    "half_height": |held: &ColliderRef| Some(Value::Number(held.half_height)) => Some(|held: &mut ColliderRef, axis, value| {
+        no_axis(axis, "the collider half height")?;
+        held.half_height = number(value, "the collider half height")?;
+        Ok(Effect::Value)
+    }),
+    "center": |held: &ColliderRef| Some(Value::Vector(held.center)) => Some(|held: &mut ColliderRef, axis, value| {
+        held.center = with_axis(held.center, axis, value, "the collider center")?;
+        Ok(Effect::Value)
+    }),
+    "friction": |held: &ColliderRef| Some(Value::Number(held.friction)) => Some(|held: &mut ColliderRef, axis, value| {
+        no_axis(axis, "the collider friction")?;
+        held.friction = number(value, "the collider friction")?;
+        Ok(Effect::Value)
+    }),
+    "rolling_friction": |held: &ColliderRef| Some(Value::Number(held.rolling_friction)) => Some(|held: &mut ColliderRef, axis, value| {
+        no_axis(axis, "the collider rolling friction")?;
+        held.rolling_friction = number(value, "the collider rolling friction")?;
+        Ok(Effect::Value)
+    }),
+    "restitution": |held: &ColliderRef| Some(Value::Number(held.restitution)) => Some(|held: &mut ColliderRef, axis, value| {
+        no_axis(axis, "the collider restitution")?;
+        held.restitution = number(value, "the collider restitution")?;
+        Ok(Effect::Value)
+    }),
+    "sensor": |held: &ColliderRef| Some(Value::Bool(held.sensor)) => Some(|held: &mut ColliderRef, axis, value| {
+        no_axis(axis, "the collider sensor")?;
+        held.sensor = value.boolean()?;
+        Ok(Effect::Value)
+    }),
+    "layer": |held: &ColliderRef| Some(Value::Number(f32::from(held.layer))) => Some(|held: &mut ColliderRef, axis, value| {
+        no_axis(axis, "the collider layer")?;
+        held.layer = SPEC.whole("layer", value, "the collider")?;
+        Ok(Effect::Value)
+    }),
+    "mask": |held: &ColliderRef| Some(Value::Number(f32::from(held.mask))) => Some(|held: &mut ColliderRef, axis, value| {
+        no_axis(axis, "the collider mask")?;
+        held.mask = SPEC.whole("mask", value, "the collider")?;
+        Ok(Effect::Value)
+    }),
+);
+
 impl SceneComponent for ColliderRef {
     const SPEC: &'static ComponentSpec = &SPEC;
 
-    fn read(&self, field: &str) -> Option<Value> {
-        Some(match field {
-            "shape" => Value::Text(String::from(self.shape.name())),
-            "mesh" => Value::Text(
-                self.mesh
-                    .as_ref()
-                    .map_or(String::new(), |mesh| mesh.as_str().to_owned()),
-            ),
-            "radius" => Value::Number(self.radius),
-            "half_extents" => Value::Vector(self.half_extents),
-            "half_height" => Value::Number(self.half_height),
-            "center" => Value::Vector(self.center),
-            "friction" => Value::Number(self.friction),
-            "rolling_friction" => Value::Number(self.rolling_friction),
-            "restitution" => Value::Number(self.restitution),
-            "sensor" => Value::Bool(self.sensor),
-            "layer" => Value::Number(f32::from(self.layer)),
-            "mask" => Value::Number(f32::from(self.mask)),
-            _ => return None,
-        })
-    }
-
-    fn write(&mut self, field: &str, axis: Option<Axis>, value: &Value) -> Result<Effect, String> {
-        match field {
-            "shape" => {
-                no_axis(axis, "the collider shape")?;
-                let name = value.text()?;
-                self.shape = ShapeKind::of(name)
-                    .ok_or_else(|| format!("the collider holds the shape {name}"))?;
-                return Ok(if self.shape == ShapeKind::Mesh {
-                    Effect::Structure
-                } else {
-                    Effect::Value
-                });
-            }
-            "mesh" => {
-                no_axis(axis, "the collider mesh")?;
-                let id = value.text()?;
-                self.mesh = if id.is_empty() {
-                    None
-                } else {
-                    if !valid_id(id) {
-                        return Err(format!("the collider mesh holds the id {id}"));
-                    }
-                    Some(MeshId::new(id))
-                };
-                return Ok(if self.shape == ShapeKind::Mesh {
-                    Effect::Structure
-                } else {
-                    Effect::Value
-                });
-            }
-            "radius" => {
-                no_axis(axis, "the collider radius")?;
-                self.radius = number(value, "the collider radius")?;
-            }
-            "half_extents" => {
-                self.half_extents =
-                    with_axis(self.half_extents, axis, value, "the collider half extents")?;
-            }
-            "half_height" => {
-                no_axis(axis, "the collider half height")?;
-                self.half_height = number(value, "the collider half height")?;
-            }
-            "center" => {
-                self.center = with_axis(self.center, axis, value, "the collider center")?;
-            }
-            "friction" => {
-                no_axis(axis, "the collider friction")?;
-                self.friction = number(value, "the collider friction")?;
-            }
-            "rolling_friction" => {
-                no_axis(axis, "the collider rolling friction")?;
-                self.rolling_friction = number(value, "the collider rolling friction")?;
-            }
-            "restitution" => {
-                no_axis(axis, "the collider restitution")?;
-                self.restitution = number(value, "the collider restitution")?;
-            }
-            "sensor" => {
-                no_axis(axis, "the collider sensor")?;
-                self.sensor = value.boolean()?;
-            }
-            "layer" => {
-                no_axis(axis, "the collider layer")?;
-                self.layer = SPEC.whole("layer", value, "the collider")?;
-            }
-            "mask" => {
-                no_axis(axis, "the collider mask")?;
-                self.mask = SPEC.whole("mask", value, "the collider")?;
-            }
-            _ => return Err(format!("the collider holds no property {field}")),
-        }
-        Ok(Effect::Value)
-    }
+    const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
     fn install(
         &self,

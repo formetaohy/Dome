@@ -1,6 +1,6 @@
 use super::audio_bus::require_bus;
 use crate::assets::Assets;
-use crate::component::SceneComponent;
+use crate::component::{SceneComponent, component_access};
 use dome_audio::AudioCompressor as Held;
 use dome_ecs::{Entity, World};
 use dome_scene::Scene;
@@ -76,51 +76,44 @@ impl AudioCompressorRef {
     }
 }
 
+component_access!(
+    AudioCompressorRef;
+    "enabled": |held: &AudioCompressorRef| Some(Value::Bool(held.enabled)) => Some(|held: &mut AudioCompressorRef, axis, value| {
+        no_axis(axis, "the audio compressor enabled")?;
+        held.enabled = value.boolean()?;
+        Ok(Effect::Value)
+    }),
+    "threshold_db": |held: &AudioCompressorRef| Some(Value::Number(held.threshold_db)) => Some(|held: &mut AudioCompressorRef, axis, value| {
+        no_axis(axis, "the audio compressor threshold")?;
+        held.threshold_db = number(value, "the audio compressor threshold")?;
+        Ok(Effect::Value)
+    }),
+    "ratio": |held: &AudioCompressorRef| Some(Value::Number(held.ratio)) => Some(|held: &mut AudioCompressorRef, axis, value| {
+        no_axis(axis, "the audio compressor ratio")?;
+        held.ratio = number(value, "the audio compressor ratio")?;
+        Ok(Effect::Value)
+    }),
+    "attack_ms": |held: &AudioCompressorRef| Some(Value::Number(held.attack_ms)) => Some(|held: &mut AudioCompressorRef, axis, value| {
+        no_axis(axis, "the audio compressor attack")?;
+        held.attack_ms = number(value, "the audio compressor attack")?;
+        Ok(Effect::Value)
+    }),
+    "release_ms": |held: &AudioCompressorRef| Some(Value::Number(held.release_ms)) => Some(|held: &mut AudioCompressorRef, axis, value| {
+        no_axis(axis, "the audio compressor release")?;
+        held.release_ms = number(value, "the audio compressor release")?;
+        Ok(Effect::Value)
+    }),
+    "makeup_db": |held: &AudioCompressorRef| Some(Value::Number(held.makeup_db)) => Some(|held: &mut AudioCompressorRef, axis, value| {
+        no_axis(axis, "the audio compressor makeup")?;
+        held.makeup_db = number(value, "the audio compressor makeup")?;
+        Ok(Effect::Value)
+    }),
+);
+
 impl SceneComponent for AudioCompressorRef {
     const SPEC: &'static ComponentSpec = &SPEC;
 
-    fn read(&self, field: &str) -> Option<Value> {
-        Some(match field {
-            "enabled" => Value::Bool(self.enabled),
-            "threshold_db" => Value::Number(self.threshold_db),
-            "ratio" => Value::Number(self.ratio),
-            "attack_ms" => Value::Number(self.attack_ms),
-            "release_ms" => Value::Number(self.release_ms),
-            "makeup_db" => Value::Number(self.makeup_db),
-            _ => return None,
-        })
-    }
-
-    fn write(&mut self, field: &str, axis: Option<Axis>, value: &Value) -> Result<Effect, String> {
-        match field {
-            "enabled" => {
-                no_axis(axis, "the audio compressor enabled")?;
-                self.enabled = value.boolean()?;
-            }
-            "threshold_db" => {
-                no_axis(axis, "the audio compressor threshold")?;
-                self.threshold_db = number(value, "the audio compressor threshold")?;
-            }
-            "ratio" => {
-                no_axis(axis, "the audio compressor ratio")?;
-                self.ratio = number(value, "the audio compressor ratio")?;
-            }
-            "attack_ms" => {
-                no_axis(axis, "the audio compressor attack")?;
-                self.attack_ms = number(value, "the audio compressor attack")?;
-            }
-            "release_ms" => {
-                no_axis(axis, "the audio compressor release")?;
-                self.release_ms = number(value, "the audio compressor release")?;
-            }
-            "makeup_db" => {
-                no_axis(axis, "the audio compressor makeup")?;
-                self.makeup_db = number(value, "the audio compressor makeup")?;
-            }
-            _ => return Err(format!("the audio compressor holds no property {field}")),
-        }
-        Ok(Effect::Value)
-    }
+    const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
     fn install(
         &self,

@@ -1,5 +1,5 @@
 use crate::ClipSource;
-use dome_ecs::StateHasher;
+use dome_ecs::{State as EcsState, StateHasher};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,18 +71,9 @@ impl AnimationLayer {
         &self.source
     }
 
-    pub(crate) fn source_arc(&self) -> &Arc<ClipSource> {
-        &self.source
-    }
-
     pub(crate) fn feed(&self, state: &mut StateHasher) {
         state.feed_text(&self.state);
-        state.feed_text(self.source.name());
-        state.feed_u64(self.source.targets().len() as u64);
-        for target in self.source.targets() {
-            state.feed_entity(*target);
-        }
-        state.feed_f32(self.source.clip().duration());
+        EcsState::feed_state(self.source.as_ref(), state);
         state.feed_f32(self.time);
         state.feed_f32(self.speed);
         state.feed_bool(self.looped);
@@ -246,5 +237,100 @@ impl AnimationLayer {
 
     pub(crate) fn retiring(&self) -> bool {
         !self.active() && self.fade.is_none_or(|fade| fade.to <= 0.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Clip, ClipSource, Interpolation, Property, Track};
+    use dome_ecs::World;
+
+    fn source(value: f32) -> Arc<ClipSource> {
+        let mut world = World::new();
+        let target = world.spawn();
+        let track = Track::new(
+            "node",
+            Property::Translation,
+            Interpolation::Linear,
+            vec![0.0, 1.0],
+            vec![0.0, 0.0, 0.0, value, 0.0, 0.0],
+        )
+        .expect("a translation track holds its samples");
+        Arc::new(ClipSource::new(
+            "clip",
+            Arc::new(Clip::new(vec![track])),
+            Arc::from([target]),
+        ))
+    }
+
+    fn layer() -> AnimationLayer {
+        AnimationLayer::new(String::from("idle"), source(1.0), 0.5, 1.0, true, true, 1.0)
+    }
+
+    fn digest(layer: &AnimationLayer) -> u64 {
+        let mut state = StateHasher::new();
+        layer.feed(&mut state);
+        state.finish()
+    }
+
+    #[test]
+    fn every_layer_field_reaches_the_digest() {
+        let base = layer();
+        let rest = digest(&base);
+        let mut held = layer();
+        held.state = String::from("walk");
+        assert_ne!(rest, digest(&held), "state");
+        let mut held = layer();
+        held.source = source(2.0);
+        assert_ne!(rest, digest(&held), "source");
+        let mut held = layer();
+        held.time = 0.25;
+        assert_ne!(rest, digest(&held), "time");
+        let mut held = layer();
+        held.speed = 2.0;
+        assert_ne!(rest, digest(&held), "speed");
+        let mut held = layer();
+        held.looped = false;
+        assert_ne!(rest, digest(&held), "looped");
+        let mut held = layer();
+        held.transport = Transport::Paused;
+        assert_ne!(rest, digest(&held), "transport");
+        let mut held = layer();
+        held.weight = 0.5;
+        assert_ne!(rest, digest(&held), "weight");
+        let mut held = layer();
+        held.fade = Some(Fade {
+            from: 0.0,
+            to: 1.0,
+            duration: 1.0,
+            elapsed: 0.25,
+        });
+        let faded = digest(&held);
+        assert_ne!(rest, faded, "fade");
+        let mut changed = held.clone();
+        changed.fade = Some(Fade {
+            from: 0.5,
+            ..held.fade.expect("the layer fades")
+        });
+        assert_ne!(faded, digest(&changed), "fade.from");
+        let mut changed = held.clone();
+        changed.fade = Some(Fade {
+            to: 0.5,
+            ..held.fade.expect("the layer fades")
+        });
+        assert_ne!(faded, digest(&changed), "fade.to");
+        let mut changed = held.clone();
+        changed.fade = Some(Fade {
+            duration: 2.0,
+            ..held.fade.expect("the layer fades")
+        });
+        assert_ne!(faded, digest(&changed), "fade.duration");
+        let mut changed = held.clone();
+        changed.fade = Some(Fade {
+            elapsed: 0.5,
+            ..held.fade.expect("the layer fades")
+        });
+        assert_ne!(faded, digest(&changed), "fade.elapsed");
     }
 }

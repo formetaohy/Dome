@@ -82,3 +82,39 @@ impl dome_ecs::State for Time {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dome_ecs::{State, StateHasher};
+
+    fn sample() -> Time {
+        Time::new(
+            Step::from_hz(60.0),
+            NonZeroU32::new(8).expect("eight steps span a fixed frame"),
+        )
+    }
+
+    fn digest(time: &Time) -> u64 {
+        let mut state = StateHasher::new();
+        time.feed_state(&mut state);
+        state.finish()
+    }
+
+    #[test]
+    fn every_time_field_reaches_the_digest() {
+        let base = sample();
+        let rest = digest(&base);
+        let mutate = |change: &dyn Fn(&mut Time)| {
+            let mut held = sample();
+            change(&mut held);
+            assert_ne!(rest, digest(&held));
+        };
+        mutate(&|held| held.step = Step::from_hz(30.0));
+        mutate(&|held| held.budget = Duration::from_secs(1));
+        mutate(&|held| held.accumulator = Duration::from_millis(16));
+        mutate(&|held| held.span = Elapsed::new(Duration::from_millis(16)));
+        mutate(&|held| held.elapsed = Duration::from_millis(16));
+        mutate(&|held| held.frame = 1);
+    }
+}

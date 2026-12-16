@@ -1,6 +1,6 @@
 use super::audio_bus::require_bus;
 use crate::assets::Assets;
-use crate::component::SceneComponent;
+use crate::component::{SceneComponent, component_access};
 use dome_audio::AudioReverb as Held;
 use dome_ecs::{Entity, World};
 use dome_scene::Scene;
@@ -61,41 +61,34 @@ impl AudioReverbRef {
     }
 }
 
+component_access!(
+    AudioReverbRef;
+    "enabled": |held: &AudioReverbRef| Some(Value::Bool(held.enabled)) => Some(|held: &mut AudioReverbRef, axis, value| {
+        no_axis(axis, "the audio reverb enabled")?;
+        held.enabled = value.boolean()?;
+        Ok(Effect::Value)
+    }),
+    "room": |held: &AudioReverbRef| Some(Value::Number(held.room)) => Some(|held: &mut AudioReverbRef, axis, value| {
+        no_axis(axis, "the audio reverb room")?;
+        held.room = number(value, "the audio reverb room")?;
+        Ok(Effect::Value)
+    }),
+    "damping": |held: &AudioReverbRef| Some(Value::Number(held.damping)) => Some(|held: &mut AudioReverbRef, axis, value| {
+        no_axis(axis, "the audio reverb damping")?;
+        held.damping = number(value, "the audio reverb damping")?;
+        Ok(Effect::Value)
+    }),
+    "mix": |held: &AudioReverbRef| Some(Value::Number(held.mix)) => Some(|held: &mut AudioReverbRef, axis, value| {
+        no_axis(axis, "the audio reverb mix")?;
+        held.mix = number(value, "the audio reverb mix")?;
+        Ok(Effect::Value)
+    }),
+);
+
 impl SceneComponent for AudioReverbRef {
     const SPEC: &'static ComponentSpec = &SPEC;
 
-    fn read(&self, field: &str) -> Option<Value> {
-        Some(match field {
-            "enabled" => Value::Bool(self.enabled),
-            "room" => Value::Number(self.room),
-            "damping" => Value::Number(self.damping),
-            "mix" => Value::Number(self.mix),
-            _ => return None,
-        })
-    }
-
-    fn write(&mut self, field: &str, axis: Option<Axis>, value: &Value) -> Result<Effect, String> {
-        match field {
-            "enabled" => {
-                no_axis(axis, "the audio reverb enabled")?;
-                self.enabled = value.boolean()?;
-            }
-            "room" => {
-                no_axis(axis, "the audio reverb room")?;
-                self.room = number(value, "the audio reverb room")?;
-            }
-            "damping" => {
-                no_axis(axis, "the audio reverb damping")?;
-                self.damping = number(value, "the audio reverb damping")?;
-            }
-            "mix" => {
-                no_axis(axis, "the audio reverb mix")?;
-                self.mix = number(value, "the audio reverb mix")?;
-            }
-            _ => return Err(format!("the audio reverb holds no property {field}")),
-        }
-        Ok(Effect::Value)
-    }
+    const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
     fn install(
         &self,

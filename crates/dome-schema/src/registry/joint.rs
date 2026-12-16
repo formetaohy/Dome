@@ -2,7 +2,7 @@ use crate::SceneNode;
 use crate::assets::Assets;
 use crate::body::BodyRef;
 use crate::component::NodeComponents;
-use crate::component::SceneComponent;
+use crate::component::{SceneComponent, component_access};
 use crate::install::NodeMap;
 use crate::joint::JointRef;
 use dome_ecs::{Entity, World};
@@ -96,106 +96,92 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     reach: Reach::None,
 };
 
+component_access!(
+    JointRef;
+    "other": |held: &JointRef| Some(Value::Text(held.other.as_ref().map_or(String::new(), |other| other.as_str().to_owned()))) => Some(|held: &mut JointRef, axis, value| {
+        no_axis(axis, "the joint other")?;
+        let id = value.text()?;
+        held.other = if id.is_empty() {
+            None
+        } else {
+            if !valid_id(id) {
+                return Err(format!("the joint other holds the id {id}"));
+            }
+            Some(NodeId::new(id))
+        };
+        Ok(Effect::Value)
+    }),
+    "kind": |held: &JointRef| Some(Value::Text(String::from(held.kind.name()))) => Some(|held: &mut JointRef, axis, value| {
+        no_axis(axis, "the joint kind")?;
+        let name = value.text()?;
+        held.kind = JointKind::of(name).ok_or_else(|| format!("the joint holds the kind {name}"))?;
+        Ok(Effect::Value)
+    }),
+    "anchor": |held: &JointRef| Some(Value::Vector(held.anchor)) => Some(|held: &mut JointRef, axis, value| {
+        held.anchor = with_axis(held.anchor, axis, value, "the joint anchor")?;
+        Ok(Effect::Value)
+    }),
+    "other_anchor": |held: &JointRef| Some(Value::Vector(held.other_anchor)) => Some(|held: &mut JointRef, axis, value| {
+        held.other_anchor = with_axis(held.other_anchor, axis, value, "the joint other anchor")?;
+        Ok(Effect::Value)
+    }),
+    "axis": |held: &JointRef| Some(Value::Vector(held.axis)) => Some(|held: &mut JointRef, axis, value| {
+        held.axis = with_axis(held.axis, axis, value, "the joint axis")?;
+        Ok(Effect::Value)
+    }),
+    "rest_length": |held: &JointRef| Some(Value::Number(held.rest_length)) => Some(|held: &mut JointRef, axis, value| {
+        no_axis(axis, "the joint rest length")?;
+        held.rest_length = number(value, "the joint rest length")?;
+        Ok(Effect::Value)
+    }),
+    "collide": |held: &JointRef| Some(Value::Bool(held.collide)) => Some(|held: &mut JointRef, axis, value| {
+        no_axis(axis, "the joint collide")?;
+        held.collide = value.boolean()?;
+        Ok(Effect::Value)
+    }),
+    "limit": |held: &JointRef| Some(Value::Bool(held.limit)) => Some(|held: &mut JointRef, axis, value| {
+        no_axis(axis, "the joint limit")?;
+        held.limit = value.boolean()?;
+        Ok(Effect::Value)
+    }),
+    "lower": |held: &JointRef| Some(Value::Number(angle_of(held.primary(), held.lower))) => Some(|held: &mut JointRef, axis, value| {
+        no_axis(axis, "the joint lower limit")?;
+        held.lower = angle_to(held.primary(), number(value, "the joint lower limit")?);
+        Ok(Effect::Value)
+    }),
+    "upper": |held: &JointRef| Some(Value::Number(angle_of(held.primary(), held.upper))) => Some(|held: &mut JointRef, axis, value| {
+        no_axis(axis, "the joint upper limit")?;
+        held.upper = angle_to(held.primary(), number(value, "the joint upper limit")?);
+        Ok(Effect::Value)
+    }),
+    "cone": |held: &JointRef| Some(Value::Number(degrees(held.cone))) => Some(|held: &mut JointRef, axis, value| {
+        no_axis(axis, "the joint cone")?;
+        held.cone = radians(number(value, "the joint cone")?);
+        Ok(Effect::Value)
+    }),
+    "motor": |held: &JointRef| Some(Value::Bool(held.motor)) => Some(|held: &mut JointRef, axis, value| {
+        no_axis(axis, "the joint motor")?;
+        held.motor = value.boolean()?;
+        Ok(Effect::Value)
+    }),
+    "motor_speed": |held: &JointRef| Some(Value::Number(angle_of(held.primary(), held.motor_speed))) => Some(|held: &mut JointRef, axis, value| {
+        no_axis(axis, "the joint motor speed")?;
+        held.motor_speed = angle_to(held.primary(), number(value, "the joint motor speed")?);
+        Ok(Effect::Value)
+    }),
+    "motor_force": |held: &JointRef| Some(Value::Number(held.motor_force)) => Some(|held: &mut JointRef, axis, value| {
+        no_axis(axis, "the joint motor force")?;
+        held.motor_force = number(value, "the joint motor force")?;
+        Ok(Effect::Value)
+    }),
+    "position": |held: &JointRef| Some(Value::Number(angle_of(held.primary(), held.position))) => None,
+    "swing": |held: &JointRef| Some(Value::Number(degrees(held.swing))) => None,
+);
+
 impl SceneComponent for JointRef {
     const SPEC: &'static ComponentSpec = &SPEC;
 
-    fn read(&self, field: &str) -> Option<Value> {
-        Some(match field {
-            "other" => Value::Text(
-                self.other
-                    .as_ref()
-                    .map_or(String::new(), |other| other.as_str().to_owned()),
-            ),
-            "kind" => Value::Text(String::from(self.kind.name())),
-            "anchor" => Value::Vector(self.anchor),
-            "other_anchor" => Value::Vector(self.other_anchor),
-            "axis" => Value::Vector(self.axis),
-            "rest_length" => Value::Number(self.rest_length),
-            "collide" => Value::Bool(self.collide),
-            "limit" => Value::Bool(self.limit),
-            "lower" => Value::Number(angle_of(self.primary(), self.lower)),
-            "upper" => Value::Number(angle_of(self.primary(), self.upper)),
-            "cone" => Value::Number(degrees(self.cone)),
-            "motor" => Value::Bool(self.motor),
-            "motor_speed" => Value::Number(angle_of(self.primary(), self.motor_speed)),
-            "motor_force" => Value::Number(self.motor_force),
-            "position" => Value::Number(angle_of(self.primary(), self.position)),
-            "swing" => Value::Number(degrees(self.swing)),
-            _ => return None,
-        })
-    }
-
-    fn write(&mut self, field: &str, axis: Option<Axis>, value: &Value) -> Result<Effect, String> {
-        match field {
-            "other" => {
-                no_axis(axis, "the joint other")?;
-                let id = value.text()?;
-                self.other = if id.is_empty() {
-                    None
-                } else {
-                    if !valid_id(id) {
-                        return Err(format!("the joint other holds the id {id}"));
-                    }
-                    Some(NodeId::new(id))
-                };
-            }
-            "kind" => {
-                no_axis(axis, "the joint kind")?;
-                let name = value.text()?;
-                self.kind = JointKind::of(name)
-                    .ok_or_else(|| format!("the joint holds the kind {name}"))?;
-            }
-            "anchor" => {
-                self.anchor = with_axis(self.anchor, axis, value, "the joint anchor")?;
-            }
-            "other_anchor" => {
-                self.other_anchor =
-                    with_axis(self.other_anchor, axis, value, "the joint other anchor")?;
-            }
-            "axis" => {
-                self.axis = with_axis(self.axis, axis, value, "the joint axis")?;
-            }
-            "rest_length" => {
-                no_axis(axis, "the joint rest length")?;
-                self.rest_length = number(value, "the joint rest length")?;
-            }
-            "collide" => {
-                no_axis(axis, "the joint collide")?;
-                self.collide = value.boolean()?;
-            }
-            "limit" => {
-                no_axis(axis, "the joint limit")?;
-                self.limit = value.boolean()?;
-            }
-            "lower" => {
-                no_axis(axis, "the joint lower limit")?;
-                self.lower = angle_to(self.primary(), number(value, "the joint lower limit")?);
-            }
-            "upper" => {
-                no_axis(axis, "the joint upper limit")?;
-                self.upper = angle_to(self.primary(), number(value, "the joint upper limit")?);
-            }
-            "cone" => {
-                no_axis(axis, "the joint cone")?;
-                self.cone = radians(number(value, "the joint cone")?);
-            }
-            "motor" => {
-                no_axis(axis, "the joint motor")?;
-                self.motor = value.boolean()?;
-            }
-            "motor_speed" => {
-                no_axis(axis, "the joint motor speed")?;
-                self.motor_speed =
-                    angle_to(self.primary(), number(value, "the joint motor speed")?);
-            }
-            "motor_force" => {
-                no_axis(axis, "the joint motor force")?;
-                self.motor_force = number(value, "the joint motor force")?;
-            }
-            _ => return Err(format!("the joint holds no property {field}")),
-        }
-        Ok(Effect::Value)
-    }
+    const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
     fn install(
         &self,

@@ -938,3 +938,27 @@ impl State for CaptureProbe {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn digest(probe: &CaptureProbe) -> u64 {
+        let mut state = StateHasher::new();
+        probe.feed_state(&mut state);
+        state.finish()
+    }
+
+    #[test]
+    fn every_capture_probe_field_reaches_the_digest() {
+        let empty = CaptureProbe::default();
+        let mut captured = CaptureProbe::default();
+        captured.captured(Mat4::IDENTITY);
+        assert_ne!(digest(&empty), digest(&captured));
+        let mut moved = CaptureProbe::default();
+        moved.captured(Mat4::from_translation(Vec3::X));
+        assert_ne!(digest(&captured), digest(&moved));
+        captured.forget();
+        assert_eq!(digest(&empty), digest(&captured));
+    }
+}

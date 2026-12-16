@@ -233,18 +233,15 @@ static COORDINATE_NAMES: std::sync::LazyLock<[&'static str; dome_material::Textu
 static TRANSFORM_NAMES: std::sync::LazyLock<[&'static str; dome_material::TextureSlot::COUNT]> =
     std::sync::LazyLock::new(|| texture_names("transform"));
 
-pub(crate) fn texture_transform_fields(
-    transform: dome_material::TextureTransform,
-) -> Vec<(&'static str, FieldValue)> {
-    vec![
-        (
+impl StructuredEntry for dome_material::TextureTransform {
+    const SCHEMA: &'static str = "material.texture_transform";
+
+    fn visit_fields(&self, out: &mut Vec<(&'static str, FieldValue)>) {
+        out.push((
             "offset",
-            FieldValue::Vector(transform.offset.to_array().to_vec()),
-        ),
-        ("rotation", FieldValue::Number(transform.rotation)),
-        (
-            "scale",
-            FieldValue::Vector(transform.scale.to_array().to_vec()),
-        ),
-    ]
+            FieldValue::Vector(self.offset.to_array().to_vec()),
+        ));
+        out.push(("rotation", FieldValue::Number(self.rotation)));
+        out.push(("scale", FieldValue::Vector(self.scale.to_array().to_vec())));
+    }
 }

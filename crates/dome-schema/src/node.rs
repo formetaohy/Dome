@@ -114,3 +114,29 @@ impl dome_ecs::State for SceneNode {
         state.feed_text(self.id.as_str());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dome_ecs::{State, StateHasher};
+
+    fn digest(node: &SceneNode) -> u64 {
+        let mut state = StateHasher::new();
+        node.feed_state(&mut state);
+        state.finish()
+    }
+
+    #[test]
+    fn scene_node_state_tracks_its_id() {
+        let base = SceneNode {
+            id: String::from("hero"),
+        };
+        assert_eq!(digest(&base), digest(&base.clone()));
+        assert_ne!(
+            digest(&base),
+            digest(&SceneNode {
+                id: String::from("rival"),
+            })
+        );
+    }
+}

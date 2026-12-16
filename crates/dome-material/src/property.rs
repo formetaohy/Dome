@@ -879,6 +879,23 @@ impl State for MaterialOverride {
     }
 }
 
+impl State for MaterialFactors {
+    fn feed_state(&self, state: &mut StateHasher) {
+        for spec in FACTORS {
+            match self.factor(spec.field) {
+                FactorValue::Number(bits) => state.feed_u32(bits),
+                FactorValue::Vector3(bits) => {
+                    for bits in bits {
+                        state.feed_u32(bits);
+                    }
+                }
+                FactorValue::Bool(value) => state.feed_bool(value),
+                FactorValue::Mode(mode) => mode.feed_state(state),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -164,7 +164,7 @@ impl Renderer {
         mesh: Mesh,
         vertices: &[crate::abi::Vertex],
         indices: &[u32],
-    ) -> Result<(), GeometryError> {
+    ) -> Result<Mesh, GeometryError> {
         self.meshes.update(mesh, vertices, indices, None)
     }
 
@@ -174,7 +174,7 @@ impl Renderer {
         vertices: &[crate::abi::Vertex],
         indices: &[u32],
         skin: &[SkinVertexRecord],
-    ) -> Result<(), GeometryError> {
+    ) -> Result<Mesh, GeometryError> {
         assert_eq!(
             vertices.len(),
             skin.len(),
@@ -272,9 +272,9 @@ impl Renderer {
         self.materials.add(desc)
     }
 
-    pub fn update_material(&mut self, material: Material, desc: MaterialDesc) {
+    pub fn update_material(&mut self, material: Material, desc: MaterialDesc) -> Material {
         self.pick_frame = None;
-        self.materials.set(material, desc);
+        self.materials.set(material, desc)
     }
 
     pub(crate) fn apply_override(

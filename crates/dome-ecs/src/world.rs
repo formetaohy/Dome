@@ -59,6 +59,11 @@ impl<T: Component> ErasedColumn for Column<T> {
             state.feed_entity(entity);
             value.feed_state(state);
         }
+        let marked = self.marked_entities();
+        state.feed_u64(marked.len() as u64);
+        for entity in marked {
+            state.feed_entity(entity);
+        }
     }
 }
 
@@ -609,12 +614,10 @@ impl World {
     }
 
     pub fn feed_state(&self, state: &mut StateHasher) {
-        let entities = self.entities().collect::<Vec<_>>();
-        state.feed_u64(entities.len() as u64);
-        for entity in entities {
-            state.feed_entity(entity);
-        }
+        self.entities.feed_state(state);
         state.feed_u64(self.despawn_generation());
+        self.tree.feed_state(state);
+        self.propagation.feed_state(self, state);
         let mut columns = self
             .columns
             .iter()
@@ -626,6 +629,14 @@ impl World {
         for (name, at) in columns {
             state.feed_text(name);
             self.columns[at].feed_state(state);
+        }
+        state.feed_u64(self.journal.len() as u64);
+        for entity in &self.journal {
+            state.feed_entity(*entity);
+        }
+        state.feed_u64(self.journal_readers.len() as u64);
+        for &at in &self.journal_readers {
+            state.feed_u64(at as u64);
         }
         let mut resources = self
             .resources
@@ -710,8 +721,123 @@ impl std::fmt::Debug for World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hierarchy::{LocalTransform, WorldTransform};
+    use crate::hierarchy::{LocalTransform, WorldTransform, set_parent};
     use dome_math::{Mat4, Transform, Vec3};
+
+    fn digest(world: &World) -> u64 {
+        let mut state = StateHasher::new();
+        world.feed_state(&mut state);
+        state.finish()
+    }
+
+    #[test]
+    fn allocator_free_order_reaches_the_digest() {
+        let mut first = World::new();
+        let a = first.spawn();
+        let b = first.spawn();
+        let c = first.spawn();
+        first.despawn(a);
+        first.despawn(b);
+        let mut second = World::new();
+        let a = second.spawn();
+        let b = second.spawn();
+        let c2 = second.spawn();
+        second.despawn(b);
+        second.despawn(a);
+        assert_eq!(first.entities().collect::<Vec<_>>(), [c]);
+        assert_eq!(second.entities().collect::<Vec<_>>(), [c2]);
+        assert_ne!(digest(&first), digest(&second));
+    }
+
+    #[test]
+    fn destruction_generation_reaches_the_digest() {
+        let world = World::new();
+        let before = digest(&world);
+        let mut changed = World::new();
+        changed.despawn_generation = 1;
+        assert_ne!(before, digest(&changed));
+    }
+
+    #[test]
+    fn hierarchy_child_order_reaches_the_digest() {
+        let mut first = World::new();
+        let root = first.spawn();
+        let one = first.spawn();
+        let two = first.spawn();
+        for entity in [root, one, two] {
+            first.insert(entity, LocalTransform(Transform::IDENTITY));
+        }
+        set_parent(&mut first, one, root);
+        set_parent(&mut first, two, root);
+        let mut second = World::new();
+        let root = second.spawn();
+        let one = second.spawn();
+        let two = second.spawn();
+        for entity in [root, one, two] {
+            second.insert(entity, LocalTransform(Transform::IDENTITY));
+        }
+        set_parent(&mut second, two, root);
+        set_parent(&mut second, one, root);
+        assert_ne!(digest(&first), digest(&second));
+    }
+
+    #[test]
+    fn hierarchy_children_order_matches_tree_queries() {
+        let mut first = World::new();
+        let root = first.spawn();
+        let one = first.spawn();
+        let two = first.spawn();
+        for entity in [root, one, two] {
+            first.insert(entity, LocalTransform(Transform::IDENTITY));
+        }
+        set_parent(&mut first, one, root);
+        set_parent(&mut first, two, root);
+        let mut second = World::new();
+        let root = second.spawn();
+        let one = second.spawn();
+        let two = second.spawn();
+        for entity in [root, one, two] {
+            second.insert(entity, LocalTransform(Transform::IDENTITY));
+        }
+        set_parent(&mut second, two, root);
+        set_parent(&mut second, one, root);
+        assert_ne!(
+            crate::children(&first, root),
+            crate::children(&second, root)
+        );
+    }
+
+    #[test]
+    fn journal_readers_reach_the_digest() {
+        let mut bare = World::new();
+        bare.spawn();
+        let mut observed = World::new();
+        observed.spawn();
+        let reader = observed.journal_reader();
+        assert_ne!(digest(&bare), digest(&observed));
+        observed.spawn();
+        let before = digest(&observed);
+        let mut seen = Vec::new();
+        observed.mutations_since(reader, &mut seen);
+        assert_eq!(seen.len(), 1);
+        assert_ne!(digest(&observed), before);
+    }
+
+    #[test]
+    fn pending_column_writes_reach_the_digest() {
+        let mut first = World::new();
+        let entity = first.spawn();
+        first.insert(entity, LocalTransform(Transform::IDENTITY));
+        let mut second = World::new();
+        let entity = second.spawn();
+        second.insert(entity, LocalTransform(Transform::IDENTITY));
+        assert_eq!(digest(&first), digest(&second));
+        let _ = first
+            .get_mut::<LocalTransform>(entity)
+            .unwrap()
+            .into_inner();
+        assert_ne!(digest(&first), digest(&second));
+    }
 
     #[test]
     fn journal_readers_consume_independently() {

@@ -102,4 +102,19 @@ mod tests {
     fn camera_below_minimum_near_is_rejected() {
         let _ = Camera::new(1.0, crate::abi::MIN_NEAR_PLANE * 0.5, 100.0);
     }
+
+    fn digest(camera: &Camera) -> u64 {
+        let mut state = StateHasher::new();
+        camera.feed_state(&mut state);
+        state.finish()
+    }
+
+    #[test]
+    fn every_camera_field_reaches_the_digest() {
+        let base = Camera::new(1.0, 0.1, 100.0);
+        let rest = digest(&base);
+        assert_ne!(rest, digest(&Camera::new(1.2, 0.1, 100.0)));
+        assert_ne!(rest, digest(&Camera::new(1.0, 0.2, 100.0)));
+        assert_ne!(rest, digest(&Camera::new(1.0, 0.1, 200.0)));
+    }
 }

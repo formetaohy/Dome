@@ -46,8 +46,8 @@ impl AnimationMachine {
     }
 
     pub(crate) fn feed(&self, state: &mut StateHasher) {
-        state.feed_text(self.graph.name());
-        state.feed_text(self.state().id());
+        dome_ecs::State::feed_state(self.graph.as_ref(), state);
+        state.feed_u64(self.current as u64);
         state.feed_u64(self.values.len() as u64);
         for value in &self.values {
             match value {
@@ -284,5 +284,103 @@ impl AnimationMachine {
             state.looped(),
             self.playing,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Clip, ClipSource, Comparison, ConditionDesc, Interpolation, ParameterDesc, Property,
+        StateDesc, Track, TransitionDesc,
+    };
+    use dome_ecs::{StateHasher, World};
+
+    fn source() -> Arc<ClipSource> {
+        let mut world = World::new();
+        let target = world.spawn();
+        let track = Track::new(
+            "node",
+            Property::Translation,
+            Interpolation::Linear,
+            vec![0.0, 1.0],
+            vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        )
+        .expect("a translation track holds its samples");
+        Arc::new(ClipSource::new(
+            "clip",
+            Arc::new(Clip::new(vec![track])),
+            Arc::from([target]),
+        ))
+    }
+
+    fn graph(fade: f32) -> Arc<AnimationGraph> {
+        Arc::new(AnimationGraph::new(
+            "graph",
+            vec![ParameterDesc {
+                name: String::from("speed"),
+                default: Parameter::Number(0.0),
+            }],
+            vec![
+                StateDesc {
+                    id: String::from("idle"),
+                    source: source(),
+                    speed: 1.0,
+                    looped: true,
+                },
+                StateDesc {
+                    id: String::from("walk"),
+                    source: source(),
+                    speed: 1.0,
+                    looped: true,
+                },
+            ],
+            vec![TransitionDesc {
+                from: String::from("idle"),
+                to: String::from("walk"),
+                fade,
+                exit: 0.5,
+                conditions: vec![ConditionDesc {
+                    parameter: String::from("speed"),
+                    comparison: Comparison::Above,
+                    value: Parameter::Number(0.0),
+                }],
+            }],
+            0,
+        ))
+    }
+
+    fn machine() -> AnimationMachine {
+        AnimationMachine::new(graph(0.25), true, 0.5)
+    }
+
+    fn digest(machine: &AnimationMachine) -> u64 {
+        let mut state = StateHasher::new();
+        machine.feed(&mut state);
+        state.finish()
+    }
+
+    #[test]
+    fn every_machine_field_reaches_the_digest() {
+        let base = machine();
+        let rest = digest(&base);
+        let mut held = machine();
+        held.graph = graph(0.5);
+        assert_ne!(rest, digest(&held), "graph");
+        let mut held = machine();
+        held.current = 1;
+        assert_ne!(rest, digest(&held), "current");
+        let mut held = machine();
+        held.values[0] = Parameter::Number(1.0);
+        assert_ne!(rest, digest(&held), "values");
+        let mut held = machine();
+        held.playing = false;
+        assert_ne!(rest, digest(&held), "playing");
+        let mut held = machine();
+        held.fade = 1.0;
+        assert_ne!(rest, digest(&held), "fade");
+        let mut held = machine();
+        held.player.set_time(0.5);
+        assert_ne!(rest, digest(&held), "player");
     }
 }

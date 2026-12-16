@@ -1,5 +1,5 @@
 use crate::Clip;
-use dome_ecs::Entity;
+use dome_ecs::{Entity, State as EcsState, StateHasher};
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
@@ -38,5 +38,13 @@ impl ClipSource {
 
     pub fn targets(&self) -> &[Entity] {
         &self.targets
+    }
+}
+
+impl EcsState for ClipSource {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_text(&self.name);
+        EcsState::feed_state(&self.targets[..], state);
+        EcsState::feed_state(self.clip.as_ref(), state);
     }
 }

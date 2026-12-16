@@ -73,7 +73,7 @@ fn resolve<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::component::SceneComponent;
+    use crate::component::{SceneComponent, component_access};
     use crate::install::NodeMap;
     use dome_ecs::{Entity, LocalTransform, World};
     use dome_math::Transform;
@@ -107,26 +107,19 @@ mod tests {
         }
     }
 
+    component_access!(
+        Probe;
+        "target": |held: &Probe| Some(Value::Text(held.0.clone())) => Some(|held: &mut Probe, axis, value| {
+            dome_scene::field::no_axis(axis, "the probe target")?;
+            held.0 = String::from(value.text()?);
+            Ok(Effect::Value)
+        }),
+    );
+
     impl SceneComponent for Probe {
         const SPEC: &'static ComponentSpec = &PROBE_SPEC;
 
-        fn read(&self, field: &str) -> Option<Value> {
-            (field == "target").then(|| Value::Text(self.0.clone()))
-        }
-
-        fn write(
-            &mut self,
-            field: &str,
-            axis: Option<Axis>,
-            value: &Value,
-        ) -> Result<Effect, String> {
-            if field != "target" {
-                return Err(format!("the probe holds no property {field}"));
-            }
-            dome_scene::field::no_axis(axis, "the probe target")?;
-            self.0 = String::from(value.text()?);
-            Ok(Effect::Value)
-        }
+        const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
         fn install(
             &self,

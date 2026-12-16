@@ -1,15 +1,11 @@
 use crate::clip::{Property, Sample};
 use crate::layer::AnimationLayer;
-use crate::source::ClipSource;
 use dome_ecs::{AuthoredTransform, Entity, World};
 use dome_material::{MATERIAL_PROPERTY_COUNT, MaterialOverride, MaterialProperty};
 use dome_math::{Quat, Transform, Vec3};
-use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Pose {
-    entries: Vec<Entry>,
-    restoring: Vec<(Entity, Transform)>,
     output: Vec<(Entity, Transform)>,
     weights: Vec<(Entity, ([f32; 4], f32))>,
     cleared_weights: Vec<Entity>,
@@ -33,16 +29,7 @@ pub(crate) struct Pose {
     cleared_material: Vec<Entity>,
     held_material: Vec<Entity>,
     posed: Vec<Entity>,
-    target: Vec<Entity>,
-    slot: Vec<usize>,
-    layer: Vec<LayerSlot>,
     stale: bool,
-}
-
-#[derive(Clone, Debug)]
-struct LayerSlot {
-    source: Arc<ClipSource>,
-    at: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -168,28 +155,11 @@ impl Entry {
             material: std::array::from_fn(|_| Blend::new()),
         }
     }
-
-    fn reset(&mut self) {
-        self.translation = Blend::new();
-        self.rotation = Blend::new();
-        self.scale = Blend::new();
-        self.weights = Blend::new();
-        self.intensity = Blend::new();
-        self.color = Blend::new();
-        self.range = Blend::new();
-        self.spot_inner = Blend::new();
-        self.spot_outer = Blend::new();
-        for slot in &mut self.material {
-            *slot = Blend::new();
-        }
-    }
 }
 
 impl Pose {
     pub(crate) fn new() -> Self {
         Self {
-            entries: Vec::new(),
-            restoring: Vec::new(),
             output: Vec::new(),
             weights: Vec::new(),
             cleared_weights: Vec::new(),
@@ -213,9 +183,6 @@ impl Pose {
             cleared_material: Vec::new(),
             held_material: Vec::new(),
             posed: Vec::new(),
-            target: Vec::new(),
-            slot: Vec::new(),
-            layer: Vec::new(),
             stale: true,
         }
     }
@@ -293,35 +260,25 @@ impl Pose {
         world: &World,
         layers: &[AnimationLayer],
     ) -> &[(Entity, Transform)] {
-        if self.stale {
-            self.rebuild(world, layers);
-        }
-        self.refresh(world);
-        self.reset();
-        self.sample(layers);
-        self.compose();
-        &self.output
-    }
-
-    fn rebuild(&mut self, world: &World, layers: &[AnimationLayer]) {
+        self.stale = false;
         let authored = world.column::<AuthoredTransform>();
-        self.target.clear();
+        let mut targets = Vec::new();
         for layer in layers.iter().filter(|layer| layer.active()) {
-            self.target.extend_from_slice(layer.source().targets());
+            targets.extend_from_slice(layer.source().targets());
         }
-        self.target.sort_unstable();
-        self.target.dedup();
-        self.restoring.clear();
+        targets.sort_unstable();
+        targets.dedup();
+        let mut restoring = Vec::new();
         for entity in &self.posed {
-            if self.target.binary_search(entity).is_ok() {
+            if targets.binary_search(entity).is_ok() {
                 continue;
             }
             if let Some(held) = authored.and_then(|column| column.get(*entity)) {
-                self.restoring.push((*entity, held.0));
+                restoring.push((*entity, held.0));
             }
         }
-        self.entries.clear();
-        for entity in &self.target {
+        let mut entries = Vec::with_capacity(targets.len());
+        for entity in &targets {
             let held = authored
                 .and_then(|column| column.get(*entity))
                 .unwrap_or_else(|| {
@@ -330,70 +287,23 @@ impl Pose {
                         entity.index(),
                     )
                 });
-            self.entries.push(Entry::new(*entity, held.0));
+            entries.push(Entry::new(*entity, held.0));
         }
-        self.slot.clear();
-        self.layer.clear();
+        Self::sample(layers, &targets, &mut entries);
+        self.compose(&entries, &restoring);
+        self.posed = targets;
+        &self.output
+    }
+
+    fn sample(layers: &[AnimationLayer], targets: &[Entity], entries: &mut [Entry]) {
         for layer in layers.iter().filter(|layer| layer.active()) {
-            let at = self.slot.len();
-            let source = layer.source();
-            for entity in source.targets() {
-                let entry = self
-                    .entries
-                    .binary_search_by_key(entity, |entry| entry.entity)
-                    .expect("a pose holds an entry for every target its layers name");
-                self.slot.push(entry);
-            }
-            self.layer.push(LayerSlot {
-                source: Arc::clone(layer.source_arc()),
-                at,
-            });
-        }
-        std::mem::swap(&mut self.posed, &mut self.target);
-        self.target.clear();
-        self.stale = false;
-    }
-
-    fn refresh(&mut self, world: &World) {
-        let authored = world.column::<AuthoredTransform>();
-        for entry in &mut self.entries {
-            entry.authored = authored
-                .and_then(|column| column.get(entry.entity))
-                .unwrap_or_else(|| {
-                    panic!(
-                        "an animation targets entity {}, which holds no authored transform",
-                        entry.entity.index(),
-                    )
-                })
-                .0;
-        }
-    }
-
-    fn reset(&mut self) {
-        for entry in &mut self.entries {
-            entry.reset();
-        }
-    }
-
-    fn sample(&mut self, layers: &[AnimationLayer]) {
-        let mut active = 0;
-        for layer in layers {
-            if !layer.active() {
-                continue;
-            }
             let weight = layer.weight();
-            let held = self
-                .layer
-                .get(active)
-                .unwrap_or_else(|| panic!("an animation pose samples the layers it rebuilds on"));
-            assert!(
-                Arc::ptr_eq(&held.source, layer.source_arc()),
-                "an animation pose samples the layers it rebuilds on",
-            );
-            let at = held.at;
-            let tracks = &self.slot[at..at + layer.source().targets().len()];
-            for (track, entry) in layer.source().clip().tracks().iter().zip(tracks) {
-                let entry = &mut self.entries[*entry];
+            let source = layer.source();
+            for (track, entity) in source.clip().tracks().iter().zip(source.targets()) {
+                let at = targets
+                    .binary_search(entity)
+                    .expect("a pose holds an entry for every target its layers name");
+                let entry = &mut entries[at];
                 let property = track.property();
                 let material = property.material();
                 match (track.sample(layer.time()), material) {
@@ -458,16 +368,10 @@ impl Pose {
                     }
                 }
             }
-            active += 1;
         }
-        assert_eq!(
-            active,
-            self.layer.len(),
-            "an animation pose samples the layers it rebuilds on",
-        );
     }
 
-    fn compose(&mut self) {
+    fn compose(&mut self, entries: &[Entry], restoring: &[(Entity, Transform)]) {
         self.output.clear();
         self.weights.clear();
         self.cleared_weights.clear();
@@ -483,8 +387,8 @@ impl Pose {
         self.cleared_spot_outers.clear();
         self.material.clear();
         self.cleared_material.clear();
-        let mut restoring = self.restoring.iter().peekable();
-        for entry in &self.entries {
+        let mut restoring = restoring.iter().peekable();
+        for entry in entries {
             while let Some(held) = restoring.peek() {
                 if held.0 > entry.entity {
                     break;
@@ -529,7 +433,6 @@ impl Pose {
             }
         }
         self.output.extend(restoring.copied());
-        self.restoring.clear();
         settle(
             &mut self.held_weights,
             &self.weights,
@@ -566,6 +469,69 @@ impl Pose {
             &mut self.cleared_material,
         );
     }
+
+    pub(crate) fn feed(&self, state: &mut dome_ecs::StateHasher) {
+        state.feed_bool(self.stale);
+        feed_entities(&self.posed, state);
+        state.feed_u64(self.output.len() as u64);
+        for (entity, transform) in &self.output {
+            state.feed_entity(*entity);
+            dome_ecs::State::feed_state(transform, state);
+        }
+        state.feed_u64(self.weights.len() as u64);
+        for (entity, (values, weight)) in &self.weights {
+            state.feed_entity(*entity);
+            for lane in values {
+                state.feed_f32(*lane);
+            }
+            state.feed_f32(*weight);
+        }
+        feed_entities(&self.cleared_weights, state);
+        feed_entities(&self.held_weights, state);
+        feed_pairs(&self.intensities, state);
+        feed_entities(&self.cleared_intensities, state);
+        feed_entities(&self.held_intensities, state);
+        state.feed_u64(self.colors.len() as u64);
+        for (entity, (color, weight)) in &self.colors {
+            state.feed_entity(*entity);
+            state.feed_vec3(*color);
+            state.feed_f32(*weight);
+        }
+        feed_entities(&self.cleared_colors, state);
+        feed_entities(&self.held_colors, state);
+        feed_pairs(&self.ranges, state);
+        feed_entities(&self.cleared_ranges, state);
+        feed_entities(&self.held_ranges, state);
+        feed_pairs(&self.spot_inners, state);
+        feed_entities(&self.cleared_spot_inners, state);
+        feed_entities(&self.held_spot_inners, state);
+        feed_pairs(&self.spot_outers, state);
+        feed_entities(&self.cleared_spot_outers, state);
+        feed_entities(&self.held_spot_outers, state);
+        state.feed_u64(self.material.len() as u64);
+        for (entity, material) in &self.material {
+            state.feed_entity(*entity);
+            dome_ecs::State::feed_state(material, state);
+        }
+        feed_entities(&self.cleared_material, state);
+        feed_entities(&self.held_material, state);
+    }
+}
+
+fn feed_entities(entities: &[Entity], state: &mut dome_ecs::StateHasher) {
+    state.feed_u64(entities.len() as u64);
+    for entity in entities {
+        state.feed_entity(*entity);
+    }
+}
+
+fn feed_pairs(values: &[(Entity, (f32, f32))], state: &mut dome_ecs::StateHasher) {
+    state.feed_u64(values.len() as u64);
+    for (entity, (value, weight)) in values {
+        state.feed_entity(*entity);
+        state.feed_f32(*value);
+        state.feed_f32(*weight);
+    }
 }
 
 fn settle<T>(held: &mut Vec<Entity>, values: &[(Entity, T)], cleared: &mut Vec<Entity>) {
@@ -587,6 +553,100 @@ fn settle<T>(held: &mut Vec<Entity>, values: &[(Entity, T)], cleared: &mut Vec<E
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dome_ecs::StateHasher;
+    use dome_material::MaterialProperty;
+
+    fn digest(pose: &Pose) -> u64 {
+        let mut state = StateHasher::new();
+        pose.feed(&mut state);
+        state.finish()
+    }
+
+    fn entity() -> Entity {
+        let mut world = World::new();
+        world.spawn()
+    }
+
+    #[test]
+    fn every_pose_field_reaches_the_digest() {
+        let base = Pose::new();
+        let rest = digest(&base);
+        let mut held = Pose::new();
+        held.stale = false;
+        assert_ne!(rest, digest(&held), "stale");
+        let mut held = Pose::new();
+        held.posed.push(entity());
+        assert_ne!(rest, digest(&held), "posed");
+        let mut held = Pose::new();
+        held.output.push((entity(), Transform::IDENTITY));
+        assert_ne!(rest, digest(&held), "output");
+        let mut held = Pose::new();
+        held.weights.push((entity(), ([1.0; 4], 1.0)));
+        assert_ne!(rest, digest(&held), "weights");
+        let mut held = Pose::new();
+        held.cleared_weights.push(entity());
+        assert_ne!(rest, digest(&held), "cleared_weights");
+        let mut held = Pose::new();
+        held.held_weights.push(entity());
+        assert_ne!(rest, digest(&held), "held_weights");
+        let mut held = Pose::new();
+        held.intensities.push((entity(), (1.0, 1.0)));
+        assert_ne!(rest, digest(&held), "intensities");
+        let mut held = Pose::new();
+        held.cleared_intensities.push(entity());
+        assert_ne!(rest, digest(&held), "cleared_intensities");
+        let mut held = Pose::new();
+        held.held_intensities.push(entity());
+        assert_ne!(rest, digest(&held), "held_intensities");
+        let mut held = Pose::new();
+        held.colors.push((entity(), (Vec3::X, 1.0)));
+        assert_ne!(rest, digest(&held), "colors");
+        let mut held = Pose::new();
+        held.cleared_colors.push(entity());
+        assert_ne!(rest, digest(&held), "cleared_colors");
+        let mut held = Pose::new();
+        held.held_colors.push(entity());
+        assert_ne!(rest, digest(&held), "held_colors");
+        let mut held = Pose::new();
+        held.ranges.push((entity(), (1.0, 1.0)));
+        assert_ne!(rest, digest(&held), "ranges");
+        let mut held = Pose::new();
+        held.cleared_ranges.push(entity());
+        assert_ne!(rest, digest(&held), "cleared_ranges");
+        let mut held = Pose::new();
+        held.held_ranges.push(entity());
+        assert_ne!(rest, digest(&held), "held_ranges");
+        let mut held = Pose::new();
+        held.spot_inners.push((entity(), (1.0, 1.0)));
+        assert_ne!(rest, digest(&held), "spot_inners");
+        let mut held = Pose::new();
+        held.cleared_spot_inners.push(entity());
+        assert_ne!(rest, digest(&held), "cleared_spot_inners");
+        let mut held = Pose::new();
+        held.held_spot_inners.push(entity());
+        assert_ne!(rest, digest(&held), "held_spot_inners");
+        let mut held = Pose::new();
+        held.spot_outers.push((entity(), (1.0, 1.0)));
+        assert_ne!(rest, digest(&held), "spot_outers");
+        let mut held = Pose::new();
+        held.cleared_spot_outers.push(entity());
+        assert_ne!(rest, digest(&held), "cleared_spot_outers");
+        let mut held = Pose::new();
+        held.held_spot_outers.push(entity());
+        assert_ne!(rest, digest(&held), "held_spot_outers");
+        let mut held = Pose::new();
+        held.material.push((
+            entity(),
+            MaterialOverride::new().with_scalar(MaterialProperty::Metallic, 0.5, 1.0),
+        ));
+        assert_ne!(rest, digest(&held), "material");
+        let mut held = Pose::new();
+        held.cleared_material.push(entity());
+        assert_ne!(rest, digest(&held), "cleared_material");
+        let mut held = Pose::new();
+        held.held_material.push(entity());
+        assert_ne!(rest, digest(&held), "held_material");
+    }
 
     #[test]
     fn weighted_reports_the_raw_value_and_capped_weight() {

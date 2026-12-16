@@ -1,5 +1,5 @@
 use crate::assets::Assets;
-use crate::component::SceneComponent;
+use crate::component::{SceneComponent, component_access};
 use dome_ecs::{Entity, World};
 use dome_math::Vec3;
 use dome_render::{DirectionalLight, effective_radiance};
@@ -35,39 +35,31 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     reach: Reach::World,
 };
 
+component_access!(
+    DirectionalLight;
+    "color": |held: &DirectionalLight| Some(Value::Vector(held.color)) => Some(|held: &mut DirectionalLight, axis, value| {
+        let color = with_axis(held.color, axis, value, "the light color")?;
+        *held = DirectionalLight::new(color, held.intensity, held.shadow_distance);
+        Ok(Effect::Value)
+    }),
+    "intensity": |held: &DirectionalLight| Some(Value::Number(held.intensity)) => Some(|held: &mut DirectionalLight, axis, value| {
+        no_axis(axis, "the light intensity")?;
+        let intensity = number(value, "the directional light intensity")?;
+        *held = DirectionalLight::new(held.color, intensity, held.shadow_distance);
+        Ok(Effect::Value)
+    }),
+    "shadow_distance": |held: &DirectionalLight| Some(Value::Number(held.shadow_distance)) => Some(|held: &mut DirectionalLight, axis, value| {
+        no_axis(axis, "the shadow distance")?;
+        let shadow_distance = number(value, "the directional light shadow distance")?;
+        *held = DirectionalLight::new(held.color, held.intensity, shadow_distance);
+        Ok(Effect::Value)
+    }),
+);
+
 impl SceneComponent for DirectionalLight {
     const SPEC: &'static ComponentSpec = &SPEC;
 
-    fn read(&self, field: &str) -> Option<Value> {
-        Some(match field {
-            "color" => Value::Vector(self.color),
-            "intensity" => Value::Number(self.intensity),
-            "shadow_distance" => Value::Number(self.shadow_distance),
-            _ => return None,
-        })
-    }
-
-    fn write(&mut self, field: &str, axis: Option<Axis>, value: &Value) -> Result<Effect, String> {
-        let mut color = self.color;
-        let mut intensity = self.intensity;
-        let mut shadow_distance = self.shadow_distance;
-        match field {
-            "color" => {
-                color = with_axis(color, axis, value, "the light color")?;
-            }
-            "intensity" => {
-                no_axis(axis, "the light intensity")?;
-                intensity = number(value, "the directional light intensity")?;
-            }
-            "shadow_distance" => {
-                no_axis(axis, "the shadow distance")?;
-                shadow_distance = number(value, "the directional light shadow distance")?;
-            }
-            _ => return Err(format!("the directional light holds no property {field}")),
-        }
-        *self = Self::new(color, intensity, shadow_distance);
-        Ok(Effect::Value)
-    }
+    const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
     fn install(
         &self,

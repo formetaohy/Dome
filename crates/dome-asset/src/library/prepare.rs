@@ -479,37 +479,25 @@ pub(super) fn material_fingerprint(entry: &MaterialEntry, images: &[Digest]) -> 
     let asset = &entry.asset;
     let mut digest = Digest::builder();
     digest.text("material").text(&entry.id);
-    digest
-        .number(asset.base_color.x.to_bits() as u64)
-        .number(asset.base_color.y.to_bits() as u64)
-        .number(asset.base_color.z.to_bits() as u64)
-        .number(asset.alpha.to_bits() as u64)
-        .text(asset.alpha_mode.name())
-        .number(asset.alpha_cutoff.to_bits() as u64)
-        .number(asset.metallic.to_bits() as u64)
-        .number(asset.roughness.to_bits() as u64)
-        .number(asset.normal_scale.to_bits() as u64)
-        .number(asset.occlusion_strength.to_bits() as u64)
-        .number(asset.emissive.x.to_bits() as u64)
-        .number(asset.emissive.y.to_bits() as u64)
-        .number(asset.emissive.z.to_bits() as u64)
-        .number(asset.emissive_strength.to_bits() as u64)
-        .number(asset.dielectric.to_bits() as u64)
-        .number(u64::from(asset.unlit))
-        .number(asset.clearcoat.to_bits() as u64)
-        .number(asset.clearcoat_roughness.to_bits() as u64)
-        .number(asset.specular.to_bits() as u64)
-        .number(asset.specular_color.x.to_bits() as u64)
-        .number(asset.specular_color.y.to_bits() as u64)
-        .number(asset.specular_color.z.to_bits() as u64)
-        .number(asset.clearcoat_normal_scale.to_bits() as u64)
-        .number(asset.sheen_color.x.to_bits() as u64)
-        .number(asset.sheen_color.y.to_bits() as u64)
-        .number(asset.sheen_color.z.to_bits() as u64)
-        .number(asset.sheen_roughness.to_bits() as u64)
-        .number(asset.anisotropy.to_bits() as u64)
-        .number(asset.anisotropy_rotation.to_bits() as u64)
-        .number(u64::from(asset.double_sided));
+    for spec in dome_material::FACTORS {
+        digest.text(spec.field.name());
+        match asset.factors.factor(spec.field) {
+            dome_material::FactorValue::Number(bits) => {
+                digest.number(u64::from(bits));
+            }
+            dome_material::FactorValue::Vector3(bits) => {
+                for bits in bits {
+                    digest.number(u64::from(bits));
+                }
+            }
+            dome_material::FactorValue::Bool(value) => {
+                digest.number(u64::from(value));
+            }
+            dome_material::FactorValue::Mode(mode) => {
+                digest.text(mode.name());
+            }
+        }
+    }
     for held in asset.textures() {
         match held {
             Some(held) => digest
@@ -658,5 +646,132 @@ fn vertex_digest(digest: &mut DigestBuilder, vertex: &Vertex) {
     }
     for value in vertex.uv1 {
         digest.number(value.to_bits() as u64);
+    }
+    for value in vertex.color {
+        digest.number(value.to_bits() as u64);
+    }
+    for value in vertex.tangent {
+        digest.number(value.to_bits() as u64);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dome_material::{AlphaMode, FactorField, FactorValue, MaterialFactors};
+
+    fn alternative(spec: &dome_material::FactorSpec) -> FactorValue {
+        let default = spec.default_value();
+        match spec.kind {
+            dome_material::FactorKind::Number => {
+                for candidate in [0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0, 10.0] {
+                    let value = FactorValue::number(candidate);
+                    let mut factors = MaterialFactors::default();
+                    if value != default && factors.try_set(spec.field, value).is_ok() {
+                        return value;
+                    }
+                }
+                panic!(
+                    "the {} field holds no alternative number",
+                    spec.field.name()
+                );
+            }
+            dome_material::FactorKind::Vector3 => {
+                for candidate in [0.0, 0.25, 0.5, 0.75, 1.0, 2.0] {
+                    let value = FactorValue::vector3(dome_math::Vec3::splat(candidate));
+                    let mut factors = MaterialFactors::default();
+                    if value != default && factors.try_set(spec.field, value).is_ok() {
+                        return value;
+                    }
+                }
+                panic!(
+                    "the {} field holds no alternative vector",
+                    spec.field.name()
+                );
+            }
+            dome_material::FactorKind::Bool => {
+                FactorValue::Bool(!matches!(default, FactorValue::Bool(true)))
+            }
+            dome_material::FactorKind::Mode => FactorValue::Mode(
+                AlphaMode::ALL
+                    .into_iter()
+                    .find(|mode| FactorValue::Mode(*mode) != default)
+                    .expect("the alpha mode holds an alternative"),
+            ),
+        }
+    }
+
+    #[test]
+    fn material_fingerprint_covers_every_factor() {
+        let entry = MaterialEntry::new("m", dome_scene::MaterialAsset::default());
+        let base = material_fingerprint(&entry, &[]);
+        for spec in dome_material::FACTORS {
+            let mut asset = dome_scene::MaterialAsset::default();
+            let value = alternative(spec);
+            asset.factors.try_set(spec.field, value).unwrap();
+            let changed = MaterialEntry::new("m", asset);
+            assert_ne!(
+                base,
+                material_fingerprint(&changed, &[]),
+                "{}",
+                spec.field.name(),
+            );
+        }
+        let mut changed = dome_scene::MaterialAsset::default();
+        changed
+            .factors
+            .try_set(FactorField::Alpha, FactorValue::number(0.25))
+            .unwrap();
+        assert_ne!(
+            base,
+            material_fingerprint(&MaterialEntry::new("m", changed), &[]),
+            "alpha",
+        );
+    }
+
+    #[test]
+    fn vertex_digest_covers_every_component() {
+        let vertex = Vertex {
+            position: [0.0; 3],
+            normal: [0.0; 3],
+            uv: [0.0; 2],
+            uv1: [0.0; 2],
+            color: [1.0; 4],
+            tangent: [0.0; 4],
+        };
+        let digest = |held: &Vertex| {
+            let mut builder = Digest::builder();
+            vertex_digest(&mut builder, held);
+            builder.finish()
+        };
+        let base = digest(&vertex);
+        for changed in [
+            Vertex {
+                position: [1.0, 0.0, 0.0],
+                ..vertex
+            },
+            Vertex {
+                normal: [0.0, 1.0, 0.0],
+                ..vertex
+            },
+            Vertex {
+                uv: [1.0, 0.0],
+                ..vertex
+            },
+            Vertex {
+                uv1: [0.0, 1.0],
+                ..vertex
+            },
+            Vertex {
+                color: [0.5; 4],
+                ..vertex
+            },
+            Vertex {
+                tangent: [1.0, 0.0, 0.0, 0.0],
+                ..vertex
+            },
+        ] {
+            assert_ne!(base, digest(&changed));
+        }
     }
 }

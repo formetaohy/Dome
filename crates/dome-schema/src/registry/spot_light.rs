@@ -1,5 +1,5 @@
 use crate::assets::Assets;
-use crate::component::SceneComponent;
+use crate::component::{SceneComponent, component_access};
 use dome_ecs::{Entity, World};
 use dome_math::Vec3;
 use dome_render::{SpotLight, effective_radiance, effective_range, effective_spot_cone};
@@ -47,52 +47,45 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     reach: Reach::World,
 };
 
+component_access!(
+    SpotLight;
+    "color": |held: &SpotLight| Some(Value::Vector(held.color)) => Some(|held: &mut SpotLight, axis, value| {
+        let color = with_axis(held.color, axis, value, "the light color")?;
+        *held = SpotLight::new(color, held.intensity, held.range, held.inner, held.outer);
+        Ok(Effect::Value)
+    }),
+    "intensity": |held: &SpotLight| Some(Value::Number(held.intensity)) => Some(|held: &mut SpotLight, axis, value| {
+        no_axis(axis, "the light intensity")?;
+        let intensity = number(value, "the spot light intensity")?;
+        *held = SpotLight::new(held.color, intensity, held.range, held.inner, held.outer);
+        Ok(Effect::Value)
+    }),
+    "range": |held: &SpotLight| Some(Value::Number(held.range)) => Some(|held: &mut SpotLight, axis, value| {
+        no_axis(axis, "the light range")?;
+        let range = number(value, "the spot light range")?;
+        *held = SpotLight::new(held.color, held.intensity, range, held.inner, held.outer);
+        Ok(Effect::Value)
+    }),
+    "inner": |held: &SpotLight| Some(Value::Number(held.inner)) => Some(|held: &mut SpotLight, axis, value| {
+        no_axis(axis, "the inner cone angle")?;
+        let inner = number(value, "the spot light inner cone angle")?;
+        check(inner, held.outer, "the spot light")?;
+        *held = SpotLight::new(held.color, held.intensity, held.range, inner, held.outer);
+        Ok(Effect::Value)
+    }),
+    "outer": |held: &SpotLight| Some(Value::Number(held.outer)) => Some(|held: &mut SpotLight, axis, value| {
+        no_axis(axis, "the outer cone angle")?;
+        let outer = number(value, "the spot light outer cone angle")?;
+        check(held.inner, outer, "the spot light")?;
+        *held = SpotLight::new(held.color, held.intensity, held.range, held.inner, outer);
+        Ok(Effect::Value)
+    }),
+);
+
 impl SceneComponent for SpotLight {
     const SPEC: &'static ComponentSpec = &SPEC;
 
-    fn read(&self, field: &str) -> Option<Value> {
-        Some(match field {
-            "color" => Value::Vector(self.color),
-            "intensity" => Value::Number(self.intensity),
-            "range" => Value::Number(self.range),
-            "inner" => Value::Number(self.inner),
-            "outer" => Value::Number(self.outer),
-            _ => return None,
-        })
-    }
-
-    fn write(&mut self, field: &str, axis: Option<Axis>, value: &Value) -> Result<Effect, String> {
-        let mut color = self.color;
-        let mut intensity = self.intensity;
-        let mut range = self.range;
-        let mut inner = self.inner;
-        let mut outer = self.outer;
-        match field {
-            "color" => {
-                color = with_axis(color, axis, value, "the light color")?;
-            }
-            "intensity" => {
-                no_axis(axis, "the light intensity")?;
-                intensity = number(value, "the spot light intensity")?;
-            }
-            "range" => {
-                no_axis(axis, "the light range")?;
-                range = number(value, "the spot light range")?;
-            }
-            "inner" => {
-                no_axis(axis, "the inner cone angle")?;
-                inner = number(value, "the spot light inner cone angle")?;
-            }
-            "outer" => {
-                no_axis(axis, "the outer cone angle")?;
-                outer = number(value, "the spot light outer cone angle")?;
-            }
-            _ => return Err(format!("the spot light holds no property {field}")),
-        }
-        check(inner, outer, "the spot light")?;
-        *self = Self::new(color, intensity, range, inner, outer);
-        Ok(Effect::Value)
-    }
+    const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
     fn install(
         &self,

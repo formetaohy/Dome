@@ -45,6 +45,7 @@ impl std::error::Error for GeometryError {}
 pub struct Mesh {
     index: u32,
     generation: u64,
+    fingerprint: u64,
 }
 
 impl Mesh {
@@ -57,14 +58,23 @@ impl Mesh {
         Self {
             index,
             generation: 1,
+            fingerprint: u64::from(index),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulated(index: u32, generation: u64, fingerprint: u64) -> Self {
+        Self {
+            index,
+            generation,
+            fingerprint,
         }
     }
 }
 
 impl State for Mesh {
     fn feed_state(&self, state: &mut StateHasher) {
-        state.feed_u32(self.index);
-        state.feed_u64(self.generation);
+        state.feed_u64(self.fingerprint);
     }
 }
 
@@ -193,6 +203,7 @@ impl Arena {
 
 struct Slot {
     generation: u64,
+    fingerprint: u64,
     geometry: Option<Geometry>,
     clusters: Vec<Cluster>,
 }
@@ -469,6 +480,7 @@ impl MeshLibrary {
             None => {
                 self.slots.push(Slot {
                     generation: 1,
+                    fingerprint: 0,
                     geometry: None,
                     clusters: Vec::new(),
                 });
@@ -477,8 +489,14 @@ impl MeshLibrary {
         };
         self.cancel(index);
         let generation = self.slots[index as usize].generation;
+        let fingerprint = mesh_fingerprint(vertices, indices, skin, morphs, weights);
         self.stage(index, vertices, indices, skin, morphs, weights);
-        Ok(Mesh { index, generation })
+        self.slots[index as usize].fingerprint = fingerprint;
+        Ok(Mesh {
+            index,
+            generation,
+            fingerprint,
+        })
     }
 
     pub(crate) fn remove(&mut self, mesh: Mesh) {
@@ -498,7 +516,7 @@ impl MeshLibrary {
         vertices: &[Vertex],
         indices: &[u32],
         skin: Option<&[SkinVertexRecord]>,
-    ) -> Result<(), GeometryError> {
+    ) -> Result<Mesh, GeometryError> {
         Self::shape(vertices, indices);
         if let Some(skin) = skin {
             assert_eq!(
@@ -516,14 +534,22 @@ impl MeshLibrary {
         self.checked(mesh);
         self.validate(vertices, indices, skin, &[])?;
         self.cancel(mesh.index);
+        let fingerprint = mesh_fingerprint(vertices, indices, skin, &[], [0.0; 4]);
         self.stage(mesh.index, vertices, indices, skin, &[], [0.0; 4]);
-        Ok(())
+        self.slots[mesh.index as usize].fingerprint = fingerprint;
+        Ok(Mesh {
+            index: mesh.index,
+            generation: mesh.generation,
+            fingerprint,
+        })
     }
 
     fn checked(&self, mesh: Mesh) -> &Slot {
         self.slots
             .get(mesh.index as usize)
-            .filter(|slot| slot.generation == mesh.generation)
+            .filter(|slot| {
+                slot.generation == mesh.generation && slot.fingerprint == mesh.fingerprint
+            })
             .unwrap_or_else(|| panic!("mesh {} holds no geometry", mesh.index))
     }
 
@@ -944,9 +970,11 @@ impl MeshLibrary {
     }
 
     pub(crate) fn published(&self, mesh: Mesh) -> bool {
-        self.slots
-            .get(mesh.index as usize)
-            .is_some_and(|slot| slot.generation == mesh.generation && slot.geometry.is_some())
+        self.slots.get(mesh.index as usize).is_some_and(|slot| {
+            slot.generation == mesh.generation
+                && slot.fingerprint == mesh.fingerprint
+                && slot.geometry.is_some()
+        })
     }
 
     pub(crate) fn geometry(&self, mesh: Mesh) -> &Geometry {
@@ -1457,6 +1485,41 @@ const _: () = assert!(
     "the packed geometry records keep the spans their shaders read",
 );
 
+fn mesh_fingerprint(
+    vertices: &[Vertex],
+    indices: &[u32],
+    skin: Option<&[SkinVertexRecord]>,
+    morphs: &[MorphTarget],
+    weights: [f32; 4],
+) -> u64 {
+    let mut state = StateHasher::new();
+    state.feed_u64(vertices.len() as u64);
+    state.feed_bytes(bytemuck::cast_slice(vertices));
+    state.feed_u64(indices.len() as u64);
+    state.feed_bytes(bytemuck::cast_slice(indices));
+    match skin {
+        Some(skin) => {
+            state.feed_bool(true);
+            state.feed_u64(skin.len() as u64);
+            state.feed_bytes(bytemuck::cast_slice(skin));
+        }
+        None => state.feed_bool(false),
+    }
+    state.feed_u64(morphs.len() as u64);
+    for target in morphs {
+        state.feed_u64(target.positions.len() as u64);
+        state.feed_bytes(bytemuck::cast_slice(&target.positions));
+        state.feed_u64(target.normals.len() as u64);
+        state.feed_bytes(bytemuck::cast_slice(&target.normals));
+        state.feed_u64(target.tangents.len() as u64);
+        state.feed_bytes(bytemuck::cast_slice(&target.tangents));
+    }
+    for weight in weights {
+        state.feed_f32(weight);
+    }
+    state.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1487,6 +1550,88 @@ mod tests {
             }
         }
         (vertices, indices)
+    }
+
+    fn state_digest<T: State>(value: &T) -> u64 {
+        let mut state = StateHasher::new();
+        value.feed_state(&mut state);
+        state.finish()
+    }
+
+    #[test]
+    fn mesh_fingerprint_tracks_every_geometry_input() {
+        let (vertices, indices) = grid(2);
+        let skin = vec![SkinVertexRecord::new([0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]); vertices.len()];
+        let morph = || MorphTarget {
+            positions: vec![[0.0, 0.0, 0.0]; vertices.len()],
+            normals: vec![[0.0, 0.0, 0.0]; vertices.len()],
+            tangents: vec![[0.0, 0.0, 0.0, 0.0]; vertices.len()],
+        };
+        let base = mesh_fingerprint(&vertices, &indices, None, &[], [0.0; 4]);
+        assert_eq!(
+            base,
+            mesh_fingerprint(&vertices, &indices, None, &[], [0.0; 4])
+        );
+        let mut moved = vertices.clone();
+        moved[0].position[0] += 0.25;
+        assert_ne!(
+            base,
+            mesh_fingerprint(&moved, &indices, None, &[], [0.0; 4]),
+            "vertices"
+        );
+        let mut reordered = indices.clone();
+        reordered.swap(0, 1);
+        assert_ne!(
+            base,
+            mesh_fingerprint(&vertices, &reordered, None, &[], [0.0; 4]),
+            "indices"
+        );
+        let skinned = mesh_fingerprint(&vertices, &indices, Some(&skin), &[], [0.0; 4]);
+        assert_ne!(base, skinned, "skin");
+        let mut weight = skin.clone();
+        weight[0] = SkinVertexRecord::new([1, 0, 0, 0], [0.5, 0.5, 0.0, 0.0]);
+        assert_ne!(
+            skinned,
+            mesh_fingerprint(&vertices, &indices, Some(&weight), &[], [0.0; 4]),
+            "skin weights"
+        );
+        let mut target = morph();
+        let morphed = mesh_fingerprint(&vertices, &indices, None, &[target.clone()], [0.0; 4]);
+        assert_ne!(base, morphed, "morph target");
+        target.positions[0][1] += 0.25;
+        assert_ne!(
+            morphed,
+            mesh_fingerprint(&vertices, &indices, None, &[target.clone()], [0.0; 4]),
+            "morph positions"
+        );
+        target.normals[0][1] += 0.25;
+        assert_ne!(
+            morphed,
+            mesh_fingerprint(&vertices, &indices, None, &[target.clone()], [0.0; 4]),
+            "morph normals"
+        );
+        target.tangents[0][0] += 0.25;
+        assert_ne!(
+            morphed,
+            mesh_fingerprint(&vertices, &indices, None, &[target.clone()], [0.0; 4]),
+            "morph tangents"
+        );
+        assert_ne!(
+            morphed,
+            mesh_fingerprint(&vertices, &indices, None, &[target], [1.0, 0.0, 0.0, 0.0]),
+            "morph weights"
+        );
+    }
+
+    #[test]
+    fn mesh_state_ignores_slot_allocation_order() {
+        let first = Mesh::simulated(0, 1, 42);
+        let second = Mesh::simulated(9, 17, 42);
+        assert_eq!(state_digest(&first), state_digest(&second));
+        assert_ne!(
+            state_digest(&first),
+            state_digest(&Mesh::simulated(0, 1, 43))
+        );
     }
 
     #[test]

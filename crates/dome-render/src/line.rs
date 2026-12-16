@@ -52,3 +52,51 @@ impl State for Lines {
         self.lines.feed_state(state);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn digest<T: State>(value: &T) -> u64 {
+        let mut state = StateHasher::new();
+        value.feed_state(&mut state);
+        state.finish()
+    }
+
+    #[test]
+    fn every_line_field_reaches_the_digest() {
+        let line = Line {
+            start: Vec3::ZERO,
+            end: Vec3::X,
+            color: Vec4::ONE,
+        };
+        let rest = digest(&line);
+        assert_ne!(
+            rest,
+            digest(&Line {
+                start: Vec3::Y,
+                ..line
+            })
+        );
+        assert_ne!(
+            rest,
+            digest(&Line {
+                end: Vec3::Z,
+                ..line
+            })
+        );
+        assert_ne!(
+            rest,
+            digest(&Line {
+                color: Vec4::ZERO,
+                ..line
+            })
+        );
+        let mut lines = Lines::new();
+        lines.push(Vec3::ZERO, Vec3::X, Vec4::ONE);
+        let one = digest(&lines);
+        assert_ne!(digest(&Lines::new()), one);
+        lines.push(Vec3::ZERO, Vec3::Y, Vec4::ONE);
+        assert_ne!(one, digest(&lines));
+    }
+}

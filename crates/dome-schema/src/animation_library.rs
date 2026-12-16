@@ -81,18 +81,82 @@ impl dome_ecs::State for AnimationLibrary {
         state.feed_u64(entries.len() as u64);
         for (id, source) in entries {
             state.feed_text(id.as_str());
-            state.feed_text(source.name());
-            state.feed_u64(source.targets().len() as u64);
-            for target in source.targets() {
-                state.feed_entity(*target);
-            }
-            state.feed_f32(source.clip().duration());
-            state.feed_u64(source.clip().tracks().len() as u64);
-            for track in source.clip().tracks() {
-                state.feed_text(track.target());
-                state.feed_text(track.property().name());
-                state.feed_u64(track.bytes());
-            }
+            dome_ecs::State::feed_state(source.as_ref(), state);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dome_animation::{Clip, Interpolation, Property, Track};
+    use dome_ecs::{State, StateHasher, World};
+    use std::sync::Arc;
+
+    fn source(values: Vec<f32>) -> Arc<ClipSource> {
+        let mut world = World::new();
+        let target = world.spawn();
+        let track = Track::new(
+            "node",
+            Property::Translation,
+            Interpolation::Linear,
+            vec![0.0, 1.0],
+            values,
+        )
+        .expect("a translation track holds its samples");
+        Arc::new(ClipSource::new(
+            "clip",
+            Arc::new(Clip::new(vec![track])),
+            Arc::from([target]),
+        ))
+    }
+
+    fn digest(library: &AnimationLibrary) -> u64 {
+        let mut state = StateHasher::new();
+        library.feed_state(&mut state);
+        state.finish()
+    }
+
+    #[test]
+    fn animation_library_state_tracks_clip_content() {
+        let first = AnimationLibrary {
+            sources: HashMap::from([(
+                String::from("a"),
+                source(vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+            )]),
+        };
+        let second = AnimationLibrary {
+            sources: HashMap::from([(
+                String::from("a"),
+                source(vec![0.0, 0.0, 0.0, 2.0, 0.0, 0.0]),
+            )]),
+        };
+        assert_ne!(digest(&first), digest(&second));
+        let mut target_shifted = World::new();
+        let _ = target_shifted.spawn();
+        let target = target_shifted.spawn();
+        let moved = Arc::new(ClipSource::new(
+            "clip",
+            Arc::new(Clip::new(vec![
+                Track::new(
+                    "node",
+                    Property::Translation,
+                    Interpolation::Linear,
+                    vec![0.0, 1.0],
+                    vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                )
+                .expect("a translation track holds its samples"),
+            ])),
+            Arc::from([target]),
+        ));
+        let shifted = AnimationLibrary {
+            sources: HashMap::from([(String::from("a"), moved)]),
+        };
+        assert_ne!(digest(&first), digest(&shifted));
+        let names = HashMap::from([(
+            String::from("b"),
+            source(vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+        )]);
+        assert_ne!(digest(&first), digest(&AnimationLibrary { sources: names }));
     }
 }
