@@ -944,15 +944,15 @@ impl MaterialLibrary {
 
     fn validate(&self, desc: &MaterialDesc) {
         for slot in TextureSlot::ALL {
-            let expected = if slot.srgb() {
-                TextureFormat::Rgba8UnormSrgb
-            } else {
-                TextureFormat::Rgba8Unorm
-            };
+            let expected_srgb = slot.srgb();
             assert!(
-                desc.images[slot.index()]
-                    .as_ref()
-                    .is_none_or(|image| image.texture.format() == expected),
+                desc.images[slot.index()].as_ref().is_none_or(|image| {
+                    let format = image.texture.format();
+                    format.is_srgb() == expected_srgb
+                        && (format == TextureFormat::Rgba8UnormSrgb && expected_srgb
+                            || format == TextureFormat::Rgba8Unorm && !expected_srgb
+                            || format.is_compressed())
+                }),
                 "a material samples a {} image of another format",
                 slot.name(),
             );

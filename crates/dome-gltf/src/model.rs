@@ -1,4 +1,5 @@
 use crate::accessor::Store;
+use crate::cancel::Cancel;
 use crate::container::Container;
 use crate::document::Document;
 use crate::image::ImageSource;
@@ -12,8 +13,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const SUPPORTED_EXTENSIONS: [&str; 17] = [
+const SUPPORTED_EXTENSIONS: [&str; 18] = [
     "KHR_texture_transform",
+    "KHR_texture_basisu",
     "KHR_materials_emissive_strength",
     "KHR_materials_specular",
     "KHR_materials_ior",
@@ -165,10 +167,17 @@ pub struct Primitive {
 
 impl Model {
     pub fn load(path: impl AsRef<Path>) -> Result<Self, String> {
+        let cancel = Cancel::default();
+        Self::load_with(path, &cancel)
+    }
+
+    pub fn load_with(path: impl AsRef<Path>, cancel: &Cancel) -> Result<Self, String> {
         let path = path.as_ref();
+        let what = format!("the model {}", path.display());
+        cancel.check(&what)?;
         let bytes = fs::read(path)
             .map_err(|error| format!("the model {} reads no bytes: {error}", path.display()))?;
-        Self::open(&bytes, path, &crate::blobs::Files)
+        Self::open_with(&bytes, path, &crate::blobs::Files, cancel)
     }
 
     pub fn sources(bytes: &[u8], path: &Path) -> Result<ModelSources, String> {
@@ -197,27 +206,50 @@ impl Model {
         path: &Path,
         blobs: &impl crate::blobs::Blobs,
     ) -> Result<Self, String> {
+        let cancel = Cancel::default();
+        Self::open_with(bytes, path, blobs, &cancel)
+    }
+
+    pub fn open_with(
+        bytes: &[u8],
+        path: &Path,
+        blobs: &impl crate::blobs::Blobs,
+        cancel: &Cancel,
+    ) -> Result<Self, String> {
         let what = format!("the model {}", path.display());
+        cancel.check(&what)?;
         let container = Container::open(bytes).map_err(|error| format!("{what} {error}"))?;
         let document: Document = serde_json::from_slice(container.json)
             .map_err(|error| format!("{what} holds no glTF text: {error}"))?;
+        cancel.check(&what)?;
         check_version(&document, &what)?;
         let base = base_of(path);
         let mut budget = DECODE_BUDGET;
-        let store = Store::new(&document, base, container.binary, blobs, &what, &mut budget)?;
+        let store = Store::new(
+            &document,
+            base,
+            container.binary,
+            blobs,
+            &what,
+            &mut budget,
+            cancel,
+        )?;
         let images = crate::image::sources(&container, bytes, &document, base, &what)?;
-        let textures = crate::texture::build(&document, &what)?;
-        let materials = material::build(&document, &textures, &what)?;
+        cancel.check(&what)?;
+        let textures = crate::texture::build(&document, &what, cancel)?;
+        let materials = material::build(&document, &textures, &what, cancel)?;
         let meshes = meshes(&document, &store, &materials, &what, &mut budget)?;
         let skins = skins(&document, &store, &what)?;
-        let lights = lights(&document, &what)?;
+        let lights = lights(&document, &what, cancel)?;
         let animations = animations(&document, &store, &lights, &what)?;
         let nodes = node::build(&document, &store, lights.len(), &what)?;
+        cancel.check(&what)?;
         validate_nodes(&nodes, &document, &skins, &what)?;
         validate_skins(&nodes, &meshes, &skins, &what)?;
         let roots = roots(&document, &nodes)?;
         let cameras = cameras(&document, &what)?;
         validate_camera_refs(&document, &what)?;
+        cancel.check(&what)?;
         Ok(Self {
             images,
             textures,
@@ -272,12 +304,14 @@ fn meshes(
         .map(|(index, mesh)| {
             let budget = &mut *budget;
             let held = format!("mesh {index} of {what}");
+            store.check(&held)?;
             let primitives = mesh
                 .primitives
                 .iter()
                 .enumerate()
                 .map(|(primitive, definition)| {
                     let at = format!("primitive {primitive} of {held}");
+                    store.check(&at)?;
                     let material = definition.material;
                     if let Some(material) = material
                         && material >= materials.len()
@@ -325,7 +359,8 @@ fn meshes(
         .collect()
 }
 
-fn lights(document: &Document, what: &str) -> Result<Vec<Light>, String> {
+fn lights(document: &Document, what: &str, cancel: &Cancel) -> Result<Vec<Light>, String> {
+    cancel.check(what)?;
     let parsed = document
         .extensions
         .as_ref()
@@ -337,6 +372,7 @@ fn lights(document: &Document, what: &str) -> Result<Vec<Light>, String> {
     };
     let mut lights = Vec::with_capacity(held.lights.len());
     for (index, def) in held.lights.into_iter().enumerate() {
+        cancel.check(what)?;
         let at = format!("light {index} of {what}");
         let kind = match def.kind.as_str() {
             "directional" => {
@@ -408,10 +444,12 @@ fn skins(document: &Document, store: &Store<'_>, what: &str) -> Result<Vec<Skin>
         .enumerate()
         .map(|(index, skin)| {
             let held = format!("skin {index} of {what}");
+            store.check(&held)?;
             if skin.joints.is_empty() {
                 return Err(format!("{held} names no joint"));
             }
             for (at, joint) in skin.joints.iter().enumerate() {
+                store.check(&held)?;
                 if *joint >= document.nodes.len() {
                     return Err(format!(
                         "{held} names the node {joint}, which the model does not hold"
@@ -440,6 +478,7 @@ fn skins(document: &Document, store: &Store<'_>, what: &str) -> Result<Vec<Skin>
                     }
                     let mut matrices = Vec::with_capacity(accessor.count());
                     for at in 0..accessor.count() {
+                        store.check(&held)?;
                         let matrix = accessor.matrix4(at)?;
                         if !finite_matrix(matrix) {
                             return Err(format!(
@@ -569,12 +608,14 @@ fn animations(
         .enumerate()
         .map(|(index, animation)| {
             let held = format!("animation {index} of {what}");
+            store.check(&held)?;
             if animation.channels.is_empty() {
                 return Err(format!("{held} holds no channel"));
             }
             let mut channels = Vec::with_capacity(animation.channels.len());
             let mut seen = BTreeSet::new();
             for (at, channel) in animation.channels.iter().enumerate() {
+                store.check(&held)?;
                 let channel_what = format!("channel {at} of {held}");
                 let sampler = animation.samplers.get(channel.sampler).ok_or_else(|| {
                     format!(
@@ -713,6 +754,7 @@ fn animations(
                 let input = store.accessor(sampler.input)?;
                 let mut times = Vec::with_capacity(input.count());
                 for key in 0..input.count() {
+                    store.check(&channel_what)?;
                     times.push(input.scalar_at(key)?);
                 }
                 if times.is_empty() {
@@ -763,6 +805,7 @@ fn animations(
                 let mut values = Vec::with_capacity(output.count() * components);
                 if property == Property::Weights {
                     for group in 0..groups {
+                        store.check(&channel_what)?;
                         let mut held = [0.0f32; 4];
                         for (target, slot) in held.iter_mut().enumerate().take(targets) {
                             *slot = output.scalar_at(group * targets + target)?;
@@ -771,10 +814,12 @@ fn animations(
                     }
                 } else if components == 1 {
                     for key in 0..output.count() {
+                        store.check(&channel_what)?;
                         values.push(output.scalar_at(key)?);
                     }
                 } else {
                     for key in 0..output.count() {
+                        store.check(&channel_what)?;
                         if components == 4 {
                             values.extend(output.vector4(key)?);
                         } else {
@@ -1307,6 +1352,41 @@ mod tests {
 
     fn bare(document: serde_json::Value) -> Vec<u8> {
         container(&document, &[])
+    }
+
+    #[test]
+    fn basisu_sources_gltf_textures() {
+        let bytes = bare(serde_json::json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": ["KHR_texture_basisu"],
+            "images": [{"uri": "a.ktx2"}],
+            "textures": [{"extensions": {"KHR_texture_basisu": {"source": 0}}}],
+        }));
+        let model = Model::open(&bytes, Path::new("basisu.glb"), &crate::blobs::Files).unwrap();
+        assert_eq!(model.textures[0].image(), Some(0));
+        let broken = bare(serde_json::json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": ["KHR_texture_basisu"],
+            "images": [{"uri": "a.ktx2"}],
+            "textures": [{"extensions": {"KHR_texture_basisu": {"source": 1}}}],
+        }));
+        assert!(Model::open(&broken, Path::new("basisu.glb"), &crate::blobs::Files).is_err());
+    }
+
+    #[test]
+    fn cancelled_model_stops_before_parsing() {
+        let cancel = Cancel::new();
+        cancel.cancel();
+        let bytes = compressed(120);
+        let error = Model::open_with(
+            &bytes,
+            Path::new("compressed.glb"),
+            &crate::blobs::Files,
+            &cancel,
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("stops"), "{error}");
     }
 
     #[test]

@@ -189,6 +189,7 @@ pub(crate) struct OcclusionTextureInfo {
 pub(crate) struct Texture {
     pub(crate) source: Option<usize>,
     pub(crate) sampler: Option<usize>,
+    pub(crate) extensions: Option<Extensions>,
 }
 
 #[derive(Deserialize)]

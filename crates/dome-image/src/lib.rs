@@ -1,7 +1,8 @@
 mod image;
 mod jpeg;
+mod ktx2;
 mod limit;
-mod mip;
+mod pixel;
 mod png;
 mod radiance;
 mod reduce;
@@ -12,7 +13,7 @@ mod webp;
 
 pub use image::{Image, Images};
 pub use limit::DecodeLimit;
-pub use mip::chain;
+pub use pixel::{AstcBlock, Compression, PixelFormat};
 pub use png::encode;
 pub use radiance::Radiance;
 pub use space::{ColorSpace, Spaces};

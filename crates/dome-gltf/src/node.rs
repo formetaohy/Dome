@@ -46,6 +46,7 @@ pub(crate) fn build(
         .enumerate()
         .map(|(index, node)| {
             let what = format!("node {index} of {what}");
+            store.check(&what)?;
             let light = node
                 .extensions
                 .as_ref()
@@ -172,6 +173,7 @@ fn instances(
     }
     let mut instances = Vec::with_capacity(count);
     for at in 0..count {
+        store.check(what)?;
         let translation = match &translation {
             Some(held) => held.vector3(at)?,
             None => [0.0; 3],

@@ -13,6 +13,7 @@ use crate::owner::Owners;
 use crate::skin::SkinEntry;
 use crate::sound::SoundEntry;
 use crate::table::Table;
+use dome_gltf::Cancel;
 use dome_math::{Mat4, Transform};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -110,15 +111,23 @@ impl Scene {
         root: impl Into<PathBuf>,
         schema: Arc<dyn Schema>,
     ) -> Result<Scene, String> {
+        let cancel = Cancel::default();
+        Self::load_with(path, root, schema, &cancel)
+    }
+
+    pub fn load_with(
+        path: impl AsRef<Path>,
+        root: impl Into<PathBuf>,
+        schema: Arc<dyn Schema>,
+        cancel: &Cancel,
+    ) -> Result<Scene, String> {
         let path = path.as_ref();
+        let what = format!("the scene {}", path.display());
+        cancel.check(&what)?;
         let text = fs::read_to_string(path)
             .map_err(|error| format!("the scene {} reads no text: {error}", path.display()))?;
-        Self::parse(
-            &text,
-            root,
-            &format!("the scene {}", path.display()),
-            schema,
-        )
+        cancel.check(&what)?;
+        Self::parse_with(&text, root, &what, schema, cancel)
     }
 
     pub fn parse(
@@ -127,7 +136,18 @@ impl Scene {
         what: &str,
         schema: Arc<dyn Schema>,
     ) -> Result<Scene, String> {
-        crate::prefab::Loader::new(root.into(), schema).document(text, what)
+        let cancel = Cancel::default();
+        Self::parse_with(text, root, what, schema, &cancel)
+    }
+
+    pub fn parse_with(
+        text: &str,
+        root: impl Into<PathBuf>,
+        what: &str,
+        schema: Arc<dyn Schema>,
+        cancel: &Cancel,
+    ) -> Result<Scene, String> {
+        crate::prefab::Loader::with_cancel(root.into(), schema, cancel.clone()).document(text, what)
     }
 
     pub fn schema(&self) -> &dyn Schema {

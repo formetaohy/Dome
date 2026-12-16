@@ -898,7 +898,7 @@ impl Submission {
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: target_offset,
                     bytes_per_row: Some(texture.level_row_stride(0) as u32),
-                    rows_per_image: Some(height),
+                    rows_per_image: Some(texture.level_row_count(0)),
                 },
             },
             wgpu::Extent3d {

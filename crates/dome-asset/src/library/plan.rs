@@ -7,10 +7,11 @@ use super::prepare::{
 use super::work::{
     Asset, Decode, Entry, Event, ImageWork, Item, Job, Ledger, Manifest, Outcome,
     PreparedAnimation, PreparedEnvironment, PreparedMaterial, PreparedMesh, PreparedSkin,
-    PreparedSound, PreparedTexture, Removed, Window, Work, image_modes, measure, texture_key,
+    PreparedSound, PreparedTexture, Removed, Window, Work, image_modes, measure, texture_format,
+    texture_key,
 };
 use crate::digest::Digest;
-use dome_image::{Spaces, chain};
+use dome_image::Spaces;
 use dome_scene::EnvironmentSource;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -238,7 +239,6 @@ fn stream_image(
     let entry = scene
         .image(id)
         .expect("a scanned image keeps the entry its scene holds");
-    let mipmapped = entry.sampler.mipmapped();
     let mut decoded = match decode_image(
         entry,
         scene,
@@ -258,17 +258,46 @@ fn stream_image(
     };
     for color in spaces.each() {
         let image = decoded.take(color);
+        let format = image.format();
+        if let Some(kind) = format.compression() {
+            let supported = match kind {
+                dome_image::Compression::Bc => decode.compression.bc,
+                dome_image::Compression::Astc => decode.compression.astc,
+            };
+            if !supported {
+                return emit(
+                    generation,
+                    fault(
+                        "image",
+                        id,
+                        format!("is stored in a {format:?} format the device does not support"),
+                        Asset::Image,
+                        fingerprint,
+                    ),
+                    events,
+                );
+            }
+        }
+        let mipmapped = entry.sampler.mipmapped();
+        let data = image.shared_levels();
+        let full = dome_render::Texture::full_mip_levels(image.width(), image.height());
+        let mip_levels = if !mipmapped {
+            1
+        } else if format.is_compressed() {
+            full.min(image.levels())
+        } else {
+            full
+        };
+        let generate_mips = !format.is_compressed() && mip_levels > 1;
         let texture = PreparedTexture {
             key: texture_key(id, color),
             fingerprint,
             width: image.width(),
             height: image.height(),
-            base: image.shared(),
-            mips: if mipmapped {
-                chain(image.width(), image.height(), color, image.rgba())
-            } else {
-                Vec::new()
-            },
+            format: texture_format(format),
+            data,
+            mip_levels,
+            generate_mips,
         };
         if !ready(generation, Item::Texture(texture), latest, window, events) {
             return false;
@@ -608,6 +637,7 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
         files,
         scene,
         limit: job.limit,
+        compression: job.compression,
     };
     (manifest, work, decode)
 }

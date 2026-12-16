@@ -1,5 +1,13 @@
+use crate::cancel::Cancel;
 use crate::document::Document;
 use dome_material::SamplerDesc;
+
+const BASISU: &str = "KHR_texture_basisu";
+
+#[derive(serde::Deserialize)]
+struct Basisu {
+    source: usize,
+}
 
 pub struct Texture {
     image: Option<usize>,
@@ -20,14 +28,27 @@ impl Texture {
     }
 }
 
-pub(crate) fn build(document: &Document, what: &str) -> Result<Vec<Texture>, String> {
+pub(crate) fn build(
+    document: &Document,
+    what: &str,
+    cancel: &Cancel,
+) -> Result<Vec<Texture>, String> {
     document
         .textures
         .iter()
         .enumerate()
         .map(|(index, texture)| {
+            cancel.check(what)?;
             let held = format!("texture {index} of {what}");
-            if let Some(image) = texture.source
+            let basisu = texture
+                .extensions
+                .as_ref()
+                .map(|extensions| extensions.parse::<Basisu>(BASISU))
+                .transpose()
+                .map_err(|error| format!("{held} holds its Basis Universal source {error}"))?
+                .flatten();
+            let source = basisu.map(|held| held.source).or(texture.source);
+            if let Some(image) = source
                 && image >= document.images.len()
             {
                 return Err(format!(
@@ -35,7 +56,7 @@ pub(crate) fn build(document: &Document, what: &str) -> Result<Vec<Texture>, Str
                 ));
             }
             Ok(Texture::new(
-                texture.source,
+                source,
                 crate::sampler::read(document, texture.sampler, &held)?,
             ))
         })

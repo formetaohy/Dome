@@ -1,4 +1,5 @@
 use crate::blobs::Blobs;
+use crate::cancel::Cancel;
 use crate::document::{Accessor as AccessorDef, BufferView, Document, Sparse as SparseDef};
 use crate::uri;
 use dome_math::{Mat4, Vec4};
@@ -11,6 +12,7 @@ pub(crate) struct Store<'a> {
     views: &'a [BufferView],
     accessors: &'a [AccessorDef],
     what: &'a str,
+    cancel: Cancel,
 }
 
 impl<'a> Store<'a> {
@@ -21,7 +23,9 @@ impl<'a> Store<'a> {
         blobs: &'a impl Blobs,
         what: &'a str,
         budget: &mut u64,
+        cancel: &Cancel,
     ) -> Result<Self, String> {
+        cancel.check(what)?;
         let specs = document
             .buffer_views
             .iter()
@@ -45,12 +49,14 @@ impl<'a> Store<'a> {
                     .map_err(|error| format!("{what} holds the buffer {index} {error}"))
             })
             .collect::<Result<Vec<bool>, String>>()?;
+        cancel.check(what)?;
         let fallback = fallback_buffers(document, &specs, &marked, what)?;
         let buffers = document
             .buffers
             .iter()
             .enumerate()
             .map(|(index, buffer)| {
+                cancel.check(what)?;
                 if fallback[index] {
                     return Ok(Cow::Owned(Vec::new()));
                 }
@@ -83,6 +89,7 @@ impl<'a> Store<'a> {
             .collect::<Result<Vec<_>, String>>()?;
         let mut decoded = Vec::with_capacity(document.buffer_views.len());
         for (index, view) in document.buffer_views.iter().enumerate() {
+            cancel.check(what)?;
             match specs[index] {
                 None => decoded.push(None),
                 Some(spec) => {
@@ -91,13 +98,19 @@ impl<'a> Store<'a> {
                 }
             }
         }
+        cancel.check(what)?;
         Ok(Self {
             buffers,
             decoded,
             views: &document.buffer_views,
             accessors: &document.accessors,
             what,
+            cancel: cancel.clone(),
         })
+    }
+
+    pub(crate) fn check(&self, what: &str) -> Result<(), String> {
+        self.cancel.check(what)
     }
 
     pub(crate) fn held(&self, index: usize) -> Result<&[u8], String> {
@@ -314,6 +327,7 @@ impl<'a> Store<'a> {
         )?;
         let mut indices = Vec::with_capacity(sparse.count);
         for at in 0..sparse.count {
+            self.check(self.what)?;
             let value = indices_component
                 .unsigned(&held[at * index_size..])
                 .ok_or_else(|| {

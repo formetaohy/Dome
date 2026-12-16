@@ -42,6 +42,7 @@ pub use component::{
     ObservedCondition, Reach, ReferenceKind, RuntimeAccess, RuntimeField, Schema,
 };
 pub use diff::diff;
+pub use dome_gltf::Cancel;
 pub use dome_material::TextureSlot;
 pub use dome_render::environment::Atmosphere;
 pub use environment::{EnvironmentEntry, EnvironmentSource};

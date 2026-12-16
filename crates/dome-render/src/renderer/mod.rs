@@ -52,6 +52,7 @@ use crate::light::{PointLight, SpotLight};
 use crate::line::Lines;
 use crate::material::{AlphaMode, Material, MaterialDesc, MaterialLibrary};
 use crate::mesh::{GeometryError, Mesh, MeshLibrary};
+use crate::mip::MipGenerator;
 use crate::palette::Palettes;
 use crate::pick::{Pick, PickFrame, PickResources, Picker};
 use crate::point_slot::PointSlot;
@@ -217,6 +218,7 @@ pub struct Renderer {
     opaque_runs: Vec<Run>,
     all_runs: Vec<Run>,
     palettes: Palettes,
+    mip: MipGenerator,
     line_records: Growing,
     line_staging: Vec<DebugLineRecord>,
     line_group: Option<BindGroup>,

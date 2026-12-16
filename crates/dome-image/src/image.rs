@@ -1,4 +1,5 @@
 use crate::limit::DecodeLimit;
+use crate::pixel::PixelFormat;
 use crate::space::{ColorSpace, Spaces};
 use std::sync::Arc;
 
@@ -8,15 +9,37 @@ pub(crate) const JPEG_MAGIC: [u8; 2] = [0xFF, 0xD8];
 pub struct Image {
     width: u32,
     height: u32,
-    rgba: Arc<[u8]>,
+    format: PixelFormat,
+    levels: Arc<[Vec<u8>]>,
 }
 
 impl Image {
-    pub(crate) fn from_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Self {
+    pub(crate) fn from_rgba(width: u32, height: u32, color: ColorSpace, rgba: Vec<u8>) -> Self {
         Self {
             width,
             height,
-            rgba: Arc::from(rgba),
+            format: PixelFormat::Rgba8 {
+                srgb: matches!(color, ColorSpace::Srgb),
+            },
+            levels: Arc::from(vec![rgba]),
+        }
+    }
+
+    pub(crate) fn from_levels(
+        width: u32,
+        height: u32,
+        format: PixelFormat,
+        levels: Vec<Vec<u8>>,
+    ) -> Self {
+        assert!(
+            !levels.is_empty(),
+            "a texture of {width} by {height} texels holds no level",
+        );
+        Self {
+            width,
+            height,
+            format,
+            levels: Arc::from(levels),
         }
     }
 
@@ -28,12 +51,34 @@ impl Image {
         self.height
     }
 
+    pub fn format(&self) -> PixelFormat {
+        self.format
+    }
+
+    pub fn levels(&self) -> u32 {
+        self.levels.len() as u32
+    }
+
+    pub fn level(&self, level: u32) -> &[u8] {
+        assert!(level < self.levels(), "the image holds no level {level}");
+        &self.levels[level as usize]
+    }
+
+    pub fn shared_levels(&self) -> Arc<[Vec<u8>]> {
+        Arc::clone(&self.levels)
+    }
+
     pub fn rgba(&self) -> &[u8] {
-        &self.rgba
+        assert!(
+            matches!(self.format, PixelFormat::Rgba8 { .. }),
+            "the {:?} image holds no eight bit RGBA texels",
+            self.format,
+        );
+        self.level(0)
     }
 
     pub fn shared(&self) -> Arc<[u8]> {
-        Arc::clone(&self.rgba)
+        Arc::from(self.rgba())
     }
 }
 
@@ -49,6 +94,9 @@ impl Images {
         limit: DecodeLimit,
         spaces: Spaces,
     ) -> Result<Images, String> {
+        if bytes.starts_with(&crate::ktx2::KTX2_MAGIC) {
+            return crate::ktx2::read(bytes, what, limit, spaces);
+        }
         if bytes.starts_with(&PNG_MAGIC) {
             return crate::png::read(bytes, what, limit, spaces);
         }
@@ -59,7 +107,7 @@ impl Images {
             return crate::webp::decode(bytes, what, limit, spaces);
         }
         Err(format!(
-            "{what} holds neither a PNG, a JPEG nor a WebP image"
+            "{what} holds neither a PNG, a JPEG, a WebP nor a KTX2 image"
         ))
     }
 
@@ -71,6 +119,11 @@ impl Images {
     }
 
     pub(crate) fn insert(&mut self, color: ColorSpace, image: Image) {
+        assert_eq!(
+            image.format().color_space(),
+            color,
+            "a decoded image enters the color space its format holds",
+        );
         let held = match color {
             ColorSpace::Srgb => &mut self.srgb,
             ColorSpace::Linear => &mut self.linear,
@@ -130,6 +183,8 @@ mod tests {
         let mut images = decode(&small_png()).unwrap();
         let image = images.take(ColorSpace::Srgb);
         assert_eq!((image.width(), image.height()), (2, 2));
+        assert_eq!(image.format(), PixelFormat::Rgba8 { srgb: true });
+        assert_eq!(image.levels(), 1);
         assert_eq!(
             image.rgba(),
             [
@@ -179,7 +234,7 @@ mod tests {
     fn unknown_magic_fails() {
         let error = decode(b"not an image").err().unwrap();
         assert!(
-            error.contains("neither a PNG, a JPEG nor a WebP"),
+            error.contains("neither a PNG, a JPEG, a WebP nor a KTX2"),
             "{error}"
         );
     }

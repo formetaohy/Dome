@@ -12,6 +12,7 @@ use crate::scene::Scene;
 use crate::skin::SkinEntry;
 use crate::sound::SoundEntry;
 use crate::value::Value;
+use dome_gltf::Cancel;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -26,28 +27,33 @@ pub(crate) struct Loader {
     stack: Vec<PathBuf>,
     cache: HashMap<PathBuf, Scene>,
     models: HashMap<PathBuf, Arc<dome_gltf::Model>>,
+    cancel: Cancel,
 }
 
 impl Loader {
-    pub(crate) fn new(root: PathBuf, schema: Arc<dyn Schema>) -> Self {
+    pub(crate) fn with_cancel(root: PathBuf, schema: Arc<dyn Schema>, cancel: Cancel) -> Self {
         Self {
             root,
             schema,
             stack: Vec::new(),
             cache: HashMap::new(),
             models: HashMap::new(),
+            cancel,
         }
     }
 
     pub(crate) fn document(&mut self, text: &str, what: &str) -> Result<Scene, String> {
+        self.cancel.check(what)?;
         let mut scene =
             crate::parse::document(text, self.root.clone(), what, Arc::clone(&self.schema))?;
+        self.cancel.check(what)?;
         self.expand(&mut scene, what)?;
         let nodes = self
             .schema
             .expand_nodes(scene.nodes().iter().cloned().collect())?;
         scene.replace_nodes(nodes);
         self.pose_meshes(&mut scene, what)?;
+        self.cancel.check(what)?;
         scene.validate(what)?;
         Ok(scene)
     }
@@ -55,6 +61,7 @@ impl Loader {
     fn pose_meshes(&mut self, scene: &mut Scene, what: &str) -> Result<(), String> {
         let mut pending = Vec::new();
         for entry in scene.meshes() {
+            self.cancel.check(what)?;
             let Some((model, mesh, primitive)) = entry.asset.model_of() else {
                 continue;
             };
@@ -70,12 +77,14 @@ impl Loader {
         }
         let mut posed = Vec::with_capacity(pending.len());
         for (id, model, mesh, primitive) in pending {
+            self.cancel.check(what)?;
             let Some(entry) = scene.model(model.as_str()).cloned() else {
                 continue;
             };
             let held = self
                 .model(scene, &entry)
                 .map_err(|error| format!("{what}: {error}"))?;
+            self.cancel.check(what)?;
             let source = held
                 .meshes
                 .get(mesh as usize)
@@ -96,6 +105,7 @@ impl Loader {
     }
 
     fn load(&mut self, path: &Path, what: &str) -> Result<Scene, String> {
+        self.cancel.check(what)?;
         if !crate::folder::Folder::Prefab.holds(path) {
             return Err(format!(
                 "the path {} leaves the prefabs folder",
@@ -116,8 +126,10 @@ impl Loader {
         let text = fs::read_to_string(&file)
             .map_err(|error| format!("the prefab {} reads no text: {error}", key.display()))?;
         self.stack.push(key.clone());
-        let scene = self.document(&text, &format!("the prefab {}", key.display()))?;
+        let scene = self.document(&text, &format!("the prefab {}", key.display()));
         self.stack.pop();
+        let scene = scene?;
+        self.cancel.check(what)?;
         if !scene.is_prefab() {
             return Err(format!(
                 "the prefab {} holds the scene format",
@@ -137,7 +149,9 @@ impl Loader {
         if let Some(held) = self.models.get(&path) {
             return Ok(Arc::clone(held));
         }
-        let held = Arc::new(dome_gltf::Model::load(&path)?);
+        self.cancel
+            .check(&format!("the model {}", path.display()))?;
+        let held = Arc::new(dome_gltf::Model::load_with(&path, &self.cancel)?);
         self.models.insert(path, Arc::clone(&held));
         Ok(held)
     }
@@ -150,11 +164,12 @@ impl Loader {
             .collect::<HashSet<_>>();
         let mut materialized = Vec::with_capacity(scene.nodes().len());
         for node in scene.nodes().iter().cloned().collect::<Vec<_>>() {
+            self.cancel.check(what)?;
             materialized.push(node.clone());
             self.materialize(scene, &node, &mut ids, &mut materialized, what)?;
         }
         scene.replace_nodes(materialized);
-        apply_overrides(scene)
+        apply_overrides(scene, &self.cancel, what)
     }
 
     fn materialize(
@@ -165,6 +180,7 @@ impl Loader {
         out: &mut Vec<Node>,
         what: &str,
     ) -> Result<(), String> {
+        self.cancel.check(what)?;
         if let Some(path) = marker.prefab().map(Path::to_path_buf) {
             let key = path.clone();
             let template = self
@@ -217,6 +233,7 @@ impl Loader {
     ) -> Result<(), String> {
         let prefix = format!("{}_", marker.id);
         for addition in marker.additions() {
+            self.cancel.check(what)?;
             let mut held = addition.clone();
             held.id = format!("{prefix}{}", addition.id);
             if !ids.insert(held.id.clone()) {
@@ -440,7 +457,7 @@ fn descendant(parent: &HashMap<&str, &str>, of: &str, ancestor: &str) -> Result<
     ))
 }
 
-fn apply_overrides(scene: &mut Scene) -> Result<(), String> {
+fn apply_overrides(scene: &mut Scene, cancel: &Cancel, what: &str) -> Result<(), String> {
     let mut markers = (0..scene.nodes().len())
         .filter(|index| {
             let node = &scene.nodes()[*index];
@@ -451,6 +468,8 @@ fn apply_overrides(scene: &mut Scene) -> Result<(), String> {
     markers.sort_by_key(|(depth, index)| (Reverse(*depth), *index));
     markers.dedup_by_key(|(_, index)| *index);
     for (_, marker) in markers {
+        cancel.check(what)?;
+        cancel.check(what)?;
         let marker_id = scene.nodes()[marker].id.clone();
         let overrides = scene.nodes()[marker].overrides().to_vec();
         for entry in overrides {

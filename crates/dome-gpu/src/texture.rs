@@ -10,6 +10,7 @@ pub trait TextureFormatExt {
     fn bytes_per_texel(&self) -> u32;
     fn is_srgb(&self) -> bool;
     fn is_depth(&self) -> bool;
+    fn is_compressed(&self) -> bool;
     fn stable_code(&self) -> u32;
 }
 
@@ -25,6 +26,10 @@ impl TextureFormatExt for TextureFormat {
 
     fn is_depth(&self) -> bool {
         self.is_depth_stencil_format()
+    }
+
+    fn is_compressed(&self) -> bool {
+        self.block_dimensions() != (1, 1)
     }
 
     fn stable_code(&self) -> u32 {
@@ -184,6 +189,7 @@ impl TextureRegion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Compression;
 
     #[test]
     fn region_within_bounds() {
@@ -225,6 +231,33 @@ mod tests {
         assert!(!TextureFormat::Rgba8Unorm.is_srgb());
         assert!(TextureFormat::Depth32Float.is_depth());
         assert!(!TextureFormat::Rgba8Unorm.is_depth());
+        assert!(!TextureFormat::Rgba8Unorm.is_compressed());
+        assert!(TextureFormat::Bc7RgbaUnormSrgb.is_compressed());
+        assert!(
+            TextureFormat::Astc {
+                block: wgpu::AstcBlock::B8x6,
+                channel: wgpu::AstcChannel::Unorm,
+            }
+            .is_compressed()
+        );
+    }
+
+    #[test]
+    fn compressed_formats_measure_blocks() {
+        let bc1 = TextureFormat::Bc1RgbaUnorm;
+        assert_eq!(bc1.block_dimensions(), (4, 4));
+        assert_eq!(bc1.block_copy_size(None), Some(8));
+        assert!(
+            Compression {
+                bc: true,
+                astc: false
+            }
+            .supports(bc1)
+        );
+        assert!(!Compression::default().supports(TextureFormat::Astc {
+            block: wgpu::AstcBlock::B4x4,
+            channel: wgpu::AstcChannel::Unorm,
+        }));
     }
 
     #[test]
@@ -375,9 +408,18 @@ impl Texture {
             "a {label} texture of {width} by {height} texels outruns the {extent} texel side its device holds",
         );
         assert!(!usages.is_empty(), "a {label} texture names no use");
+        let (block_width, block_height) = format.block_dimensions();
+        assert!(
+            width.is_multiple_of(block_width) && height.is_multiple_of(block_height),
+            "a {label} texture of {width} by {height} texels spans partial {format:?} blocks",
+        );
         assert!(
             !format.is_depth() || !usages.contains(TextureUsages::COPY_DST),
             "a {label} depth texture takes no texel upload",
+        );
+        assert!(
+            device.compression().supports(format),
+            "a {label} texture of {format:?} requires a compression feature the device does not hold",
         );
         let native = device.native().create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
@@ -491,7 +533,31 @@ impl Texture {
 
     pub fn level_row_bytes(&self, level: u32) -> u64 {
         let (width, _) = self.level_extent(level);
-        u64::from(width) * u64::from(self.format.bytes_per_texel())
+        let (block_width, _) = self.format.block_dimensions();
+        let block = self
+            .format
+            .block_copy_size(None)
+            .expect("a renderable texture format holds a copy block");
+        u64::from(width.div_ceil(block_width)) * u64::from(block)
+    }
+
+    pub fn level_row_count(&self, level: u32) -> u32 {
+        let (_, height) = self.level_extent(level);
+        let (_, block_height) = self.format.block_dimensions();
+        height.div_ceil(block_height)
+    }
+
+    pub fn level_byte_size(&self, level: u32) -> u64 {
+        self.level_row_bytes(level) * u64::from(self.level_row_count(level))
+    }
+
+    fn level_physical_extent(&self, level: u32) -> (u32, u32) {
+        let (width, height) = self.level_extent(level);
+        let (block_width, block_height) = self.format.block_dimensions();
+        (
+            width.div_ceil(block_width) * block_width,
+            height.div_ceil(block_height) * block_height,
+        )
     }
 
     pub fn level_row_stride(&self, level: u32) -> u64 {
@@ -530,19 +596,27 @@ impl Texture {
             "a texture of {} mip levels holds no level {level}",
             self.mip_levels,
         );
-        let (width, height) = self.level_extent(level);
+        let (_, _) = self.level_extent(level);
+        let rows_held = self.level_row_count(level);
         assert!(
-            rows > 0 && first_row.checked_add(rows).is_some_and(|end| end <= height),
-            "writing {rows} rows from row {first_row} outruns the {height} rows of level {level}",
+            rows > 0
+                && first_row
+                    .checked_add(rows)
+                    .is_some_and(|end| end <= rows_held),
+            "writing {rows} rows from row {first_row} outruns the {rows_held} rows of level {level}",
         );
         let row = self.level_row_bytes(level);
         assert_eq!(
             pixels.len() as u64,
             row * u64::from(rows),
-            "writing {rows} rows of a {width} by {height} texture reads {} bytes where {} come in",
+            "writing {rows} rows of a {} by {} texture reads {} bytes where {} come in",
+            self.width,
+            self.height,
             row * u64::from(rows),
             pixels.len(),
         );
+        let (_, block_height) = self.format.block_dimensions();
+        let (physical_width, _) = self.level_physical_extent(level);
         self.touch();
         queue.native().write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -550,7 +624,7 @@ impl Texture {
                 mip_level: self.native_level(level),
                 origin: wgpu::Origin3d {
                     x: 0,
-                    y: first_row,
+                    y: first_row * block_height,
                     z: 0,
                 },
                 aspect: wgpu::TextureAspect::All,
@@ -562,8 +636,8 @@ impl Texture {
                 rows_per_image: Some(rows),
             },
             wgpu::Extent3d {
-                width,
-                height: rows,
+                width: physical_width,
+                height: rows * block_height,
                 depth_or_array_layers: 1,
             },
         );
@@ -583,13 +657,16 @@ impl Texture {
         );
         for (level, pixels) in levels.iter().enumerate() {
             let level = level as u32;
-            let (width, height) = self.level_extent(level);
+            let (physical_width, physical_height) = self.level_physical_extent(level);
+            let rows = self.level_row_count(level);
             let row = self.level_row_bytes(level);
             assert_eq!(
                 pixels.len() as u64,
-                row * u64::from(height),
-                "writing {level} of a {width} by {height} texture reads {} bytes where {} come in",
-                row * u64::from(height),
+                row * u64::from(rows),
+                "writing {level} of a {} by {} texture reads {} bytes where {} come in",
+                self.width,
+                self.height,
+                row * u64::from(rows),
                 pixels.len(),
             );
             self.touch();
@@ -604,11 +681,11 @@ impl Texture {
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(row as u32),
-                    rows_per_image: Some(height),
+                    rows_per_image: Some(rows),
                 },
                 wgpu::Extent3d {
-                    width,
-                    height,
+                    width: physical_width,
+                    height: physical_height,
                     depth_or_array_layers: 1,
                 },
             );
@@ -638,7 +715,7 @@ impl Texture {
     }
 
     pub fn readback_bytes(&self) -> u64 {
-        self.row_stride() * u64::from(self.height)
+        self.level_row_stride(0) * u64::from(self.level_row_count(0))
     }
 
     pub fn rows<'a>(&self, bytes: &'a [u8]) -> impl Iterator<Item = &'a [u8]> {

@@ -130,6 +130,22 @@ const SSAO: ComputeShader = ComputeShader {
     workgroup: WORKGROUP,
 };
 
+const SKINNING: ComputeShader = ComputeShader {
+    label: "skinning",
+    source: shader!(skinning),
+    entry: "compute",
+    bindings: &[
+        BindingSpec::storage(0, SKIN_WORLDS),
+        BindingSpec::storage(0, SKIN_BINDS),
+        BindingSpec::writable_storage(0, SKIN_PALETTES),
+    ],
+    workgroup: WORKGROUP,
+};
+
+pub(crate) fn skinning() -> &'static ComputeShader {
+    &SKINNING
+}
+
 pub(crate) fn ssao() -> &'static ComputeShader {
     &SSAO
 }

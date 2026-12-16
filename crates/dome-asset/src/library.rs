@@ -11,8 +11,8 @@ use dome_image::DecodeLimit;
 use dome_math::{Mat4, Vec3};
 use dome_physics::TriangleMesh;
 use dome_render::{
-    Environment, Material, Mesh, MipFilter, Renderer, Sampler, SamplerDesc, Texture, TextureFormat,
-    TextureFormatExt, TextureUsages,
+    Compression, Environment, Material, Mesh, MipFilter, Renderer, Sampler, SamplerDesc, Texture,
+    TextureFormat, TextureUsages,
 };
 use dome_scene::Changed;
 use dome_scene::NodeId;
@@ -53,6 +53,7 @@ pub struct Library {
     fallback: Option<Fallback>,
     retired: Vec<Retired>,
     limit: DecodeLimit,
+    compression: Compression,
 }
 
 enum Retired {
@@ -115,6 +116,10 @@ pub fn validate_assets(scene: Arc<Scene>) -> Result<(), String> {
         textures: HashSet::new(),
         sources: Sources::new(),
         limit: DecodeLimit::of(MAX_VALIDATE_SIDE),
+        compression: Compression {
+            bc: true,
+            astc: true,
+        },
     };
     plan::stream(generation, job, &latest, &window, &sender);
     drop(sender);
@@ -152,6 +157,16 @@ struct Fallback {
 
 impl Library {
     pub fn new(texel_side: u32) -> Self {
+        Self::with_compression(
+            texel_side,
+            Compression {
+                bc: true,
+                astc: true,
+            },
+        )
+    }
+
+    pub fn with_compression(texel_side: u32, compression: Compression) -> Self {
         Self {
             meshes: HashMap::new(),
             materials: HashMap::new(),
@@ -169,6 +184,7 @@ impl Library {
             fallback: None,
             retired: Vec::new(),
             limit: DecodeLimit::of(texel_side),
+            compression,
         }
     }
 
@@ -193,6 +209,7 @@ impl Library {
             textures: self.textures.keys().cloned().collect(),
             sources: self.sources.clone(),
             limit: self.limit,
+            compression: self.compression,
         });
         self.generation = self.worker.generation();
         self.batch = Some(Staging::new(self));
@@ -205,12 +222,11 @@ impl Library {
             ..Residency::default()
         };
         for texture in self.textures.values() {
-            let texel = u64::from(texture.format().bytes_per_texel());
             for level in 0..texture.mip_count() {
                 let width = u64::from((texture.width() >> level).max(1));
                 let height = u64::from((texture.height() >> level).max(1));
                 residency.texels += width * height;
-                residency.bytes += width * height * texel;
+                residency.bytes += texture.level_byte_size(level);
             }
         }
         residency
@@ -464,7 +480,8 @@ impl Assets for Library {
 
 impl Library {
     pub fn build(scene: &Scene, renderer: &mut Renderer) -> Result<Self, String> {
-        let mut library = Library::new(renderer.max_texture_side());
+        let mut library =
+            Library::with_compression(renderer.max_texture_side(), renderer.texture_compression());
         let timeout = Duration::from_secs(30);
         let outcome = library.refresh(
             Arc::new(scene.clone()),

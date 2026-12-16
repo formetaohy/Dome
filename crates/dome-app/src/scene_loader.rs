@@ -1,4 +1,4 @@
-use dome_scene::{Scene, Schema};
+use dome_scene::{Cancel, Scene, Schema};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,12 +11,14 @@ struct Job {
     path: PathBuf,
     root: PathBuf,
     schema: Arc<dyn Schema>,
+    cancel: Cancel,
 }
 
 pub struct SceneLoader {
     jobs: Option<Sender<Job>>,
     results: mpsc::Receiver<(u64, Result<Scene, String>)>,
     latest: Arc<AtomicU64>,
+    cancel: Option<Cancel>,
     generation: u64,
     worker: Option<JoinHandle<()>>,
 }
@@ -31,11 +33,15 @@ impl SceneLoader {
             .name(String::from("dome scene"))
             .spawn(move || {
                 while let Ok(job) = requests.recv() {
-                    if job.generation != worker_latest.load(Ordering::SeqCst) {
+                    if job.generation != worker_latest.load(Ordering::SeqCst)
+                        || job.cancel.is_cancelled()
+                    {
                         continue;
                     }
-                    let result = Scene::load(&job.path, job.root, job.schema);
-                    if job.generation != worker_latest.load(Ordering::SeqCst) {
+                    let result = Scene::load_with(&job.path, job.root, job.schema, &job.cancel);
+                    if job.generation != worker_latest.load(Ordering::SeqCst)
+                        || job.cancel.is_cancelled()
+                    {
                         continue;
                     }
                     if responses.send((job.generation, result)).is_err() {
@@ -48,6 +54,7 @@ impl SceneLoader {
             jobs: Some(jobs),
             results,
             latest,
+            cancel: None,
             generation: 0,
             worker: Some(worker),
         }
@@ -59,8 +66,13 @@ impl SceneLoader {
         root: impl Into<PathBuf>,
         schema: Arc<dyn Schema>,
     ) -> u64 {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
+        let cancel = Cancel::new();
+        self.cancel = Some(cancel.clone());
         self.latest.store(generation, Ordering::SeqCst);
         self.jobs
             .as_ref()
@@ -70,12 +82,16 @@ impl SceneLoader {
                 path: path.as_ref().to_path_buf(),
                 root: root.into(),
                 schema,
+                cancel,
             })
             .expect("the scene loader accepts one request");
         generation
     }
 
     pub fn cancel(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
         self.generation = self.generation.wrapping_add(1);
         self.latest.store(self.generation, Ordering::SeqCst);
     }
@@ -126,6 +142,9 @@ impl Default for SceneLoader {
 
 impl Drop for SceneLoader {
     fn drop(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
         self.latest.store(u64::MAX, Ordering::SeqCst);
         self.jobs.take();
         if let Some(worker) = self.worker.take() {
@@ -204,6 +223,28 @@ mod tests {
             .expect("the fresh scene parses in time")
             .expect("the fresh scene parses");
         assert_eq!(node_id(&result), "fresh");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn requested_generation_cancels_its_predecessor() {
+        let dir = temp_dir("predecessor");
+        let path = write_scene(&dir, "scene.toml", "old");
+        let mut loader = SceneLoader::new();
+        loader.request(&path, &dir, schema());
+        let first = loader
+            .cancel
+            .clone()
+            .expect("a request holds its cancel token");
+        loader.request(&path, &dir, schema());
+        assert!(first.is_cancelled());
+        let fresh = loader
+            .cancel
+            .clone()
+            .expect("a fresh request holds its cancel token");
+        assert!(!fresh.is_cancelled());
+        loader.cancel();
+        assert!(fresh.is_cancelled());
         let _ = fs::remove_dir_all(&dir);
     }
 

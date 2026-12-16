@@ -45,6 +45,7 @@ pub(crate) fn build(
     what: &str,
     budget: &mut u64,
 ) -> Result<Geometry, String> {
+    store.check(what)?;
     if primitive.mode.unwrap_or(4) != 4 {
         return Err(format!(
             "{what} holds the primitive mode {}",
@@ -113,6 +114,7 @@ pub(crate) fn build(
             }
             let mut held = Vec::with_capacity(accessor.count());
             for at in 0..accessor.count() {
+                store.check(what)?;
                 let index = accessor.index(at)?;
                 if index as usize >= positions.count() {
                     return Err(format!(
@@ -182,6 +184,7 @@ pub(crate) fn build(
         })
         .collect();
     for index in order {
+        store.check(what)?;
         let position = positions.vector3(index)?;
         let normal = match normals.as_ref() {
             Some(normals) => normals.vector3(index)?,
@@ -289,6 +292,7 @@ pub(crate) fn build(
     };
     let mut generated = vec![[0.0f32; 3]; vertices.len()];
     for corner in &corners {
+        store.check(what)?;
         let normal = face([
             vertices[corner[0]].position,
             vertices[corner[1]].position,
@@ -345,6 +349,7 @@ fn morph_targets<'a>(
     }
     let mut decoded = Vec::with_capacity(targets.len());
     for (at, target) in targets.iter().enumerate() {
+        store.check(what)?;
         let mut held = (None, None, None);
         for (name, index) in target {
             let slot = match name.as_str() {

@@ -16,6 +16,38 @@ pub const REQUIRED_FEATURES: wgpu::Features = wgpu::Features::TEXTURE_BINDING_AR
     .union(wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY)
     .union(wgpu::Features::INDIRECT_FIRST_INSTANCE);
 
+pub const OPTIONAL_FEATURES: wgpu::Features =
+    wgpu::Features::TEXTURE_COMPRESSION_BC.union(wgpu::Features::TEXTURE_COMPRESSION_ASTC);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Compression {
+    pub bc: bool,
+    pub astc: bool,
+}
+
+impl Compression {
+    pub fn supports(&self, format: wgpu::TextureFormat) -> bool {
+        match format {
+            wgpu::TextureFormat::Bc1RgbaUnorm
+            | wgpu::TextureFormat::Bc1RgbaUnormSrgb
+            | wgpu::TextureFormat::Bc2RgbaUnorm
+            | wgpu::TextureFormat::Bc2RgbaUnormSrgb
+            | wgpu::TextureFormat::Bc3RgbaUnorm
+            | wgpu::TextureFormat::Bc3RgbaUnormSrgb
+            | wgpu::TextureFormat::Bc4RUnorm
+            | wgpu::TextureFormat::Bc4RSnorm
+            | wgpu::TextureFormat::Bc5RgUnorm
+            | wgpu::TextureFormat::Bc5RgSnorm
+            | wgpu::TextureFormat::Bc6hRgbUfloat
+            | wgpu::TextureFormat::Bc6hRgbFloat
+            | wgpu::TextureFormat::Bc7RgbaUnorm
+            | wgpu::TextureFormat::Bc7RgbaUnormSrgb => self.bc,
+            wgpu::TextureFormat::Astc { .. } => self.astc,
+            _ => true,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct GpuRequest {
     pub power: PowerPreference,
@@ -262,7 +294,7 @@ impl Device {
                 "the adapter binds no resource tables: {limits:?}"
             )));
         }
-        let required = request.features();
+        let required = request.features() | (offered & OPTIONAL_FEATURES);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("dome"),
             required_features: required,
@@ -285,7 +317,7 @@ impl Device {
                 device,
                 queue,
                 limits,
-                features: offered & required,
+                features: required,
                 cache: Cache::default(),
                 events,
                 submissions: Mutex::default(),
@@ -325,6 +357,19 @@ impl Device {
 
     pub fn features(&self) -> wgpu::Features {
         self.state.features
+    }
+
+    pub fn compression(&self) -> Compression {
+        Compression {
+            bc: self
+                .state
+                .features
+                .contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
+            astc: self
+                .state
+                .features
+                .contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC),
+        }
     }
 
     pub fn timestamps(&self) -> bool {

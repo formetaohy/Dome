@@ -305,6 +305,9 @@ impl Renderer {
             ],
         );
         let timestamps = device.timestamps().then(|| Timestamps::new(&device));
+        let mut palettes = Palettes::new();
+        palettes.prepare(&device);
+        let mip = MipGenerator::new(&device);
         Ok(Self {
             cull,
             depth_cull,
@@ -394,7 +397,8 @@ impl Renderer {
             page_tables: Vec::new(),
             opaque_runs: Vec::new(),
             all_runs: Vec::new(),
-            palettes: Palettes::new(),
+            palettes,
+            mip,
             line_records: Growing::new(&device, "dome debug lines", storage),
             line_staging: Vec::new(),
             line_group: None,

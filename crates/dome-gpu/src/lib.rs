@@ -24,7 +24,7 @@ pub use command::{
     Submission, Viewport,
 };
 pub use commit::{Committed, SubmissionId};
-pub use context::{Device, Gpu, GpuRequest, GpuUnavailable, Queue};
+pub use context::{Compression, Device, Gpu, GpuRequest, GpuUnavailable, Queue};
 pub use event::{GpuCondition, GpuEvent, GpuEventCursor};
 pub use failure::{GpuFailure, SubmissionFailure};
 pub use identity::ResourceId;
@@ -46,6 +46,8 @@ pub use table::{
 pub use texture::{
     Texture, TextureFormat, TextureFormatExt, TextureRange, TextureRegion, TextureUsages,
 };
-pub use wgpu::{ColorWrites, DeviceLostReason, PowerPreference, SubmissionIndex};
+pub use wgpu::{
+    AstcBlock, AstcChannel, ColorWrites, DeviceLostReason, PowerPreference, SubmissionIndex,
+};
 
 pub const READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);

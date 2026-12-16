@@ -1,6 +1,7 @@
 use crate::abi::JointRecord;
+use crate::abi::{SKIN_BINDS, SKIN_PALETTES, SKIN_WORLDS, WORKGROUP};
 use dome_ecs::Entity;
-use dome_gpu::{BufferBinding, BufferUsages, Device, GpuBuffer, Queue, Submission};
+use dome_gpu::{Binding, BufferUsages, ComputePipeline, Device, GpuBuffer, Queue, Submission};
 use dome_math::{Mat4, Vec3};
 use std::collections::HashMap;
 
@@ -61,6 +62,12 @@ pub(crate) struct Posed {
     pub(crate) stamp: Stamp,
 }
 
+struct Inputs<'a> {
+    queue: &'a Queue,
+    transforms: &'a GpuBuffer,
+    binds: &'a GpuBuffer,
+}
+
 #[derive(Clone, Copy)]
 struct Range {
     palette: u32,
@@ -70,8 +77,8 @@ struct Range {
 struct Alloc {
     range: Range,
     refs: u32,
-    matrices: Vec<Mat4>,
-    joints: Vec<(Mat4, Mat4)>,
+    worlds: Vec<Mat4>,
+    binds: Vec<Mat4>,
     center: Vec3,
     radius: f32,
     bind_base: Stamp,
@@ -86,12 +93,16 @@ pub(crate) struct Palettes {
     allocs: std::collections::BTreeMap<u32, Alloc>,
     free: Vec<Range>,
     pool: Option<GpuBuffer>,
+    transforms: Option<GpuBuffer>,
+    binds: Option<GpuBuffer>,
+    pipeline: Option<ComputePipeline>,
     joints: u32,
     used: u32,
     at: usize,
     posed: u32,
     merged: Vec<Range>,
-    records: Vec<JointRecord>,
+    transform_records: Vec<JointRecord>,
+    bind_records: Vec<JointRecord>,
     runs: Vec<(u32, u32, u32)>,
     dirty: Vec<u32>,
     whole: Vec<u32>,
@@ -105,17 +116,29 @@ impl Palettes {
             allocs: std::collections::BTreeMap::new(),
             free: Vec::new(),
             pool: None,
+            transforms: None,
+            binds: None,
+            pipeline: None,
             joints: 0,
             used: 0,
             at: 0,
             posed: 0,
             merged: Vec::new(),
-            records: Vec::new(),
+            transform_records: Vec::new(),
+            bind_records: Vec::new(),
             runs: Vec::new(),
             dirty: Vec::new(),
             whole: Vec::new(),
             changed: true,
         }
+    }
+
+    pub(crate) fn prepare(&mut self, device: &Device) {
+        assert!(
+            self.pipeline.is_none(),
+            "a palette compute pipeline prepares once",
+        );
+        self.pipeline = Some(ComputePipeline::new(device, crate::program::skinning()));
     }
 
     pub(crate) fn try_reuse(
@@ -127,8 +150,7 @@ impl Palettes {
     ) -> Option<Posed> {
         if let Some(palette) = self.held.get(&entity).copied() {
             let alloc = &self.allocs[&palette];
-            if alloc.joints.as_slice() != joints || alloc.center != center || alloc.radius != radius
-            {
+            if !same_pose(alloc, joints, center, radius) {
                 return None;
             }
             return alloc.stamp.map(|stamp| posed_of(alloc, stamp));
@@ -165,9 +187,7 @@ impl Palettes {
         let wanted = joints.len() as u32;
         if let Some(palette) = self.held.get(&entity).copied() {
             let alloc = &self.allocs[&palette];
-            if alloc.joints.as_slice() == joints
-                && alloc.center == center
-                && alloc.radius == radius
+            if same_pose(alloc, joints, center, radius)
                 && let Some(stamp) = alloc.stamp
             {
                 return posed_of(alloc, stamp);
@@ -194,12 +214,7 @@ impl Palettes {
     fn find(&self, joints: &[(Mat4, Mat4)], center: Vec3, radius: f32) -> Option<u32> {
         self.allocs
             .iter()
-            .find(|(_, alloc)| {
-                alloc.stamp.is_some()
-                    && alloc.joints.as_slice() == joints
-                    && alloc.center == center
-                    && alloc.radius == radius
-            })
+            .find(|(_, alloc)| alloc.stamp.is_some() && same_pose(alloc, joints, center, radius))
             .map(|(palette, _)| *palette)
     }
 
@@ -229,26 +244,24 @@ impl Palettes {
             .expect("a claimed pose holds the range it claimed");
         let binds_changed = alloc.center != center
             || alloc.radius != radius
-            || alloc.joints.len() != joints.len()
+            || alloc.binds.len() != joints.len()
             || alloc
-                .joints
+                .binds
                 .iter()
                 .zip(joints.iter())
-                .any(|(held, next)| held.1 != next.1);
+                .any(|(held, next)| *held != next.1);
         if binds_changed {
             alloc.bind_base = bind_stamp(center, radius, joints);
         }
         alloc.center = center;
         alloc.radius = radius;
-        alloc.joints.clear();
-        alloc.joints.extend_from_slice(joints);
-        alloc.matrices.clear();
-        alloc
-            .matrices
-            .extend(joints.iter().map(|(world, bind)| *world * *bind));
-        let bounds = skinned_bounds(center, radius, &alloc.matrices);
+        alloc.worlds.clear();
+        alloc.worlds.extend(joints.iter().map(|(world, _)| *world));
+        alloc.binds.clear();
+        alloc.binds.extend(joints.iter().map(|(_, bind)| *bind));
+        let bounds = skinned_bounds(center, radius, &alloc.worlds, &alloc.binds);
         alloc.bounds = bounds;
-        let stamp = pose_stamp(alloc.bind_base, joints);
+        let stamp = pose_stamp(alloc.bind_base, &alloc.worlds);
         alloc.stamp = Some(stamp);
         posed_of(alloc, stamp)
     }
@@ -258,6 +271,9 @@ impl Palettes {
             return;
         }
         self.changed = false;
+        if self.pipeline.is_none() {
+            self.pipeline = Some(ComputePipeline::new(device, crate::program::skinning()));
+        }
         self.fit(device, queue, self.used);
         self.posed = self.base();
         let at = self.at;
@@ -266,6 +282,14 @@ impl Palettes {
             .pool
             .clone()
             .expect("a committed frame holds the buffer its poses write");
+        let transforms = self
+            .transforms
+            .clone()
+            .expect("a committed frame holds the joint transforms its poses read");
+        let binds = self
+            .binds
+            .clone()
+            .expect("a committed frame holds the inverse binds its poses read");
         let mut dirty = std::mem::take(&mut self.dirty);
         let mut whole = std::mem::take(&mut self.whole);
         dirty.clear();
@@ -280,8 +304,19 @@ impl Palettes {
                 dirty.push(*palette);
             }
         }
-        self.flush(&dirty, &[at], bases, queue, &pool);
-        self.flush(&whole, &[0, 1], bases, queue, &pool);
+        let input = Inputs {
+            queue,
+            transforms: &transforms,
+            binds: &binds,
+        };
+        let mut written = [false; HALVES];
+        self.flush(&dirty, &[at], bases, &input, &mut written);
+        self.flush(&whole, &[0, 1], bases, &input, &mut written);
+        for (side, written) in written.into_iter().enumerate() {
+            if written {
+                self.dispatch(device, queue, &pool, &transforms, &binds, side);
+            }
+        }
         dirty.clear();
         whole.clear();
         self.dirty = dirty;
@@ -293,36 +328,39 @@ impl Palettes {
         poses: &[u32],
         sides: &[usize],
         bases: [u64; 2],
-        queue: &Queue,
-        pool: &GpuBuffer,
+        input: &Inputs<'_>,
+        written: &mut [bool; HALVES],
     ) {
         if poses.is_empty() {
             return;
         }
-        self.records.clear();
+        self.transform_records.clear();
+        self.bind_records.clear();
         self.runs.clear();
         for palette in poses {
             let alloc = self
                 .allocs
                 .get(palette)
                 .expect("a staged pose holds its range");
-            let from = self.records.len() as u32;
-            self.records
-                .extend(alloc.matrices.iter().copied().map(joint_record));
-            let to = self.records.len() as u32;
+            let from = self.transform_records.len() as u32;
+            self.transform_records
+                .extend(alloc.worlds.iter().copied().map(joint_record));
+            self.bind_records
+                .extend(alloc.binds.iter().copied().map(joint_record));
+            let to = self.transform_records.len() as u32;
             match self.runs.last_mut() {
                 Some(last) if last.0 + (last.2 - last.1) == *palette => last.2 = to,
                 _ => self.runs.push((*palette, from, to)),
             }
         }
         for &(palette, from, to) in self.runs.iter() {
-            let bytes = bytemuck::cast_slice(&self.records[from as usize..to as usize]);
+            let world_bytes =
+                bytemuck::cast_slice(&self.transform_records[from as usize..to as usize]);
+            let bind_bytes = bytemuck::cast_slice(&self.bind_records[from as usize..to as usize]);
             for side in sides {
-                pool.write_at(
-                    queue,
-                    bases[*side] + u64::from(palette) * JOINT_BYTES,
-                    bytes,
-                );
+                let at = bases[*side] + u64::from(palette) * JOINT_BYTES;
+                input.transforms.write_at(input.queue, at, world_bytes);
+                input.binds.write_at(input.queue, at, bind_bytes);
             }
         }
         for palette in poses {
@@ -335,9 +373,46 @@ impl Palettes {
                 .expect("a staged pose holds the stamp it stored");
             for side in sides {
                 alloc.halves[*side] = Some(stamp);
+                written[*side] = true;
             }
             alloc.fresh = false;
         }
+    }
+
+    fn dispatch(
+        &self,
+        device: &Device,
+        queue: &Queue,
+        pool: &GpuBuffer,
+        transforms: &GpuBuffer,
+        binds: &GpuBuffer,
+        side: usize,
+    ) {
+        let pipeline = self
+            .pipeline
+            .as_ref()
+            .expect("a prepared renderer computes its skinning palettes");
+        let base = self.half_base(side);
+        let span = u64::from(self.joints) * JOINT_BYTES;
+        let group = pipeline.bind_group(
+            0,
+            &[
+                Binding::buffer(SKIN_WORLDS, transforms.binding(base, span)),
+                Binding::buffer(SKIN_BINDS, binds.binding(base, span)),
+                Binding::buffer(SKIN_PALETTES, pool.binding(base, span)),
+            ],
+        );
+        let full = self.joints / WORKGROUP;
+        assert_eq!(
+            full * WORKGROUP,
+            self.joints,
+            "a palette pool holds whole compute workgroups",
+        );
+        let mut submission = Submission::new(device, "dome skinning");
+        submission.dispatch(pipeline, &group, [full, 1, 1]);
+        submission
+            .submit(queue)
+            .unwrap_or_else(|failure| panic!("{failure}"));
     }
 
     fn coalesce(&mut self) {
@@ -364,7 +439,7 @@ impl Palettes {
         self.at = 1 - self.at;
     }
 
-    pub(crate) fn binding(&self) -> BufferBinding<'_> {
+    pub(crate) fn binding(&self) -> dome_gpu::BufferBinding<'_> {
         let pool = self
             .pool
             .as_ref()
@@ -410,8 +485,8 @@ impl Palettes {
             Alloc {
                 range,
                 refs: 1,
-                matrices: Vec::new(),
-                joints: Vec::new(),
+                worlds: Vec::new(),
+                binds: Vec::new(),
                 center: Vec3::ZERO,
                 radius: 0.0,
                 bind_base: Stamp::new(),
@@ -445,23 +520,33 @@ impl Palettes {
     }
 
     fn fit(&mut self, device: &Device, queue: &Queue, joints: u32) {
+        let alignment = device.binding_alignment().max(4);
+        let half_unit = POOL_BYTES.next_multiple_of(alignment);
         let wanted = HALVES as u64 * u64::from(joints) * JOINT_BYTES;
         let held = HALVES as u64 * u64::from(self.joints) * JOINT_BYTES;
         if self.pool.is_some() && wanted <= held {
             return;
         }
         let grown = wanted
-            .next_multiple_of(POOL_BYTES * HALVES as u64)
+            .next_multiple_of(half_unit * HALVES as u64)
             .max(held.saturating_mul(2))
-            .max(POOL_BYTES * HALVES as u64);
-        let pool = GpuBuffer::new(device, "dome joints", grown, storage());
-        if let Some(previous) = &self.pool {
+            .max(half_unit * HALVES as u64);
+        let pool = GpuBuffer::new(device, "dome joint palette", grown, storage());
+        let transforms = GpuBuffer::new(device, "dome joint transforms", grown, storage());
+        let binds = GpuBuffer::new(device, "dome inverse binds", grown, storage());
+        if let (Some(prev_pool), Some(prev_transforms), Some(prev_binds)) =
+            (&self.pool, &self.transforms, &self.binds)
+        {
             let mut submission = Submission::new(device, "dome palette growth");
             let span = u64::from(self.joints) * JOINT_BYTES;
             let half = grown / HALVES as u64;
             for at in 0..HALVES {
                 if span > 0 {
-                    submission.copy(previous, at as u64 * span, &pool, at as u64 * half, span);
+                    let from = at as u64 * span;
+                    let to = at as u64 * half;
+                    submission.copy(prev_pool, from, &pool, to, span);
+                    submission.copy(prev_transforms, from, &transforms, to, span);
+                    submission.copy(prev_binds, from, &binds, to, span);
                 }
             }
             submission
@@ -470,7 +555,25 @@ impl Palettes {
         }
         self.joints = (grown / HALVES as u64 / JOINT_BYTES) as u32;
         self.pool = Some(pool);
+        self.transforms = Some(transforms);
+        self.binds = Some(binds);
     }
+}
+
+fn same_pose(alloc: &Alloc, joints: &[(Mat4, Mat4)], center: Vec3, radius: f32) -> bool {
+    alloc.center == center
+        && alloc.radius == radius
+        && alloc.worlds.len() == joints.len()
+        && alloc
+            .worlds
+            .iter()
+            .zip(joints)
+            .all(|(held, (world, _))| *held == *world)
+        && alloc
+            .binds
+            .iter()
+            .zip(joints)
+            .all(|(held, (_, bind))| *held == *bind)
 }
 
 fn storage() -> BufferUsages {
@@ -495,27 +598,32 @@ fn bind_stamp(center: Vec3, radius: f32, joints: &[(Mat4, Mat4)]) -> Stamp {
     )
 }
 
-fn pose_stamp(base: Stamp, joints: &[(Mat4, Mat4)]) -> Stamp {
-    joints
+fn pose_stamp(base: Stamp, worlds: &[Mat4]) -> Stamp {
+    worlds
         .iter()
-        .fold(base, |stamp, (world, _)| stamp.matrix(*world))
+        .fold(base, |stamp, world| stamp.matrix(*world))
 }
 
-fn skinned_bounds(center: Vec3, radius: f32, palette: &[Mat4]) -> (Vec3, f32) {
+fn skinned_bounds(center: Vec3, radius: f32, worlds: &[Mat4], binds: &[Mat4]) -> (Vec3, f32) {
     let mut low = Vec3::splat(f32::INFINITY);
     let mut high = Vec3::splat(f32::NEG_INFINITY);
-    for matrix in palette {
+    for (world, bind) in worlds.iter().zip(binds) {
+        let matrix = *world * *bind;
         let reached = matrix.transform_point(center);
-        let reach = radius * matrix_reach(*matrix);
+        let reach = radius * matrix_reach(matrix);
         low = low.min(reached - Vec3::splat(reach));
         high = high.max(reached + Vec3::splat(reach));
     }
     let middle = (low + high) * 0.5;
-    let reach = palette.iter().fold(0.0_f32, |held, matrix| {
-        let at = matrix.transform_point(center);
-        let extent = radius * matrix_reach(*matrix);
-        held.max(at.distance(middle) + extent)
-    });
+    let reach = worlds
+        .iter()
+        .zip(binds)
+        .fold(0.0_f32, |held, (world, bind)| {
+            let matrix = *world * *bind;
+            let at = matrix.transform_point(center);
+            let extent = radius * matrix_reach(matrix);
+            held.max(at.distance(middle) + extent)
+        });
     (middle, reach)
 }
 
@@ -540,6 +648,35 @@ fn joint_record(matrix: Mat4) -> JointRecord {
 mod tests {
     use super::*;
     use dome_ecs::World;
+
+    fn reference_bounds(center: Vec3, radius: f32, joints: &[(Mat4, Mat4)]) -> (Vec3, f32) {
+        let matrices: Vec<Mat4> = joints.iter().map(|(world, bind)| *world * *bind).collect();
+        let mut low = Vec3::splat(f32::INFINITY);
+        let mut high = Vec3::splat(f32::NEG_INFINITY);
+        for matrix in &matrices {
+            let reached = matrix.transform_point(center);
+            let reach = radius * matrix_reach(*matrix);
+            low = low.min(reached - Vec3::splat(reach));
+            high = high.max(reached + Vec3::splat(reach));
+        }
+        let middle = (low + high) * 0.5;
+        let reach = matrices.iter().fold(0.0_f32, |held, matrix| {
+            let at = matrix.transform_point(center);
+            let extent = radius * matrix_reach(*matrix);
+            held.max(at.distance(middle) + extent)
+        });
+        (middle, reach)
+    }
+
+    fn assert_approx(left: (Vec3, f32), right: (Vec3, f32), tolerance: f32) {
+        assert!(
+            (left.0.x - right.0.x).abs() <= tolerance
+                && (left.0.y - right.0.y).abs() <= tolerance
+                && (left.0.z - right.0.z).abs() <= tolerance
+                && (left.1 - right.1).abs() <= tolerance,
+            "{left:?} differs from {right:?}",
+        );
+    }
 
     #[test]
     fn forget_releases_the_range_for_reuse() {
@@ -616,5 +753,71 @@ mod tests {
             .try_reuse(first, &joints, Vec3::ZERO, 1.0)
             .expect("the remaining sharer keeps its range");
         assert_eq!(kept.skinning, posed.skinning);
+    }
+
+    #[test]
+    fn skinned_bounds_match_composed_palette_matrices() {
+        let mut world = World::new();
+        let entity = world.spawn();
+        let center = Vec3::new(0.5, -0.25, 1.0);
+        let radius = 0.75;
+        let joints = [
+            (
+                Mat4::from_scale_rotation_translation(
+                    Vec3::new(1.5, 0.5, 2.0),
+                    dome_math::Quat::from_rotation_y(0.7),
+                    Vec3::new(3.0, 1.0, -2.0),
+                ),
+                Mat4::from_translation(Vec3::new(-0.5, 0.25, 1.0)),
+            ),
+            (
+                Mat4::from_translation(Vec3::new(-1.0, 2.0, 0.5)),
+                Mat4::from_scale_rotation_translation(
+                    Vec3::new(0.5, 1.5, 1.0),
+                    dome_math::Quat::from_rotation_x(-0.4),
+                    Vec3::new(0.25, -0.5, 0.0),
+                ),
+            ),
+        ];
+        let mut palettes = Palettes::new();
+        let posed = palettes.store(entity, &joints, center, radius);
+        let expected = reference_bounds(center, radius, &joints);
+        assert_approx(posed.bounds, expected, 1e-4);
+
+        let moved = [
+            (
+                Mat4::from_translation(Vec3::new(1.0, 3.0, -1.0)),
+                joints[0].1,
+            ),
+            (
+                Mat4::from_translation(Vec3::new(-2.0, 0.5, 4.0)),
+                joints[1].1,
+            ),
+        ];
+        let posed = palettes.store(entity, &moved, center, radius);
+        let expected = reference_bounds(center, radius, &moved);
+        assert_approx(posed.bounds, expected, 1e-4);
+    }
+
+    #[test]
+    fn inverse_bind_only_changes_the_bind_stamp_and_bounds() {
+        let mut world = World::new();
+        let entity = world.spawn();
+        let world_matrix = Mat4::from_translation(Vec3::new(2.0, 0.0, 0.0));
+        let first = [(world_matrix, Mat4::IDENTITY)];
+        let second = [(
+            world_matrix,
+            Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0)),
+        )];
+        let mut palettes = Palettes::new();
+        let left = palettes.store(entity, &first, Vec3::ZERO, 1.0);
+        let right = palettes.store(entity, &second, Vec3::ZERO, 1.0);
+        assert_ne!(left.stamp, right.stamp);
+        assert_ne!(left.bounds, right.bounds);
+        assert_approx(
+            right.bounds,
+            reference_bounds(Vec3::ZERO, 1.0, &second),
+            1e-4,
+        );
     }
 }

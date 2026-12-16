@@ -224,7 +224,10 @@ impl Accumulator {
         let Self {
             rows, color, rgba, ..
         } = self;
-        (color, Image::from_rgba(rows.width, rows.height, rgba))
+        (
+            color,
+            Image::from_rgba(rows.width, rows.height, color, rgba),
+        )
     }
 
     fn flush(&mut self) {
@@ -433,7 +436,7 @@ impl ScatterPart {
             rgba,
             ..
         } = self;
-        (color, Image::from_rgba(width, height, rgba))
+        (color, Image::from_rgba(width, height, color, rgba))
     }
 }
 

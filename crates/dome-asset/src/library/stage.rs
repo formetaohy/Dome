@@ -466,14 +466,18 @@ impl Staging {
             let Item::Texture(item) = &charged.item else {
                 unreachable!("the texture queue of a batch holds textures")
             };
+            let mut usages = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+            if item.generate_mips {
+                usages |= TextureUsages::RENDER_ATTACHMENT;
+            }
             self.upload = Some(TextureUpload {
                 texture: renderer.texture(
                     &item.key.0,
                     item.width,
                     item.height,
-                    item.levels(),
-                    item.key.1,
-                    TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                    item.mip_levels,
+                    item.format,
+                    usages,
                 ),
                 level: 0,
                 row: 0,
@@ -492,15 +496,15 @@ impl Staging {
                 unreachable!("the texture queue of a batch holds textures")
             };
             loop {
-                if upload.level >= item.levels() {
+                if upload.level >= item.uploaded_levels() {
                     done = true;
                     break;
                 }
-                let (_, height) = upload.texture.level_extent(upload.level);
+                let held_rows = upload.texture.level_row_count(upload.level);
                 let row = upload.texture.level_row_bytes(upload.level);
                 let rows = (budget.saturating_sub(self.spent) / row)
                     .max(1)
-                    .min(u64::from(height - upload.row)) as u32;
+                    .min(u64::from(held_rows - upload.row)) as u32;
                 let start = (u64::from(upload.row) * row) as usize;
                 let end = start + (u64::from(rows) * row) as usize;
                 renderer.write_texture_rows(
@@ -512,11 +516,11 @@ impl Staging {
                 );
                 self.spent = self.spent.saturating_add(u64::from(rows) * row);
                 upload.row += rows;
-                if upload.row == height {
+                if upload.row == held_rows {
                     upload.level += 1;
                     upload.row = 0;
                 }
-                if upload.level >= item.levels() {
+                if upload.level >= item.uploaded_levels() {
                     done = true;
                     break;
                 }
@@ -539,6 +543,9 @@ impl Staging {
         let Item::Texture(item) = charged.take() else {
             unreachable!("the texture queue of a batch holds textures")
         };
+        if item.generate_mips {
+            renderer.generate_mips(&upload.texture);
+        }
         self.ledger.insert(
             Asset::Image,
             item.key.0.clone(),

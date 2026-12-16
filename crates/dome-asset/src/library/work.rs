@@ -33,6 +33,7 @@ pub(super) struct Job {
     pub(super) textures: HashSet<TextureKey>,
     pub(super) sources: Sources,
     pub(super) limit: DecodeLimit,
+    pub(super) compression: dome_render::Compression,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -150,7 +151,7 @@ impl Ledger {
     }
 }
 
-pub(super) type TextureKey = (String, TextureFormat, ColorSpace);
+pub(super) type TextureKey = (String, ColorSpace);
 
 pub(super) struct Manifest {
     pub(super) materials: Vec<PreparedMaterial>,
@@ -183,20 +184,23 @@ pub(super) struct PreparedTexture {
     pub(super) fingerprint: Digest,
     pub(super) width: u32,
     pub(super) height: u32,
-    pub(super) base: Arc<[u8]>,
-    pub(super) mips: Vec<Vec<u8>>,
+    pub(super) format: TextureFormat,
+    pub(super) data: Arc<[Vec<u8>]>,
+    pub(super) mip_levels: u32,
+    pub(super) generate_mips: bool,
 }
 
 impl PreparedTexture {
-    pub(super) fn levels(&self) -> u32 {
-        1 + self.mips.len() as u32
+    pub(super) fn uploaded_levels(&self) -> u32 {
+        if self.generate_mips {
+            1
+        } else {
+            self.mip_levels.min(self.data.len() as u32)
+        }
     }
 
     pub(super) fn level(&self, level: u32) -> &[u8] {
-        match level {
-            0 => self.base.as_ref(),
-            held => &self.mips[held as usize - 1],
-        }
+        &self.data[level as usize]
     }
 }
 
@@ -348,15 +352,11 @@ pub(super) struct Decode<'scene> {
     pub(super) files: BTreeSet<PathBuf>,
     pub(super) scene: &'scene Scene,
     pub(super) limit: DecodeLimit,
+    pub(super) compression: dome_render::Compression,
 }
 
 pub(super) fn texture_bytes(item: &PreparedTexture) -> u64 {
-    item.base.len() as u64
-        + item
-            .mips
-            .iter()
-            .map(|level| level.len() as u64)
-            .sum::<u64>()
+    item.data.iter().map(|level| level.len() as u64).sum()
 }
 
 pub(super) fn mesh_bytes(data: &super::prepare::MeshData) -> u64 {
@@ -399,15 +399,55 @@ pub(super) fn environment_bytes(item: &EnvironmentData) -> u64 {
     }
 }
 
-pub(super) fn format_of(color: ColorSpace) -> TextureFormat {
-    match color {
-        ColorSpace::Srgb => TextureFormat::Rgba8UnormSrgb,
-        ColorSpace::Linear => TextureFormat::Rgba8Unorm,
-    }
+pub(super) fn texture_key(id: &str, color: ColorSpace) -> TextureKey {
+    (String::from(id), color)
 }
 
-pub(super) fn texture_key(id: &str, color: ColorSpace) -> TextureKey {
-    (String::from(id), format_of(color), color)
+pub(super) fn texture_format(format: dome_image::PixelFormat) -> TextureFormat {
+    use dome_image::AstcBlock as SourceBlock;
+    use dome_image::PixelFormat as Source;
+    use dome_render::{AstcBlock, AstcChannel};
+    match format {
+        Source::Rgba8 { srgb: false } => TextureFormat::Rgba8Unorm,
+        Source::Rgba8 { srgb: true } => TextureFormat::Rgba8UnormSrgb,
+        Source::Bc1 { srgb: false } => TextureFormat::Bc1RgbaUnorm,
+        Source::Bc1 { srgb: true } => TextureFormat::Bc1RgbaUnormSrgb,
+        Source::Bc2 { srgb: false } => TextureFormat::Bc2RgbaUnorm,
+        Source::Bc2 { srgb: true } => TextureFormat::Bc2RgbaUnormSrgb,
+        Source::Bc3 { srgb: false } => TextureFormat::Bc3RgbaUnorm,
+        Source::Bc3 { srgb: true } => TextureFormat::Bc3RgbaUnormSrgb,
+        Source::Bc4 { signed: false } => TextureFormat::Bc4RUnorm,
+        Source::Bc4 { signed: true } => TextureFormat::Bc4RSnorm,
+        Source::Bc5 { signed: false } => TextureFormat::Bc5RgUnorm,
+        Source::Bc5 { signed: true } => TextureFormat::Bc5RgSnorm,
+        Source::Bc6h { signed: false } => TextureFormat::Bc6hRgbUfloat,
+        Source::Bc6h { signed: true } => TextureFormat::Bc6hRgbFloat,
+        Source::Bc7 { srgb: false } => TextureFormat::Bc7RgbaUnorm,
+        Source::Bc7 { srgb: true } => TextureFormat::Bc7RgbaUnormSrgb,
+        Source::Astc { block, srgb } => TextureFormat::Astc {
+            block: match block {
+                SourceBlock::B4x4 => AstcBlock::B4x4,
+                SourceBlock::B5x4 => AstcBlock::B5x4,
+                SourceBlock::B5x5 => AstcBlock::B5x5,
+                SourceBlock::B6x5 => AstcBlock::B6x5,
+                SourceBlock::B6x6 => AstcBlock::B6x6,
+                SourceBlock::B8x5 => AstcBlock::B8x5,
+                SourceBlock::B8x6 => AstcBlock::B8x6,
+                SourceBlock::B8x8 => AstcBlock::B8x8,
+                SourceBlock::B10x5 => AstcBlock::B10x5,
+                SourceBlock::B10x6 => AstcBlock::B10x6,
+                SourceBlock::B10x8 => AstcBlock::B10x8,
+                SourceBlock::B10x10 => AstcBlock::B10x10,
+                SourceBlock::B12x10 => AstcBlock::B12x10,
+                SourceBlock::B12x12 => AstcBlock::B12x12,
+            },
+            channel: if srgb {
+                AstcChannel::UnormSrgb
+            } else {
+                AstcChannel::Unorm
+            },
+        },
+    }
 }
 
 const _: () = assert!(
@@ -621,6 +661,62 @@ impl Worker {
 mod tests {
     use super::*;
     use dome_scene::{ImageId, MaterialAsset, MaterialTexture};
+
+    fn every_pixel_format() -> Vec<dome_image::PixelFormat> {
+        use dome_image::{AstcBlock, PixelFormat};
+        let mut formats = vec![
+            PixelFormat::Rgba8 { srgb: false },
+            PixelFormat::Rgba8 { srgb: true },
+            PixelFormat::Bc1 { srgb: false },
+            PixelFormat::Bc1 { srgb: true },
+            PixelFormat::Bc2 { srgb: false },
+            PixelFormat::Bc2 { srgb: true },
+            PixelFormat::Bc3 { srgb: false },
+            PixelFormat::Bc3 { srgb: true },
+            PixelFormat::Bc4 { signed: false },
+            PixelFormat::Bc4 { signed: true },
+            PixelFormat::Bc5 { signed: false },
+            PixelFormat::Bc5 { signed: true },
+            PixelFormat::Bc6h { signed: false },
+            PixelFormat::Bc6h { signed: true },
+            PixelFormat::Bc7 { srgb: false },
+            PixelFormat::Bc7 { srgb: true },
+        ];
+        for block in AstcBlock::ALL {
+            formats.push(PixelFormat::Astc { block, srgb: false });
+            formats.push(PixelFormat::Astc { block, srgb: true });
+        }
+        formats
+    }
+
+    #[test]
+    fn every_pixel_format_maps_to_one_device_format() {
+        use dome_render::TextureFormatExt;
+        let mut codes = Vec::new();
+        for format in every_pixel_format() {
+            let code = texture_format(format).stable_code();
+            assert!(
+                !codes.contains(&code),
+                "{format:?} maps to a repeated device format code {code}",
+            );
+            codes.push(code);
+        }
+        assert_eq!(codes.len(), 16 + dome_image::AstcBlock::ALL.len() * 2);
+        assert_eq!(
+            texture_format(dome_image::PixelFormat::Bc7 { srgb: true }),
+            dome_render::TextureFormat::Bc7RgbaUnormSrgb,
+        );
+        assert_eq!(
+            texture_format(dome_image::PixelFormat::Astc {
+                block: dome_image::AstcBlock::B8x6,
+                srgb: false,
+            }),
+            dome_render::TextureFormat::Astc {
+                block: dome_render::AstcBlock::B8x6,
+                channel: dome_render::AstcChannel::Unorm,
+            },
+        );
+    }
 
     #[test]
     fn image_modes_align_with_asset_textures() {

@@ -1,3 +1,4 @@
+use crate::cancel::Cancel;
 use crate::document::{
     Document, Extensions, NormalTextureInfo, TextureInfo, TextureTransform as Spec,
 };
@@ -160,12 +161,14 @@ pub(crate) fn build(
     document: &Document,
     sources: &[Texture],
     what: &str,
+    cancel: &Cancel,
 ) -> Result<Vec<Material>, String> {
     document
         .materials
         .iter()
         .enumerate()
         .map(|(index, material)| {
+            cancel.check(what)?;
             let held = format!("material {index} of {what}");
             let alpha_mode = match material.alpha_mode.as_deref() {
                 None | Some("OPAQUE") => AlphaMode::Opaque,

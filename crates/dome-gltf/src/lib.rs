@@ -1,5 +1,6 @@
 mod accessor;
 mod blobs;
+mod cancel;
 mod container;
 mod document;
 mod image;
@@ -14,6 +15,7 @@ mod uri;
 mod vertex;
 
 pub use blobs::{Blobs, Files};
+pub use cancel::Cancel;
 pub use dome_material::{
     AddressMode, FilterMode, MipFilter, SamplerDesc, TextureCoordinate, TextureTransform,
 };

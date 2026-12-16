@@ -228,6 +228,14 @@ impl Renderer {
         texture.write_level_rows(&self.queue, level, first_row, rows, pixels);
     }
 
+    pub fn generate_mips(&self, texture: &Texture) {
+        self.mip.generate(&self.device, &self.queue, texture);
+    }
+
+    pub fn texture_compression(&self) -> dome_gpu::Compression {
+        self.device.compression()
+    }
+
     pub fn sampler(&self, desc: crate::SamplerDesc) -> Sampler {
         Sampler::new(&self.device, sampler_desc(desc))
     }
