@@ -2,7 +2,7 @@ use crate::AnimationGraph;
 use crate::Parameter;
 use crate::graph::State;
 use crate::player::AnimationPlayer;
-use dome_ecs::{Entity, World};
+use dome_ecs::{Entity, StateHasher, World};
 use dome_math::Transform;
 use std::sync::Arc;
 
@@ -43,6 +43,27 @@ impl AnimationMachine {
 
     pub fn graph(&self) -> &AnimationGraph {
         &self.graph
+    }
+
+    pub(crate) fn feed(&self, state: &mut StateHasher) {
+        state.feed_text(self.graph.name());
+        state.feed_text(self.state().id());
+        state.feed_u64(self.values.len() as u64);
+        for value in &self.values {
+            match value {
+                Parameter::Number(number) => {
+                    state.feed_u32(0);
+                    state.feed_f32(*number);
+                }
+                Parameter::Boolean(flag) => {
+                    state.feed_u32(1);
+                    state.feed_bool(*flag);
+                }
+            }
+        }
+        state.feed_bool(self.playing);
+        state.feed_f32(self.fade);
+        self.player.feed(state);
     }
 
     pub fn rebase(&mut self, graph: Arc<AnimationGraph>) {

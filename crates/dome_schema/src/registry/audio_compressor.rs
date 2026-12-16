@@ -21,6 +21,14 @@ static RUNTIME_FIELDS: &[&str] = &[
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "audio_compressor",
     required: false,
+    fields: &[
+        "enabled",
+        "threshold_db",
+        "ratio",
+        "attack_ms",
+        "release_ms",
+        "makeup_db",
+    ],
     runtime_fields: RUNTIME_FIELDS,
     reach: Reach::None,
 };

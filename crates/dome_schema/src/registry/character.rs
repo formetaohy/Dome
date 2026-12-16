@@ -15,6 +15,13 @@ static RUNTIME_FIELDS: &[&str] = &["velocity", "grounded", "ground_normal"];
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "character",
     required: false,
+    fields: &[
+        "radius",
+        "half_height",
+        "step_height",
+        "max_slope",
+        "snap_distance",
+    ],
     runtime_fields: RUNTIME_FIELDS,
     reach: Reach::None,
 };

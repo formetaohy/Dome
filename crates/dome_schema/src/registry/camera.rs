@@ -26,8 +26,9 @@ fn check(fov: f32, near: f32, far: f32, what: &str) -> Result<(), String> {
 pub const CAMERA: &str = "camera";
 
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
-    name: CAMERA,
+    name: "camera",
     required: false,
+    fields: &["vertical_fov", "near", "far"],
     runtime_fields: RUNTIME_FIELDS,
     reach: Reach::None,
 };

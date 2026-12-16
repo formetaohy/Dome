@@ -15,6 +15,7 @@ static RUNTIME_FIELDS: &[&str] = &["gain_db", "mute", "send_db"];
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "audio_bus",
     required: false,
+    fields: &["parent", "send", "gain_db", "mute", "send_db"],
     runtime_fields: RUNTIME_FIELDS,
     reach: Reach::None,
 };

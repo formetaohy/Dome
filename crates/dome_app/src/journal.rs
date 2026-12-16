@@ -1,6 +1,4 @@
-use dome_ecs::{Entity, World};
-use dome_math::Transform;
-use dome_physics::RigidBody;
+use dome_ecs::{StateHasher, World};
 use dome_toml::{Fields, Toml, floats};
 use dome_window::{
     FrameEdges, Gesture, GestureKind, InputState, KeyCode, MouseButton, Pointer, PointerSource,
@@ -9,8 +7,6 @@ use dome_window::{
 use std::path::Path;
 
 const FORMAT: &str = "dome_journal";
-const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const PRIME: u64 = 0x0000_0100_0000_01b3;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct JournalStep {
@@ -444,69 +440,9 @@ fn phase_of(name: &str) -> Option<TouchPhase> {
 }
 
 pub fn state_digest(world: &World) -> u64 {
-    let mut hash = OFFSET;
-    let mut transforms = world.iter::<Transform>().collect::<Vec<_>>();
-    transforms.sort_unstable_by_key(|(entity, _)| *entity);
-    for (entity, transform) in transforms {
-        feed_entity(&mut hash, entity);
-        feed_transform(&mut hash, transform);
-    }
-    let mut bodies = world.iter::<RigidBody>().collect::<Vec<_>>();
-    bodies.sort_unstable_by_key(|(entity, _)| *entity);
-    for (entity, body) in bodies {
-        feed_entity(&mut hash, entity);
-        for value in [
-            body.linear_velocity().x,
-            body.linear_velocity().y,
-            body.linear_velocity().z,
-            body.angular_velocity().x,
-            body.angular_velocity().y,
-            body.angular_velocity().z,
-        ] {
-            feed_f32(&mut hash, value);
-        }
-        feed_u32(&mut hash, u32::from(body.is_sleeping()));
-    }
-    hash
-}
-
-fn feed_entity(hash: &mut u64, entity: Entity) {
-    feed_u32(hash, entity.index());
-    feed_u64(hash, entity.generation());
-}
-
-fn feed_transform(hash: &mut u64, transform: &Transform) {
-    for value in [
-        transform.translation.x,
-        transform.translation.y,
-        transform.translation.z,
-        transform.rotation.x,
-        transform.rotation.y,
-        transform.rotation.z,
-        transform.rotation.w,
-        transform.scale.x,
-        transform.scale.y,
-        transform.scale.z,
-    ] {
-        feed_f32(hash, value);
-    }
-}
-
-fn feed_f32(hash: &mut u64, value: f32) {
-    feed(hash, &value.to_bits().to_le_bytes());
-}
-
-fn feed_u32(hash: &mut u64, value: u32) {
-    feed(hash, &value.to_le_bytes());
-}
-
-fn feed_u64(hash: &mut u64, value: u64) {
-    feed(hash, &value.to_le_bytes());
-}
-
-fn feed(hash: &mut u64, bytes: &[u8]) {
-    for byte in bytes {
-        *hash ^= u64::from(*byte);
-        *hash = hash.wrapping_mul(PRIME);
-    }
+    let mut state = StateHasher::new();
+    world.feed_state(&mut state);
+    dome_physics::feed_state(world, &mut state);
+    dome_animation::feed_state(world, &mut state);
+    state.finish()
 }

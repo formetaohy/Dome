@@ -19,6 +19,7 @@ const MAX_INSTANCES: usize = 4096;
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "mesh",
     required: false,
+    fields: &["mesh", "material", "tint", "morph_weights", "instances"],
     runtime_fields: RUNTIME_FIELDS,
     reach: Reach::Node,
 };

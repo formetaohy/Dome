@@ -60,9 +60,20 @@ pub enum Reach {
     World,
 }
 
+impl Reach {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Node => "node",
+            Self::World => "world",
+        }
+    }
+}
+
 pub struct ComponentSpec {
     pub name: &'static str,
     pub required: bool,
+    pub fields: &'static [&'static str],
     pub runtime_fields: &'static [&'static str],
     pub reach: Reach,
 }

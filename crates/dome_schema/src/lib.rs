@@ -12,6 +12,7 @@ mod model;
 mod node;
 mod registry;
 mod runtime;
+mod schema;
 mod sync;
 
 pub use animation_library::AnimationLibrary;

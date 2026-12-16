@@ -842,6 +842,22 @@ impl App {
         &mut self.world
     }
 
+    pub fn observe(&self) -> dome_toml::Toml {
+        let frames = self.world.resource::<Time>().map_or(0, Time::frame);
+        dome_toml::Toml::object([
+            ("format", dome_toml::Toml::string("dome_observe")),
+            ("frames", dome_toml::Toml::whole(frames)),
+            (
+                "digest",
+                dome_toml::Toml::string(format!("{:016x}", state_digest(&self.world))),
+            ),
+            (
+                "nodes",
+                dome_schema::observe_runtime(&self.world, &self.config.registry),
+            ),
+        ])
+    }
+
     pub fn replayed(&self) -> usize {
         self.replayed
     }
@@ -1628,6 +1644,116 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let error = result.err().expect("an empty journal is rejected");
         assert!(error.contains("records no step"), "{error}");
+    }
+
+    #[test]
+    fn observing_writes_steps_and_nodes() {
+        let mut app = App::new();
+        let entity = app.world_mut().spawn();
+        app.world_mut().insert(
+            entity,
+            dome_schema::SceneNode {
+                id: String::from("cube"),
+            },
+        );
+        app.world_mut().insert(
+            entity,
+            dome_ecs::LocalTransform(dome_math::Transform::from_translation(
+                dome_math::Vec3::new(1.0, 2.0, 3.0),
+            )),
+        );
+        let text = app.observe().write();
+        let document = dome_toml::Toml::parse(&text, "the observation").expect("valid TOML");
+        let fields = document.object_fields("the observation").unwrap();
+        let held = |key: &str| {
+            fields
+                .iter()
+                .find(|(name, _)| name == key)
+                .unwrap_or_else(|| panic!("the observation holds {key}"))
+                .1
+                .clone()
+        };
+        assert_eq!(
+            held("format").string_value("format").unwrap(),
+            "dome_observe"
+        );
+        assert_eq!(held("frames").u64_value("frames").unwrap(), 0);
+        assert_eq!(held("digest").string_value("digest").unwrap().len(), 16);
+        let nodes = held("nodes").array_items("nodes").unwrap();
+        assert_eq!(nodes.len(), 1);
+        let node = nodes[0].clone().object_fields("the node").unwrap();
+        let field = |key: &str| {
+            node.iter()
+                .find(|(name, _)| name == key)
+                .unwrap_or_else(|| panic!("the node holds {key}"))
+                .1
+                .clone()
+        };
+        assert_eq!(field("id").string_value("id").unwrap(), "cube");
+        let transform = field("transform").object_fields("transform").unwrap();
+        let translation = transform
+            .iter()
+            .find(|(name, _)| name == "translation")
+            .unwrap()
+            .1
+            .clone()
+            .array_items("translation")
+            .unwrap()
+            .into_iter()
+            .map(|item| item.f32_value("translation").unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(translation, vec![1.0, 2.0, 3.0]);
+    }
+
+    fn simulated_app() -> App {
+        let mut app = App::new();
+        let ground = app.world_mut().spawn();
+        app.world_mut().insert(
+            ground,
+            dome_ecs::LocalTransform(dome_math::Transform::IDENTITY),
+        );
+        app.world_mut().insert(
+            ground,
+            dome_physics::RigidBody::new(dome_physics::BodyKind::Static),
+        );
+        app.world_mut().insert(
+            ground,
+            dome_physics::Collider::new(dome_physics::Shape::cuboid(dome_math::Vec3::new(
+                10.0, 0.5, 10.0,
+            ))),
+        );
+        let ball = app.world_mut().spawn();
+        app.world_mut().insert(
+            ball,
+            dome_ecs::LocalTransform(dome_math::Transform::from_translation(
+                dome_math::Vec3::new(0.0, 3.0, 0.0),
+            )),
+        );
+        app.world_mut().insert(
+            ball,
+            dome_physics::RigidBody::new(dome_physics::BodyKind::Dynamic),
+        );
+        app.world_mut().insert(
+            ball,
+            dome_physics::Collider::new(dome_physics::Shape::sphere(0.5)),
+        );
+        app
+    }
+
+    #[test]
+    fn state_digest_tracks_simulated_physics_and_replays_deterministically() {
+        let mut first = simulated_app();
+        let mut second = simulated_app();
+        let before = state_digest(first.world());
+        assert_eq!(before, state_digest(second.world()));
+        let elapsed = Elapsed::from(Step::from_hz(60.0));
+        for _ in 0..30 {
+            first.step(elapsed).expect("the first application steps");
+            second.step(elapsed).expect("the second application steps");
+        }
+        let after = state_digest(first.world());
+        assert_ne!(before, after);
+        assert_eq!(after, state_digest(second.world()));
     }
 
     #[test]

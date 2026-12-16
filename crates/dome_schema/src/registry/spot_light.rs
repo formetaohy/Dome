@@ -35,6 +35,7 @@ fn check(
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "spot_light",
     required: false,
+    fields: &["color", "intensity", "range", "inner", "outer"],
     runtime_fields: RUNTIME_FIELDS,
     reach: Reach::World,
 };

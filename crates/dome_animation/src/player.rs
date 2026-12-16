@@ -3,6 +3,7 @@ use crate::graph::AnimationGraph;
 use crate::layer::AnimationLayer;
 use crate::pose::Pose;
 use dome_ecs::Entity;
+use dome_ecs::StateHasher;
 use dome_ecs::World;
 use dome_math::Transform;
 use std::sync::Arc;
@@ -34,6 +35,14 @@ impl AnimationPlayer {
 
     pub(crate) fn layers(&self) -> &[AnimationLayer] {
         &self.layers
+    }
+
+    pub(crate) fn feed(&self, state: &mut StateHasher) {
+        state.feed_u64(self.layers.len() as u64);
+        state.feed_u64(self.primary as u64);
+        for layer in &self.layers {
+            layer.feed(state);
+        }
     }
 
     pub(crate) fn posed(&self) -> &[Entity] {

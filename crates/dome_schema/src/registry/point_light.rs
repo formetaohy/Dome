@@ -21,6 +21,7 @@ fn check(color: Vec3, intensity: f32, range: f32, what: &str) -> Result<(), Stri
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "point_light",
     required: false,
+    fields: &["color", "intensity", "range"],
     runtime_fields: RUNTIME_FIELDS,
     reach: Reach::World,
 };

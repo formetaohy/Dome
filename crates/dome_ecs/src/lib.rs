@@ -6,6 +6,7 @@ mod morph;
 mod overrides;
 mod resource;
 mod schedule;
+mod state;
 mod system;
 mod world;
 
@@ -30,5 +31,6 @@ pub use overrides::{
 };
 pub use resource::Resource;
 pub use schedule::Schedule;
+pub use state::StateHasher;
 pub use system::System;
 pub use world::{Columns, ColumnsMut, World};

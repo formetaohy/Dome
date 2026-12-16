@@ -26,6 +26,18 @@ static RUNTIME_FIELDS: &[&str] = &[
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "environment",
     required: false,
+    fields: &[
+        "environment",
+        "intensity",
+        "sky",
+        "local",
+        "blend",
+        "fog_density",
+        "fog_height",
+        "fog_scale",
+        "fog_color",
+        "fog_volume",
+    ],
     runtime_fields: RUNTIME_FIELDS,
     reach: Reach::World,
 };

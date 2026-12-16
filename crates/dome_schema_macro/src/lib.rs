@@ -54,6 +54,7 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         .map(|(name, _)| name)
         .unwrap_or_else(|| snake(&input.ident.to_string()));
     let mut runtime = Vec::new();
+    let mut field_names = Vec::new();
     let mut reads = Vec::new();
     let mut writes = Vec::new();
     let mut authored = Vec::new();
@@ -75,6 +76,7 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         let field_name = ident.to_string();
         let local = format_ident!("__field_{index}");
         if !options.skip {
+            field_names.push(quote! { #field_name });
             reads.push(quote! {
                 #field_name => Some(<#ty as ::dome_scene::SceneValue>::read(&self.#ident)),
             });
@@ -229,6 +231,7 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             }
         }
     };
+    let fields = quote! { &[#(#field_names),*] };
     let runtime_fields = quote! { &[#(#runtime),*] };
     let reach = match options.reach.map(|(reach, _)| reach).unwrap_or(Reach::None) {
         Reach::None => quote! { ::dome_scene::__private::Reach::None },
@@ -244,10 +247,12 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     Ok(quote! {
         impl ::dome_schema::SceneComponent for #ident {
             const SPEC: &'static ::dome_scene::__private::ComponentSpec = {
+                const FIELDS: &[&str] = #fields;
                 const RUNTIME_FIELDS: &[&str] = #runtime_fields;
                 &::dome_scene::__private::ComponentSpec {
                     name: #name,
                     required: #required,
+                    fields: FIELDS,
                     runtime_fields: RUNTIME_FIELDS,
                     reach: #reach,
                 }

@@ -23,6 +23,22 @@ static RUNTIME_FIELDS: &[&str] = &["motor_speed"];
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "joint",
     required: false,
+    fields: &[
+        "other",
+        "kind",
+        "anchor",
+        "other_anchor",
+        "axis",
+        "rest_length",
+        "collide",
+        "limit",
+        "lower",
+        "upper",
+        "cone",
+        "motor",
+        "motor_speed",
+        "motor_force",
+    ],
     runtime_fields: RUNTIME_FIELDS,
     reach: Reach::None,
 };

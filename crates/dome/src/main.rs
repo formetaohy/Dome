@@ -2,11 +2,12 @@ mod validate;
 
 use dome_app::{App, AppConfig, HeadlessConfig, SceneConfig};
 use dome_project::Project;
+use dome_schema::Registry;
 use dome_window::WindowConfig;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "the engine runs one command: new <folder> <name>, play <folder> [--debug] [--stats] [--shadow-grace <count>] [--cascade-grace <count>] [--point-grace <count>], headless <folder> --frames <count> [--debug] [--stats] [--shadow-grace <count>] [--cascade-grace <count>] [--point-grace <count>] [--record <file>] [--replay <file>] [--screenshot <file>] [--width <count>] [--height <count>] [--realtime], validate <folder> [--by-path | --by-kind]";
+const USAGE: &str = "the engine runs one command: new <folder> <name>, schema, play <folder> [--debug] [--stats] [--shadow-grace <count>] [--cascade-grace <count>] [--point-grace <count>], headless <folder> --frames <count> [--debug] [--stats] [--shadow-grace <count>] [--cascade-grace <count>] [--point-grace <count>] [--record <file>] [--replay <file>] [--observe <file>] [--screenshot <file>] [--width <count>] [--height <count>] [--realtime], validate <folder> [--by-path | --by-kind]";
 const PLAY_WIDTH: u32 = 1280;
 const PLAY_HEIGHT: u32 = 720;
 
@@ -15,6 +16,7 @@ enum Command {
         root: PathBuf,
         name: String,
     },
+    Schema,
     Play {
         project: Project,
         debug: bool,
@@ -29,6 +31,7 @@ enum Command {
         debug: bool,
         record: Option<PathBuf>,
         replay: Option<PathBuf>,
+        observe: Option<PathBuf>,
     },
     Validate {
         folder: PathBuf,
@@ -96,6 +99,9 @@ fn run() -> Result<(), Failure> {
             let project = Project::create(&root, &name).map_err(Failure::Run)?;
             println!("{}", project.root().display());
         }
+        Command::Schema => {
+            print!("{}", Registry::default().schema().write());
+        }
         Command::Play {
             project,
             debug,
@@ -117,7 +123,8 @@ fn run() -> Result<(), Failure> {
             debug,
             record,
             replay,
-        } => headless(project, capture, debug, record, replay)?,
+            observe,
+        } => headless(project, capture, debug, record, replay, observe)?,
         Command::Validate { folder, sort } => {
             let summary = validate::validate(&folder, sort).map_err(Failure::Run)?;
             println!("{summary}");
@@ -154,6 +161,7 @@ fn headless(
     debug: bool,
     record: Option<PathBuf>,
     replay: Option<PathBuf>,
+    observe: Option<PathBuf>,
 ) -> Result<(), Failure> {
     let mut app = App::with_config(AppConfig {
         scene: Some(scene_of(&project)),
@@ -177,6 +185,11 @@ fn headless(
         screenshot: capture.screenshot.is_some(),
         ..Default::default()
     })?;
+    if let Some(path) = observe {
+        std::fs::write(&path, app.observe().write()).map_err(|error| {
+            Failure::Run(format!("the run observes into {}: {error}", path.display()))
+        })?;
+    }
     if let Some(path) = capture.screenshot {
         let png = shot.ok_or_else(|| {
             Failure::Run(format!(
@@ -215,6 +228,12 @@ fn parse(mut items: impl Iterator<Item = String>) -> Result<Command, Failure> {
             }
             Ok(Command::New { root, name })
         }
+        "schema" => {
+            if let Some(extra) = items.next() {
+                return Err(Failure::Usage(format!("schema holds no argument {extra}")));
+            }
+            Ok(Command::Schema)
+        }
         "play" => {
             let held = flags(items)?;
             let project = open_project(&held.root)?;
@@ -228,21 +247,21 @@ fn parse(mut items: impl Iterator<Item = String>) -> Result<Command, Failure> {
             })
         }
         "headless" => {
-            let (capture, debug, record, replay) = headless_flags(items)?;
-            let root = capture
+            let held = headless_flags(items)?;
+            let root = held
                 .root
                 .ok_or_else(|| Failure::Usage(String::from("headless names a project folder")))?;
-            if record.is_some() && replay.is_some() {
+            if held.record.is_some() && held.replay.is_some() {
                 return Err(Failure::Usage(String::from(
                     "a headless run records or replays a journal, not both",
                 )));
             }
-            if replay.is_some() && capture.held.frames != 0 {
+            if held.replay.is_some() && held.held.frames != 0 {
                 return Err(Failure::Usage(String::from(
                     "a replay walks the journal it reads to its end: pass no --frames",
                 )));
             }
-            if replay.is_none() && capture.held.frames == 0 {
+            if held.replay.is_none() && held.held.frames == 0 {
                 return Err(Failure::Usage(String::from(
                     "a headless run walks a fixed number of frames: pass --frames <count>",
                 )));
@@ -250,10 +269,11 @@ fn parse(mut items: impl Iterator<Item = String>) -> Result<Command, Failure> {
             let project = open_project(&root)?;
             Ok(Command::Headless {
                 project,
-                capture: capture.held,
-                debug,
-                record,
-                replay,
+                capture: held.held,
+                debug: held.debug,
+                record: held.record,
+                replay: held.replay,
+                observe: held.observe,
             })
         }
         "validate" => {
@@ -353,49 +373,55 @@ fn grace(items: &mut impl Iterator<Item = String>, flag: &str) -> Result<u8, Fai
 struct Headless {
     root: Option<PathBuf>,
     held: Capture,
+    debug: bool,
+    record: Option<PathBuf>,
+    replay: Option<PathBuf>,
+    observe: Option<PathBuf>,
 }
 
-fn headless_flags(
-    mut items: impl Iterator<Item = String>,
-) -> Result<(Headless, bool, Option<PathBuf>, Option<PathBuf>), Failure> {
-    let mut capture = Headless {
+fn headless_flags(mut items: impl Iterator<Item = String>) -> Result<Headless, Failure> {
+    let mut headless = Headless {
         root: None,
         held: Capture::new(),
+        debug: false,
+        record: None,
+        replay: None,
+        observe: None,
     };
-    let mut debug = false;
-    let mut record = None;
-    let mut replay = None;
     while let Some(item) = items.next() {
         match item.as_str() {
-            "--debug" => debug = true,
-            "--stats" => capture.held.stats = true,
+            "--debug" => headless.debug = true,
+            "--stats" => headless.held.stats = true,
             "--shadow-grace" => {
-                capture.held.shadow_grace = Some(grace(&mut items, "--shadow-grace")?)
+                headless.held.shadow_grace = Some(grace(&mut items, "--shadow-grace")?)
             }
             "--cascade-grace" => {
-                capture.held.cascade_grace = Some(grace(&mut items, "--cascade-grace")?)
+                headless.held.cascade_grace = Some(grace(&mut items, "--cascade-grace")?)
             }
-            "--point-grace" => capture.held.point_grace = Some(grace(&mut items, "--point-grace")?),
-            "--realtime" => capture.held.realtime = true,
-            "--record" => record = Some(PathBuf::from(file(&mut items, "--record")?)),
-            "--replay" => replay = Some(PathBuf::from(file(&mut items, "--replay")?)),
+            "--point-grace" => {
+                headless.held.point_grace = Some(grace(&mut items, "--point-grace")?)
+            }
+            "--realtime" => headless.held.realtime = true,
+            "--record" => headless.record = Some(PathBuf::from(file(&mut items, "--record")?)),
+            "--replay" => headless.replay = Some(PathBuf::from(file(&mut items, "--replay")?)),
+            "--observe" => headless.observe = Some(PathBuf::from(file(&mut items, "--observe")?)),
             "--screenshot" => {
-                capture.held.screenshot = Some(PathBuf::from(file(&mut items, "--screenshot")?));
+                headless.held.screenshot = Some(PathBuf::from(file(&mut items, "--screenshot")?));
             }
             "--frames" => {
                 let value = file(&mut items, "--frames")?;
                 let frames = value.parse::<u64>().map_err(|_| {
                     Failure::Usage(format!("--frames holds {value}, which is no whole number"))
                 })?;
-                capture.held.frames = frames;
+                headless.held.frames = frames;
             }
-            "--width" => capture.held.width = count(&mut items, "--width")?,
-            "--height" => capture.held.height = count(&mut items, "--height")?,
+            "--width" => headless.held.width = count(&mut items, "--width")?,
+            "--height" => headless.held.height = count(&mut items, "--height")?,
             other if other.starts_with("--") => {
                 return Err(Failure::Usage(format!("headless holds no flag {other}")));
             }
             other => {
-                if capture.root.replace(PathBuf::from(other)).is_some() {
+                if headless.root.replace(PathBuf::from(other)).is_some() {
                     return Err(Failure::Usage(String::from(
                         "headless names one project folder",
                     )));
@@ -403,7 +429,7 @@ fn headless_flags(
             }
         }
     }
-    Ok((capture, debug, record, replay))
+    Ok(headless)
 }
 
 fn file(items: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, Failure> {
@@ -491,10 +517,10 @@ mod tests {
 
     #[test]
     fn headless_flags_read_shadow_grace() {
-        let (capture, _, _, _) =
+        let capture =
             headless_flags(args(&["proj", "--frames", "3", "--shadow-grace", "5"])).unwrap();
         assert_eq!(capture.held.shadow_grace, Some(5));
-        let (capture, _, _, _) = headless_flags(args(&[
+        let capture = headless_flags(args(&[
             "proj",
             "--cascade-grace",
             "3",
@@ -504,8 +530,24 @@ mod tests {
         .unwrap();
         assert_eq!(capture.held.cascade_grace, Some(3));
         assert_eq!(capture.held.point_grace, Some(4));
-        let (capture, _, _, _) = headless_flags(args(&["proj", "--frames", "3"])).unwrap();
+        let capture = headless_flags(args(&["proj", "--frames", "3"])).unwrap();
         assert_eq!(capture.held.shadow_grace, None);
         assert!(headless_flags(args(&["proj", "--shadow-grace", "-1"])).is_err());
+    }
+
+    #[test]
+    fn headless_flags_read_observe() {
+        let headless =
+            headless_flags(args(&["proj", "--frames", "3", "--observe", "out.toml"])).unwrap();
+        assert_eq!(headless.observe, Some(PathBuf::from("out.toml")));
+        let headless = headless_flags(args(&["proj", "--frames", "3"])).unwrap();
+        assert_eq!(headless.observe, None);
+        assert!(headless_flags(args(&["proj", "--frames", "3", "--observe"])).is_err());
+    }
+
+    #[test]
+    fn schema_takes_no_argument() {
+        assert!(matches!(parse(args(&["schema"])).unwrap(), Command::Schema));
+        assert!(parse(args(&["schema", "extra"])).is_err());
     }
 }

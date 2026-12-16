@@ -21,6 +21,7 @@ fn check(color: Vec3, intensity: f32, shadow_distance: f32, what: &str) -> Resul
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "directional_light",
     required: false,
+    fields: &["color", "intensity", "shadow_distance"],
     runtime_fields: RUNTIME_FIELDS,
     reach: Reach::World,
 };

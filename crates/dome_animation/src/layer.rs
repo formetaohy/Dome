@@ -1,4 +1,5 @@
 use crate::ClipSource;
+use dome_ecs::StateHasher;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +73,35 @@ impl AnimationLayer {
 
     pub(crate) fn source_arc(&self) -> &Arc<ClipSource> {
         &self.source
+    }
+
+    pub(crate) fn feed(&self, state: &mut StateHasher) {
+        state.feed_text(&self.state);
+        state.feed_text(self.source.name());
+        state.feed_u64(self.source.targets().len() as u64);
+        for target in self.source.targets() {
+            state.feed_entity(*target);
+        }
+        state.feed_f32(self.source.clip().duration());
+        state.feed_f32(self.time);
+        state.feed_f32(self.speed);
+        state.feed_bool(self.looped);
+        state.feed_u32(match self.transport {
+            Transport::Playing => 0,
+            Transport::Paused => 1,
+            Transport::Finished => 2,
+        });
+        state.feed_f32(self.weight);
+        match self.fade {
+            Some(fade) => {
+                state.feed_bool(true);
+                state.feed_f32(fade.from);
+                state.feed_f32(fade.to);
+                state.feed_f32(fade.duration);
+                state.feed_f32(fade.elapsed);
+            }
+            None => state.feed_bool(false),
+        }
     }
 
     pub(crate) fn active(&self) -> bool {

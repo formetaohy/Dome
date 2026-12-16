@@ -15,6 +15,16 @@ static RUNTIME_FIELDS: &[&str] = &["linear_velocity", "angular_velocity", "sleep
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "body",
     required: false,
+    fields: &[
+        "kind",
+        "mass",
+        "gravity_scale",
+        "linear_damping",
+        "angular_damping",
+        "linear_velocity",
+        "angular_velocity",
+        "can_sleep",
+    ],
     runtime_fields: RUNTIME_FIELDS,
     reach: Reach::None,
 };

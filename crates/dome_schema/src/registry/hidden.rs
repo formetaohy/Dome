@@ -10,6 +10,7 @@ use dome_toml::{Fields, Toml};
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "hidden",
     required: false,
+    fields: &[],
     runtime_fields: &[],
     reach: Reach::Node,
 };

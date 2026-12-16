@@ -14,6 +14,7 @@ static RUNTIME_FIELDS: &[&str] = &["enabled", "room", "damping", "mix"];
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "audio_reverb",
     required: false,
+    fields: &["enabled", "room", "damping", "mix"],
     runtime_fields: RUNTIME_FIELDS,
     reach: Reach::None,
 };

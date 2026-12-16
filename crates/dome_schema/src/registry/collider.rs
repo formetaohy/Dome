@@ -17,6 +17,20 @@ use dome_toml::{Fields, Toml, floats};
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "collider",
     required: false,
+    fields: &[
+        "shape",
+        "mesh",
+        "radius",
+        "half_extents",
+        "half_height",
+        "center",
+        "friction",
+        "rolling_friction",
+        "restitution",
+        "sensor",
+        "layer",
+        "mask",
+    ],
     runtime_fields: &[],
     reach: Reach::None,
 };

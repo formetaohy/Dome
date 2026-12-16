@@ -17,6 +17,7 @@ static RUNTIME_FIELDS: &[&str] = &[];
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "skin",
     required: false,
+    fields: &["skin"],
     runtime_fields: RUNTIME_FIELDS,
     reach: Reach::Node,
 };

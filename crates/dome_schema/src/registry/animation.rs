@@ -18,6 +18,7 @@ static RUNTIME_FIELDS: &[&str] = &["state", "time", "playing", "parameter.*"];
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "animation",
     required: false,
+    fields: &["graph", "playing", "fade"],
     runtime_fields: RUNTIME_FIELDS,
     reach: Reach::None,
 };

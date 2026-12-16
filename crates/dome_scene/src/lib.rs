@@ -20,6 +20,7 @@ mod reference;
 mod revision;
 mod scene;
 mod scene_value;
+mod schema;
 mod shape;
 mod skin;
 mod sound;
@@ -51,6 +52,7 @@ pub use reference::{
 };
 pub use scene::Scene;
 pub use scene_value::SceneValue;
+pub use schema::scene_schema;
 pub use shape::Shape;
 pub use skin::{SkinAsset, SkinData, SkinEntry, SkinJoint};
 pub use sound::SoundEntry;

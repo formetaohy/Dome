@@ -15,6 +15,18 @@ static RUNTIME_FIELDS: &[&str] = &["playing", "gain"];
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "audio_source",
     required: false,
+    fields: &[
+        "sound",
+        "bus",
+        "gain",
+        "looping",
+        "spatial",
+        "min_distance",
+        "max_distance",
+        "pitch",
+        "priority",
+        "autoplay",
+    ],
     runtime_fields: RUNTIME_FIELDS,
     reach: Reach::None,
 };
