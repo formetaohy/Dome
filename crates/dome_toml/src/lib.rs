@@ -27,6 +27,10 @@ impl Toml {
         Self(Value::Float(number::printed(value)))
     }
 
+    pub fn infinite() -> Self {
+        Self(Value::Float(f64::INFINITY))
+    }
+
     pub fn whole(value: u64) -> Self {
         Self(Value::Integer(number::whole(value)))
     }
@@ -65,6 +69,10 @@ impl Toml {
 
     pub fn is_number(&self) -> bool {
         matches!(self.0, Value::Integer(_) | Value::Float(_))
+    }
+
+    pub fn is_infinite(&self) -> bool {
+        matches!(self.0, Value::Float(value) if value.is_infinite())
     }
 
     pub fn is_array(&self) -> bool {
@@ -202,5 +210,19 @@ impl From<usize> for Toml {
             u64::try_from(value)
                 .unwrap_or_else(|_| panic!("a TOML integer holds {value}, which outruns 64 bits")),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn infinite_float_writes_and_reads_back() {
+        let document = Toml::object([("value", Toml::infinite())]);
+        let text = document.write();
+        let parsed = Toml::parse(&text, "the document").unwrap();
+        let fields = parsed.object_fields("the document").unwrap();
+        assert!(fields[0].1.is_infinite());
     }
 }

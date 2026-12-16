@@ -8,7 +8,7 @@ use crate::detection::{Detected, Pair, Poses};
 use crate::scratch::Scratch;
 use crate::solver::{self, Contact};
 use crate::touch::{Touch, Window};
-use dome_ecs::Entity;
+use dome_ecs::{Entity, StateHasher};
 use dome_math::Vec3;
 
 #[derive(Default)]
@@ -296,6 +296,10 @@ impl Narrow {
             self.held.record(&self.contacts[at], bodies);
         }
         self.held.prune();
+    }
+
+    pub(crate) fn feed_state(&self, state: &mut StateHasher) {
+        self.held.feed_state(state);
     }
 
     pub(crate) fn settled(&self) -> &[Touch] {

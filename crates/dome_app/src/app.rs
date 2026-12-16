@@ -10,7 +10,7 @@ use dome_gpu::{
 use dome_math::{Transform, Vec3};
 use dome_render::{Camera, FrameStats, Lines, Renderer, Target};
 use dome_scene::{Changed, Scene};
-use dome_schema::{Registry, SceneSync};
+use dome_schema::{Registry, SceneSync, WriteScript};
 use dome_time::{Elapsed, Span, Step};
 use dome_window::{
     Event, Flow, FrameEdges, Handler, Input, Waker, Window, WindowConfig, run as run_window,
@@ -86,6 +86,7 @@ pub struct AppConfig {
     pub point_grace: Option<u8>,
     pub record: Option<PathBuf>,
     pub replay: Option<PathBuf>,
+    pub writes: Option<PathBuf>,
     pub registry: Arc<Registry>,
 }
 
@@ -105,6 +106,7 @@ impl Default for AppConfig {
             point_grace: None,
             record: None,
             replay: None,
+            writes: None,
             registry: Arc::new(Registry::default()),
         }
     }
@@ -162,6 +164,7 @@ pub struct App {
     config: AppConfig,
     journal: Journal,
     replay: Option<Journal>,
+    writes: Option<WriteScript>,
     replayed: usize,
     fixed_step: Step,
     wake: Option<Waker>,
@@ -786,6 +789,16 @@ impl App {
                 "an application records a journal or replays one, not both",
             ));
         }
+        if config.writes.is_some() && (config.record.is_some() || config.replay.is_some()) {
+            return Err(String::from(
+                "an application writes its runtime properties outside a journal",
+            ));
+        }
+        let writes = config
+            .writes
+            .as_ref()
+            .map(|path| WriteScript::load(path))
+            .transpose()?;
         config.gpu.timestamps |= config.stats;
         let fixed_step = Step::from_hz(config.fixed_hz);
         let world = Self::fresh_world(fixed_step, config.max_fixed_steps);
@@ -820,6 +833,7 @@ impl App {
             config,
             journal,
             replay,
+            writes,
             replayed: 0,
             fixed_step,
             wake: None,
@@ -855,6 +869,7 @@ impl App {
                 "nodes",
                 dome_schema::observe_runtime(&self.world, &self.config.registry),
             ),
+            ("materials", dome_schema::observe_materials(&self.world)),
         ])
     }
 
@@ -912,6 +927,15 @@ impl App {
         if config.asset_timeout <= Duration::ZERO {
             return Err(String::from("a headless run waits for its assets"));
         }
+        if let Some(writes) = &self.writes
+            && let Some(frames) = config.frames
+            && let Some(frame) = writes.last_frame()
+            && frame >= frames
+        {
+            return Err(format!(
+                "a headless run of {frames} frames never reaches its write at frame {frame}",
+            ));
+        }
         let mut session = Session::headless(
             config.width,
             config.height,
@@ -951,6 +975,9 @@ impl App {
             if loading || session.pending_shot() {
                 self.input_mut().resume();
             } else {
+                if let Some(writes) = self.writes.as_mut() {
+                    writes.apply(&mut self.world, &self.config.registry, frame)?;
+                }
                 self.step(frame_span)?;
             }
             let exit = self.world.remove_resource::<Exit>().is_some();
@@ -993,6 +1020,13 @@ impl App {
                     std::thread::sleep(next - now);
                 }
             }
+        }
+        if let Some(writes) = &self.writes
+            && let Some(frame) = writes.pending_frame()
+        {
+            return Err(format!(
+                "a headless run ends before its write at frame {frame}",
+            ));
         }
         if let Some(path) = self.config.record.clone() {
             self.journal.write(&path)?;
@@ -1582,6 +1616,27 @@ mod tests {
     }
 
     #[test]
+    fn writes_and_journals_are_rejected() {
+        let error = App::with_config(AppConfig {
+            record: Some(PathBuf::from("record.toml")),
+            writes: Some(PathBuf::from("writes.toml")),
+            ..Default::default()
+        })
+        .err()
+        .expect("writes with a journal are rejected");
+        assert!(error.contains("outside a journal"), "{error}");
+        let missing = temp_journal("missing-writes");
+        let _ = std::fs::remove_file(&missing);
+        let error = App::with_config(AppConfig {
+            writes: Some(missing),
+            ..Default::default()
+        })
+        .err()
+        .expect("a missing write manifest is rejected");
+        assert!(!error.is_empty());
+    }
+
+    #[test]
     fn a_missing_replay_journal_is_an_error() {
         let missing = temp_journal("missing-replay");
         let _ = std::fs::remove_file(&missing);
@@ -1679,6 +1734,12 @@ mod tests {
         );
         assert_eq!(held("frames").u64_value("frames").unwrap(), 0);
         assert_eq!(held("digest").string_value("digest").unwrap().len(), 16);
+        assert!(
+            held("materials")
+                .array_items("materials")
+                .unwrap()
+                .is_empty()
+        );
         let nodes = held("nodes").array_items("nodes").unwrap();
         assert_eq!(nodes.len(), 1);
         let node = nodes[0].clone().object_fields("the node").unwrap();

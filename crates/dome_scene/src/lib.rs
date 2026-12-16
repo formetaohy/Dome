@@ -1,5 +1,6 @@
 mod animation;
 mod assemble;
+mod asset_schema;
 mod change;
 mod component;
 mod diff;
@@ -30,6 +31,7 @@ mod validation;
 mod value;
 
 pub use animation::{AnimationAsset, AnimationEntry};
+pub use asset_schema::{asset_schema, object_schema};
 pub use change::Changed;
 pub use component::{Component, ComponentSpec, Reach, ReferenceKind, Schema};
 pub use diff::diff;

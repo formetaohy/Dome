@@ -3,9 +3,10 @@ use crate::body::Body;
 use crate::contact::MANIFOLD_POINTS;
 use crate::detection::{Pair, Poses};
 use crate::solver::{self, Contact, ContactPoint};
+use crate::state::{feed_pose, feed_shape};
 use crate::tangent::Tangent;
 use arrayvec::ArrayVec;
-use dome_ecs::Entity;
+use dome_ecs::{Entity, StateHasher};
 use dome_math::{Quat, Vec2, Vec3};
 
 const DISPLACEMENT_TOLERANCE: f32 = solver::LINEAR_SLOP * 2.0;
@@ -195,6 +196,42 @@ impl Contacts {
         }
         None
     }
+
+    pub(crate) fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u64(self.epoch);
+        state.feed_u64(self.held.len() as u64);
+        for held in &self.held {
+            state.feed_entity(held.pair.0);
+            state.feed_entity(held.pair.1);
+            state.feed_entity(held.pair.2);
+            state.feed_entity(held.pair.3);
+            feed_shape(&held.first_shape, state);
+            feed_shape(&held.second_shape, state);
+            feed_pose(held.poses.first.0, held.poses.first.1, state);
+            feed_pose(held.poses.second.0, held.poses.second.1, state);
+            state.feed_u64(held.epoch);
+            state.feed_u64(held.manifolds.len() as u64);
+            for manifold in &held.manifolds {
+                state.feed_u32(manifold.part);
+                state.feed_vec3(manifold.normal);
+                state.feed_vec3(manifold.roll_impulse);
+                state.feed_u64(manifold.points.len() as u64);
+                for point in &manifold.points {
+                    state.feed_u64(point.feature);
+                    state.feed_vec3(point.local_first);
+                    state.feed_vec3(point.local_second);
+                    for axis in point.tangent {
+                        state.feed_vec3(axis);
+                    }
+                    state.feed_f32(point.separation);
+                    state.feed_f32(point.normal_impulse);
+                    state.feed_f32(point.tangent_impulse.x);
+                    state.feed_f32(point.tangent_impulse.y);
+                    state.feed_bool(point.used);
+                }
+            }
+        }
+    }
 }
 
 impl Held {
@@ -358,5 +395,73 @@ pub(crate) fn revive(
             },
             bodies,
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dome_ecs::{StateHasher, World};
+    use dome_math::{Quat, Vec3};
+
+    fn digest(contacts: &Contacts) -> u64 {
+        let mut state = StateHasher::new();
+        contacts.feed_state(&mut state);
+        state.finish()
+    }
+
+    fn cached_contacts() -> Contacts {
+        let mut world = World::new();
+        let a = world.spawn();
+        let b = world.spawn();
+        let c = world.spawn();
+        let d = world.spawn();
+        let point = Point {
+            feature: 7,
+            local_first: Vec3::new(0.5, 0.0, 0.0),
+            local_second: Vec3::new(-0.5, 0.0, 0.0),
+            tangent: [Vec3::X, Vec3::Z],
+            separation: -0.01,
+            normal_impulse: 2.0,
+            tangent_impulse: dome_math::Vec2::new(0.1, 0.2),
+            used: false,
+        };
+        let manifold = Manifold {
+            part: 0,
+            normal: Vec3::Y,
+            roll_impulse: Vec3::ZERO,
+            points: ArrayVec::from_iter([point]),
+        };
+        Contacts {
+            held: vec![Held {
+                pair: (a, b, c, d),
+                first_shape: Shape::sphere(0.5),
+                second_shape: Shape::sphere(0.5),
+                poses: Poses::new(
+                    (Vec3::ZERO, Quat::IDENTITY),
+                    (Vec3::new(0.0, 1.0, 0.0), Quat::IDENTITY),
+                ),
+                epoch: 3,
+                manifolds: vec![manifold],
+            }],
+            epoch: 4,
+        }
+    }
+
+    #[test]
+    fn contact_cache_impulses_reach_the_digest() {
+        let mut contacts = cached_contacts();
+        let rest = digest(&contacts);
+        contacts.held[0].manifolds[0].points[0].normal_impulse = 4.0;
+        assert_ne!(rest, digest(&contacts));
+        contacts.held[0].manifolds[0].points[0].normal_impulse = 2.0;
+        contacts.held[0].manifolds[0].points[0].tangent_impulse.x = 0.5;
+        assert_ne!(rest, digest(&contacts));
+        contacts.held[0].manifolds[0].points[0].tangent_impulse.x = 0.1;
+        contacts.held[0].manifolds[0].roll_impulse = Vec3::X;
+        assert_ne!(rest, digest(&contacts));
+        contacts.held[0].manifolds[0].roll_impulse = Vec3::ZERO;
+        contacts.held[0].poses.first.0 = Vec3::new(0.0, 0.5, 0.0);
+        assert_ne!(rest, digest(&contacts));
     }
 }

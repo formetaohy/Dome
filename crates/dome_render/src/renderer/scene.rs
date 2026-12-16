@@ -1,6 +1,9 @@
 use super::bounds::{posed_transform, static_bounds};
 use super::*;
 use crate::batches::Identity;
+#[cfg(test)]
+use crate::effect::effective_cone;
+use crate::effect::{effective_radiance, effective_range, effective_spot_cone};
 use crate::instances::{Key, Source};
 use crate::point_slot::PointSlot;
 use std::ops::Range;
@@ -690,23 +693,6 @@ struct Lights<'a> {
     angles: &'a mut Vec<(f32, f32)>,
 }
 
-fn effective_cone(
-    authored_inner: f32,
-    authored_outer: f32,
-    inner_override: Option<(f32, f32)>,
-    outer_override: Option<(f32, f32)>,
-) -> (f32, f32) {
-    let outer = outer_override.map_or(authored_outer, |(value, weight)| {
-        (authored_outer + (value - authored_outer) * weight).max(0.0001)
-    });
-    let inner = inner_override
-        .map_or(authored_inner, |(value, weight)| {
-            authored_inner + (value - authored_inner) * weight
-        })
-        .min(outer);
-    (inner, outer)
-}
-
 fn fill_lights(
     world: &World,
     phase: f32,
@@ -730,28 +716,6 @@ fn fill_lights(
         PointLight,
         EffectiveHidden,
     )>();
-    let intensities = world.column::<IntensityOverride>();
-    let colors = world.column::<ColorOverride>();
-    let ranges = world.column::<RangeOverride>();
-    let spot_inners = world.column::<SpotInnerOverride>();
-    let spot_outers = world.column::<SpotOuterOverride>();
-    let effective = |entity: Entity, color: Vec3, intensity: f32, range: f32| {
-        (
-            colors
-                .and_then(|column| column.get(entity))
-                .map_or(color, |held| color + (held.value - color) * held.weight),
-            intensities
-                .and_then(|column| column.get(entity))
-                .map_or(intensity, |held| {
-                    intensity + (held.value - intensity) * held.weight
-                }),
-            ranges
-                .and_then(|column| column.get(entity))
-                .map_or(range, |held| {
-                    (range + (held.value - range) * held.weight).max(0.0001)
-                }),
-        )
-    };
     if let (Some(transforms), Some(light_column)) = (transforms, light_column) {
         for (entity, light) in light_column.iter() {
             if hidden.is_some_and(|column| column.contains(entity)) {
@@ -771,8 +735,9 @@ fn fill_lights(
             {
                 moving = true;
             }
-            let (color, intensity, range) =
-                effective(entity, light.color, light.intensity, light.range);
+            let (color, intensity) =
+                effective_radiance(world, entity, light.color, light.intensity);
+            let range = effective_range(world, entity, light.range);
             gathered.push((
                 entity,
                 PointLightRecord {
@@ -838,18 +803,10 @@ fn fill_lights(
             let rotated = transform * dome_math::Vec4::new(0.0, 0.0, -1.0, 0.0);
             let forward = Vec3::new(rotated.x, rotated.y, rotated.z).normalize();
             let (right, up) = crate::light::spot_basis(forward);
-            let (color, intensity, range) =
-                effective(entity, light.color, light.intensity, light.range);
-            let (inner, outer) = effective_cone(
-                light.inner,
-                light.outer,
-                spot_inners
-                    .and_then(|column| column.get(entity))
-                    .map(|held| (held.value, held.weight)),
-                spot_outers
-                    .and_then(|column| column.get(entity))
-                    .map(|held| (held.value, held.weight)),
-            );
+            let (color, intensity) =
+                effective_radiance(world, entity, light.color, light.intensity);
+            let range = effective_range(world, entity, light.range);
+            let (inner, outer) = effective_spot_cone(world, entity, light.inner, light.outer);
             angles.push((inner, outer));
             gathered.push((
                 entity,

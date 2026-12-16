@@ -7,7 +7,7 @@ use dome_window::WindowConfig;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "the engine runs one command: new <folder> <name>, schema, play <folder> [--debug] [--stats] [--shadow-grace <count>] [--cascade-grace <count>] [--point-grace <count>], headless <folder> --frames <count> [--debug] [--stats] [--shadow-grace <count>] [--cascade-grace <count>] [--point-grace <count>] [--record <file>] [--replay <file>] [--observe <file>] [--screenshot <file>] [--width <count>] [--height <count>] [--realtime], validate <folder> [--by-path | --by-kind]";
+const USAGE: &str = "the engine runs one command: new <folder> <name>, schema, play <folder> [--debug] [--stats] [--shadow-grace <count>] [--cascade-grace <count>] [--point-grace <count>], headless <folder> --frames <count> [--debug] [--stats] [--shadow-grace <count>] [--cascade-grace <count>] [--point-grace <count>] [--record <file>] [--replay <file>] [--write <file>] [--observe <file>] [--screenshot <file>] [--width <count>] [--height <count>] [--realtime], validate <folder> [--by-path | --by-kind]";
 const PLAY_WIDTH: u32 = 1280;
 const PLAY_HEIGHT: u32 = 720;
 
@@ -31,6 +31,7 @@ enum Command {
         debug: bool,
         record: Option<PathBuf>,
         replay: Option<PathBuf>,
+        writes: Option<PathBuf>,
         observe: Option<PathBuf>,
     },
     Validate {
@@ -123,8 +124,9 @@ fn run() -> Result<(), Failure> {
             debug,
             record,
             replay,
+            writes,
             observe,
-        } => headless(project, capture, debug, record, replay, observe)?,
+        } => headless(project, capture, debug, record, replay, writes, observe)?,
         Command::Validate { folder, sort } => {
             let summary = validate::validate(&folder, sort).map_err(Failure::Run)?;
             println!("{summary}");
@@ -161,6 +163,7 @@ fn headless(
     debug: bool,
     record: Option<PathBuf>,
     replay: Option<PathBuf>,
+    writes: Option<PathBuf>,
     observe: Option<PathBuf>,
 ) -> Result<(), Failure> {
     let mut app = App::with_config(AppConfig {
@@ -172,6 +175,7 @@ fn headless(
         point_grace: capture.point_grace,
         record,
         replay: replay.clone(),
+        writes,
         ..Default::default()
     })?;
     let shot = app.run_headless(HeadlessConfig {
@@ -273,6 +277,7 @@ fn parse(mut items: impl Iterator<Item = String>) -> Result<Command, Failure> {
                 debug: held.debug,
                 record: held.record,
                 replay: held.replay,
+                writes: held.writes,
                 observe: held.observe,
             })
         }
@@ -376,6 +381,7 @@ struct Headless {
     debug: bool,
     record: Option<PathBuf>,
     replay: Option<PathBuf>,
+    writes: Option<PathBuf>,
     observe: Option<PathBuf>,
 }
 
@@ -386,6 +392,7 @@ fn headless_flags(mut items: impl Iterator<Item = String>) -> Result<Headless, F
         debug: false,
         record: None,
         replay: None,
+        writes: None,
         observe: None,
     };
     while let Some(item) = items.next() {
@@ -404,6 +411,7 @@ fn headless_flags(mut items: impl Iterator<Item = String>) -> Result<Headless, F
             "--realtime" => headless.held.realtime = true,
             "--record" => headless.record = Some(PathBuf::from(file(&mut items, "--record")?)),
             "--replay" => headless.replay = Some(PathBuf::from(file(&mut items, "--replay")?)),
+            "--write" => headless.writes = Some(PathBuf::from(file(&mut items, "--write")?)),
             "--observe" => headless.observe = Some(PathBuf::from(file(&mut items, "--observe")?)),
             "--screenshot" => {
                 headless.held.screenshot = Some(PathBuf::from(file(&mut items, "--screenshot")?));
@@ -543,6 +551,16 @@ mod tests {
         let headless = headless_flags(args(&["proj", "--frames", "3"])).unwrap();
         assert_eq!(headless.observe, None);
         assert!(headless_flags(args(&["proj", "--frames", "3", "--observe"])).is_err());
+    }
+
+    #[test]
+    fn headless_flags_read_writes() {
+        let headless =
+            headless_flags(args(&["proj", "--frames", "3", "--write", "writes.toml"])).unwrap();
+        assert_eq!(headless.writes, Some(PathBuf::from("writes.toml")));
+        let headless = headless_flags(args(&["proj", "--frames", "3"])).unwrap();
+        assert_eq!(headless.writes, None);
+        assert!(headless_flags(args(&["proj", "--frames", "3", "--write"])).is_err());
     }
 
     #[test]

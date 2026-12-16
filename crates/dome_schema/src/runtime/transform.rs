@@ -1,7 +1,7 @@
-use dome_ecs::{AuthoredTransform, Entity, LocalTransform, World, propagate_step};
+use dome_ecs::{AuthoredTransform, Entity, LocalTransform, World, WorldTransform, propagate_step};
 use dome_math::Transform;
 use dome_scene::Value;
-use dome_scene::field::{Axis, euler, vector_toml};
+use dome_scene::field::{Axis, array_toml, euler, vector_toml};
 use dome_toml::Toml;
 
 pub fn split(path: &str) -> (&str, Option<Axis>) {
@@ -27,6 +27,17 @@ pub fn observe(world: &World, entity: Entity) -> Option<Toml> {
             vector_toml(euler(transform.rotation).to_array()),
         ),
         ("scale", vector_toml(transform.scale.to_array())),
+    ]))
+}
+
+pub fn observe_world(world: &World, entity: Entity) -> Option<Toml> {
+    let matrix = world.get::<WorldTransform>(entity)?.0;
+    let [x, y, z, w] = matrix.cols;
+    Some(Toml::object([
+        ("x", array_toml(x.to_array())),
+        ("y", array_toml(y.to_array())),
+        ("z", array_toml(z.to_array())),
+        ("w", array_toml(w.to_array())),
     ]))
 }
 

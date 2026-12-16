@@ -1,6 +1,7 @@
 use crate::abi::Fvec4;
 use crate::abi::{CascadeRecord, InstanceRecord, NO_HIGHLIGHT, ViewRecord};
 use crate::camera::Camera;
+use crate::effect::effective_radiance;
 use crate::environment::Environment;
 use crate::light::DirectionalLight;
 use crate::mesh::Mesh;
@@ -61,12 +62,10 @@ pub(crate) fn light_of(world: &World, phase: f32) -> (DirectionalLight, Mat4) {
         })
         .min_by_key(|(entity, ..)| *entity)
         .map(|(entity, mut light, transform)| {
-            if let Some(held) = world.get::<dome_ecs::IntensityOverride>(entity) {
-                light.intensity = light.intensity + (held.value - light.intensity) * held.weight;
-            }
-            if let Some(held) = world.get::<dome_ecs::ColorOverride>(entity) {
-                light.color = light.color + (held.value - light.color) * held.weight;
-            }
+            let (color, intensity) =
+                effective_radiance(world, entity, light.color, light.intensity);
+            light.color = color;
+            light.intensity = intensity;
             (light, transform)
         })
         .unwrap_or((

@@ -2,7 +2,7 @@ use crate::assets::Assets;
 use crate::component::SceneComponent;
 use dome_ecs::{Entity, World};
 use dome_math::Vec3;
-use dome_render::DirectionalLight;
+use dome_render::{DirectionalLight, effective_radiance};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, positive, unit, vector_toml, with_axis};
 use dome_scene::{ComponentSpec, Reach};
@@ -115,7 +115,13 @@ impl SceneComponent for DirectionalLight {
     }
 
     fn observe(world: &World, entity: Entity) -> Option<Self> {
-        world.get::<Self>(entity).copied()
+        let light = *world.get::<Self>(entity)?;
+        let (color, intensity) = effective_radiance(world, entity, light.color, light.intensity);
+        Some(Self {
+            color,
+            intensity,
+            shadow_distance: light.shadow_distance,
+        })
     }
 
     fn remove(world: &mut World, entity: Entity) {

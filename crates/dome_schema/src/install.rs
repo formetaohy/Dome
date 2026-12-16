@@ -43,4 +43,8 @@ impl NodeMap {
             .find(|(held, _)| held == id)
             .map(|(_, entity)| *entity)
     }
+
+    pub(crate) fn scene(&self) -> &Scene {
+        &self.scene
+    }
 }

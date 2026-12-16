@@ -2,7 +2,7 @@ use crate::assets::Assets;
 use crate::component::SceneComponent;
 use dome_ecs::{Entity, World};
 use dome_math::Vec3;
-use dome_render::SpotLight;
+use dome_render::{SpotLight, effective_radiance, effective_range, effective_spot_cone};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, positive, unit, vector_toml, with_axis};
 use dome_scene::{ComponentSpec, Reach};
@@ -152,7 +152,17 @@ impl SceneComponent for SpotLight {
     }
 
     fn observe(world: &World, entity: Entity) -> Option<Self> {
-        world.get::<Self>(entity).copied()
+        let light = *world.get::<Self>(entity)?;
+        let (color, intensity) = effective_radiance(world, entity, light.color, light.intensity);
+        let range = effective_range(world, entity, light.range);
+        let (inner, outer) = effective_spot_cone(world, entity, light.inner, light.outer);
+        Some(Self {
+            color,
+            intensity,
+            range,
+            inner,
+            outer,
+        })
     }
 
     fn remove(world: &mut World, entity: Entity) {

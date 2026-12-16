@@ -4,6 +4,7 @@ mod batches;
 mod camera;
 mod capture;
 mod damage;
+mod effect;
 pub mod environment;
 mod frame;
 mod growing;
@@ -44,6 +45,10 @@ pub use damage::SceneDamage;
 pub use dome_gpu::{
     AddressMode, FilterMode, MipFilter, Sampler, SamplerDesc, Texture, TextureFormat,
     TextureFormatExt, TextureUsages,
+};
+pub use effect::{
+    blend_distance, blend_f32, blend_vec3, blend_vec4, effective_cone, effective_radiance,
+    effective_range, effective_spot_cone,
 };
 pub use environment::{Baked, Environment};
 pub use instance::{MaterialBinding, MeshInstance};

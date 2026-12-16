@@ -1,5 +1,6 @@
 use crate::abi::Fvec4;
 use crate::abi::{ALPHA_BLEND, ALPHA_MASK, ALPHA_OPAQUE, MaterialRecord, MaterialTextureRecord};
+use crate::effect::{blend_distance, blend_f32, blend_vec3, blend_vec4};
 use crate::stats::Footprint;
 use crate::watermark::Watermark;
 use dome_gpu::{
@@ -1420,9 +1421,7 @@ impl MaterialLibrary {
         value: Option<(f32, f32)>,
     ) -> bool {
         let authored = self.held(material).metallic_authored;
-        let metallic = value.map_or(authored, |(held, weight)| {
-            authored + (held - authored) * weight
-        });
+        let metallic = blend_f32(authored, value);
         assert!(
             (0.0..=1.0).contains(&metallic),
             "a material metallic factor {metallic} lies outside the unit range",
@@ -1443,9 +1442,7 @@ impl MaterialLibrary {
         value: Option<(f32, f32)>,
     ) -> bool {
         let authored = self.held(material).roughness_authored;
-        let roughness = value.map_or(authored, |(held, weight)| {
-            authored + (held - authored) * weight
-        });
+        let roughness = blend_f32(authored, value);
         assert!(
             (0.0..=1.0).contains(&roughness),
             "a material roughness factor {roughness} lies outside the unit range",
@@ -1472,9 +1469,7 @@ impl MaterialLibrary {
         value: Option<(Vec3, f32)>,
     ) -> bool {
         let authored = self.held(material).emissive;
-        let factor = value.map_or(authored, |(held, weight)| {
-            authored + (held - authored) * weight
-        });
+        let factor = blend_vec3(authored, value);
         assert!(
             factor.x.is_finite()
                 && factor.y.is_finite()
@@ -1501,9 +1496,7 @@ impl MaterialLibrary {
         value: Option<(f32, f32)>,
     ) -> bool {
         let authored = self.held(material).emissive_strength;
-        let strength = value.map_or(authored, |(held, weight)| {
-            authored + (held - authored) * weight
-        });
+        let strength = blend_f32(authored, value);
         assert!(
             strength.is_finite() && strength >= 0.0,
             "a material emissive strength {strength} lies outside the non-negative range",
@@ -1524,9 +1517,7 @@ impl MaterialLibrary {
         value: Option<(f32, f32)>,
     ) -> bool {
         let authored = self.held(material).dispersion;
-        let dispersion = value.map_or(authored, |(held, weight)| {
-            authored + (held - authored) * weight
-        });
+        let dispersion = blend_f32(authored, value);
         assert!(
             dispersion.is_finite() && dispersion >= 0.0,
             "a material dispersion {dispersion} is no finite non-negative number",
@@ -1547,9 +1538,7 @@ impl MaterialLibrary {
         value: Option<(Vec3, f32)>,
     ) -> bool {
         let authored = self.held(material).sheen_color;
-        let factor = value.map_or(authored, |(held, weight)| {
-            authored + (held - authored) * weight
-        });
+        let factor = blend_vec3(authored, value);
         assert!(
             (0.0..=1.0).contains(&factor.x)
                 && (0.0..=1.0).contains(&factor.y)
@@ -1573,9 +1562,7 @@ impl MaterialLibrary {
         value: Option<(f32, f32)>,
     ) -> bool {
         let authored = self.held(material).sheen_roughness;
-        let roughness = value.map_or(authored, |(held, weight)| {
-            authored + (held - authored) * weight
-        });
+        let roughness = blend_f32(authored, value);
         assert!(
             (0.0..=1.0).contains(&roughness),
             "a material sheen roughness {roughness} lies outside the unit range",
@@ -1596,9 +1583,7 @@ impl MaterialLibrary {
         value: Option<(f32, f32)>,
     ) -> bool {
         let authored = self.held(material).clearcoat;
-        let clearcoat = value.map_or(authored, |(held, weight)| {
-            authored + (held - authored) * weight
-        });
+        let clearcoat = blend_f32(authored, value);
         assert!(
             (0.0..=1.0).contains(&clearcoat),
             "a material clearcoat {clearcoat} lies outside the unit range",
@@ -1619,9 +1604,7 @@ impl MaterialLibrary {
         value: Option<(f32, f32)>,
     ) -> bool {
         let authored = self.held(material).clearcoat_roughness;
-        let roughness = value.map_or(authored, |(held, weight)| {
-            authored + (held - authored) * weight
-        });
+        let roughness = blend_f32(authored, value);
         assert!(
             (0.0..=1.0).contains(&roughness),
             "a material clearcoat roughness {roughness} lies outside the unit range",
@@ -1642,9 +1625,7 @@ impl MaterialLibrary {
         value: Option<(f32, f32)>,
     ) -> bool {
         let authored = self.held(material).iridescence;
-        let iridescence = value.map_or(authored, |(held, weight)| {
-            authored + (held - authored) * weight
-        });
+        let iridescence = blend_f32(authored, value);
         assert!(
             (0.0..=1.0).contains(&iridescence),
             "a material iridescence {iridescence} lies outside the unit range",
@@ -1665,9 +1646,7 @@ impl MaterialLibrary {
         value: Option<(f32, f32)>,
     ) -> bool {
         let authored = self.held(material).ior;
-        let ior = value.map_or(authored, |(held, weight)| {
-            authored + (held - authored) * weight
-        });
+        let ior = blend_f32(authored, value);
         assert!(
             ior >= 1.0 && ior.is_finite(),
             "a material index of refraction {ior} lies outside the range from 1.0",
@@ -1688,9 +1667,7 @@ impl MaterialLibrary {
         value: Option<(f32, f32)>,
     ) -> bool {
         let authored = self.held(material).iridescence_ior;
-        let iridescence_ior = value.map_or(authored, |(held, weight)| {
-            authored + (held - authored) * weight
-        });
+        let iridescence_ior = blend_f32(authored, value);
         assert!(
             iridescence_ior >= 1.0 && iridescence_ior.is_finite(),
             "a material iridescence index of refraction {iridescence_ior} lies outside the range from 1.0",
@@ -1711,9 +1688,7 @@ impl MaterialLibrary {
         value: Option<(f32, f32)>,
     ) -> bool {
         let authored = self.held(material).iridescence_thickness_minimum;
-        let iridescence_thickness_minimum = value.map_or(authored, |(held, weight)| {
-            authored + (held - authored) * weight
-        });
+        let iridescence_thickness_minimum = blend_f32(authored, value);
         assert!(
             iridescence_thickness_minimum >= 0.0 && iridescence_thickness_minimum.is_finite(),
             "a material iridescence thickness minimum {iridescence_thickness_minimum} lies outside the non-negative range",
@@ -1734,9 +1709,7 @@ impl MaterialLibrary {
         value: Option<(f32, f32)>,
     ) -> bool {
         let authored = self.held(material).iridescence_thickness_maximum;
-        let iridescence_thickness_maximum = value.map_or(authored, |(held, weight)| {
-            authored + (held - authored) * weight
-        });
+        let iridescence_thickness_maximum = blend_f32(authored, value);
         assert!(
             iridescence_thickness_maximum >= 0.0 && iridescence_thickness_maximum.is_finite(),
             "a material iridescence thickness maximum {iridescence_thickness_maximum} lies outside the non-negative range",
@@ -1757,9 +1730,7 @@ impl MaterialLibrary {
         value: Option<(f32, f32)>,
     ) -> bool {
         let authored = self.held(material).transmission;
-        let transmission = value.map_or(authored, |(held, weight)| {
-            authored + (held - authored) * weight
-        });
+        let transmission = blend_f32(authored, value);
         assert!(
             (0.0..=1.0).contains(&transmission),
             "a material transmission factor {transmission} lies outside the unit range",
@@ -1786,9 +1757,7 @@ impl MaterialLibrary {
         value: Option<(f32, f32)>,
     ) -> bool {
         let authored = self.held(material).specular;
-        let specular = value.map_or(authored, |(held, weight)| {
-            authored + (held - authored) * weight
-        });
+        let specular = blend_f32(authored, value);
         assert!(
             (0.0..=1.0).contains(&specular),
             "a material specular factor {specular} lies outside the unit range",
@@ -1809,9 +1778,7 @@ impl MaterialLibrary {
         value: Option<(Vec3, f32)>,
     ) -> bool {
         let authored = self.held(material).specular_color;
-        let factor = value.map_or(authored, |(held, weight)| {
-            authored + (held - authored) * weight
-        });
+        let factor = blend_vec3(authored, value);
         assert!(
             factor.x >= 0.0
                 && factor.y >= 0.0
@@ -1838,9 +1805,7 @@ impl MaterialLibrary {
         value: Option<(Vec3, f32)>,
     ) -> bool {
         let authored = self.held(material).attenuation_color;
-        let factor = value.map_or(authored, |(held, weight)| {
-            authored + (held - authored) * weight
-        });
+        let factor = blend_vec3(authored, value);
         assert!(
             (0.0..=1.0).contains(&factor.x)
                 && (0.0..=1.0).contains(&factor.y)
@@ -1864,13 +1829,7 @@ impl MaterialLibrary {
         value: Option<(f32, f32)>,
     ) -> bool {
         let authored = self.held(material).attenuation_distance;
-        let distance = value.map_or(authored, |(held, weight)| {
-            if weight >= 1.0 || !authored.is_finite() {
-                held
-            } else {
-                authored + (held - authored) * weight
-            }
-        });
+        let distance = blend_distance(authored, value);
         assert!(
             distance > 0.0,
             "a material attenuation distance {distance} lies outside the positive range",
@@ -1891,9 +1850,7 @@ impl MaterialLibrary {
         value: Option<(f32, f32)>,
     ) -> bool {
         let authored = self.held(material).thickness;
-        let thickness = value.map_or(authored, |(held, weight)| {
-            authored + (held - authored) * weight
-        });
+        let thickness = blend_f32(authored, value);
         assert!(
             thickness >= 0.0 && thickness.is_finite(),
             "a material thickness {thickness} lies outside the non-negative range",
@@ -1914,19 +1871,22 @@ impl MaterialLibrary {
         value: Option<(Vec4, f32)>,
     ) -> bool {
         let held = self.held(material);
-        let authored = Fvec4 {
-            x: held.base_color.x,
-            y: held.base_color.y,
-            z: held.base_color.z,
-            w: held.alpha,
+        let authored = Vec4::new(
+            held.base_color.x,
+            held.base_color.y,
+            held.base_color.z,
+            held.alpha,
+        );
+        let blended = blend_vec4(
+            authored,
+            value.map(|(next, weight)| (Vec4::new(next.x, next.y, next.z, next.w), weight)),
+        );
+        let factor = Fvec4 {
+            x: blended.x,
+            y: blended.y,
+            z: blended.z,
+            w: blended.w,
         };
-        let blend = |from: f32, to: f32, weight: f32| from + (to - from) * weight;
-        let factor = value.map_or(authored, |(next, weight)| Fvec4 {
-            x: blend(authored.x, next.x, weight),
-            y: blend(authored.y, next.y, weight),
-            z: blend(authored.z, next.z, weight),
-            w: blend(authored.w, next.w, weight),
-        });
         assert!(
             (0.0..=1.0).contains(&factor.x)
                 && (0.0..=1.0).contains(&factor.y)

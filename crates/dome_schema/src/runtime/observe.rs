@@ -15,6 +15,9 @@ pub fn observe_runtime(world: &World, registry: &Registry) -> Toml {
             if let Some(transform) = crate::runtime::transform::observe(world, entity) {
                 fields.push((String::from("transform"), transform));
             }
+            if let Some(world_transform) = crate::runtime::transform::observe_world(world, entity) {
+                fields.push((String::from("world_transform"), world_transform));
+            }
             for spec in registry.specs() {
                 if let Some(component) = registry.observe(spec.name, world, entity) {
                     fields.push((String::from(spec.name), component.runtime()));
@@ -25,4 +28,276 @@ pub fn observe_runtime(world: &World, registry: &Registry) -> Toml {
         .collect::<Vec<_>>();
     nodes.sort_by(|left, right| left.0.cmp(&right.0));
     Toml::array(nodes.into_iter().map(|(_, node)| node).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Registry;
+    use dome_ecs::{
+        ColorOverride, IntensityOverride, LocalTransform, RangeOverride, SpotInnerOverride,
+        SpotOuterOverride, propagate, set_parent,
+    };
+    use dome_math::{Transform, Vec3};
+    use dome_render::{Camera, DirectionalLight, PointLight, SpotLight};
+
+    fn observe_nodes(world: &World, registry: &Registry) -> Vec<(String, Vec<(String, Toml)>)> {
+        observe_runtime(world, registry)
+            .array_items("nodes")
+            .unwrap()
+            .into_iter()
+            .map(|node| {
+                let fields = node.object_fields("a node").unwrap();
+                let id = find(&fields, "id").string_value("id").unwrap();
+                (id, fields)
+            })
+            .collect()
+    }
+
+    fn find(fields: &[(String, Toml)], key: &str) -> Toml {
+        fields
+            .iter()
+            .find(|(name, _)| name == key)
+            .unwrap_or_else(|| panic!("the observed fields hold {key}"))
+            .1
+            .clone()
+    }
+
+    fn numbers(value: Toml) -> Vec<f32> {
+        value
+            .array_items("numbers")
+            .unwrap()
+            .into_iter()
+            .map(|item| item.f32_value("number").unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn observation_reports_world_transform_and_effective_lights() {
+        let mut world = World::new();
+        let root = world.spawn();
+        world.insert(
+            root,
+            SceneNode {
+                id: String::from("root"),
+            },
+        );
+        world.insert(
+            root,
+            LocalTransform(Transform::from_translation(Vec3::new(1.0, 0.0, 0.0))),
+        );
+        let lamp = world.spawn();
+        world.insert(
+            lamp,
+            SceneNode {
+                id: String::from("lamp"),
+            },
+        );
+        world.insert(
+            lamp,
+            LocalTransform(Transform::from_translation(Vec3::new(0.0, 2.0, 0.0))),
+        );
+        world.insert(lamp, PointLight::new(Vec3::ONE, 10.0, 5.0));
+        world.insert(
+            lamp,
+            IntensityOverride {
+                value: 20.0,
+                weight: 0.5,
+            },
+        );
+        world.insert(
+            lamp,
+            ColorOverride {
+                value: Vec3::new(1.0, 0.0, 0.0),
+                weight: 0.5,
+            },
+        );
+        world.insert(
+            lamp,
+            RangeOverride {
+                value: 9.0,
+                weight: 0.5,
+            },
+        );
+        set_parent(&mut world, lamp, root);
+        propagate(&mut world);
+        let spot = world.spawn();
+        world.insert(
+            spot,
+            SceneNode {
+                id: String::from("spot"),
+            },
+        );
+        world.insert(spot, SpotLight::new(Vec3::ONE, 4.0, 8.0, 0.2, 0.5));
+        world.insert(
+            spot,
+            SpotInnerOverride {
+                value: 0.49,
+                weight: 1.0,
+            },
+        );
+        world.insert(
+            spot,
+            SpotOuterOverride {
+                value: 0.21,
+                weight: 1.0,
+            },
+        );
+        let sun = world.spawn();
+        world.insert(
+            sun,
+            SceneNode {
+                id: String::from("sun"),
+            },
+        );
+        world.insert(sun, DirectionalLight::new(Vec3::ONE, 2.0, 100.0));
+        world.insert(
+            sun,
+            IntensityOverride {
+                value: 4.0,
+                weight: 0.5,
+            },
+        );
+        let registry = Registry::default();
+        let nodes = observe_nodes(&world, &registry);
+        let lamp_node = nodes
+            .iter()
+            .find(|(id, _)| id == "lamp")
+            .expect("the lamp is observed")
+            .1
+            .clone();
+        let world_transform = find(&lamp_node, "world_transform")
+            .object_fields("world transform")
+            .unwrap();
+        assert_eq!(numbers(find(&world_transform, "w")), [1.0, 2.0, 0.0, 1.0]);
+        let light = find(&lamp_node, "point_light")
+            .object_fields("point light")
+            .unwrap();
+        assert_eq!(numbers(find(&light, "color")), [1.0, 0.5, 0.5]);
+        assert_eq!(
+            find(&light, "intensity").f32_value("intensity").unwrap(),
+            15.0
+        );
+        assert_eq!(find(&light, "range").f32_value("range").unwrap(), 7.0);
+        let spot_node = nodes
+            .iter()
+            .find(|(id, _)| id == "spot")
+            .expect("the spot is observed")
+            .1
+            .clone();
+        let light = find(&spot_node, "spot_light")
+            .object_fields("spot light")
+            .unwrap();
+        let inner = find(&light, "inner").f32_value("inner").unwrap();
+        let outer = find(&light, "outer").f32_value("outer").unwrap();
+        assert!((inner - 0.21).abs() < 1e-6, "{inner}");
+        assert!((outer - 0.21).abs() < 1e-6, "{outer}");
+        let sun_node = nodes
+            .iter()
+            .find(|(id, _)| id == "sun")
+            .expect("the sun is observed")
+            .1
+            .clone();
+        let light = find(&sun_node, "directional_light")
+            .object_fields("directional light")
+            .unwrap();
+        assert_eq!(
+            find(&light, "intensity").f32_value("intensity").unwrap(),
+            3.0
+        );
+    }
+
+    #[test]
+    fn observation_reports_effective_materials() {
+        use crate::NodeMap;
+        use dome_ecs::{
+            AttenuationDistanceOverride, BaseColorOverride, Entity, MetallicOverride,
+            RoughnessOverride,
+        };
+        use dome_math::Vec4;
+        use dome_scene::Scene;
+        use std::sync::Arc;
+
+        let registry = Arc::new(Registry::default());
+        let text = "\
+format = \"dome_scene\"
+models = []
+images = []
+meshes = []
+sounds = []
+environments = []
+animations = []
+graphs = []
+
+[[materials]]
+id = \"paint\"
+base_color = [0.2, 0.4, 0.6]
+alpha = 1.0
+alpha_mode = \"opaque\"
+alpha_cutoff = 0.5
+metallic = 0.1
+roughness = 0.4
+normal_scale = 1.0
+occlusion_strength = 1.0
+emissive = [0.0, 0.0, 0.0]
+
+[[nodes]]
+id = \"camera\"
+transform = { translation = [0.0, 1.0, 4.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [1.0, 1.0, 1.0] }
+camera = { vertical_fov = 60.0, near = 0.1, far = 1000.0 }
+";
+        let scene = Arc::new(Scene::parse(text, ".", "the test scene", registry).unwrap());
+        let mut world = World::new();
+        let node = world.spawn();
+        world.insert(node, Camera::new(1.0, 0.1, 100.0));
+        let material = world.spawn();
+        world.insert(
+            material,
+            BaseColorOverride {
+                value: Vec4::new(1.0, 0.0, 0.0, 1.0),
+                weight: 0.5,
+            },
+        );
+        world.insert(
+            material,
+            MetallicOverride {
+                value: 1.0,
+                weight: 0.5,
+            },
+        );
+        world.insert(
+            material,
+            RoughnessOverride {
+                value: 0.0,
+                weight: 0.5,
+            },
+        );
+        world.insert(
+            material,
+            AttenuationDistanceOverride {
+                value: 12.0,
+                weight: 0.5,
+            },
+        );
+        let entities: Arc<[Entity]> = Arc::from(vec![node]);
+        let materials: Arc<[(String, Entity)]> = Arc::from(vec![(String::from("paint"), material)]);
+        world.insert_resource(NodeMap::new(scene, entities, materials));
+        let observed = crate::observe_materials(&world);
+        let items = observed.array_items("materials").unwrap();
+        assert_eq!(items.len(), 1);
+        let fields = items[0].clone().object_fields("a material").unwrap();
+        assert_eq!(find(&fields, "id").string_value("id").unwrap(), "paint");
+        assert_eq!(numbers(find(&fields, "base_color")), [0.6, 0.2, 0.3]);
+        assert_eq!(find(&fields, "alpha").f32_value("alpha").unwrap(), 1.0);
+        let metallic = find(&fields, "metallic").f32_value("metallic").unwrap();
+        assert!((metallic - 0.55).abs() < 1e-6, "{metallic}");
+        let roughness = find(&fields, "roughness").f32_value("roughness").unwrap();
+        assert!((roughness - 0.2).abs() < 1e-6, "{roughness}");
+        assert_eq!(
+            find(&fields, "attenuation_distance")
+                .f32_value("attenuation distance")
+                .unwrap(),
+            12.0
+        );
+    }
 }

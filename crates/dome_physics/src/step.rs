@@ -9,7 +9,7 @@ use crate::narrow::Narrow;
 use crate::scratch::Scratch;
 use crate::solve::Solve;
 use crate::solver;
-use dome_ecs::World;
+use dome_ecs::{StateHasher, World};
 use dome_math::Vec3;
 
 pub fn step(world: &mut World, step: dome_time::Step) {
@@ -35,6 +35,10 @@ pub(crate) struct Simulation {
 }
 
 impl Simulation {
+    pub(crate) fn feed_state(&self, state: &mut StateHasher) {
+        self.narrow.feed_state(state);
+    }
+
     fn run(
         &mut self,
         world: &mut World,

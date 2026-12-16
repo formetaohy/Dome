@@ -6,7 +6,7 @@ use dome_render::Environment;
 use dome_scene::EnvironmentId;
 use dome_scene::Scene;
 use dome_scene::SceneValue;
-use dome_scene::field::{Axis, no_axis, non_negative, positive, vector_toml, with_axis};
+use dome_scene::field::{Axis, no_axis, non_negative, number, positive, vector_toml, with_axis};
 use dome_scene::{ComponentSpec, Reach, ReferenceKind};
 use dome_scene::{Effect, Value};
 use dome_toml::{Fields, Toml};
@@ -340,6 +340,56 @@ impl SceneComponent for EnvironmentRef {
             "blend" => {
                 no_axis(axis, "the environment blend")?;
                 environment.blend = positive(value.number()?, "the environment blend")?;
+            }
+            "fog_density" => {
+                no_axis(axis, "the environment fog density")?;
+                let density = number(value, "the environment fog density")?;
+                if !density.is_finite() || density < 0.0 {
+                    return Err(format!(
+                        "the environment fog density {density} lies outside its range",
+                    ));
+                }
+                environment.fog_density = density;
+            }
+            "fog_height" => {
+                no_axis(axis, "the environment fog height")?;
+                let height = number(value, "the environment fog height")?;
+                if !height.is_finite() {
+                    return Err(format!(
+                        "the environment fog height {height} lies outside its range",
+                    ));
+                }
+                environment.fog_height = height;
+            }
+            "fog_scale" => {
+                no_axis(axis, "the environment fog scale")?;
+                let scale = number(value, "the environment fog scale")?;
+                if !scale.is_finite() || scale <= 0.0 {
+                    return Err(format!(
+                        "the environment fog scale {scale} lies outside its range",
+                    ));
+                }
+                environment.fog_scale = scale;
+            }
+            "fog_color" => {
+                let color = with_axis(
+                    environment.fog_color,
+                    axis,
+                    value,
+                    "the environment fog color",
+                )?;
+                non_negative(color, "the environment fog color")?;
+                environment.fog_color = color;
+            }
+            "fog_volume" => {
+                no_axis(axis, "the environment volumetric fog density")?;
+                let density = number(value, "the environment volumetric fog density")?;
+                if !density.is_finite() || density < 0.0 {
+                    return Err(format!(
+                        "the environment volumetric fog density {density} lies outside its range",
+                    ));
+                }
+                environment.fog_volume = density;
             }
             _ => return Err(format!("the runtime environment holds no property {field}")),
         }
