@@ -177,6 +177,7 @@ pub(super) struct Removed {
 pub(super) struct PreparedMaterial {
     pub(super) entry: MaterialEntry,
     pub(super) fingerprint: Digest,
+    pub(super) rebind: bool,
 }
 
 pub(super) struct PreparedTexture {

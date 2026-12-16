@@ -5,7 +5,7 @@ use crate::Shape;
 use crate::broad::Broad;
 use crate::cast::{Probe, SKIN};
 use crate::scratch::Scratch;
-use dome_ecs::{EffectiveHidden, Entity, LocalTransform, Parent, World, children, propagate_from};
+use dome_ecs::{EffectiveHidden, Entity, LocalTransform, Parent, WorldView};
 use dome_ecs::{State, StateHasher};
 use dome_math::{Quat, Transform, Vec3};
 
@@ -157,7 +157,7 @@ pub(crate) struct Walk {
 impl Walk {
     pub(crate) fn advance(
         &mut self,
-        world: &mut World,
+        world: &mut WorldView,
         gravity: Gravity,
         delta: f32,
         tree: &mut Broad,
@@ -208,7 +208,7 @@ impl Fall {
 }
 
 fn walk(
-    world: &mut World,
+    world: &mut WorldView,
     entity: Entity,
     character: &mut Character,
     fall: &Fall,
@@ -318,13 +318,13 @@ fn walk(
         scale: local.scale,
     };
     world.insert(entity, LocalTransform(placed));
-    propagate_from(world, entity);
+    world.propagate_from(entity);
     tree.upsert(world, entity);
 }
 
 fn climb(
     probe: &mut Probe<'_>,
-    world: &World,
+    world: &WorldView,
     position: Vec3,
     rotation: Quat,
     motion: Vec3,
@@ -367,7 +367,7 @@ fn climb(
     ((landed - position).dot(up) > STILL).then_some(landed)
 }
 
-fn subtree(world: &World, entity: Entity, buffers: &mut Walk) {
+fn subtree(world: &WorldView, entity: Entity, buffers: &mut Walk) {
     buffers.skip.clear();
     buffers.stack.clear();
     buffers.stack.push(entity);
@@ -375,7 +375,7 @@ fn subtree(world: &World, entity: Entity, buffers: &mut Walk) {
         if world.contains::<Collider>(at) {
             buffers.skip.push(at);
         }
-        buffers.stack.extend(children(world, at).iter().copied());
+        buffers.stack.extend(world.children(at).iter().copied());
     }
 }
 

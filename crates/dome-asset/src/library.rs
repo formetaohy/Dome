@@ -1,9 +1,11 @@
 mod placeholder;
 mod plan;
 mod prepare;
+mod residency;
 mod stage;
 mod work;
 
+use crate::digest::Digest;
 use crate::source::Sources;
 use dome_animation::{Clip, Interpolation, Property, Track};
 use dome_audio::Source;
@@ -15,10 +17,12 @@ use dome_render::{
     TextureFormat, TextureUsages,
 };
 use dome_scene::Changed;
+use dome_scene::MaterialEntry;
 use dome_scene::NodeId;
 use dome_scene::Scene;
 use dome_scene::SkinData;
 use dome_schema::Assets;
+use residency::ResidentTextures;
 use stage::Staging;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -38,13 +42,15 @@ const STALL_SLICE: Duration = Duration::from_millis(1);
 
 pub struct Library {
     meshes: HashMap<String, MeshRecord>,
-    materials: HashMap<String, Material>,
+    materials: HashMap<String, MaterialRecord>,
     sounds: HashMap<String, Source>,
     environments: HashMap<String, EnvironmentRecord>,
     skins: HashMap<String, SkinData>,
     animations: HashMap<String, Arc<Clip>>,
     ledger: Ledger,
     textures: HashMap<TextureKey, Texture>,
+    resident: ResidentTextures,
+    descriptors: HashMap<String, SamplerDesc>,
     samplers: HashMap<SamplerDesc, Sampler>,
     sources: Sources,
     worker: Worker,
@@ -54,6 +60,12 @@ pub struct Library {
     retired: Vec<Retired>,
     limit: DecodeLimit,
     compression: Compression,
+}
+
+struct MaterialRecord {
+    handle: Material,
+    entry: MaterialEntry,
+    fingerprint: Digest,
 }
 
 enum Retired {
@@ -153,6 +165,20 @@ struct Fallback {
     material: Material,
     sound: Source,
     environment: Environment,
+    srgb: Texture,
+    linear: Texture,
+}
+
+fn texture_footprint(texture: &Texture) -> (u64, u64) {
+    let mut texels = 0u64;
+    let mut bytes = 0u64;
+    for level in 0..texture.mip_count() {
+        let width = u64::from((texture.width() >> level).max(1));
+        let height = u64::from((texture.height() >> level).max(1));
+        texels += width * height;
+        bytes += texture.level_byte_size(level);
+    }
+    (texels, bytes)
 }
 
 impl Library {
@@ -167,6 +193,7 @@ impl Library {
     }
 
     pub fn with_compression(texel_side: u32, compression: Compression) -> Self {
+        let limit = DecodeLimit::of(texel_side);
         Self {
             meshes: HashMap::new(),
             materials: HashMap::new(),
@@ -176,6 +203,8 @@ impl Library {
             animations: HashMap::new(),
             ledger: Ledger::default(),
             textures: HashMap::new(),
+            resident: ResidentTextures::new(limit.resident_texels() as u64),
+            descriptors: HashMap::new(),
             samplers: HashMap::new(),
             sources: Sources::new(),
             worker: Worker::new(),
@@ -183,7 +212,7 @@ impl Library {
             generation: 0,
             fallback: None,
             retired: Vec::new(),
-            limit: DecodeLimit::of(texel_side),
+            limit,
             compression,
         }
     }
@@ -218,16 +247,13 @@ impl Library {
 
     pub fn residency(&self) -> Residency {
         let mut residency = Residency {
-            cap: self.limit.resident_texels() as u64,
+            cap: self.resident.cap(),
             ..Residency::default()
         };
         for texture in self.textures.values() {
-            for level in 0..texture.mip_count() {
-                let width = u64::from((texture.width() >> level).max(1));
-                let height = u64::from((texture.height() >> level).max(1));
-                residency.texels += width * height;
-                residency.bytes += texture.level_byte_size(level);
-            }
+            let (texels, bytes) = texture_footprint(texture);
+            residency.texels += texels;
+            residency.bytes += bytes;
         }
         residency
     }
@@ -243,7 +269,7 @@ impl Library {
         renderer.progress_mesh_uploads(budget);
         staging.run(self, renderer, budget);
         if staging.finished(renderer) {
-            return Some(staging.commit(self));
+            return Some(staging.commit(self, renderer));
         }
         self.batch = Some(staging);
         None
@@ -329,6 +355,8 @@ impl Library {
         let sampler = self.sampler(renderer, environment_sampler_desc());
         let radiance = empty_texture(renderer, "missing.environment");
         let panorama = empty_texture(renderer, "missing.environment.panorama");
+        let srgb = placeholder_texture(renderer, "missing.material.srgb", true);
+        let linear = placeholder_texture(renderer, "missing.material.linear", false);
         let mut data = placeholder::mesh();
         let skin = data
             .skin
@@ -349,6 +377,8 @@ impl Library {
             material,
             sound: placeholder::sound(),
             environment: Environment::new(radiance, panorama, sampler, 1, [Vec3::ZERO; 9]),
+            srgb,
+            linear,
         });
     }
 
@@ -400,6 +430,25 @@ fn empty_texture(renderer: &Renderer, label: &str) -> Texture {
     texture
 }
 
+fn placeholder_texture(renderer: &Renderer, label: &str, srgb: bool) -> Texture {
+    const WHITE: &[u8] = &[255, 255, 255, 255];
+    let format = if srgb {
+        TextureFormat::Rgba8UnormSrgb
+    } else {
+        TextureFormat::Rgba8Unorm
+    };
+    let texture = renderer.texture(
+        label,
+        1,
+        1,
+        1,
+        format,
+        TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+    );
+    renderer.write_texture(&texture, &[WHITE]);
+    texture
+}
+
 impl Assets for Library {
     fn mesh(&self, id: &str) -> Mesh {
         self.meshes
@@ -411,7 +460,7 @@ impl Assets for Library {
     fn material(&self, id: &str) -> Material {
         self.materials
             .get(id)
-            .copied()
+            .map(|held| held.handle)
             .unwrap_or(self.fallback().material)
     }
 

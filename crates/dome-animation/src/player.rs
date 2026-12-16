@@ -4,7 +4,7 @@ use crate::layer::AnimationLayer;
 use crate::pose::Pose;
 use dome_ecs::Entity;
 use dome_ecs::StateHasher;
-use dome_ecs::World;
+use dome_ecs::{AuthoredTransform, World, WorldView};
 use dome_math::Transform;
 use std::sync::Arc;
 
@@ -167,7 +167,13 @@ impl AnimationPlayer {
     }
 
     pub(crate) fn pose(&mut self, world: &World) -> &[(Entity, Transform)] {
-        self.pose.resolve(world, &self.layers)
+        self.pose
+            .resolve(world.column::<AuthoredTransform>(), &self.layers)
+    }
+
+    pub(crate) fn pose_view(&mut self, world: &WorldView) -> &[(Entity, Transform)] {
+        self.pose
+            .resolve(world.column::<AuthoredTransform>(), &self.layers)
     }
 
     pub(crate) fn posed_weights(&self) -> &[(Entity, ([f32; 4], f32))] {

@@ -6,7 +6,7 @@ use crate::gjk::{self, Core};
 use crate::mesh_contact;
 use crate::scratch::Scratch;
 use crate::solid::Solid;
-use dome_ecs::{Entity, LocalTransform, World, WorldTransform};
+use dome_ecs::{Entity, LocalTransform, WorldTransform, WorldView};
 use dome_math::{Aabb, Quat, Vec3};
 
 pub(crate) const SKIN: f32 = 1e-3;
@@ -53,7 +53,7 @@ impl<'a> Probe<'a> {
 
     pub(crate) fn cast(
         &mut self,
-        world: &World,
+        world: &WorldView,
         position: Vec3,
         rotation: Quat,
         direction: Vec3,
@@ -114,7 +114,7 @@ impl<'a> Probe<'a> {
         best
     }
 
-    pub(crate) fn depart(&mut self, world: &World, position: Vec3, rotation: Quat) -> Vec3 {
+    pub(crate) fn depart(&mut self, world: &WorldView, position: Vec3, rotation: Quat) -> Vec3 {
         let mut candidate = std::mem::take(&mut self.scratch.candidate);
         let mut position = position;
         for _ in 0..DEPENETRATIONS {
@@ -399,7 +399,7 @@ pub(crate) fn core(shape: &Shape, position: Vec3, rotation: Quat) -> Core {
     }
 }
 
-pub(crate) fn pose(world: &World, entity: Entity, collider: &Collider) -> (Vec3, Quat, f32) {
+pub(crate) fn pose(world: &WorldView, entity: Entity, collider: &Collider) -> (Vec3, Quat, f32) {
     let matrix = world
         .get::<WorldTransform>(entity)
         .map(|held| held.0)

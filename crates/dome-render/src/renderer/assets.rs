@@ -285,6 +285,11 @@ impl Renderer {
         self.materials.set(material, desc)
     }
 
+    pub fn rebind_material(&mut self, material: Material, desc: MaterialDesc) {
+        self.pick_frame = None;
+        self.materials.rebind(material, desc);
+    }
+
     pub(crate) fn apply_override(
         &mut self,
         material: Material,

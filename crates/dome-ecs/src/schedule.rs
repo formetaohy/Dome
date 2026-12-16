@@ -54,7 +54,19 @@ impl Schedule {
 
     pub fn run(&mut self, world: &mut World) {
         for batch in self.batches() {
+            self.prepare(&batch, world);
             self.run_batch(&batch, world);
+        }
+    }
+
+    fn prepare(&self, batch: &[usize], world: &mut World) {
+        for &at in batch {
+            let Some(Entry::Shared { access, .. }) = &self.systems[at] else {
+                continue;
+            };
+            for factory in access.factories() {
+                factory(world);
+            }
         }
     }
 
@@ -444,6 +456,74 @@ mod tests {
             right_schedule.run(&mut right);
             assert_eq!(digest(&left), digest(&right));
         }
+    }
+
+    #[test]
+    fn world_and_sweep_accesses_conflict_with_writers() {
+        let world = Access::new().write_world();
+        let plain = Access::new().write_component::<First>();
+        let other_world = Access::new().write_world();
+        let sweep = Access::new().sweep_marks();
+        assert!(!world.conflicts(&plain));
+        assert!(world.conflicts(&other_world));
+        assert!(sweep.conflicts(&Access::new()));
+        assert!(sweep.conflicts(&plain));
+        assert!(!Access::new().conflicts(&plain));
+    }
+
+    #[test]
+    fn shared_systems_insert_and_remove_components_on_prepared_columns() {
+        let build = || {
+            let mut world = World::new();
+            let entity = world.spawn();
+            world.insert(entity, First(1));
+            world
+        };
+        let configure = |schedule: &mut Schedule| {
+            schedule.add_parallel(
+                Access::new()
+                    .write_component::<First>()
+                    .write_component::<Second>()
+                    .write_world(),
+                |view| {
+                    for entity in view.entities().collect::<Vec<_>>() {
+                        let value = view.get::<First>(entity).map(|held| held.0).unwrap_or(0);
+                        view.insert(entity, Second(value + 2));
+                        if value > 0 {
+                            view.remove::<First>(entity);
+                        }
+                    }
+                },
+            );
+        };
+        let mut shared = build();
+        let mut shared_schedule = Schedule::new();
+        configure(&mut shared_schedule);
+        shared_schedule.run(&mut shared);
+        let mut direct = build();
+        for entity in direct.entities().collect::<Vec<_>>() {
+            let value = direct.get::<First>(entity).map(|held| held.0).unwrap_or(0);
+            direct.insert(entity, Second(value + 2));
+            if value > 0 {
+                direct.remove::<First>(entity);
+            }
+        }
+        assert_eq!(digest(&shared), digest(&direct));
+        assert_eq!(shared.count::<First>(), 0);
+        assert_eq!(shared.iter::<Second>().next().unwrap().1.0, 3);
+    }
+
+    #[test]
+    #[should_panic(expected = "without declaring it")]
+    fn parallel_systems_fail_fast_on_undeclared_column_inserts() {
+        let mut world = World::new();
+        let entity = world.spawn();
+        world.insert(entity, First(1));
+        let mut schedule = Schedule::new();
+        schedule.add_parallel(Access::new().write_world(), move |view| {
+            view.insert(entity, First(2));
+        });
+        schedule.run(&mut world);
     }
 
     #[test]

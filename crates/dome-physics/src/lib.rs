@@ -56,4 +56,4 @@ pub use mesh::TriangleMesh;
 pub use query::{RayHit, raycast};
 pub use scratch::Scratch;
 pub use shape::Shape;
-pub use step::step;
+pub use step::{access, prepare, step, step_view};

@@ -5,7 +5,7 @@ use std::any::TypeId;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Marker {
+pub(crate) enum Marker {
     Changed,
     Added,
 }
@@ -24,7 +24,7 @@ impl ChangeCursor {
         self.seen.clear();
     }
 
-    fn advance(&mut self, key: (TypeId, Marker), current: u64) -> u64 {
+    pub(crate) fn advance(&mut self, key: (TypeId, Marker), current: u64) -> u64 {
         self.seen.insert(key, current).unwrap_or(0)
     }
 }

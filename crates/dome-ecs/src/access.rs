@@ -1,16 +1,38 @@
 use crate::component::Component;
 use crate::resource::Resource;
+use crate::world::World;
 use std::any::TypeId;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+fn factory<T: Component>(world: &mut World) {
+    world.ensure_column::<T>();
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct Access {
     exclusive: bool,
     component_reads: BTreeSet<TypeId>,
     component_writes: BTreeSet<TypeId>,
     resource_reads: BTreeSet<TypeId>,
     resource_writes: BTreeSet<TypeId>,
+    factories: BTreeMap<TypeId, fn(&mut World)>,
+    write_world: bool,
+    sweep_marks: bool,
 }
+
+impl PartialEq for Access {
+    fn eq(&self, other: &Self) -> bool {
+        self.exclusive == other.exclusive
+            && self.component_reads == other.component_reads
+            && self.component_writes == other.component_writes
+            && self.resource_reads == other.resource_reads
+            && self.resource_writes == other.resource_writes
+            && self.write_world == other.write_world
+            && self.sweep_marks == other.sweep_marks
+    }
+}
+
+impl Eq for Access {}
 
 impl Access {
     pub fn new() -> Self {
@@ -30,7 +52,9 @@ impl Access {
     }
 
     pub fn write_component<T: Component>(mut self) -> Self {
-        self.component_writes.insert(TypeId::of::<T>());
+        let key = TypeId::of::<T>();
+        self.component_writes.insert(key);
+        self.factories.insert(key, factory::<T>);
         self
     }
 
@@ -44,8 +68,31 @@ impl Access {
         self
     }
 
+    pub fn write_world(mut self) -> Self {
+        self.write_world = true;
+        self
+    }
+
+    pub fn sweep_marks(mut self) -> Self {
+        self.write_world = true;
+        self.sweep_marks = true;
+        self
+    }
+
     pub fn is_exclusive(&self) -> bool {
         self.exclusive
+    }
+
+    pub(crate) fn allows_write_world(&self) -> bool {
+        self.exclusive || self.write_world
+    }
+
+    pub(crate) fn allows_sweep_marks(&self) -> bool {
+        self.exclusive || self.sweep_marks
+    }
+
+    pub(crate) fn factories(&self) -> impl Iterator<Item = fn(&mut World)> + '_ {
+        self.factories.values().copied()
     }
 
     pub(crate) fn allows_read_component(&self, key: TypeId) -> bool {
@@ -67,7 +114,10 @@ impl Access {
     }
 
     pub fn conflicts(&self, other: &Self) -> bool {
-        if self.exclusive || other.exclusive {
+        if self.exclusive || other.exclusive || self.sweep_marks || other.sweep_marks {
+            return true;
+        }
+        if self.write_world && other.write_world {
             return true;
         }
         overlaps(&self.component_writes, &other.component_reads)

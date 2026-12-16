@@ -2,23 +2,32 @@ use super::work::{
     Asset, Charged, Entry, EnvironmentData, Event, Item, Kind, Ledger, Manifest, Outcome,
     PreparedEnvironment, PreparedMaterial, PreparedMesh, Removed, TextureKey, image_modes,
 };
-use super::{AssetError, EnvironmentRecord, Library, MeshRecord, Refresh, Retired, Sources};
+use super::{
+    AssetError, EnvironmentRecord, Library, MaterialRecord, MeshRecord, Refresh, Retired, Sources,
+    texture_footprint,
+};
 use crate::digest::Digest;
 use dome_animation::Clip;
 use dome_audio::Source;
 use dome_image::ColorSpace;
 use dome_render::environment::BakeRequest;
 use dome_render::{
-    Environment, Material, MaterialDesc, MaterialImage, Mesh, Renderer, Sampler, SamplerDesc,
-    Texture, TextureUsages,
+    Environment, MaterialDesc, MaterialImage, Mesh, Renderer, Sampler, SamplerDesc, Texture,
+    TextureUsages,
 };
-use dome_scene::{Changed, MaterialEntry, MaterialTexture, ReferenceKind, SkinData};
+use dome_scene::{Changed, MaterialEntry, ReferenceKind, SkinData};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
 const ITEM_LIMIT: usize = 64;
+
+struct ReadyMaterial {
+    desc: MaterialDesc,
+    entry: MaterialEntry,
+    fingerprint: Digest,
+}
 
 struct PendingEnvironment {
     id: String,
@@ -36,7 +45,7 @@ struct TextureUpload {
 }
 
 pub(super) struct Staging {
-    materials: BTreeMap<String, Material>,
+    materials: BTreeMap<String, ReadyMaterial>,
     meshes: BTreeMap<String, MeshRecord>,
     skins: BTreeMap<String, SkinData>,
     animations: BTreeMap<String, Arc<Clip>>,
@@ -137,7 +146,9 @@ impl Staging {
 
     fn manifest(&mut self, manifest: Manifest) {
         for item in manifest.materials {
-            self.changed.insert(ReferenceKind::Material, &item.entry.id);
+            if !item.rebind {
+                self.changed.insert(ReferenceKind::Material, &item.entry.id);
+            }
             self.queued_materials.push_back(item);
         }
         self.ledger = manifest.ledger;
@@ -201,15 +212,15 @@ impl Staging {
                 .all(|mesh| renderer.mesh_uploaded(*mesh))
     }
 
-    pub(super) fn commit(mut self, library: &mut Library) -> Refresh {
+    pub(super) fn commit(mut self, library: &mut Library, renderer: &mut Renderer) -> Refresh {
         assert!(
             self.ledger.settled(),
             "a committed batch settles every ledger entry it scanned",
         );
         let mut retired = Vec::new();
         for id in &self.removed.materials {
-            if let Some(material) = library.materials.remove(id) {
-                retired.push(Retired::Material(material));
+            if let Some(record) = library.materials.remove(id) {
+                retired.push(Retired::Material(record.handle));
             }
         }
         for id in &self.removed.meshes {
@@ -263,8 +274,8 @@ impl Staging {
                 self.changed.insert(kind, &id);
                 match asset {
                     Asset::Material => {
-                        if let Some(material) = library.materials.remove(&id) {
-                            retired.push(Retired::Material(material));
+                        if let Some(record) = library.materials.remove(&id) {
+                            retired.push(Retired::Material(record.handle));
                         }
                     }
                     Asset::Mesh => {
@@ -290,10 +301,108 @@ impl Staging {
                 }
             }
         }
-        for (id, material) in self.materials {
-            if let Some(previous) = library.materials.insert(id, material) {
-                retired.push(Retired::Material(previous));
+        let mut changed_keys = HashSet::new();
+        let removed_textures: Vec<TextureKey> = library
+            .textures
+            .keys()
+            .filter(|key| !self.live.contains(*key))
+            .cloned()
+            .collect();
+        for key in removed_textures {
+            library.textures.remove(&key);
+            changed_keys.insert(key);
+        }
+        library.resident.retain(&self.live);
+        for (key, texture) in self.textures {
+            let (texels, _) = texture_footprint(&texture);
+            library.textures.insert(key.clone(), texture);
+            library.resident.admit(key.clone(), texels);
+            changed_keys.insert(key);
+        }
+        library.descriptors = self.descriptors;
+        library.samplers.extend(self.samplers);
+        for (id, ready) in self.materials {
+            for (image, color) in image_modes(&ready.entry) {
+                if let Some(image) = image {
+                    library
+                        .resident
+                        .touch(&super::work::texture_key(image, color));
+                }
             }
+            if let Some(record) = library.materials.get_mut(&id) {
+                if record.fingerprint == ready.fingerprint {
+                    renderer.rebind_material(record.handle, ready.desc);
+                    record.entry = ready.entry;
+                } else {
+                    let handle = renderer.update_material(record.handle, ready.desc);
+                    record.handle = handle;
+                    record.entry = ready.entry;
+                    record.fingerprint = ready.fingerprint;
+                }
+            } else {
+                let handle = renderer.material(ready.desc);
+                library.materials.insert(
+                    id,
+                    MaterialRecord {
+                        handle,
+                        entry: ready.entry,
+                        fingerprint: ready.fingerprint,
+                    },
+                );
+            }
+        }
+        for key in library.resident.evict_over_budget() {
+            library.textures.remove(&key);
+            changed_keys.insert(key);
+        }
+        let affected: Vec<String> = library
+            .materials
+            .iter()
+            .filter(|(_, record)| {
+                image_modes(&record.entry)
+                    .into_iter()
+                    .any(|(image, color)| {
+                        image.is_some_and(|image| {
+                            changed_keys.contains(&super::work::texture_key(image, color))
+                        })
+                    })
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        if !affected.is_empty() {
+            let descriptors = library.descriptors.clone();
+            let textures = library.textures.clone();
+            let fallback = library.fallback();
+            let srgb = fallback.srgb.clone();
+            let linear = fallback.linear.clone();
+            let mut samplers = std::mem::take(&mut library.samplers);
+            for id in affected {
+                let record = library
+                    .materials
+                    .get(&id)
+                    .expect("an affected material stays held by the library");
+                let desc = describe_material(
+                    &record.entry,
+                    &descriptors,
+                    |image, color| {
+                        textures
+                            .get(&super::work::texture_key(image, color))
+                            .cloned()
+                    },
+                    (&srgb, &linear),
+                    |described| match samplers.get(&described) {
+                        Some(sampler) => sampler.clone(),
+                        None => {
+                            let sampler = renderer.sampler(described);
+                            samplers.insert(described, sampler.clone());
+                            sampler
+                        }
+                    },
+                )
+                .expect("a committed material describes its textures from the library");
+                renderer.rebind_material(record.handle, desc);
+            }
+            library.samplers = samplers;
         }
         for (id, record) in self.meshes {
             if let Some(previous) = library.meshes.insert(id, record)
@@ -306,9 +415,6 @@ impl Staging {
         library.animations.extend(self.animations);
         library.sounds.extend(self.sounds);
         library.environments.extend(self.environments);
-        library.textures.extend(self.textures);
-        library.textures.retain(|key, _| self.live.contains(key));
-        library.samplers.extend(self.samplers);
         library.ledger = self.ledger;
         let mut sources = self.sources.unwrap_or_default();
         sources.retain(&self.files);
@@ -321,9 +427,6 @@ impl Staging {
     }
 
     pub(super) fn abort(self, renderer: &mut Renderer) {
-        for (_, material) in self.materials {
-            renderer.retire_material(material);
-        }
         for (_, record) in self.meshes {
             if let Some(mesh) = record.mesh {
                 renderer.retire_mesh(mesh);
@@ -361,6 +464,7 @@ impl Staging {
             && let Some(item) = self.queued_materials.pop_front()
         {
             let message = absent_texture(&self.faulted, &item.entry);
+            self.changed.insert(ReferenceKind::Material, &item.entry.id);
             self.ledger.insert(
                 Asset::Material,
                 item.entry.id.clone(),
@@ -650,31 +754,27 @@ impl Staging {
         self.items += 1;
     }
 
-    fn commit_material(
-        &mut self,
-        library: &Library,
-        renderer: &mut Renderer,
-        item: PreparedMaterial,
-    ) {
+    fn commit_material(&mut self, library: &Library, renderer: &Renderer, item: PreparedMaterial) {
+        let id = item.entry.id.clone();
         match self.material_desc(library, renderer, &item.entry) {
             Ok(desc) => {
-                let material = renderer.material(desc);
-                self.ledger.insert(
-                    Asset::Material,
-                    item.entry.id.clone(),
-                    Entry::built(item.fingerprint),
+                self.ledger
+                    .insert(Asset::Material, id.clone(), Entry::built(item.fingerprint));
+                self.materials.insert(
+                    id,
+                    ReadyMaterial {
+                        desc,
+                        entry: item.entry,
+                        fingerprint: item.fingerprint,
+                    },
                 );
-                self.materials.insert(item.entry.id, material);
             }
             Err(message) => {
-                self.ledger.insert(
-                    Asset::Material,
-                    item.entry.id.clone(),
-                    Entry::failed(item.fingerprint),
-                );
+                self.ledger
+                    .insert(Asset::Material, id.clone(), Entry::failed(item.fingerprint));
                 self.errors.push(AssetError {
                     kind: "material",
-                    id: item.entry.id,
+                    id,
                     message,
                 });
             }
@@ -741,66 +841,30 @@ impl Staging {
         renderer: &Renderer,
         entry: &MaterialEntry,
     ) -> Result<MaterialDesc, String> {
-        let asset = &entry.asset;
-        let mut desc = MaterialDesc::from_factors(asset.factors);
-        let modes = image_modes(entry);
-        for (slot, (held, (_, color))) in dome_material::TextureSlot::ALL
-            .into_iter()
-            .zip(asset.textures().into_iter().zip(modes))
-        {
-            if let Some(image) = self.material_texture(library, renderer, held.as_ref(), color)? {
-                desc = desc.image(slot, image);
-            }
-        }
-        Ok(desc)
-    }
-
-    fn material_texture(
-        &mut self,
-        library: &Library,
-        renderer: &Renderer,
-        held: Option<&MaterialTexture>,
-        color: ColorSpace,
-    ) -> Result<Option<MaterialImage>, String> {
-        let Some(held) = held else {
-            return Ok(None);
-        };
-        let image = self.material_image(library, renderer, held.image.as_str(), color)?;
-        Ok(Some(
-            image.coordinate(held.coordinate).transform(held.transform),
-        ))
-    }
-
-    fn material_image(
-        &mut self,
-        library: &Library,
-        renderer: &Renderer,
-        id: &str,
-        color: ColorSpace,
-    ) -> Result<MaterialImage, String> {
-        let desc = self.descriptors.get(id).copied().ok_or_else(|| {
-            format!("the material samples the image {id}, which the scene holds no sampler of")
-        })?;
-        let key = super::work::texture_key(id, color);
-        let sampler = self.sampler(renderer, desc);
-        let texture = self
-            .textures
-            .get(&key)
-            .or_else(|| {
-                self.ledger
-                    .get(Asset::Image, id)
-                    .is_some_and(|held| held.outcome == Outcome::Built)
-                    .then(|| library.textures.get(&key))
-                    .flatten()
-            })
-            .cloned()
-            .ok_or_else(|| {
-                format!(
-                    "the material samples the image {}, which the library holds no built texture of",
-                    key.0,
-                )
-            })?;
-        Ok(MaterialImage::new(texture, sampler))
+        let descriptors = &self.descriptors;
+        let staged = &self.textures;
+        let resident = &library.textures;
+        let fallback = library.fallback();
+        let srgb = fallback.srgb.clone();
+        let linear = fallback.linear.clone();
+        let samplers = &mut self.samplers;
+        describe_material(
+            entry,
+            descriptors,
+            |id, color| {
+                let key = super::work::texture_key(id, color);
+                staged.get(&key).or_else(|| resident.get(&key)).cloned()
+            },
+            (&srgb, &linear),
+            |described| match samplers.get(&described) {
+                Some(sampler) => sampler.clone(),
+                None => {
+                    let sampler = renderer.sampler(described);
+                    samplers.insert(described, sampler.clone());
+                    sampler
+                }
+            },
+        )
     }
 
     fn sampler(&mut self, renderer: &Renderer, desc: SamplerDesc) -> Sampler {
@@ -811,6 +875,39 @@ impl Staging {
         self.samplers.insert(desc, sampler.clone());
         sampler
     }
+}
+
+fn describe_material(
+    entry: &MaterialEntry,
+    descriptors: &HashMap<String, SamplerDesc>,
+    mut texture: impl FnMut(&str, ColorSpace) -> Option<Texture>,
+    placeholders: (&Texture, &Texture),
+    mut sampler: impl FnMut(SamplerDesc) -> Sampler,
+) -> Result<MaterialDesc, String> {
+    let asset = &entry.asset;
+    let mut desc = MaterialDesc::from_factors(asset.factors);
+    for (slot, held) in dome_material::TextureSlot::ALL
+        .into_iter()
+        .zip(asset.textures())
+    {
+        let Some(held) = held else {
+            continue;
+        };
+        let id = held.image.as_str();
+        let described = descriptors.get(id).copied().ok_or_else(|| {
+            format!("the material samples the image {id}, which the scene holds no sampler of")
+        })?;
+        let color = slot.color_space();
+        let held_texture = texture(id, color).unwrap_or_else(|| match color {
+            ColorSpace::Srgb => placeholders.0.clone(),
+            ColorSpace::Linear => placeholders.1.clone(),
+        });
+        let image = MaterialImage::new(held_texture, sampler(described))
+            .coordinate(held.coordinate)
+            .transform(held.transform);
+        desc = desc.image(slot, image);
+    }
+    Ok(desc)
 }
 
 fn ready(

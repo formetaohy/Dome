@@ -4,7 +4,7 @@ use crate::body::Body;
 use crate::broad::Broad;
 use crate::link::JointBodies;
 use crate::table::Table;
-use dome_ecs::{EffectiveHidden, Entity, World};
+use dome_ecs::{EffectiveHidden, Entity, WorldView};
 use dome_ecs::{State, StateHasher};
 use dome_math::Vec3;
 
@@ -21,7 +21,7 @@ pub(crate) struct BroadPhase {
 }
 
 impl BroadPhase {
-    pub(crate) fn sync(&mut self, world: &mut World, tree: &mut Broad, delta: f32) {
+    pub(crate) fn sync(&mut self, world: &mut WorldView, tree: &mut Broad, delta: f32) {
         tree.sync(world);
         let mut stream = std::mem::take(&mut self.stream);
         stream.clear();
@@ -80,7 +80,7 @@ impl BroadPhase {
         self.stream = stream;
     }
 
-    fn maintain(&mut self, world: &mut World, stream: &[Entity]) {
+    fn maintain(&mut self, world: &mut WorldView, stream: &[Entity]) {
         for &entity in stream {
             match world.get::<Joint>(entity).copied() {
                 Some(joint) => {
@@ -151,7 +151,7 @@ impl BroadPhase {
         self.table.bodies().is_empty()
     }
 
-    pub(crate) fn reset_rewritten(&mut self, world: &mut World) {
+    pub(crate) fn reset_rewritten(&mut self, world: &mut WorldView) {
         if self.table.rewritten().is_empty() {
             return;
         }
@@ -246,7 +246,7 @@ impl BroadPhase {
         self.table.partners(at)
     }
 
-    pub(crate) fn store(&mut self, world: &mut World) {
+    pub(crate) fn store(&mut self, world: &mut WorldView) {
         for body in self.table.bodies_mut() {
             body.sync(world);
         }

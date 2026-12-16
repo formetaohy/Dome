@@ -2,7 +2,7 @@ use crate::AnimationGraph;
 use crate::Parameter;
 use crate::graph::State;
 use crate::player::AnimationPlayer;
-use dome_ecs::{Entity, StateHasher, World};
+use dome_ecs::{Entity, StateHasher, World, WorldView};
 use dome_math::Transform;
 use std::sync::Arc;
 
@@ -197,6 +197,10 @@ impl AnimationMachine {
 
     pub fn pose(&mut self, world: &World) -> &[(Entity, Transform)] {
         self.player.pose(world)
+    }
+
+    pub fn pose_view(&mut self, world: &WorldView) -> &[(Entity, Transform)] {
+        self.player.pose_view(world)
     }
 
     pub fn posed_weights(&self) -> &[(Entity, ([f32; 4], f32))] {

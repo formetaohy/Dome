@@ -1,5 +1,7 @@
+use crate::access::Access;
 use crate::column::{Column, Mut};
 use crate::component::Component;
+use crate::view::WorldView;
 
 use crate::entity::{Entity, EntityAllocator};
 use crate::hierarchy::{
@@ -265,6 +267,11 @@ impl World {
         Self::default()
     }
 
+    pub fn with_view<R>(&mut self, access: Access, run: impl FnOnce(&mut WorldView) -> R) -> R {
+        let mut view = WorldView::new(self as *mut World, access);
+        run(&mut view)
+    }
+
     pub fn spawn(&mut self) -> Entity {
         let entity = self.entities.allocate();
         self.note(entity);
@@ -468,16 +475,6 @@ impl World {
         erased.as_any().downcast_ref()
     }
 
-    pub(crate) unsafe fn shared_column_ptr<T: Component>(&self) -> Option<*mut Column<T>> {
-        let index = *self.index.get(&TypeId::of::<T>())?;
-        let cell = self.columns.get(index)?;
-        let erased: &mut Box<dyn ErasedColumn> = unsafe { &mut *cell.0.get() };
-        erased
-            .as_any_mut()
-            .downcast_mut()
-            .map(|held: &mut Column<T>| held as *mut Column<T>)
-    }
-
     pub fn columns<'a, T: Columns<'a>>(&'a self) -> T::Output {
         T::resolve(self)
     }
@@ -539,6 +536,96 @@ impl World {
 
     pub(crate) fn reposition(&mut self, entity: Entity) {
         self.propagation.mark(entity);
+    }
+
+    pub(crate) fn ensure_column<T: Component>(&mut self) {
+        let _ = self.column_or_insert::<T>();
+    }
+
+    pub(crate) unsafe fn view_column_ptr<T: Component>(
+        world: *mut World,
+    ) -> Option<*mut Column<T>> {
+        let index = unsafe { (*world).index.get(&TypeId::of::<T>()).copied()? };
+        let columns = unsafe { &(*world).columns };
+        let cell = columns.get(index)?;
+        let boxed: &mut Box<dyn ErasedColumn> = unsafe { &mut *cell.0.get() };
+        boxed
+            .as_any_mut()
+            .downcast_mut::<Column<T>>()
+            .map(|column| column as *mut Column<T>)
+    }
+
+    pub(crate) unsafe fn view_resource_ptr<T: Resource>(world: *mut World) -> Option<*mut T> {
+        let resources = unsafe { &(*world).resources };
+        let held = resources.get(&TypeId::of::<T>())?;
+        let resident: &mut Resident = unsafe { &mut *held.0.get() };
+        resident
+            .value
+            .downcast_mut::<T>()
+            .map(|value| value as *mut T)
+    }
+
+    pub(crate) unsafe fn view_insert<T: Component>(
+        world: *mut World,
+        entity: Entity,
+        value: T,
+        create: bool,
+    ) -> Option<T> {
+        assert!(
+            unsafe { (*world).entities.is_alive(entity) },
+            "a component belongs to a live entity"
+        );
+        assert!(
+            !World::holds_parent::<T>(),
+            "the parent of entity {} belongs to set_parent",
+            entity.index(),
+        );
+        if World::moves_hierarchy::<T>() || World::hides_subtree::<T>() {
+            unsafe { (*world).propagation.mark(entity) };
+        }
+        if World::records_change::<T>() {
+            unsafe { (*world).propagation.note_changed(entity) };
+        }
+        unsafe { (*world).note(entity) };
+        let column = match unsafe { World::view_column_ptr::<T>(world) } {
+            Some(column) => column,
+            None if create => {
+                unsafe { (*world).column_or_insert::<T>() };
+                unsafe { World::view_column_ptr::<T>(world) }
+                    .expect("a created column keeps its component type")
+            }
+            None => panic!(
+                "a shared system inserts the component column {} its batch did not prepare",
+                std::any::type_name::<T>(),
+            ),
+        };
+        unsafe { (*column).insert(entity, value) }
+    }
+
+    pub(crate) unsafe fn view_remove<T: Component>(world: *mut World, entity: Entity) -> Option<T> {
+        assert!(
+            !World::holds_parent::<T>(),
+            "the parent of entity {} belongs to clear_parent",
+            entity.index(),
+        );
+        assert!(
+            !World::moves_hierarchy::<T>(),
+            "the local transform of entity {} belongs to the hierarchy",
+            entity.index(),
+        );
+        let contains = unsafe { World::view_column_ptr::<T>(world) }
+            .is_some_and(|column| unsafe { (*column).contains(entity) });
+        if contains {
+            if World::hides_subtree::<T>() {
+                unsafe { (*world).propagation.mark(entity) };
+            }
+            if World::records_change::<T>() {
+                unsafe { (*world).propagation.note_changed(entity) };
+            }
+            unsafe { (*world).note(entity) };
+        }
+        let column = unsafe { World::view_column_ptr::<T>(world) }?;
+        unsafe { (*column).remove(entity) }
     }
 
     pub(crate) fn publish_previous(&mut self, changed: &[Entity]) {
@@ -649,15 +736,6 @@ impl World {
                 .downcast_ref::<T>()
                 .expect("a resource keeps the type it was inserted with")
         })
-    }
-
-    pub(crate) unsafe fn shared_resource_ptr<T: Resource>(&self) -> Option<*mut T> {
-        let cell = self.resources.get(&TypeId::of::<T>())?;
-        let resident: &mut Resident = unsafe { &mut *cell.0.get() };
-        resident
-            .value
-            .downcast_mut::<T>()
-            .map(|held| held as *mut T)
     }
 
     pub fn resource_mut<T: Resource>(&mut self) -> Option<&mut T> {

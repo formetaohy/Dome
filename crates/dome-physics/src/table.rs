@@ -3,7 +3,7 @@ use crate::body::{Body, under_body};
 use crate::broad::Broad;
 use crate::marks::Marks;
 use crate::{Collider, Joint, RigidBody};
-use dome_ecs::{EffectiveHidden, Entity, Parent, World};
+use dome_ecs::{EffectiveHidden, Entity, Parent, WorldView};
 use dome_ecs::{State, StateHasher};
 use dome_math::{Aabb, Vec3};
 
@@ -98,7 +98,7 @@ impl Table {
 
     pub(crate) fn sync(
         &mut self,
-        world: &World,
+        world: &WorldView,
         broad: &mut Broad,
         joints: &[(Entity, Joint)],
         changed_ends: &[Entity],
@@ -141,7 +141,7 @@ impl Table {
         self.dirty_set = pending;
     }
 
-    fn collect(&mut self, world: &World, broad: &mut Broad, changed_ends: &[Entity]) {
+    fn collect(&mut self, world: &WorldView, broad: &mut Broad, changed_ends: &[Entity]) {
         self.touched.clear();
         self.epoch = self.epoch.wrapping_add(1);
         for entity in broad.shared().iter().copied() {
@@ -183,14 +183,14 @@ impl Table {
         }
     }
 
-    fn alive(&self, at: usize, world: &World) -> bool {
+    fn alive(&self, at: usize, world: &WorldView) -> bool {
         let entity = self.bodies[at].entity;
         world.is_alive(entity)
             && !world.contains::<EffectiveHidden>(entity)
             && (self.bodies[at].root_held(world) || self.joint_ends.contains(entity))
     }
 
-    fn discover(&mut self, world: &World, entity: Entity, broad: &mut Broad) {
+    fn discover(&mut self, world: &WorldView, entity: Entity, broad: &mut Broad) {
         if !world.is_alive(entity) || world.contains::<EffectiveHidden>(entity) {
             return;
         }
@@ -278,7 +278,7 @@ impl Table {
         self.found = found;
     }
 
-    fn rebuild(&mut self, at: usize, world: &World, broad: &mut Broad) -> bool {
+    fn rebuild(&mut self, at: usize, world: &WorldView, broad: &mut Broad) -> bool {
         let reported = self.bodies[at].swept;
         self.bodies[at].refresh_reaches();
         let moved = self.bodies[at].aabb();
@@ -317,7 +317,7 @@ impl Table {
         false
     }
 
-    fn refresh(&mut self, at: usize, world: &World, delta: f32, broad: &mut Broad) -> bool {
+    fn refresh(&mut self, at: usize, world: &WorldView, delta: f32, broad: &mut Broad) -> bool {
         let refresh = self.bodies[at].refresh(world, delta);
         if refresh.rebuilt() {
             self.rebuilt.push(self.bodies[at].entity);
@@ -527,7 +527,7 @@ fn fat(aabb: Aabb) -> Aabb {
     Aabb::new(aabb.min - margin, aabb.max + margin)
 }
 
-fn root_of(world: &World, entity: Entity) -> Entity {
+fn root_of(world: &WorldView, entity: Entity) -> Entity {
     let mut root = entity;
     let mut ancestor = world.get::<Parent>(entity).map(Parent::entity);
     let mut steps = 0;

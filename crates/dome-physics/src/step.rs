@@ -9,18 +9,72 @@ use crate::narrow::Narrow;
 use crate::scratch::Scratch;
 use crate::solve::Solve;
 use crate::solver;
-use dome_ecs::{StateHasher, World};
+use crate::{Character, Collider, Joint, RigidBody};
+use dome_ecs::{
+    Access, EffectiveHidden, Hidden, LocalTransform, Parent, PreviousTransform, StateHasher, World,
+    WorldTransform, WorldView,
+};
 use dome_math::Vec3;
 
+pub fn prepare(world: &mut World) {
+    if !world.contains_resource::<Simulation>() {
+        world.insert_resource(Simulation::default());
+    }
+    if !world.contains_resource::<Collisions>() {
+        world.insert_resource(Collisions::default());
+    }
+    if !world.contains_resource::<broad::Broad>() {
+        world.insert_resource(broad::Broad::default());
+    }
+}
+
+pub fn access() -> Access {
+    Access::new()
+        .write_component::<LocalTransform>()
+        .write_component::<WorldTransform>()
+        .read_component::<Parent>()
+        .read_component::<Hidden>()
+        .write_component::<EffectiveHidden>()
+        .write_component::<PreviousTransform>()
+        .write_component::<RigidBody>()
+        .read_component::<Collider>()
+        .write_component::<Joint>()
+        .write_component::<Character>()
+        .read_resource::<Gravity>()
+        .write_resource::<Collisions>()
+        .write_resource::<Simulation>()
+        .write_resource::<broad::Broad>()
+        .sweep_marks()
+}
+
 pub fn step(world: &mut World, step: dome_time::Step) {
+    prepare(world);
+    world.with_view(Access::exclusive(), |view| step_view(view, step));
+}
+
+pub fn step_view(world: &mut WorldView, step: dome_time::Step) {
     let delta = step.seconds();
     let gravity = world.resource::<Gravity>().copied().unwrap_or_default();
-    let mut collisions = world.remove_resource::<Collisions>().unwrap_or_default();
-    dome_ecs::propagate_step(world);
-    let mut simulation = world.remove_resource::<Simulation>().unwrap_or_default();
+    let mut collisions = {
+        let held = world
+            .resource_mut::<Collisions>()
+            .expect("a prepared physics world holds its collisions");
+        std::mem::take(&mut *held)
+    };
+    world.propagate_step();
+    let mut simulation = {
+        let held = world
+            .resource_mut::<Simulation>()
+            .expect("a prepared physics world holds its simulation");
+        std::mem::take(&mut *held)
+    };
     simulation.run(world, gravity, delta, &mut collisions);
-    world.insert_resource(simulation);
-    world.insert_resource(collisions);
+    *world
+        .resource_mut::<Simulation>()
+        .expect("a stepped physics world keeps its simulation") = simulation;
+    *world
+        .resource_mut::<Collisions>()
+        .expect("a stepped physics world keeps its collisions") = collisions;
 }
 
 #[derive(Default)]
@@ -49,7 +103,7 @@ impl dome_ecs::State for Simulation {
 impl Simulation {
     fn run(
         &mut self,
-        world: &mut World,
+        world: &mut WorldView,
         gravity: Gravity,
         delta: f32,
         collisions: &mut Collisions,
@@ -154,7 +208,7 @@ impl Simulation {
         collisions.settle(self.narrow.settled());
         self.solve.store(world);
         self.broad.store(world);
-        dome_ecs::propagate_step(world);
+        world.propagate_step();
         broad::give(world, tree);
     }
 

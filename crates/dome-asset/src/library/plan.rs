@@ -382,12 +382,41 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
             .get(Asset::Material, &entry.id)
             .filter(|held| held.fingerprint == fingerprint)
         {
+            let mut missing = false;
             for (id, color) in image_modes(entry) {
-                if let Some(id) = id {
-                    live.insert(texture_key(id, color));
+                let Some(id) = id else {
+                    continue;
+                };
+                let key = texture_key(id, color);
+                live.insert(key.clone());
+                let stale = stale_images.contains(id);
+                let failed = !stale
+                    && job
+                        .ledger
+                        .get(Asset::Image, id)
+                        .is_some_and(|held| held.outcome == Outcome::Failed);
+                if !failed && (stale || !job.textures.contains(&key)) {
+                    requests
+                        .entry(String::from(id))
+                        .and_modify(|held| *held = held.with(color))
+                        .or_insert(Spaces::of(color));
+                    missing = true;
                 }
             }
-            ledger.insert(Asset::Material, entry.id.clone(), held);
+            if missing {
+                ledger.insert(
+                    Asset::Material,
+                    entry.id.clone(),
+                    Entry::pending(fingerprint),
+                );
+                materials.push(PreparedMaterial {
+                    entry: entry.clone(),
+                    fingerprint,
+                    rebind: true,
+                });
+            } else {
+                ledger.insert(Asset::Material, entry.id.clone(), held);
+            }
             continue;
         }
         let rejected = missing.map(|image| {
@@ -429,6 +458,7 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Decode<'_>) {
                 materials.push(PreparedMaterial {
                     entry: entry.clone(),
                     fingerprint,
+                    rebind: false,
                 });
                 ledger.insert(
                     Asset::Material,

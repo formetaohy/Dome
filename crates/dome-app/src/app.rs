@@ -2,7 +2,9 @@ use crate::journal::{Journal, JournalStep, state_digest};
 use crate::time::Time;
 use dome_asset::{Change, Library, WaitOutcome, Watch};
 use dome_audio::Audio;
-use dome_ecs::{Entity, Schedule, System, World, capture, propagate, propagate_step};
+use dome_ecs::{
+    Access, Entity, Schedule, System, World, WorldView, capture, propagate, propagate_step,
+};
 use dome_gpu::{
     Gpu, GpuCondition, GpuEventCursor, GpuFailure, GpuRequest, GpuUnavailable, Readbacks,
     Submission, Surface, Texture, TextureFormat, TextureUsages,
@@ -835,10 +837,15 @@ impl App {
             .transpose()?;
         config.gpu.timestamps |= config.stats;
         let fixed_step = Step::from_hz(config.fixed_hz);
-        let world = Self::fresh_world(fixed_step, config.max_fixed_steps);
+        let mut world = Self::fresh_world(fixed_step, config.max_fixed_steps);
+        dome_physics::prepare(&mut world);
         let mut fixed = Schedule::new();
-        fixed.add(move |world: &mut World| dome_animation::advance(world, fixed_step));
-        fixed.add(move |world: &mut World| dome_physics::step(world, fixed_step));
+        fixed.add_parallel(dome_animation::access(), move |world| {
+            dome_animation::advance_view(world, fixed_step);
+        });
+        fixed.add_parallel(dome_physics::access(), move |world| {
+            dome_physics::step_view(world, fixed_step);
+        });
         let journal = Journal::new(fixed_step.duration());
         let replay = match config.replay.as_ref() {
             Some(path) => {
@@ -915,6 +922,24 @@ impl App {
 
     pub fn add_system(&mut self, system: impl System) -> &mut Self {
         self.update.add(system);
+        self
+    }
+
+    pub fn add_fixed_parallel(
+        &mut self,
+        access: Access,
+        run: impl FnMut(&mut WorldView) + Send + 'static,
+    ) -> &mut Self {
+        self.fixed.add_parallel(access, run);
+        self
+    }
+
+    pub fn add_parallel(
+        &mut self,
+        access: Access,
+        run: impl FnMut(&mut WorldView) + Send + 'static,
+    ) -> &mut Self {
+        self.update.add_parallel(access, run);
         self
     }
 
@@ -1873,6 +1898,119 @@ mod tests {
             dome_physics::Collider::new(dome_physics::Shape::sphere(0.5)),
         );
         app
+    }
+
+    #[test]
+    fn parallel_schedule_matches_exclusive_engine_step_digest() {
+        use crate::state_digest;
+        use dome_animation::{
+            AnimationGraph, AnimationMachine, Clip, ClipSource, Interpolation, Property, StateDesc,
+            Track,
+        };
+        use dome_ecs::AuthoredTransform;
+        use dome_math::Transform;
+        use std::sync::Arc;
+
+        fn pipeline_world() -> World {
+            let mut world = App::fresh_world(
+                Step::from_hz(60.0),
+                NonZeroU32::new(8).expect("an application steps a fixed system"),
+            );
+            dome_physics::prepare(&mut world);
+            let ground = world.spawn();
+            world.insert(ground, dome_ecs::LocalTransform(Transform::IDENTITY));
+            world.insert(
+                ground,
+                dome_physics::RigidBody::new(dome_physics::BodyKind::Static),
+            );
+            world.insert(
+                ground,
+                dome_physics::Collider::new(dome_physics::Shape::cuboid(dome_math::Vec3::new(
+                    10.0, 0.5, 10.0,
+                ))),
+            );
+            let ball = world.spawn();
+            world.insert(
+                ball,
+                dome_ecs::LocalTransform(Transform::from_translation(dome_math::Vec3::new(
+                    0.0, 3.0, 0.0,
+                ))),
+            );
+            world.insert(
+                ball,
+                dome_physics::RigidBody::new(dome_physics::BodyKind::Dynamic),
+            );
+            world.insert(
+                ball,
+                dome_physics::Collider::new(dome_physics::Shape::sphere(0.5)),
+            );
+            let target = world.spawn();
+            world.insert(
+                target,
+                AuthoredTransform(Transform::from_translation(dome_math::Vec3::new(
+                    -1.0, 0.0, 0.0,
+                ))),
+            );
+            world.insert(
+                target,
+                dome_ecs::LocalTransform(Transform::from_translation(dome_math::Vec3::new(
+                    -1.0, 0.0, 0.0,
+                ))),
+            );
+            let track = Track::new(
+                "node",
+                Property::Translation,
+                Interpolation::Linear,
+                vec![0.0, 1.0],
+                vec![0.0, 0.0, 0.0, 2.0, 0.0, 0.0],
+            )
+            .expect("a translation track holds its samples");
+            let source = Arc::new(ClipSource::new(
+                "clip",
+                Arc::new(Clip::new(vec![track])),
+                Arc::from([target]),
+            ));
+            let graph = Arc::new(AnimationGraph::new(
+                "graph",
+                Vec::new(),
+                vec![StateDesc {
+                    id: String::from("idle"),
+                    source,
+                    speed: 1.0,
+                    looped: true,
+                }],
+                Vec::new(),
+                0,
+            ));
+            let player = world.spawn();
+            world.insert(player, AnimationMachine::new(graph, true, 0.0));
+            world
+        }
+
+        fn schedule(step: Step) -> Schedule {
+            let mut held = Schedule::new();
+            held.add_parallel(dome_animation::access(), move |view| {
+                dome_animation::advance_view(view, step);
+            });
+            held.add_parallel(dome_physics::access(), move |view| {
+                dome_physics::step_view(view, step);
+            });
+            held
+        }
+
+        let fixed = Step::from_hz(60.0);
+        let mut shared = pipeline_world();
+        let mut exclusive = pipeline_world();
+        assert_eq!(state_digest(&shared), state_digest(&exclusive));
+        let mut shared_schedule = schedule(fixed);
+        for _ in 0..30 {
+            shared_schedule.run(&mut shared);
+            propagate_step(&mut shared);
+            dome_animation::advance(&mut exclusive, fixed);
+            dome_physics::step(&mut exclusive, fixed);
+            propagate_step(&mut exclusive);
+            assert_eq!(state_digest(&shared), state_digest(&exclusive));
+        }
     }
 
     #[test]

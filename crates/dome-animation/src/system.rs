@@ -1,13 +1,34 @@
 use crate::AnimationMachine;
 use dome_ecs::{
-    ColorOverride, Entity, IntensityOverride, LocalTransform, MorphWeights, RangeOverride,
-    SpotInnerOverride, SpotOuterOverride, World,
+    Access, ColorOverride, Component, Entity, IntensityOverride, LocalTransform, MorphWeights,
+    RangeOverride, SpotInnerOverride, SpotOuterOverride, World, WorldView,
 };
 use dome_material::MaterialOverride;
 use dome_math::{Transform, Vec3};
 
-pub fn apply(world: &mut World, machine: &mut AnimationMachine) {
-    let transforms: Vec<(Entity, Transform)> = machine.pose(world).to_vec();
+pub fn access() -> Access {
+    Access::new()
+        .write_component::<AnimationMachine>()
+        .read_component::<dome_ecs::AuthoredTransform>()
+        .write_component::<LocalTransform>()
+        .write_component::<MorphWeights>()
+        .write_component::<IntensityOverride>()
+        .write_component::<ColorOverride>()
+        .write_component::<RangeOverride>()
+        .write_component::<SpotInnerOverride>()
+        .write_component::<SpotOuterOverride>()
+        .write_component::<MaterialOverride>()
+        .write_world()
+}
+
+fn set<T: Component + PartialEq>(world: &mut WorldView, target: Entity, value: T) {
+    if world.get::<T>(target) != Some(&value) {
+        world.insert(target, value);
+    }
+}
+
+fn apply_view(world: &mut WorldView, machine: &mut AnimationMachine) {
+    let transforms: Vec<(Entity, Transform)> = machine.pose_view(world).to_vec();
     let weights: Vec<(Entity, ([f32; 4], f32))> = machine.posed_weights().to_vec();
     let cleared: Vec<Entity> = machine.cleared_weights().to_vec();
     let intensities: Vec<(Entity, (f32, f32))> = machine.posed_intensities().to_vec();
@@ -23,100 +44,85 @@ pub fn apply(world: &mut World, machine: &mut AnimationMachine) {
     let material: Vec<(Entity, MaterialOverride)> = machine.posed_material().to_vec();
     let cleared_material: Vec<Entity> = machine.cleared_material().to_vec();
     for (target, transform) in transforms {
-        let held = LocalTransform(transform);
-        if world.get::<LocalTransform>(target) != Some(&held) {
-            world.insert(target, held);
-        }
+        set(world, target, LocalTransform(transform));
     }
     for (target, (values, weight)) in weights {
-        let held = MorphWeights {
-            value: values,
-            weight,
-        };
-        if world.get::<MorphWeights>(target) != Some(&held) {
-            world.insert(target, held);
-        }
+        set(
+            world,
+            target,
+            MorphWeights {
+                value: values,
+                weight,
+            },
+        );
     }
     for target in cleared {
         world.remove::<MorphWeights>(target);
     }
     for (target, (value, weight)) in intensities {
-        let held = IntensityOverride { value, weight };
-        if world.get::<IntensityOverride>(target) != Some(&held) {
-            world.insert(target, held);
-        }
+        set(world, target, IntensityOverride { value, weight });
     }
     for target in cleared_intensities {
         world.remove::<IntensityOverride>(target);
     }
     for (target, (value, weight)) in colors {
-        let held = ColorOverride { value, weight };
-        if world.get::<ColorOverride>(target) != Some(&held) {
-            world.insert(target, held);
-        }
+        set(world, target, ColorOverride { value, weight });
     }
     for target in cleared_colors {
         world.remove::<ColorOverride>(target);
     }
     for (target, (value, weight)) in ranges {
-        let held = RangeOverride { value, weight };
-        if world.get::<RangeOverride>(target) != Some(&held) {
-            world.insert(target, held);
-        }
+        set(world, target, RangeOverride { value, weight });
     }
     for target in cleared_ranges {
         world.remove::<RangeOverride>(target);
     }
     for (target, (value, weight)) in spot_inners {
-        let held = SpotInnerOverride { value, weight };
-        if world.get::<SpotInnerOverride>(target) != Some(&held) {
-            world.insert(target, held);
-        }
+        set(world, target, SpotInnerOverride { value, weight });
     }
     for target in cleared_spot_inners {
         world.remove::<SpotInnerOverride>(target);
     }
     for (target, (value, weight)) in spot_outers {
-        let held = SpotOuterOverride { value, weight };
-        if world.get::<SpotOuterOverride>(target) != Some(&held) {
-            world.insert(target, held);
-        }
+        set(world, target, SpotOuterOverride { value, weight });
     }
     for target in cleared_spot_outers {
         world.remove::<SpotOuterOverride>(target);
     }
     for (target, held) in material {
-        if world.get::<MaterialOverride>(target) != Some(&held) {
-            world.insert(target, held);
-        }
+        set(world, target, held);
     }
     for target in cleared_material {
         world.remove::<MaterialOverride>(target);
     }
 }
 
-pub fn advance(world: &mut World, step: dome_time::Step) {
+pub fn apply(world: &mut World, machine: &mut AnimationMachine) {
+    world.with_view(Access::exclusive(), |view| apply_view(view, machine));
+}
+
+pub fn advance_view(world: &mut WorldView, step: dome_time::Step) {
     let delta = step.seconds();
-    let Some(mut machines) = world.detach_column::<AnimationMachine>() else {
-        return;
-    };
-    for (_, mut machine) in machines.iter_mut() {
+    world.for_each_mut::<AnimationMachine>(|_, machine, world| {
         let stepped = machine.advance(delta);
         if machine.stale() || stepped {
-            apply(world, &mut machine);
+            apply_view(world, machine);
         }
-    }
-    world.attach_column(machines);
+    });
+}
+
+pub fn advance(world: &mut World, step: dome_time::Step) {
+    world.with_view(Access::exclusive(), |view| advance_view(view, step));
+}
+
+pub fn settle_view(world: &mut WorldView) {
+    world.for_each_mut::<AnimationMachine>(|_, machine, world| {
+        apply_view(world, machine);
+    });
 }
 
 pub fn settle(world: &mut World) {
-    let Some(mut machines) = world.detach_column::<AnimationMachine>() else {
-        return;
-    };
-    for (_, mut machine) in machines.iter_mut() {
-        apply(world, &mut machine);
-    }
-    world.attach_column(machines);
+    world.with_view(Access::exclusive(), settle_view);
 }
 
 #[cfg(test)]

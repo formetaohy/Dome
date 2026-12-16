@@ -3,7 +3,7 @@ use crate::node::{NONE, Node};
 use crate::part::{Part, Reach};
 use crate::state::{feed_aabb, feed_mat3};
 use crate::{Collider, Joint};
-use dome_ecs::{EffectiveHidden, Entity, LocalTransform, Parent, World, WorldTransform, children};
+use dome_ecs::{EffectiveHidden, Entity, LocalTransform, Parent, WorldTransform, WorldView};
 use dome_ecs::{State, StateHasher};
 use dome_math::{Aabb, Mat3, Mat4, Quat, Transform, Vec3};
 
@@ -333,7 +333,7 @@ pub(crate) struct Body {
 }
 
 impl Body {
-    pub(crate) fn assemble(world: &World, entity: Entity) -> Option<Self> {
+    pub(crate) fn assemble(world: &WorldView, entity: Entity) -> Option<Self> {
         let held = world.get::<RigidBody>(entity).copied();
         let parent = world.get::<Parent>(entity).map(Parent::entity);
         let frame = parent.map(|held| {
@@ -385,7 +385,7 @@ impl Body {
         Some(body)
     }
 
-    pub(crate) fn rebuild(&mut self, world: &World) {
+    pub(crate) fn rebuild(&mut self, world: &WorldView) {
         self.nodes.clear();
         self.parts.clear();
         let root_scale = self.transform.scale;
@@ -443,7 +443,7 @@ impl Body {
                     .push(Part::new(entity, collider.clone(), relative, root_scale));
                 self.nodes[at as usize].part = part;
             }
-            for child in children(world, entity) {
+            for child in world.children(entity) {
                 stack.push((*child, at, depth + 1));
             }
         }
@@ -492,7 +492,7 @@ impl Body {
         self.turn(rotation);
     }
 
-    pub(crate) fn refresh(&mut self, world: &World, delta: f32) -> Refresh {
+    pub(crate) fn refresh(&mut self, world: &WorldView, delta: f32) -> Refresh {
         let rigid = world.get::<RigidBody>(self.entity).copied();
         let mut rebuilt = false;
         if rigid != self.published {
@@ -594,7 +594,7 @@ impl Body {
         moved <= delta * CARRIED_SPEED && turned <= CARRIED_TURN
     }
 
-    fn nodes_changed(&mut self, world: &World) -> Nodes {
+    fn nodes_changed(&mut self, world: &WorldView) -> Nodes {
         let mut changed = false;
         for at in 0..self.nodes.len() {
             let entity = self.nodes[at].entity;
@@ -656,7 +656,7 @@ impl Body {
         self.rigid.kind == BodyKind::Dynamic && self.parts.is_empty()
     }
 
-    pub(crate) fn root_held(&self, world: &World) -> bool {
+    pub(crate) fn root_held(&self, world: &WorldView) -> bool {
         world.contains::<RigidBody>(self.entity)
             || world.contains::<Collider>(self.entity)
             || world.contains::<Joint>(self.entity)
@@ -899,7 +899,7 @@ impl Body {
         self.rigid.sleep_time = 0.0;
     }
 
-    pub(crate) fn sync(&mut self, world: &mut World) {
+    pub(crate) fn sync(&mut self, world: &mut WorldView) {
         if self.has_body && self.published != Some(self.rigid) {
             world.insert(self.entity, self.rigid);
         }
@@ -933,7 +933,7 @@ fn uniform_transform(matrix: Mat4, entity: Entity) -> Transform {
     )
 }
 
-fn frame_transform(world: &World, entity: Entity) -> Transform {
+fn frame_transform(world: &WorldView, entity: Entity) -> Transform {
     let matrix = world
         .get::<WorldTransform>(entity)
         .map(|held| held.0)
@@ -946,7 +946,7 @@ fn frame_transform(world: &World, entity: Entity) -> Transform {
     uniform_transform(matrix, entity)
 }
 
-fn local_transform(world: &World, entity: Entity) -> Transform {
+fn local_transform(world: &WorldView, entity: Entity) -> Transform {
     match world.get::<LocalTransform>(entity) {
         Some(held) => held.0,
         None => {
@@ -968,7 +968,7 @@ fn local_transform(world: &World, entity: Entity) -> Transform {
     }
 }
 
-pub(crate) fn under_body(world: &World, entity: Entity) -> bool {
+pub(crate) fn under_body(world: &WorldView, entity: Entity) -> bool {
     let mut ancestor = world.get::<Parent>(entity).map(Parent::entity);
     let mut steps = 0;
     while let Some(held) = ancestor {

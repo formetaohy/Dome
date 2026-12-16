@@ -1,8 +1,8 @@
 use crate::Collider;
 use crate::state::feed_aabb;
 use crate::tree::Tree;
+use dome_ecs::{Access, State, StateHasher, World, WorldView};
 use dome_ecs::{EffectiveHidden, Entity};
-use dome_ecs::{State, StateHasher, World};
 use dome_math::{Aabb, Vec3};
 
 const VACANT: u32 = u32::MAX;
@@ -56,7 +56,7 @@ impl Default for Broad {
 }
 
 impl Broad {
-    pub(crate) fn sync(&mut self, world: &mut World) {
+    pub(crate) fn sync(&mut self, world: &mut WorldView) {
         let mut order = std::mem::take(&mut self.drained);
         order.clear();
         let reader = *self.reader.get_or_insert_with(|| world.journal_reader());
@@ -162,7 +162,7 @@ impl Broad {
         self.shared.push(entity);
     }
 
-    pub(crate) fn upsert(&mut self, world: &World, entity: Entity) {
+    pub(crate) fn upsert(&mut self, world: &WorldView, entity: Entity) {
         let held = self.handle(entity);
         let Some(collider) = world
             .get::<Collider>(entity)
@@ -243,23 +243,33 @@ impl Broad {
     }
 }
 
-pub(crate) fn with_broad<T>(world: &mut World, run: impl FnOnce(&mut Broad, &World) -> T) -> T {
+pub(crate) fn with_broad<T>(world: &mut World, run: impl FnOnce(&mut Broad) -> T) -> T {
     let mut broad = world.remove_resource::<Broad>().unwrap_or_default();
-    broad.sync(world);
-    let out = run(&mut broad, world);
+    let out = world.with_view(Access::exclusive(), |view| {
+        broad.sync(view);
+        run(&mut broad)
+    });
     world.insert_resource(broad);
     out
 }
 
-pub(crate) fn take(world: &mut World) -> Broad {
-    let mut broad = world.remove_resource::<Broad>().unwrap_or_default();
+pub(crate) fn take(world: &mut WorldView) -> Broad {
+    let mut broad = {
+        let held = world
+            .resource_mut::<Broad>()
+            .expect("a prepared physics world holds its broad phase");
+        std::mem::take(&mut *held)
+    };
     broad.sync(world);
     broad
 }
 
-pub(crate) fn give(world: &mut World, mut broad: Broad) {
+pub(crate) fn give(world: &mut WorldView, mut broad: Broad) {
     broad.sync(world);
-    world.insert_resource(broad);
+    let held = world
+        .resource_mut::<Broad>()
+        .expect("a stepped physics world keeps its broad phase");
+    *held = broad;
 }
 
 impl State for Slot {

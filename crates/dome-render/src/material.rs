@@ -862,6 +862,23 @@ impl MaterialLibrary {
         }
     }
 
+    pub(crate) fn rebind(&mut self, material: Material, desc: MaterialDesc) {
+        self.validate(&desc);
+        let previous = self.held(material).clone();
+        let at = material.index as usize;
+        let record = self.records[at];
+        self.pages[previous.page as usize].release(&record);
+        let page = self.page_for(&desc);
+        self.records[at] = self.pages[page as usize].record(&desc);
+        let held = held_of(page, &desc);
+        if previous.shadow.differs(held.shadow) {
+            self.shadow_dirty.push(material.index);
+        }
+        self.slots[at].held = Some(held);
+        self.watch(material.index);
+        self.touch(material.index);
+    }
+
     fn watch(&mut self, index: u32) {
         let watched = self.slots[index as usize]
             .held

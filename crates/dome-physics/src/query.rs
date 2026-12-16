@@ -33,7 +33,7 @@ pub fn raycast(
         "a ray of reach {max_distance} reaches nowhere",
     );
     let direction = direction.normalize();
-    crate::broad::with_broad(world, |broad, _| {
+    crate::broad::with_broad(world, |broad| {
         broad.ray(origin, direction, max_distance, &mut scratch.hit)
     });
     let mut best: Option<RayHit> = None;

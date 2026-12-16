@@ -1,6 +1,6 @@
 use crate::clip::{Property, Sample};
 use crate::layer::AnimationLayer;
-use dome_ecs::{AuthoredTransform, Entity, World};
+use dome_ecs::{AuthoredTransform, Column, Entity};
 use dome_material::{MATERIAL_PROPERTY_COUNT, MaterialOverride, MaterialProperty};
 use dome_math::{Quat, Transform, Vec3};
 
@@ -257,11 +257,10 @@ impl Pose {
 
     pub(crate) fn resolve(
         &mut self,
-        world: &World,
+        authored: Option<&Column<AuthoredTransform>>,
         layers: &[AnimationLayer],
     ) -> &[(Entity, Transform)] {
         self.stale = false;
-        let authored = world.column::<AuthoredTransform>();
         let mut targets = Vec::new();
         for layer in layers.iter().filter(|layer| layer.active()) {
             targets.extend_from_slice(layer.source().targets());
@@ -554,6 +553,7 @@ fn settle<T>(held: &mut Vec<Entity>, values: &[(Entity, T)], cleared: &mut Vec<E
 mod tests {
     use super::*;
     use dome_ecs::StateHasher;
+    use dome_ecs::World;
     use dome_material::MaterialProperty;
 
     fn digest(pose: &Pose) -> u64 {

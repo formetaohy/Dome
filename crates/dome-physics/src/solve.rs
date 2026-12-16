@@ -3,7 +3,7 @@ use crate::body::Body;
 use crate::joint_solver::{self, JointConstraint};
 use crate::link::JointBodies;
 use crate::solver::{self, Contact};
-use dome_ecs::World;
+use dome_ecs::WorldView;
 use dome_ecs::{State, StateHasher};
 
 #[derive(Default)]
@@ -60,7 +60,7 @@ impl Solve {
         solver::bounce(bodies, contacts);
     }
 
-    pub(crate) fn store(&mut self, world: &mut World) {
+    pub(crate) fn store(&mut self, world: &mut WorldView) {
         for at in 0..self.constraints.len() {
             let (entity, mut joint) = self.joints[at];
             joint.set_cache(self.constraints[at].cache());
