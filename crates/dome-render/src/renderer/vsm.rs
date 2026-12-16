@@ -1130,6 +1130,31 @@ mod tests {
     }
 
     #[test]
+    fn grace_display_recovers_from_multi_frame_glitches() {
+        let settled = |width: usize| {
+            let mut shown = Some(1.0f32);
+            for _ in 0..20 {
+                shown = Some(smooth_grace_display(shown, 1));
+            }
+            for _ in 0..width {
+                shown = Some(smooth_grace_display(shown, 4));
+            }
+            let peak = shown.unwrap().round() as u32;
+            let mut recovered = 0usize;
+            while shown.unwrap().round() as u32 != 1 && recovered < 30 {
+                shown = Some(smooth_grace_display(shown, 1));
+                recovered += 1;
+            }
+            assert_eq!(shown.unwrap().round() as u32, 1, "width {width} settles");
+            (peak, recovered)
+        };
+        let cases = [(1, 2, 1), (2, 2, 4), (3, 2, 5), (4, 3, 6), (5, 3, 7)];
+        for (width, peak, recovered) in cases {
+            assert_eq!(settled(width), (peak, recovered), "a {width} frame glitch",);
+        }
+    }
+
+    #[test]
     fn cascade_and_point_ranges_expire_independently() {
         let mut table = vec![(5 << 16) | 1, 0, (5 << 16) | 2, 0];
         let mut reverse = vec![0, 2, -1, -1];

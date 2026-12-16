@@ -170,6 +170,44 @@ impl Registry {
         if runtime.access != RuntimeAccess::Writable {
             return Err(format!("the runtime property {name}.{field} is read-only"));
         }
+        let property = match axis {
+            None => format!("{name}.{field}"),
+            Some(Axis::X) => format!("{name}.{field}.x"),
+            Some(Axis::Y) => format!("{name}.{field}.y"),
+            Some(Axis::Z) => format!("{name}.{field}.z"),
+        };
+        crate::validate::check_field(
+            runtime.kind,
+            runtime.range,
+            runtime.domain,
+            runtime.references,
+            value,
+            axis,
+            &format!("the runtime property {property}"),
+        )?;
+        if !runtime.references.is_empty() {
+            let id = value.text()?;
+            if !id.is_empty() {
+                let nodes = world.resource::<crate::install::NodeMap>().ok_or_else(|| {
+                    format!("the runtime holds no scene to resolve the {name}.{field} {id}")
+                })?;
+                if !runtime
+                    .references
+                    .iter()
+                    .any(|kind| nodes.scene().holds_reference(*kind, id))
+                {
+                    let names = runtime
+                        .references
+                        .iter()
+                        .map(|kind| kind.name())
+                        .collect::<Vec<_>>()
+                        .join(" or ");
+                    return Err(format!(
+                        "the runtime property {name}.{field} names the {names} {id}, which the scene does not hold"
+                    ));
+                }
+            }
+        }
         (registration.write_world)(world, entity, field, axis, value)
     }
 }
@@ -188,6 +226,7 @@ impl Schema for Registry {
         let registration = self
             .registration(name)
             .ok_or_else(|| format!("{what} holds the unknown component {name}"))?;
+        crate::validate::check_component_toml(registration.spec, &value, what)?;
         (registration.parse)(value, what)
     }
 

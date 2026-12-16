@@ -290,29 +290,40 @@ impl Input {
     }
 }
 
-pub const BUTTON_NAMES: &[&str] = &["Left", "Right", "Middle", "Back", "Forward"];
+const BUTTONS: [(&str, MouseButton); 5] = [
+    ("Left", MouseButton::Left),
+    ("Right", MouseButton::Right),
+    ("Middle", MouseButton::Middle),
+    ("Back", MouseButton::Back),
+    ("Forward", MouseButton::Forward),
+];
+
+const fn button_names() -> [&'static str; 5] {
+    let mut names = [""; 5];
+    let mut index = 0;
+    while index < 5 {
+        names[index] = BUTTONS[index].0;
+        index += 1;
+    }
+    names
+}
+
+pub const BUTTON_NAMES: &[&str] = &button_names();
 
 pub fn button_name(button: MouseButton) -> String {
+    if let Some((name, _)) = BUTTONS.iter().find(|(_, held)| *held == button) {
+        return String::from(*name);
+    }
     match button {
-        MouseButton::Left => String::from("Left"),
-        MouseButton::Right => String::from("Right"),
-        MouseButton::Middle => String::from("Middle"),
-        MouseButton::Back => String::from("Back"),
-        MouseButton::Forward => String::from("Forward"),
         MouseButton::Other(code) => format!("Other({code})"),
+        other => panic!("the mouse button {other:?} holds no name"),
     }
 }
 
 pub fn button_code(name: &str) -> Option<MouseButton> {
-    Some(match name {
-        "Left" => MouseButton::Left,
-        "Right" => MouseButton::Right,
-        "Middle" => MouseButton::Middle,
-        "Back" => MouseButton::Back,
-        "Forward" => MouseButton::Forward,
-        _ => {
-            let code = name.strip_prefix("Other(")?.strip_suffix(')')?;
-            MouseButton::Other(code.parse().ok()?)
-        }
-    })
+    if let Some((_, button)) = BUTTONS.iter().find(|(held, _)| *held == name) {
+        return Some(*button);
+    }
+    let code = name.strip_prefix("Other(")?.strip_suffix(')')?;
+    Some(MouseButton::Other(code.parse().ok()?))
 }

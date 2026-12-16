@@ -39,6 +39,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
+    observed_derived: &[],
     observed_conditions: &[],
     reach: Reach::None,
 };
@@ -96,33 +97,23 @@ impl SceneComponent for AudioCompressorRef {
             }
             "threshold_db" => {
                 no_axis(axis, "the audio compressor threshold")?;
-                let threshold = number(value, "the audio compressor threshold")?;
-                check_threshold(threshold)?;
-                self.threshold_db = threshold;
+                self.threshold_db = number(value, "the audio compressor threshold")?;
             }
             "ratio" => {
                 no_axis(axis, "the audio compressor ratio")?;
-                let ratio = number(value, "the audio compressor ratio")?;
-                check_ratio(ratio)?;
-                self.ratio = ratio;
+                self.ratio = number(value, "the audio compressor ratio")?;
             }
             "attack_ms" => {
                 no_axis(axis, "the audio compressor attack")?;
-                let attack = number(value, "the audio compressor attack")?;
-                check_attack(attack)?;
-                self.attack_ms = attack;
+                self.attack_ms = number(value, "the audio compressor attack")?;
             }
             "release_ms" => {
                 no_axis(axis, "the audio compressor release")?;
-                let release = number(value, "the audio compressor release")?;
-                check_release(release)?;
-                self.release_ms = release;
+                self.release_ms = number(value, "the audio compressor release")?;
             }
             "makeup_db" => {
                 no_axis(axis, "the audio compressor makeup")?;
-                let makeup = number(value, "the audio compressor makeup")?;
-                check_makeup(makeup)?;
-                self.makeup_db = makeup;
+                self.makeup_db = number(value, "the audio compressor makeup")?;
             }
             _ => return Err(format!("the audio compressor holds no property {field}")),
         }
@@ -170,13 +161,7 @@ impl SceneComponent for AudioCompressorRef {
     }
 
     fn validate(&self, scene: &Scene, node: &str) -> Result<(), String> {
-        require_bus(scene, node, "audio compressor")?;
-        check_threshold(self.threshold_db)?;
-        check_ratio(self.ratio)?;
-        check_attack(self.attack_ms)?;
-        check_release(self.release_ms)?;
-        check_makeup(self.makeup_db)?;
-        Ok(())
+        require_bus(scene, node, "audio compressor")
     }
 
     fn create(_scene: &Scene) -> Result<Self, String> {
@@ -242,33 +227,23 @@ impl SceneComponent for AudioCompressorRef {
             }
             "threshold_db" => {
                 no_axis(axis, "the audio compressor threshold")?;
-                let threshold = number(value, "the audio compressor threshold")?;
-                check_threshold(threshold)?;
-                compressor.set_threshold_db(threshold);
+                compressor.set_threshold_db(number(value, "the audio compressor threshold")?);
             }
             "ratio" => {
                 no_axis(axis, "the audio compressor ratio")?;
-                let ratio = number(value, "the audio compressor ratio")?;
-                check_ratio(ratio)?;
-                compressor.set_ratio(ratio);
+                compressor.set_ratio(number(value, "the audio compressor ratio")?);
             }
             "attack_ms" => {
                 no_axis(axis, "the audio compressor attack")?;
-                let attack = number(value, "the audio compressor attack")?;
-                check_attack(attack)?;
-                compressor.set_attack_ms(attack);
+                compressor.set_attack_ms(number(value, "the audio compressor attack")?);
             }
             "release_ms" => {
                 no_axis(axis, "the audio compressor release")?;
-                let release = number(value, "the audio compressor release")?;
-                check_release(release)?;
-                compressor.set_release_ms(release);
+                compressor.set_release_ms(number(value, "the audio compressor release")?);
             }
             "makeup_db" => {
                 no_axis(axis, "the audio compressor makeup")?;
-                let makeup = number(value, "the audio compressor makeup")?;
-                check_makeup(makeup)?;
-                compressor.set_makeup_db(makeup);
+                compressor.set_makeup_db(number(value, "the audio compressor makeup")?);
             }
             _ => {
                 return Err(format!(
@@ -279,24 +254,4 @@ impl SceneComponent for AudioCompressorRef {
         world.insert(entity, compressor);
         Ok(())
     }
-}
-
-fn check_threshold(threshold: f32) -> Result<(), String> {
-    SPEC.check_number("threshold_db", threshold, "the audio compressor")
-}
-
-fn check_ratio(ratio: f32) -> Result<(), String> {
-    SPEC.check_number("ratio", ratio, "the audio compressor")
-}
-
-fn check_attack(attack: f32) -> Result<(), String> {
-    SPEC.check_number("attack_ms", attack, "the audio compressor")
-}
-
-fn check_release(release: f32) -> Result<(), String> {
-    SPEC.check_number("release_ms", release, "the audio compressor")
-}
-
-fn check_makeup(makeup: f32) -> Result<(), String> {
-    SPEC.check_number("makeup_db", makeup, "the audio compressor")
 }

@@ -42,6 +42,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
+    observed_derived: &[],
     observed_conditions: &[],
     reach: Reach::Node,
 };
@@ -74,9 +75,7 @@ impl SceneComponent for MeshRef {
                 Ok(Effect::Structure)
             }
             "tint" => {
-                let tint = with_axis(self.tint, axis, value, "the tint")?;
-                SPEC.check_vector("tint", tint, "the mesh")?;
-                self.tint = tint;
+                self.tint = with_axis(self.tint, axis, value, "the tint")?;
                 Ok(Effect::Value)
             }
             _ => Err(format!("the mesh holds no property {field}")),
@@ -183,7 +182,6 @@ impl SceneComponent for MeshRef {
         let what = format!("the mesh of node {node}");
         self.mesh.validate(scene, &what)?;
         self.material.validate(scene, &what)?;
-        SPEC.check_vector("tint", self.tint, &what)?;
         for (at, instance) in self.instances.iter().enumerate() {
             SPEC.check_vector(
                 "tint",
@@ -193,9 +191,6 @@ impl SceneComponent for MeshRef {
             dome_scene::transform::validate(&instance.transform).map_err(|error| {
                 format!("the mesh of node {node} holds the instance {at} {error}")
             })?;
-        }
-        if let Some(weights) = &self.morph_weights {
-            SPEC.check_numbers("morph_weights", weights, &what)?;
         }
         Ok(())
     }
@@ -320,9 +315,7 @@ impl SceneComponent for MeshRef {
         let mut instance = *world
             .get::<MeshInstance>(entity)
             .ok_or_else(|| format!("the runtime node {} renders no mesh", entity.index()))?;
-        let tint = with_axis(instance.tint, axis, value, "the tint")?;
-        SPEC.check_vector("tint", tint, "the mesh")?;
-        instance.tint = tint;
+        instance.tint = with_axis(instance.tint, axis, value, "the tint")?;
         world.insert(entity, instance);
         Ok(())
     }

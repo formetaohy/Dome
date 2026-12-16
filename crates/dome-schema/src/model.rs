@@ -118,62 +118,9 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
     let mut materials = used_materials
         .iter()
         .map(|index| {
-            let material = &held.materials[*index];
             MaterialEntry::new(
                 material_id(*index),
-                MaterialAsset {
-                    base_color: material.base_color,
-                    alpha: material.alpha,
-                    alpha_mode: alpha_mode(material.alpha_mode),
-                    alpha_cutoff: material.alpha_cutoff,
-                    double_sided: material.double_sided,
-                    base_color_image: material.base_color_texture.map(&texture),
-                    metallic: material.metallic,
-                    roughness: material.roughness,
-                    metallic_roughness_image: material.metallic_roughness_texture.map(&texture),
-                    normal_image: material.normal_texture.map(&texture),
-                    normal_scale: material.normal_scale,
-                    occlusion_image: material.occlusion_texture.map(&texture),
-                    occlusion_strength: material.occlusion_strength,
-                    emissive: material.emissive,
-                    emissive_image: material.emissive_texture.map(&texture),
-                    emissive_strength: material.emissive_strength,
-                    dielectric: material.dielectric,
-                    specular: material.specular,
-                    specular_color: material.specular_color,
-                    specular_color_image: material.specular_color_texture.map(&texture),
-                    specular_image: material.specular_texture.map(&texture),
-                    unlit: material.unlit,
-                    clearcoat: material.clearcoat,
-                    clearcoat_roughness: material.clearcoat_roughness,
-                    clearcoat_image: material.clearcoat_texture.map(&texture),
-                    clearcoat_roughness_image: material.clearcoat_roughness_texture.map(&texture),
-                    clearcoat_normal_image: material.clearcoat_normal_texture.map(&texture),
-                    clearcoat_normal_scale: material.clearcoat_normal_scale,
-                    sheen_color: material.sheen_color,
-                    sheen_roughness: material.sheen_roughness,
-                    sheen_color_image: material.sheen_color_texture.map(&texture),
-                    sheen_roughness_image: material.sheen_roughness_texture.map(&texture),
-                    anisotropy: material.anisotropy,
-                    anisotropy_rotation: material.anisotropy_rotation,
-                    anisotropy_image: material.anisotropy_texture.map(&texture),
-                    ior: material.ior,
-                    transmission: material.transmission,
-                    transmission_image: material.transmission_texture.map(&texture),
-                    thickness: material.thickness,
-                    thickness_image: material.thickness_texture.map(&texture),
-                    attenuation_color: material.attenuation_color,
-                    attenuation_distance: material.attenuation_distance,
-                    iridescence: material.iridescence,
-                    iridescence_ior: material.iridescence_ior,
-                    iridescence_thickness_minimum: material.iridescence_thickness_minimum,
-                    iridescence_thickness_maximum: material.iridescence_thickness_maximum,
-                    iridescence_image: material.iridescence_texture.map(&texture),
-                    iridescence_thickness_image: material
-                        .iridescence_thickness_texture
-                        .map(&texture),
-                    dispersion: material.dispersion,
-                },
+                material_asset(&held.materials[*index], &texture),
             )
         })
         .collect::<Vec<_>>();
@@ -471,6 +418,63 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
         animations,
         nodes,
     })
+}
+
+fn material_asset(
+    material: &dome_gltf::Material,
+    texture: &impl Fn(TextureSlot) -> MaterialTexture,
+) -> MaterialAsset {
+    MaterialAsset {
+        base_color: material.base_color,
+        alpha: material.alpha,
+        alpha_mode: alpha_mode(material.alpha_mode),
+        alpha_cutoff: material.alpha_cutoff,
+        double_sided: material.double_sided,
+        base_color_image: material.base_color_texture.map(texture),
+        metallic: material.metallic,
+        roughness: material.roughness,
+        metallic_roughness_image: material.metallic_roughness_texture.map(texture),
+        normal_image: material.normal_texture.map(texture),
+        normal_scale: material.normal_scale,
+        occlusion_image: material.occlusion_texture.map(texture),
+        occlusion_strength: material.occlusion_strength,
+        emissive: material.emissive,
+        emissive_image: material.emissive_texture.map(texture),
+        emissive_strength: material.emissive_strength,
+        dielectric: material.dielectric,
+        specular: material.specular,
+        specular_color: material.specular_color,
+        specular_color_image: material.specular_color_texture.map(texture),
+        specular_image: material.specular_texture.map(texture),
+        unlit: material.unlit,
+        clearcoat: material.clearcoat,
+        clearcoat_roughness: material.clearcoat_roughness,
+        clearcoat_image: material.clearcoat_texture.map(texture),
+        clearcoat_roughness_image: material.clearcoat_roughness_texture.map(texture),
+        clearcoat_normal_image: material.clearcoat_normal_texture.map(texture),
+        clearcoat_normal_scale: material.clearcoat_normal_scale,
+        sheen_color: material.sheen_color,
+        sheen_roughness: material.sheen_roughness,
+        sheen_color_image: material.sheen_color_texture.map(texture),
+        sheen_roughness_image: material.sheen_roughness_texture.map(texture),
+        anisotropy: material.anisotropy,
+        anisotropy_rotation: material.anisotropy_rotation,
+        anisotropy_image: material.anisotropy_texture.map(texture),
+        ior: material.ior,
+        transmission: material.transmission,
+        transmission_image: material.transmission_texture.map(texture),
+        thickness: material.thickness,
+        thickness_image: material.thickness_texture.map(texture),
+        attenuation_color: material.attenuation_color,
+        attenuation_distance: material.attenuation_distance,
+        iridescence: material.iridescence,
+        iridescence_ior: material.iridescence_ior,
+        iridescence_thickness_minimum: material.iridescence_thickness_minimum,
+        iridescence_thickness_maximum: material.iridescence_thickness_maximum,
+        iridescence_image: material.iridescence_texture.map(texture),
+        iridescence_thickness_image: material.iridescence_thickness_texture.map(texture),
+        dispersion: material.dispersion,
+    }
 }
 
 fn index_u32(index: usize, what: &str) -> u32 {
@@ -874,6 +878,87 @@ mod tests {
         assert_eq!(first.tint, Vec3::new(1.0, 0.5, 0.25));
         assert_eq!(expansion.nodes[1].transform().translation.x, 2.0);
         assert_eq!(expansion.nodes[2].transform().scale.x, 2.0);
+    }
+
+    #[test]
+    fn gltf_slots_align_with_asset_textures() {
+        use dome_gltf::{TextureCoordinate, TextureSlot, TextureTransform};
+        let slot = |texture: usize| {
+            Some(TextureSlot {
+                texture,
+                coordinate: TextureCoordinate::First,
+                transform: TextureTransform::IDENTITY,
+            })
+        };
+        let material = dome_gltf::Material {
+            base_color: Vec3::ONE,
+            alpha: 1.0,
+            alpha_mode: dome_gltf::AlphaMode::Opaque,
+            alpha_cutoff: 0.5,
+            double_sided: false,
+            base_color_texture: slot(0),
+            metallic: 0.0,
+            roughness: 0.5,
+            metallic_roughness_texture: slot(1),
+            normal_texture: slot(2),
+            normal_scale: 1.0,
+            occlusion_texture: slot(3),
+            occlusion_strength: 1.0,
+            emissive: Vec3::ZERO,
+            emissive_texture: slot(4),
+            emissive_strength: 1.0,
+            dielectric: 0.04,
+            specular: 1.0,
+            specular_color: Vec3::ONE,
+            specular_color_texture: slot(16),
+            specular_texture: slot(5),
+            unlit: false,
+            clearcoat: 0.0,
+            clearcoat_roughness: 0.0,
+            clearcoat_texture: slot(6),
+            clearcoat_roughness_texture: slot(7),
+            clearcoat_normal_texture: slot(8),
+            clearcoat_normal_scale: 1.0,
+            sheen_color: Vec3::ZERO,
+            sheen_roughness: 0.0,
+            sheen_color_texture: slot(9),
+            sheen_roughness_texture: slot(10),
+            anisotropy: 0.0,
+            anisotropy_rotation: 0.0,
+            anisotropy_texture: slot(11),
+            ior: 1.5,
+            transmission: 0.0,
+            transmission_texture: slot(12),
+            thickness: 0.0,
+            thickness_texture: slot(13),
+            attenuation_color: Vec3::ONE,
+            attenuation_distance: f32::INFINITY,
+            iridescence: 0.0,
+            iridescence_texture: slot(14),
+            iridescence_ior: 1.3,
+            iridescence_thickness_minimum: 100.0,
+            iridescence_thickness_maximum: 400.0,
+            iridescence_thickness_texture: slot(15),
+            dispersion: 0.0,
+        };
+        for (at, held) in material.slots().iter().enumerate() {
+            assert_eq!(
+                held.expect("every slot is filled").texture,
+                at,
+                "glTF slot {at}",
+            );
+        }
+        let texture = |held: TextureSlot| {
+            MaterialTexture::new(dome_scene::ImageId::new(format!("t{}", held.texture)))
+        };
+        let asset = material_asset(&material, &texture);
+        for (at, held) in asset.textures().iter().enumerate() {
+            assert_eq!(
+                held.as_ref().expect("every slot is filled").image.as_str(),
+                format!("t{at}"),
+                "asset slot {at}",
+            );
+        }
     }
 
     #[test]

@@ -77,6 +77,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     ],
     runtime_fields: &[],
     observed_fields: OBSERVED_FIELDS,
+    observed_derived: &[],
     observed_conditions: OBSERVED_CONDITIONS,
     reach: Reach::None,
 };
@@ -138,44 +139,30 @@ impl SceneComponent for ColliderRef {
             }
             "radius" => {
                 no_axis(axis, "the collider radius")?;
-                let radius = number(value, "the collider radius")?;
-                SPEC.check_number("radius", radius, "the collider")?;
-                self.radius = radius;
+                self.radius = number(value, "the collider radius")?;
             }
             "half_extents" => {
-                let half_extents =
+                self.half_extents =
                     with_axis(self.half_extents, axis, value, "the collider half extents")?;
-                SPEC.check_vector("half_extents", half_extents, "the collider")?;
-                self.half_extents = half_extents;
             }
             "half_height" => {
                 no_axis(axis, "the collider half height")?;
-                let half_height = number(value, "the collider half height")?;
-                SPEC.check_number("half_height", half_height, "the collider")?;
-                self.half_height = half_height;
+                self.half_height = number(value, "the collider half height")?;
             }
             "center" => {
-                let center = with_axis(self.center, axis, value, "the collider center")?;
-                SPEC.check_vector("center", center, "the collider")?;
-                self.center = center;
+                self.center = with_axis(self.center, axis, value, "the collider center")?;
             }
             "friction" => {
                 no_axis(axis, "the collider friction")?;
-                let friction = number(value, "the collider friction")?;
-                SPEC.check_number("friction", friction, "the collider")?;
-                self.friction = friction;
+                self.friction = number(value, "the collider friction")?;
             }
             "rolling_friction" => {
                 no_axis(axis, "the collider rolling friction")?;
-                let rolling = number(value, "the collider rolling friction")?;
-                SPEC.check_number("rolling_friction", rolling, "the collider")?;
-                self.rolling_friction = rolling;
+                self.rolling_friction = number(value, "the collider rolling friction")?;
             }
             "restitution" => {
                 no_axis(axis, "the collider restitution")?;
-                let restitution = number(value, "the collider restitution")?;
-                SPEC.check_number("restitution", restitution, "the collider")?;
-                self.restitution = restitution;
+                self.restitution = number(value, "the collider restitution")?;
             }
             "sensor" => {
                 no_axis(axis, "the collider sensor")?;
@@ -286,20 +273,6 @@ impl SceneComponent for ColliderRef {
                 "the collider of node {node} shares its transform with an animation",
             ));
         }
-        let what = format!("the collider of node {node}");
-        for (field, value) in [
-            ("radius", self.radius),
-            ("half_height", self.half_height),
-            ("friction", self.friction),
-            ("rolling_friction", self.rolling_friction),
-            ("restitution", self.restitution),
-        ] {
-            SPEC.check_number(field, value, &what)?;
-        }
-        SPEC.check_vector("half_extents", self.half_extents, &what)?;
-        SPEC.check_vector("center", self.center, &what)?;
-        SPEC.check_whole("layer", u64::from(self.layer), &what)?;
-        SPEC.check_whole("mask", u64::from(self.mask), &what)?;
         if self.shape == ShapeKind::Mesh {
             let mesh = self
                 .mesh

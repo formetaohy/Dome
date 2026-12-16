@@ -175,6 +175,7 @@ impl Entry {
             range: field.range,
             domain: field.domain,
             references: field.references,
+            allow_empty: false,
         })));
         if self.required.is_some() {
             fields.push(("objects", strings(&self.objects)));
@@ -488,6 +489,7 @@ pub fn entry_fields(name: &str) -> Vec<FieldMetadata<'static>> {
             range: field.range,
             domain: field.domain,
             references: field.references,
+            allow_empty: false,
         })
         .collect()
 }

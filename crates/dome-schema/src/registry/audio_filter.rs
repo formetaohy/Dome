@@ -32,6 +32,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
+    observed_derived: &[],
     observed_conditions: &[],
     reach: Reach::None,
 };
@@ -98,21 +99,15 @@ impl SceneComponent for AudioFilterRef {
             }
             "frequency" => {
                 no_axis(axis, "the audio filter frequency")?;
-                let frequency = number(value, "the audio filter frequency")?;
-                check_frequency(frequency)?;
-                self.frequency = frequency;
+                self.frequency = number(value, "the audio filter frequency")?;
             }
             "q" => {
                 no_axis(axis, "the audio filter q")?;
-                let q = number(value, "the audio filter q")?;
-                check_q(q)?;
-                self.q = q;
+                self.q = number(value, "the audio filter q")?;
             }
             "gain_db" => {
                 no_axis(axis, "the audio filter gain")?;
-                let gain = number(value, "the audio filter gain")?;
-                check_gain(gain)?;
-                self.gain_db = gain;
+                self.gain_db = number(value, "the audio filter gain")?;
             }
             _ => return Err(format!("the audio filter holds no property {field}")),
         }
@@ -158,11 +153,7 @@ impl SceneComponent for AudioFilterRef {
     }
 
     fn validate(&self, scene: &Scene, node: &str) -> Result<(), String> {
-        require_bus(scene, node, "audio filter")?;
-        check_frequency(self.frequency)?;
-        check_q(self.q)?;
-        check_gain(self.gain_db)?;
-        Ok(())
+        require_bus(scene, node, "audio filter")
     }
 
     fn create(_scene: &Scene) -> Result<Self, String> {
@@ -228,21 +219,15 @@ impl SceneComponent for AudioFilterRef {
             }
             "frequency" => {
                 no_axis(axis, "the audio filter frequency")?;
-                let frequency = number(value, "the audio filter frequency")?;
-                check_frequency(frequency)?;
-                filter.set_frequency(frequency);
+                filter.set_frequency(number(value, "the audio filter frequency")?);
             }
             "q" => {
                 no_axis(axis, "the audio filter q")?;
-                let q = number(value, "the audio filter q")?;
-                check_q(q)?;
-                filter.set_q(q);
+                filter.set_q(number(value, "the audio filter q")?);
             }
             "gain_db" => {
                 no_axis(axis, "the audio filter gain")?;
-                let gain = number(value, "the audio filter gain")?;
-                check_gain(gain)?;
-                filter.set_gain_db(gain);
+                filter.set_gain_db(number(value, "the audio filter gain")?);
             }
             _ => {
                 return Err(format!(
@@ -253,16 +238,4 @@ impl SceneComponent for AudioFilterRef {
         world.insert(entity, filter);
         Ok(())
     }
-}
-
-fn check_frequency(frequency: f32) -> Result<(), String> {
-    SPEC.check_number("frequency", frequency, "the audio filter")
-}
-
-fn check_q(q: f32) -> Result<(), String> {
-    SPEC.check_number("q", q, "the audio filter")
-}
-
-fn check_gain(gain: f32) -> Result<(), String> {
-    SPEC.check_number("gain_db", gain, "the audio filter")
 }

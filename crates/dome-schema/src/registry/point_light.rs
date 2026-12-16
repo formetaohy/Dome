@@ -18,13 +18,6 @@ static RUNTIME_FIELDS: &[RuntimeField] = &[
 ];
 static OBSERVED_FIELDS: &[&str] = &["color", "intensity", "range"];
 
-fn check(color: Vec3, intensity: f32, range: f32, what: &str) -> Result<(), String> {
-    SPEC.check_vector("color", color, what)?;
-    SPEC.check_number("intensity", intensity, what)?;
-    SPEC.check_number("range", range, what)?;
-    Ok(())
-}
-
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "point_light",
     required: false,
@@ -35,6 +28,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
+    observed_derived: &[],
     observed_conditions: &[],
     reach: Reach::World,
 };
@@ -58,17 +52,14 @@ impl SceneComponent for PointLight {
         match field {
             "color" => {
                 color = with_axis(color, axis, value, "the light color")?;
-                SPEC.check_vector("color", color, "the point light")?;
             }
             "intensity" => {
                 no_axis(axis, "the light intensity")?;
                 intensity = number(value, "the point light intensity")?;
-                SPEC.check_number("intensity", intensity, "the point light")?;
             }
             "range" => {
                 no_axis(axis, "the light range")?;
                 range = number(value, "the point light range")?;
-                SPEC.check_number("range", range, "the point light")?;
             }
             _ => return Err(format!("the point light holds no property {field}")),
         }
@@ -99,15 +90,6 @@ impl SceneComponent for PointLight {
         world.insert(entity, *self);
     }
 
-    fn validate(&self, _scene: &Scene, node: &str) -> Result<(), String> {
-        check(
-            self.color,
-            self.intensity,
-            self.range,
-            &format!("the point light of node {node}"),
-        )
-    }
-
     fn create(_scene: &Scene) -> Result<Self, String> {
         Ok(Self::new(Vec3::ONE, 20.0, 10.0))
     }
@@ -125,7 +107,6 @@ impl SceneComponent for PointLight {
             .take("range")?
             .f32_value(&format!("the range of {what}"))?;
         fields.done()?;
-        check(color, intensity, range, what)?;
         Ok(Self::new(color, intensity, range))
     }
 

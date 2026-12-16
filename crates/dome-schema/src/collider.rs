@@ -12,7 +12,19 @@ pub enum ShapeKind {
 }
 
 impl ShapeKind {
-    pub const NAMES: &'static [&'static str] = &["sphere", "cuboid", "capsule", "mesh"];
+    pub const ALL: [Self; 4] = [Self::Sphere, Self::Cuboid, Self::Capsule, Self::Mesh];
+    pub const NAMES: &'static [&'static str] = &Self::names();
+
+    const fn names() -> [&'static str; 4] {
+        let all = Self::ALL;
+        let mut names = [""; 4];
+        let mut index = 0;
+        while index < 4 {
+            names[index] = all[index].name();
+            index += 1;
+        }
+        names
+    }
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -24,13 +36,7 @@ impl ShapeKind {
     }
 
     pub fn of(name: &str) -> Option<Self> {
-        match name {
-            "sphere" => Some(Self::Sphere),
-            "cuboid" => Some(Self::Cuboid),
-            "capsule" => Some(Self::Capsule),
-            "mesh" => Some(Self::Mesh),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|held| held.name() == name)
     }
 }
 

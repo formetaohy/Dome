@@ -6,36 +6,11 @@ use dome_schema::SchemaFragment;
 use dome_toml::{Fields, Toml, floats};
 use dome_window::{
     FrameEdges, Gesture, GestureKind, InputState, KeyCode, MouseButton, Pointer, PointerSource,
-    Preedit, TouchPhase, button_code, button_name, key_code, key_name,
+    Preedit, button_code, button_name, key_code, key_name, touch_phase_name, touch_phase_of,
 };
 use std::path::Path;
 
 const FORMAT: &str = "dome_journal";
-const ROOT_FIELDS: &[&str] = &["format", "fixed_nanos", "steps"];
-const STEP_FIELDS: &[&str] = &[
-    "keys",
-    "buttons",
-    "cursor",
-    "pointer",
-    "pointer_pressed",
-    "touches",
-    "modifiers",
-    "focused",
-    "preedit",
-    "preedit_cursor",
-    "pressed",
-    "released",
-    "buttons_pressed",
-    "buttons_released",
-    "text",
-    "cursor_delta",
-    "scroll",
-    "scroll_phase",
-    "gestures",
-    "digest",
-];
-const TOUCH_FIELDS: &[&str] = &["id", "x", "y"];
-const GESTURE_FIELDS: &[&str] = &["kind", "delta", "phase"];
 
 fn strings(values: &[&str]) -> Toml {
     Toml::array(values.iter().map(|value| Toml::string(*value)).collect())
@@ -60,7 +35,7 @@ static JOURNAL_ENUMS: &[dome_scene::EnumDomain] = &[
     },
 ];
 
-fn field(
+const fn field(
     name: &'static str,
     kind: FieldType,
     range: Option<FieldRange>,
@@ -72,33 +47,126 @@ fn field(
         range,
         domain,
         references: &[],
+        allow_empty: false,
     }
 }
 
-fn text(name: &'static str) -> FieldMetadata<'static> {
+const fn text(name: &'static str) -> FieldMetadata<'static> {
     field(name, FieldType::Text, None, None)
 }
 
-fn domain_text(name: &'static str, domain: &'static str) -> FieldMetadata<'static> {
+const fn domain_text(name: &'static str, domain: &'static str) -> FieldMetadata<'static> {
     field(name, FieldType::Text, None, Some(domain))
 }
 
-fn number(name: &'static str) -> FieldMetadata<'static> {
+const fn optional_domain_text(name: &'static str, domain: &'static str) -> FieldMetadata<'static> {
+    FieldMetadata {
+        name,
+        kind: FieldType::Text,
+        range: None,
+        domain: Some(domain),
+        references: &[],
+        allow_empty: true,
+    }
+}
+
+const fn texts(name: &'static str, domain: Option<&'static str>) -> FieldMetadata<'static> {
+    field(name, FieldType::Texts(LengthRange::any()), None, domain)
+}
+
+const fn number(name: &'static str) -> FieldMetadata<'static> {
     field(name, FieldType::Number, Some(FieldRange::finite()), None)
 }
 
+const fn vector(name: &'static str) -> FieldMetadata<'static> {
+    field(
+        name,
+        FieldType::Vector(VectorSize::Two),
+        Some(FieldRange::finite()),
+        None,
+    )
+}
+
+const OBJECTS: FieldType = FieldType::Objects(LengthRange::any());
+const PAIR: FieldType = FieldType::Numbers(LengthRange::at_most(2).multiple_of(2));
+
+const ROOT_META: [FieldMetadata<'static>; 3] = [
+    text("format"),
+    field(
+        "fixed_nanos",
+        FieldType::Whole,
+        Some(FieldRange::positive()),
+        None,
+    ),
+    field("steps", OBJECTS, None, None),
+];
+
+const STEP_META: [FieldMetadata<'static>; 20] = [
+    texts("keys", Some("key")),
+    texts("buttons", Some("mouse_button")),
+    field("cursor", PAIR, Some(FieldRange::finite()), None),
+    text("pointer"),
+    field("pointer_pressed", FieldType::Bool, None, None),
+    field("touches", OBJECTS, None, None),
+    field(
+        "modifiers",
+        FieldType::Whole,
+        Some(FieldRange::non_negative()),
+        None,
+    ),
+    field("focused", FieldType::Bool, None, None),
+    text("preedit"),
+    field(
+        "preedit_cursor",
+        PAIR,
+        Some(FieldRange::non_negative()),
+        None,
+    ),
+    texts("pressed", Some("key")),
+    texts("released", Some("key")),
+    texts("buttons_pressed", Some("mouse_button")),
+    texts("buttons_released", Some("mouse_button")),
+    text("text"),
+    vector("cursor_delta"),
+    vector("scroll"),
+    optional_domain_text("scroll_phase", "touch_phase"),
+    field("gestures", OBJECTS, None, None),
+    text("digest"),
+];
+
+const TOUCH_META: [FieldMetadata<'static>; 3] = [
+    field(
+        "id",
+        FieldType::Whole,
+        Some(FieldRange::non_negative()),
+        None,
+    ),
+    number("x"),
+    number("y"),
+];
+
+const GESTURE_META: [FieldMetadata<'static>; 3] = [
+    domain_text("kind", "gesture_kind"),
+    vector("delta"),
+    domain_text("phase", "touch_phase"),
+];
+
+const fn names<const N: usize>(fields: &[FieldMetadata<'static>; N]) -> [&'static str; N] {
+    let mut names = [""; N];
+    let mut index = 0;
+    while index < N {
+        names[index] = fields[index].name;
+        index += 1;
+    }
+    names
+}
+
+const ROOT_FIELDS: &[&str] = &names(&ROOT_META);
+const STEP_FIELDS: &[&str] = &names(&STEP_META);
+const TOUCH_FIELDS: &[&str] = &names(&TOUCH_META);
+const GESTURE_FIELDS: &[&str] = &names(&GESTURE_META);
+
 pub fn journal_schema() -> SchemaFragment {
-    let objects = FieldType::Objects(LengthRange::any());
-    let root = [
-        text("format"),
-        field(
-            "fixed_nanos",
-            FieldType::Whole,
-            Some(FieldRange::positive()),
-            None,
-        ),
-        field("steps", objects, None, None),
-    ];
     let mut format_entries = vec![
         ("format", Toml::string(FORMAT)),
         ("fields", strings(ROOT_FIELDS)),
@@ -109,75 +177,17 @@ pub fn journal_schema() -> SchemaFragment {
             strings(&["journal.step", "journal.touch", "journal.gesture"]),
         ),
     ];
-    format_entries.extend(field_maps(root));
-    let format = Toml::object(format_entries);
-    let texts = |name, domain| field(name, FieldType::Texts(LengthRange::any()), None, domain);
-    let vector = |name| {
-        field(
-            name,
-            FieldType::Vector(VectorSize::Two),
-            Some(FieldRange::finite()),
-            None,
-        )
-    };
-    let pair = FieldType::Numbers(LengthRange::at_most(2).multiple_of(2));
-    let step = [
-        texts("keys", Some("key")),
-        texts("buttons", Some("mouse_button")),
-        field("cursor", pair, Some(FieldRange::finite()), None),
-        text("pointer"),
-        field("pointer_pressed", FieldType::Bool, None, None),
-        field("touches", objects, None, None),
-        field(
-            "modifiers",
-            FieldType::Whole,
-            Some(FieldRange::non_negative()),
-            None,
-        ),
-        field("focused", FieldType::Bool, None, None),
-        text("preedit"),
-        field(
-            "preedit_cursor",
-            FieldType::Numbers(LengthRange::at_most(2).multiple_of(2)),
-            Some(FieldRange::non_negative()),
-            None,
-        ),
-        texts("pressed", Some("key")),
-        texts("released", Some("key")),
-        texts("buttons_pressed", Some("mouse_button")),
-        texts("buttons_released", Some("mouse_button")),
-        text("text"),
-        vector("cursor_delta"),
-        vector("scroll"),
-        domain_text("scroll_phase", "touch_phase"),
-        field("gestures", objects, None, None),
-        text("digest"),
-    ];
-    let touch = [
-        field(
-            "id",
-            FieldType::Whole,
-            Some(FieldRange::non_negative()),
-            None,
-        ),
-        number("x"),
-        number("y"),
-    ];
-    let gesture = [
-        domain_text("kind", "gesture_kind"),
-        vector("delta"),
-        domain_text("phase", "touch_phase"),
-    ];
+    format_entries.extend(field_maps(ROOT_META));
     let empty_defaults = || Toml::object(std::iter::empty::<(&str, Toml)>());
     SchemaFragment::new(
         "journal",
-        format,
+        Toml::object(format_entries),
         vec![
-            described_object("journal.step", &step, STEP_FIELDS, empty_defaults()),
-            described_object("journal.touch", &touch, TOUCH_FIELDS, empty_defaults()),
+            described_object("journal.step", &STEP_META, STEP_FIELDS, empty_defaults()),
+            described_object("journal.touch", &TOUCH_META, TOUCH_FIELDS, empty_defaults()),
             described_object(
                 "journal.gesture",
-                &gesture,
+                &GESTURE_META,
                 GESTURE_FIELDS,
                 empty_defaults(),
             ),
@@ -242,7 +252,9 @@ impl Journal {
         let text = std::fs::read_to_string(path)
             .map_err(|error| format!("the journal {} reads no text: {error}", path.display()))?;
         let what = format!("the journal {}", path.display());
-        let mut fields = Fields::of(Toml::parse(&text, &what)?, what)?;
+        let document = Toml::parse(&text, &what)?;
+        dome_scene::check_object_fields(&ROOT_META, &document, JOURNAL_ENUMS, &what)?;
+        let mut fields = Fields::of(document, what)?;
         let format = fields
             .need("format")?
             .string_value("the format of a journal")?;
@@ -304,7 +316,7 @@ fn step_fields(step: &JournalStep) -> Vec<(&'static str, Toml)> {
         ("scroll", pair(edges.scroll)),
         (
             "scroll_phase",
-            Toml::string(edges.scroll_phase.map_or("", phase_name)),
+            Toml::string(edges.scroll_phase.map_or("", touch_phase_name)),
         ),
         ("gestures", gestures_of(&edges.gestures)),
         ("digest", Toml::string(format!("{:016x}", step.digest))),
@@ -317,6 +329,7 @@ fn step_fields(step: &JournalStep) -> Vec<(&'static str, Toml)> {
 }
 
 fn step_of(value: Toml, what: &str) -> Result<JournalStep, String> {
+    dome_scene::check_object_fields(&STEP_META, &value, JOURNAL_ENUMS, what)?;
     let mut fields = Fields::of(value, what)?;
     let keys = read_keys(fields.need("keys")?, what)?;
     let buttons = read_buttons(fields.need("buttons")?, what)?;
@@ -353,9 +366,14 @@ fn step_of(value: Toml, what: &str) -> Result<JournalStep, String> {
     let scroll = floats(fields.need("scroll")?, what)?;
     let scroll_phase = match fields.need("scroll_phase")?.string_value(what)?.as_str() {
         "" => None,
-        name => Some(
-            phase_of(name).ok_or_else(|| format!("{what} names the unknown touch phase {name}"))?,
-        ),
+        name => Some(dome_scene::parse_enum_field(
+            &STEP_META,
+            JOURNAL_ENUMS,
+            "scroll_phase",
+            Toml::string(name),
+            what,
+            touch_phase_of,
+        )?),
     };
     let gestures = read_gestures(fields.need("gestures")?, what)?;
     let digest = u64::from_str_radix(fields.need("digest")?.string_value(what)?.as_str(), 16)
@@ -442,9 +460,9 @@ fn gestures_of(gestures: &[Gesture]) -> Toml {
             .iter()
             .map(|gesture| {
                 Toml::object([
-                    ("kind", Toml::string(gesture_kind_name(gesture.kind))),
+                    ("kind", Toml::string(gesture.kind.name())),
                     ("delta", pair(gesture.delta)),
-                    ("phase", Toml::string(phase_name(gesture.phase))),
+                    ("phase", Toml::string(touch_phase_name(gesture.phase))),
                 ])
             })
             .collect(),
@@ -461,7 +479,9 @@ fn read_keys(value: Toml, what: &str) -> Result<Vec<KeyCode>, String> {
         .into_iter()
         .map(|key| {
             let name = key.string_value(what)?;
-            key_code(&name).ok_or_else(|| format!("{what} names the unknown key {name}"))
+            Ok(key_code(&name).unwrap_or_else(|| {
+                panic!("the schema domain key lists {name} which its parser rejects")
+            }))
         })
         .collect()
 }
@@ -472,7 +492,9 @@ fn read_buttons(value: Toml, what: &str) -> Result<Vec<MouseButton>, String> {
         .into_iter()
         .map(|button| {
             let name = button.string_value(what)?;
-            button_code(&name).ok_or_else(|| format!("{what} names the unknown button {name}"))
+            Ok(button_code(&name).unwrap_or_else(|| {
+                panic!("the schema domain mouse_button lists {name} which its parser rejects")
+            }))
         })
         .collect()
 }
@@ -519,6 +541,7 @@ fn read_touches(value: Toml, what: &str) -> Result<Vec<(u64, [f32; 2])>, String>
         .array_items(what)?
         .into_iter()
         .map(|touch| {
+            dome_scene::check_object_fields(&TOUCH_META, &touch, JOURNAL_ENUMS, what)?;
             let mut fields = Fields::of(touch, what)?;
             let id = fields.need("id")?.u64_value(what)?;
             let x = fields.need("x")?.f32_value(what)?;
@@ -534,14 +557,25 @@ fn read_gestures(value: Toml, what: &str) -> Result<Vec<Gesture>, String> {
         .array_items(what)?
         .into_iter()
         .map(|gesture| {
+            dome_scene::check_object_fields(&GESTURE_META, &gesture, JOURNAL_ENUMS, what)?;
             let mut fields = Fields::of(gesture, what)?;
-            let kind = fields.need("kind")?.string_value(what)?;
-            let kind = gesture_kind_of(&kind)
-                .ok_or_else(|| format!("{what} names the unknown gesture {kind}"))?;
+            let kind = dome_scene::parse_enum_field(
+                &GESTURE_META,
+                JOURNAL_ENUMS,
+                "kind",
+                fields.need("kind")?,
+                what,
+                GestureKind::of,
+            )?;
             let delta = read_pair(fields.need("delta")?.array_items(what)?, what)?;
-            let phase = fields.need("phase")?.string_value(what)?;
-            let phase = phase_of(&phase)
-                .ok_or_else(|| format!("{what} names the unknown touch phase {phase}"))?;
+            let phase = dome_scene::parse_enum_field(
+                &GESTURE_META,
+                JOURNAL_ENUMS,
+                "phase",
+                fields.need("phase")?,
+                what,
+                touch_phase_of,
+            )?;
             fields.done()?;
             Ok(Gesture { kind, delta, phase })
         })
@@ -584,44 +618,6 @@ fn pointer_of(name: &str, what: &str) -> Result<PointerSource, String> {
     Ok(PointerSource::Touch(id))
 }
 
-fn gesture_kind_name(kind: GestureKind) -> &'static str {
-    match kind {
-        GestureKind::Pinch => "Pinch",
-        GestureKind::Pan => "Pan",
-        GestureKind::Rotation => "Rotation",
-        GestureKind::DoubleTap => "DoubleTap",
-    }
-}
-
-fn gesture_kind_of(name: &str) -> Option<GestureKind> {
-    Some(match name {
-        "Pinch" => GestureKind::Pinch,
-        "Pan" => GestureKind::Pan,
-        "Rotation" => GestureKind::Rotation,
-        "DoubleTap" => GestureKind::DoubleTap,
-        _ => return None,
-    })
-}
-
-fn phase_name(phase: TouchPhase) -> &'static str {
-    match phase {
-        TouchPhase::Started => "Started",
-        TouchPhase::Moved => "Moved",
-        TouchPhase::Ended => "Ended",
-        TouchPhase::Cancelled => "Cancelled",
-    }
-}
-
-fn phase_of(name: &str) -> Option<TouchPhase> {
-    Some(match name {
-        "Started" => TouchPhase::Started,
-        "Moved" => TouchPhase::Moved,
-        "Ended" => TouchPhase::Ended,
-        "Cancelled" => TouchPhase::Cancelled,
-        _ => return None,
-    })
-}
-
 pub fn state_digest(world: &World) -> u64 {
     let mut state = StateHasher::new();
     world.feed_state(&mut state);
@@ -633,6 +629,7 @@ pub fn state_digest(world: &World) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dome_window::TouchPhase;
 
     fn list(value: Toml) -> Vec<String> {
         value
@@ -654,6 +651,64 @@ mod tests {
             .unwrap_or_else(|| panic!("the object holds {name}"))
             .1
             .clone()
+    }
+
+    #[test]
+    fn journal_metadata_drives_parsing_validation() {
+        let step = JournalStep {
+            input: InputState {
+                keys: vec![KeyCode::KeyA, KeyCode::Space],
+                cursor: Some([1.0, 2.0]),
+                touches: vec![(3, [4.0, 5.0])],
+                ..InputState::default()
+            },
+            edges: FrameEdges {
+                gestures: vec![Gesture {
+                    kind: GestureKind::DoubleTap,
+                    delta: [0.5, 0.0],
+                    phase: TouchPhase::Ended,
+                }],
+                scroll_phase: None,
+                ..FrameEdges::default()
+            },
+            digest: 7,
+        };
+        let written = Toml::object(step_fields(&step));
+        dome_scene::check_object_fields(&STEP_META, &written, JOURNAL_ENUMS, "the step")
+            .expect("the written step satisfies its metadata");
+        let parsed = step_of(written, "the step").expect("the step parses");
+        assert_eq!(parsed, step);
+        let bad = Toml::object([("keys", Toml::array(vec![Toml::string("NotAKey")]))]);
+        let error = dome_scene::check_object_fields(&STEP_META, &bad, JOURNAL_ENUMS, "the step")
+            .expect_err("the key domain rejects an unknown key");
+        assert!(error.contains("NotAKey"), "{error}");
+        let bad = Toml::object([("id", Toml::string("x"))]);
+        dome_scene::check_object_fields(&TOUCH_META, &bad, JOURNAL_ENUMS, "the touch")
+            .expect_err("the touch metadata rejects a text id");
+        let bad = Toml::object([
+            ("kind", Toml::string("Twist")),
+            ("delta", Toml::array(vec![Toml::from(0.0), Toml::from(0.0)])),
+            ("phase", Toml::string("Moved")),
+        ]);
+        let error =
+            dome_scene::check_object_fields(&GESTURE_META, &bad, JOURNAL_ENUMS, "the gesture")
+                .expect_err("the gesture domain rejects an unknown kind");
+        assert!(error.contains("Twist"), "{error}");
+        let bad = Toml::object([
+            ("id", Toml::whole(1)),
+            ("x", Toml::from(0.0)),
+            ("y", Toml::from(0.0)),
+        ]);
+        dome_scene::check_object_fields(&TOUCH_META, &bad, JOURNAL_ENUMS, "the touch")
+            .expect("touch metadata accepts whole id and finite coordinates");
+        let mut journal = Journal::new(std::time::Duration::from_nanos(16_666_667));
+        journal.push(step);
+        let path = std::env::temp_dir().join(format!("dome-journal-{}.toml", std::process::id()));
+        journal.write(&path).expect("the journal writes");
+        let loaded = Journal::load(&path).expect("the journal loads");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(loaded.fixed_nanos(), journal.fixed_nanos());
+        assert_eq!(loaded.steps(), journal.steps());
     }
 
     #[test]
@@ -684,10 +739,10 @@ mod tests {
             assert!(button_code(name).is_some(), "{name}");
         }
         for name in dome_window::GESTURE_KIND_NAMES {
-            assert!(gesture_kind_of(name).is_some(), "{name}");
+            assert!(GestureKind::of(name).is_some(), "{name}");
         }
         for name in dome_window::TOUCH_PHASE_NAMES {
-            assert!(phase_of(name).is_some(), "{name}");
+            assert!(touch_phase_of(name).is_some(), "{name}");
         }
         let objects = fragment
             .objects

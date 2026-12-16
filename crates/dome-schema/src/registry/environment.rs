@@ -62,6 +62,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
+    observed_derived: &[],
     observed_conditions: &[],
     reach: Reach::World,
 };
@@ -86,7 +87,6 @@ impl SceneComponent for EnvironmentRef {
     }
 
     fn write(&mut self, field: &str, axis: Option<Axis>, value: &Value) -> Result<Effect, String> {
-        let what = "the environment";
         match field {
             "environment" => {
                 self.environment =
@@ -95,9 +95,7 @@ impl SceneComponent for EnvironmentRef {
             }
             "intensity" => {
                 no_axis(axis, "the environment intensity")?;
-                let intensity = value.number()?;
-                SPEC.check_number("intensity", intensity, what)?;
-                self.intensity = intensity;
+                self.intensity = value.number()?;
                 Ok(Effect::Value)
             }
             "sky" => {
@@ -112,43 +110,32 @@ impl SceneComponent for EnvironmentRef {
             }
             "blend" => {
                 no_axis(axis, "the environment blend")?;
-                let blend = value.number()?;
-                SPEC.check_number("blend", blend, what)?;
-                self.blend = blend;
+                self.blend = value.number()?;
                 Ok(Effect::Value)
             }
             "fog_density" => {
                 no_axis(axis, "the environment fog density")?;
-                let density = number(value, "the environment fog density")?;
-                SPEC.check_number("fog_density", density, what)?;
-                self.fog_density = density;
+                self.fog_density = number(value, "the environment fog density")?;
                 Ok(Effect::Value)
             }
             "fog_height" => {
                 no_axis(axis, "the environment fog height")?;
-                let height = number(value, "the environment fog height")?;
-                SPEC.check_number("fog_height", height, what)?;
-                self.fog_height = height;
+                self.fog_height = number(value, "the environment fog height")?;
                 Ok(Effect::Value)
             }
             "fog_scale" => {
                 no_axis(axis, "the environment fog scale")?;
-                let scale = number(value, "the environment fog scale")?;
-                SPEC.check_number("fog_scale", scale, what)?;
-                self.fog_scale = scale;
+                self.fog_scale = number(value, "the environment fog scale")?;
                 Ok(Effect::Value)
             }
             "fog_color" => {
-                let color = with_axis(self.fog_color, axis, value, "the environment fog color")?;
-                SPEC.check_vector("fog_color", color, what)?;
-                self.fog_color = color;
+                self.fog_color =
+                    with_axis(self.fog_color, axis, value, "the environment fog color")?;
                 Ok(Effect::Value)
             }
             "fog_volume" => {
                 no_axis(axis, "the environment volumetric fog density")?;
-                let density = number(value, "the environment volumetric fog density")?;
-                SPEC.check_number("fog_volume", density, what)?;
-                self.fog_volume = density;
+                self.fog_volume = number(value, "the environment volumetric fog density")?;
                 Ok(Effect::Value)
             }
             _ => Err(format!("the environment holds no property {field}")),
@@ -205,17 +192,6 @@ impl SceneComponent for EnvironmentRef {
                 "the environment of node {node} is local, but local probes are replaced by the probe grid"
             ));
         }
-        for (field, value) in [
-            ("intensity", self.intensity),
-            ("blend", self.blend),
-            ("fog_density", self.fog_density),
-            ("fog_height", self.fog_height),
-            ("fog_scale", self.fog_scale),
-            ("fog_volume", self.fog_volume),
-        ] {
-            SPEC.check_number(field, value, &what)?;
-        }
-        SPEC.check_vector("fog_color", self.fog_color, &what)?;
         Ok(())
     }
 

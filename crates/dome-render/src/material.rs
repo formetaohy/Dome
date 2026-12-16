@@ -26,7 +26,19 @@ pub enum AlphaMode {
 }
 
 impl AlphaMode {
-    pub const NAMES: &'static [&'static str] = &["opaque", "mask", "blend"];
+    pub const ALL: [Self; 3] = [Self::Opaque, Self::Mask, Self::Blend];
+    pub const NAMES: &'static [&'static str] = &Self::names();
+
+    const fn names() -> [&'static str; 3] {
+        let all = Self::ALL;
+        let mut names = [""; 3];
+        let mut index = 0;
+        while index < 3 {
+            names[index] = all[index].name();
+            index += 1;
+        }
+        names
+    }
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -37,12 +49,7 @@ impl AlphaMode {
     }
 
     pub fn of(name: &str) -> Option<Self> {
-        match name {
-            "opaque" => Some(Self::Opaque),
-            "mask" => Some(Self::Mask),
-            "blend" => Some(Self::Blend),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|held| held.name() == name)
     }
 
     pub(crate) const fn code(self) -> u32 {
@@ -61,7 +68,19 @@ pub enum TextureCoordinate {
 }
 
 impl TextureCoordinate {
-    pub const NAMES: &'static [&'static str] = &["first", "second"];
+    pub const ALL: [Self; 2] = [Self::First, Self::Second];
+    pub const NAMES: &'static [&'static str] = &Self::names();
+
+    const fn names() -> [&'static str; 2] {
+        let all = Self::ALL;
+        let mut names = [""; 2];
+        let mut index = 0;
+        while index < 2 {
+            names[index] = all[index].name();
+            index += 1;
+        }
+        names
+    }
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -71,11 +90,7 @@ impl TextureCoordinate {
     }
 
     pub fn of(name: &str) -> Option<Self> {
-        match name {
-            "first" => Some(Self::First),
-            "second" => Some(Self::Second),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|held| held.name() == name)
     }
 
     pub const fn index(self) -> u32 {

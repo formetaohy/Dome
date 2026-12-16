@@ -23,8 +23,27 @@ pub(crate) enum ValueKind {
 }
 
 impl ValueKind {
-    const NAMES: &'static [&'static str] =
-        &["switch", "text", "folder", "file", "u8", "u32", "u64"];
+    const ALL: [Self; 7] = [
+        Self::Switch,
+        Self::Text,
+        Self::Folder,
+        Self::File,
+        Self::U8,
+        Self::U32,
+        Self::U64,
+    ];
+    const NAMES: &'static [&'static str] = &Self::names();
+
+    const fn names() -> [&'static str; 7] {
+        let all = Self::ALL;
+        let mut names = [""; 7];
+        let mut index = 0;
+        while index < 7 {
+            names[index] = all[index].name();
+            index += 1;
+        }
+        names
+    }
 
     const fn name(self) -> &'static str {
         match self {
@@ -242,6 +261,7 @@ fn text_field(name: &'static str) -> FieldMetadata<'static> {
         range: None,
         domain: None,
         references: &[],
+        allow_empty: false,
     }
 }
 
@@ -266,6 +286,7 @@ fn command_fields() -> Vec<FieldMetadata<'static>> {
             range: None,
             domain: None,
             references: &[],
+            allow_empty: false,
         })
         .collect()
 }
@@ -365,6 +386,7 @@ pub(crate) fn schema() -> SchemaFragment {
             range: None,
             domain: Some("command_value_kind"),
             references: &[],
+            allow_empty: false,
         },
     ];
     let flag = [
@@ -375,6 +397,7 @@ pub(crate) fn schema() -> SchemaFragment {
             range: None,
             domain: Some("command_value_kind"),
             references: &[],
+            allow_empty: false,
         },
         FieldMetadata {
             name: "default",
@@ -382,6 +405,7 @@ pub(crate) fn schema() -> SchemaFragment {
             range: Some(FieldRange::non_negative()),
             domain: None,
             references: &[],
+            allow_empty: false,
         },
     ];
     let requirement = [text_field("flag"), text_field("unless")];
@@ -394,6 +418,7 @@ pub(crate) fn schema() -> SchemaFragment {
             range: None,
             domain: None,
             references: &[],
+            allow_empty: false,
         },
         text_field("default"),
     ];

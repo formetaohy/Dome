@@ -20,18 +20,25 @@ const SEGMENTS: u32 = 32;
 const RINGS: u32 = 16;
 
 impl Shape {
-    pub const NAMES: &'static [&'static str] = &["plane", "cube", "sphere"];
+    pub const ALL: [Self; 3] = [Self::Plane, Self::Cube, Self::Sphere];
+    pub const NAMES: &'static [&'static str] = &Self::names();
 
-    pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "plane" => Some(Self::Plane),
-            "cube" => Some(Self::Cube),
-            "sphere" => Some(Self::Sphere),
-            _ => None,
+    const fn names() -> [&'static str; 3] {
+        let all = Self::ALL;
+        let mut names = [""; 3];
+        let mut index = 0;
+        while index < 3 {
+            names[index] = all[index].name();
+            index += 1;
         }
+        names
     }
 
-    pub fn name(self) -> &'static str {
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|held| held.name() == name)
+    }
+
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Plane => "plane",
             Self::Cube => "cube",

@@ -569,6 +569,56 @@ mod tests {
     }
 
     #[test]
+    fn interleaved_jobs_accumulate_texels_in_order() {
+        let totals = [786_432u64, 524_288, 262_144, 100_000];
+        let cap = 100_000u64;
+        let mut held = WindowTelemetry::default();
+        for _ in &totals {
+            held.record_job();
+        }
+        let windows = totals
+            .iter()
+            .map(|texels| u64::from(irradiance_window(*texels)))
+            .collect::<Vec<_>>();
+        let mut begin = vec![0u64; totals.len()];
+        let mut expected_windows = 0u32;
+        let mut processed = 0u64;
+        loop {
+            let mut advanced = false;
+            for (index, total) in totals.iter().enumerate() {
+                if begin[index] == *total {
+                    continue;
+                }
+                let remaining = total - begin[index];
+                let span = windows[index]
+                    .min(cap.max(u64::from(IRRADIANCE_MIN_WINDOW)))
+                    .min(remaining);
+                assert!(span > 0, "job {index} advances a positive window");
+                held.record(span as u32);
+                begin[index] += span;
+                processed += span;
+                expected_windows += 1;
+                assert_eq!(held.texels, processed, "job {index} records in order");
+                assert_eq!(held.windows, expected_windows);
+                assert!(begin[index] <= *total);
+                assert_eq!(
+                    span,
+                    windows[index]
+                        .min(cap.max(u64::from(IRRADIANCE_MIN_WINDOW)))
+                        .min(total - (begin[index] - span)),
+                );
+                advanced = true;
+            }
+            if !advanced {
+                break;
+            }
+        }
+        assert_eq!(begin, totals.to_vec());
+        assert_eq!(held.jobs, totals.len() as u32);
+        assert_eq!(held.texels, totals.iter().sum::<u64>());
+    }
+
+    #[test]
     fn level_budget_never_exceeds_the_level_count() {
         for texels in [0, 1, 65_536, 1_000_000, u64::MAX] {
             assert!(level_budget(texels) <= SPECULAR_LEVELS);

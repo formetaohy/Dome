@@ -18,13 +18,6 @@ static RUNTIME_FIELDS: &[RuntimeField] = &[
 ];
 static OBSERVED_FIELDS: &[&str] = &["color", "intensity", "shadow_distance"];
 
-fn check(color: Vec3, intensity: f32, shadow_distance: f32, what: &str) -> Result<(), String> {
-    SPEC.check_vector("color", color, what)?;
-    SPEC.check_number("intensity", intensity, what)?;
-    SPEC.check_number("shadow_distance", shadow_distance, what)?;
-    Ok(())
-}
-
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "directional_light",
     required: false,
@@ -35,6 +28,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
+    observed_derived: &[],
     observed_conditions: &[],
     reach: Reach::World,
 };
@@ -58,17 +52,14 @@ impl SceneComponent for DirectionalLight {
         match field {
             "color" => {
                 color = with_axis(color, axis, value, "the light color")?;
-                SPEC.check_vector("color", color, "the directional light")?;
             }
             "intensity" => {
                 no_axis(axis, "the light intensity")?;
                 intensity = number(value, "the directional light intensity")?;
-                SPEC.check_number("intensity", intensity, "the directional light")?;
             }
             "shadow_distance" => {
                 no_axis(axis, "the shadow distance")?;
                 shadow_distance = number(value, "the directional light shadow distance")?;
-                SPEC.check_number("shadow_distance", shadow_distance, "the directional light")?;
             }
             _ => return Err(format!("the directional light holds no property {field}")),
         }
@@ -99,15 +90,6 @@ impl SceneComponent for DirectionalLight {
         world.insert(entity, *self);
     }
 
-    fn validate(&self, _scene: &Scene, node: &str) -> Result<(), String> {
-        check(
-            self.color,
-            self.intensity,
-            self.shadow_distance,
-            &format!("the directional light of node {node}"),
-        )
-    }
-
     fn create(_scene: &Scene) -> Result<Self, String> {
         Ok(Self::new(Vec3::ONE, std::f32::consts::PI, 100.0))
     }
@@ -125,7 +107,6 @@ impl SceneComponent for DirectionalLight {
             .take("shadow_distance")?
             .f32_value(&format!("the shadow distance of {what}"))?;
         fields.done()?;
-        check(color, intensity, shadow_distance, what)?;
         Ok(Self::new(color, intensity, shadow_distance))
     }
 

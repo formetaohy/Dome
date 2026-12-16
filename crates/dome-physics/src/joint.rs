@@ -19,8 +19,25 @@ const SLIDE: &[Coordinate] = &[Coordinate::Slide];
 const SPAN: &[Coordinate] = &[Coordinate::Span];
 
 impl JointKind {
-    pub const NAMES: &'static [&'static str] =
-        &["fixed", "spherical", "hinge", "prismatic", "distance"];
+    pub const ALL: [Self; 5] = [
+        Self::Fixed,
+        Self::Spherical,
+        Self::Hinge,
+        Self::Prismatic,
+        Self::Distance,
+    ];
+    pub const NAMES: &'static [&'static str] = &Self::names();
+
+    const fn names() -> [&'static str; 5] {
+        let all = Self::ALL;
+        let mut names = [""; 5];
+        let mut index = 0;
+        while index < 5 {
+            names[index] = all[index].name();
+            index += 1;
+        }
+        names
+    }
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -33,14 +50,7 @@ impl JointKind {
     }
 
     pub fn of(name: &str) -> Option<Self> {
-        match name {
-            "fixed" => Some(Self::Fixed),
-            "spherical" => Some(Self::Spherical),
-            "hinge" => Some(Self::Hinge),
-            "prismatic" => Some(Self::Prismatic),
-            "distance" => Some(Self::Distance),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|held| held.name() == name)
     }
 
     pub const fn coordinates(self) -> &'static [Coordinate] {

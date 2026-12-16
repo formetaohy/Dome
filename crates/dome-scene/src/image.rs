@@ -65,34 +65,52 @@ pub fn material_sampler() -> SamplerDesc {
     }
 }
 
-pub const FILTER_NAMES: &[&str] = &["linear", "nearest"];
-pub const MIP_FILTER_NAMES: &[&str] = &["none", "linear", "nearest"];
-pub const ADDRESS_NAMES: &[&str] = &["repeat", "mirror", "clamp"];
+const FILTERS: [(&str, FilterMode); 2] = [
+    ("linear", FilterMode::Linear),
+    ("nearest", FilterMode::Nearest),
+];
+const MIP_FILTERS: [(&str, MipFilter); 3] = [
+    ("none", MipFilter::None),
+    ("linear", MipFilter::Linear),
+    ("nearest", MipFilter::Nearest),
+];
+const ADDRESSES: [(&str, AddressMode); 3] = [
+    ("repeat", AddressMode::Repeat),
+    ("mirror", AddressMode::MirrorRepeat),
+    ("clamp", AddressMode::ClampToEdge),
+];
+
+const fn names<const N: usize, T: Copy>(table: &[(&'static str, T); N]) -> [&'static str; N] {
+    let mut names = [""; N];
+    let mut index = 0;
+    while index < N {
+        names[index] = table[index].0;
+        index += 1;
+    }
+    names
+}
+
+fn lookup<const N: usize, T: Copy>(table: &[(&'static str, T); N], name: &str) -> Option<T> {
+    table
+        .iter()
+        .find(|(held, _)| *held == name)
+        .map(|(_, value)| *value)
+}
+
+pub const FILTER_NAMES: &[&str] = &names(&FILTERS);
+pub const MIP_FILTER_NAMES: &[&str] = &names(&MIP_FILTERS);
+pub const ADDRESS_NAMES: &[&str] = &names(&ADDRESSES);
 
 pub fn filter_of(name: &str) -> Option<FilterMode> {
-    match name {
-        "linear" => Some(FilterMode::Linear),
-        "nearest" => Some(FilterMode::Nearest),
-        _ => None,
-    }
+    lookup(&FILTERS, name)
 }
 
 pub fn mip_of(name: &str) -> Option<MipFilter> {
-    match name {
-        "none" => Some(MipFilter::None),
-        "linear" => Some(MipFilter::Linear),
-        "nearest" => Some(MipFilter::Nearest),
-        _ => None,
-    }
+    lookup(&MIP_FILTERS, name)
 }
 
 pub fn address_of(name: &str) -> Option<AddressMode> {
-    match name {
-        "repeat" => Some(AddressMode::Repeat),
-        "mirror" => Some(AddressMode::MirrorRepeat),
-        "clamp" => Some(AddressMode::ClampToEdge),
-        _ => None,
-    }
+    lookup(&ADDRESSES, name)
 }
 
 impl crate::table::Identified for ImageEntry {

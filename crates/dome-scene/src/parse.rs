@@ -771,6 +771,7 @@ fn nodes(value: Toml, what: &str, schema: &dyn Schema) -> Result<Vec<Node>, Stri
 }
 
 fn node(value: Toml, what: &str, schema: &dyn Schema) -> Result<Node, String> {
+    crate::schema::check_object("scene.node", &value, what)?;
     let mut id = None;
     let mut parent = None;
     let mut transform = None;
@@ -784,7 +785,12 @@ fn node(value: Toml, what: &str, schema: &dyn Schema) -> Result<Node, String> {
         match key.as_str() {
             "id" => id = Some(value.string_value(&format!("the id of {what}"))?),
             "parent" => {
-                parent = Some(value.string_value(&format!("the parent of {what}"))?);
+                parent = Some(crate::schema::parse_reference(
+                    "scene.node",
+                    "parent",
+                    value,
+                    &format!("the parent of {what}"),
+                )?);
             }
             "transform" => {
                 transform = Some(crate::transform::parse(
@@ -798,8 +804,12 @@ fn node(value: Toml, what: &str, schema: &dyn Schema) -> Result<Node, String> {
                 ));
             }
             "model" => {
-                let held = value.string_value(&format!("the model of {what}"))?;
-                model = Some(ModelId::new(checked(held, ReferenceKind::Model)?));
+                model = Some(ModelId::new(crate::schema::parse_reference(
+                    "scene.node",
+                    "model",
+                    value,
+                    &format!("the model of {what}"),
+                )?));
             }
             "overrides" => {
                 overrides = instance_overrides(value, &format!("the overrides of {what}"))?;
@@ -847,12 +857,20 @@ fn instance_overrides(value: Toml, what: &str) -> Result<Vec<InstanceOverride>, 
         .enumerate()
         .map(|(index, item)| {
             let what = format!("override {index} of {what}");
+            crate::schema::check_object("scene.override", &item, &what)?;
             let mut node = None;
             let mut path = None;
             let mut value = None;
             for (key, held) in item.object_fields(&what)? {
                 match key.as_str() {
-                    "node" => node = Some(held.string_value(&format!("the node of {what}"))?),
+                    "node" => {
+                        node = Some(crate::schema::parse_reference(
+                            "scene.override",
+                            "node",
+                            held,
+                            &format!("the node of {what}"),
+                        )?);
+                    }
                     "path" => path = Some(held.string_value(&format!("the path of {what}"))?),
                     "value" => value = Some(Value::parse(held, &format!("the value of {what}"))?),
                     other => return Err(format!("{what} holds the unknown field {other}")),

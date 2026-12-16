@@ -417,6 +417,98 @@ value = 0.000005
     }
 
     #[test]
+    fn runtime_writes_validate_metadata_types_ranges_and_enums() {
+        let registry = Registry::default();
+        let mut world = fixture();
+        let before = crate::read_runtime_property(&world, &registry, "cube", "camera.vertical_fov");
+        let error = crate::set_runtime_property(
+            &mut world,
+            &registry,
+            "cube",
+            "camera.vertical_fov",
+            &Value::Bool(true),
+        )
+        .expect_err("a boolean fits no number field");
+        assert!(error.contains("camera.vertical_fov"), "{error}");
+        let error = crate::set_runtime_property(
+            &mut world,
+            &registry,
+            "cube",
+            "camera.vertical_fov",
+            &Value::Number(200.0),
+        )
+        .expect_err("the range rejects an outlying field value");
+        assert!(error.contains("vertical_fov"), "{error}");
+        let error = crate::set_runtime_property(
+            &mut world,
+            &registry,
+            "cube",
+            "camera.vertical_fov.x",
+            &Value::Number(45.0),
+        )
+        .expect_err("a scalar field holds no axis");
+        assert!(error.contains("vertical_fov.x"), "{error}");
+        assert_eq!(
+            crate::read_runtime_property(&world, &registry, "cube", "camera.vertical_fov"),
+            before,
+        );
+        let error = crate::set_runtime_property(
+            &mut world,
+            &registry,
+            "cube",
+            "body.linear_velocity",
+            &Value::Number(1.0),
+        )
+        .expect_err("a vector field reads no scalar without an axis");
+        assert!(error.contains("linear_velocity"), "{error}");
+        crate::set_runtime_property(
+            &mut world,
+            &registry,
+            "cube",
+            "body.linear_velocity.y",
+            &Value::Number(3.0),
+        )
+        .expect("an axis writes one vector coordinate");
+        assert_eq!(
+            crate::read_runtime_property(&world, &registry, "cube", "body.linear_velocity"),
+            Some(Value::Vector(Vec3::new(0.0, 3.0, 0.0))),
+        );
+        let filter = world.spawn();
+        world.insert(
+            filter,
+            SceneNode {
+                id: String::from("filter"),
+            },
+        );
+        world.insert(filter, LocalTransform(Transform::IDENTITY));
+        world.insert(
+            filter,
+            dome_audio::AudioFilter::new(true, dome_audio::FilterKind::LowPass, 1000.0, 0.7, 0.0),
+        );
+        let error = crate::set_runtime_property(
+            &mut world,
+            &registry,
+            "filter",
+            "audio_filter.kind",
+            &Value::Text(String::from("comb")),
+        )
+        .expect_err("the enum domain rejects an unknown name");
+        assert!(error.contains("audio_filter_kind"), "{error}");
+        crate::set_runtime_property(
+            &mut world,
+            &registry,
+            "filter",
+            "audio_filter.kind",
+            &Value::Text(String::from("high_pass")),
+        )
+        .expect("a declared enum name writes");
+        assert_eq!(
+            crate::read_runtime_property(&world, &registry, "filter", "audio_filter.kind"),
+            Some(Value::Text(String::from("high_pass"))),
+        );
+    }
+
+    #[test]
     fn a_write_manifest_rejects_unknown_documents() {
         let unknown_format = "format = \"other\"\nwrites = []\n";
         assert!(WriteScript::parse(unknown_format, "the script").is_err());

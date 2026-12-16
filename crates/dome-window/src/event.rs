@@ -12,15 +12,77 @@ pub enum Ime {
     Disabled,
 }
 
-pub const GESTURE_KIND_NAMES: &[&str] = &["Pinch", "Pan", "Rotation", "DoubleTap"];
-pub const TOUCH_PHASE_NAMES: &[&str] = &["Started", "Moved", "Ended", "Cancelled"];
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GestureKind {
     Pinch,
     Pan,
     Rotation,
     DoubleTap,
+}
+
+impl GestureKind {
+    pub const ALL: [Self; 4] = [Self::Pinch, Self::Pan, Self::Rotation, Self::DoubleTap];
+    pub const NAMES: &'static [&'static str] = &Self::names();
+
+    const fn names() -> [&'static str; 4] {
+        let all = Self::ALL;
+        let mut names = [""; 4];
+        let mut index = 0;
+        while index < 4 {
+            names[index] = all[index].name();
+            index += 1;
+        }
+        names
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Pinch => "Pinch",
+            Self::Pan => "Pan",
+            Self::Rotation => "Rotation",
+            Self::DoubleTap => "DoubleTap",
+        }
+    }
+
+    pub fn of(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|held| held.name() == name)
+    }
+}
+
+pub const GESTURE_KIND_NAMES: &[&str] = GestureKind::NAMES;
+
+const TOUCH_PHASES: [(&str, TouchPhase); 4] = [
+    ("Started", TouchPhase::Started),
+    ("Moved", TouchPhase::Moved),
+    ("Ended", TouchPhase::Ended),
+    ("Cancelled", TouchPhase::Cancelled),
+];
+
+const fn phase_names() -> [&'static str; 4] {
+    let mut names = [""; 4];
+    let mut index = 0;
+    while index < 4 {
+        names[index] = TOUCH_PHASES[index].0;
+        index += 1;
+    }
+    names
+}
+
+pub const TOUCH_PHASE_NAMES: &[&str] = &phase_names();
+
+pub fn touch_phase_name(phase: TouchPhase) -> &'static str {
+    TOUCH_PHASES
+        .iter()
+        .find(|(_, held)| *held == phase)
+        .map(|(name, _)| *name)
+        .expect("a touch phase maps to its name")
+}
+
+pub fn touch_phase_of(name: &str) -> Option<TouchPhase> {
+    TOUCH_PHASES
+        .iter()
+        .find(|(held, _)| *held == name)
+        .map(|(_, phase)| *phase)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

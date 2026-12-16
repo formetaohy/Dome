@@ -261,6 +261,7 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                     fields: FIELDS,
                     runtime_fields: RUNTIME_FIELDS,
                     observed_fields: OBSERVED_FIELDS,
+                    observed_derived: &[],
                     observed_conditions: &[],
                     reach: #reach,
                 }
@@ -346,17 +347,6 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                 axis: ::core::option::Option<::dome_scene::__private::Axis>,
                 value: &::dome_scene::__private::Value,
             ) -> ::core::result::Result<(), ::std::string::String> {
-                let writable = <Self as ::dome_schema::SceneComponent>::SPEC
-                    .runtime_field(field)
-                    .is_some_and(|held| {
-                        held.access == ::dome_scene::__private::RuntimeAccess::Writable
-                    });
-                if !writable {
-                    return ::core::result::Result::Err(format!(
-                        "the runtime {} holds no writable property {field}",
-                        <Self as ::dome_schema::SceneComponent>::SPEC.name,
-                    ));
-                }
                 let mut __component = world.get::<Self>(entity).cloned().ok_or_else(|| {
                     format!(
                         "the runtime node {} holds no {}",

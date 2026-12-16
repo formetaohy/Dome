@@ -16,6 +16,7 @@ pub(crate) fn schema() -> SchemaFragment {
         range: None,
         domain: None,
         references: &[],
+        allow_empty: false,
     });
     let mut format = vec![
         ("format", Toml::string(FORMAT)),

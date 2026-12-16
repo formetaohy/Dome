@@ -126,6 +126,7 @@ pub enum FieldType {
     Texts(LengthRange),
     Object,
     Objects(LengthRange),
+    Map(&'static [FieldType]),
     Value,
 }
 
@@ -141,6 +142,7 @@ impl FieldType {
             Self::Texts(_) => "texts",
             Self::Object => "object",
             Self::Objects(_) => "objects",
+            Self::Map(_) => "map",
             Self::Value => "value",
         }
     }
@@ -155,6 +157,13 @@ impl FieldType {
     pub const fn length(self) -> Option<LengthRange> {
         match self {
             Self::Numbers(length) | Self::Texts(length) | Self::Objects(length) => Some(length),
+            _ => None,
+        }
+    }
+
+    pub const fn values(self) -> Option<&'static [FieldType]> {
+        match self {
+            Self::Map(values) => Some(values),
             _ => None,
         }
     }
@@ -235,6 +244,18 @@ impl FieldType {
                 }
                 Ok(())
             }
+            Self::Map(values) => {
+                for (name, held) in value.clone().object_fields(what)? {
+                    let entry = format!("the {name} of {what}");
+                    if !values
+                        .iter()
+                        .any(|kind| kind.check_value(&held, range, &entry).is_ok())
+                    {
+                        return Err(format!("{entry} matches no value kind of {what}",));
+                    }
+                }
+                Ok(())
+            }
             Self::Value => {
                 crate::value::Value::parse(value.clone(), what)?;
                 Ok(())
@@ -266,6 +287,7 @@ pub struct FieldMetadata<'a> {
     pub range: Option<FieldRange>,
     pub domain: Option<&'a str>,
     pub references: &'a [ReferenceKind],
+    pub allow_empty: bool,
 }
 
 pub fn field_maps<'a>(
@@ -295,6 +317,15 @@ pub fn field_maps<'a>(
             .domain
             .map(|domain| (field.name, Toml::string(domain)))
     });
+    let maps = fields.iter().filter_map(|field| {
+        field.kind.values().map(|values| {
+            let kinds = values
+                .iter()
+                .map(|kind| Toml::string(kind.name()))
+                .collect();
+            (field.name, Toml::array(kinds))
+        })
+    });
     let references = fields
         .iter()
         .filter(|field| !field.references.is_empty())
@@ -311,6 +342,7 @@ pub fn field_maps<'a>(
         ("ranges", Toml::object(ranges)),
         ("dimensions", Toml::object(dimensions)),
         ("lengths", Toml::object(lengths)),
+        ("maps", Toml::object(maps)),
         ("enums", Toml::object(enums)),
         ("references", Toml::object(references)),
     ]

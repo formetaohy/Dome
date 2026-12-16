@@ -15,6 +15,7 @@ mod mesh;
 mod model;
 mod node;
 mod nodes;
+mod object;
 mod owner;
 mod parse;
 mod prefab;
@@ -53,6 +54,10 @@ pub use mesh::{Geometry, MeshAsset, MeshEntry, MeshSkin};
 pub use model::{ModelEntry, ModelExpansion};
 pub use node::{InstanceOverride, Node};
 pub use nodes::Nodes;
+pub use object::{
+    check_domain_value, check_object_fields, check_reference_id, enum_values, parse_enum_field,
+    parse_reference_field,
+};
 pub use reference::{
     AnimationId, AudioBusId, EnvironmentId, GraphId, ImageId, MaterialId, MeshId, ModelId, NodeId,
     SkinId, SoundId, valid_id,
@@ -72,5 +77,6 @@ pub mod __private {
         FieldRange, FieldType, LengthRange, ObservedBranch, ObservedCondition, Reach,
         RuntimeAccess, RuntimeField, Scene, SceneValue, Value, VectorSize, field_maps,
     };
+
     pub use dome_toml::{Fields, Toml, floats};
 }

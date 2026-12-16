@@ -1192,6 +1192,85 @@ mod tests {
         assert!(cache.stale(&world, &[], Vec3::new(2.0, 0.0, 0.0), 0.5));
     }
 
+    fn select_lod(
+        current: u32,
+        lod_errors: [f32; 4],
+        available: [bool; 4],
+        view_height: f32,
+        tan_vertical: f32,
+        distance: f32,
+        skinned: bool,
+    ) -> u32 {
+        if tan_vertical <= 0.0 || view_height <= 0.0 {
+            return 0;
+        }
+        if distance < crate::abi::LOD_MIN_DISTANCE {
+            return 0;
+        }
+        let level_pixels =
+            |level: u32| lod_errors[level as usize] * view_height / (2.0 * distance * tan_vertical);
+        let enter = if skinned {
+            crate::abi::LOD_SKIN_ENTER_PIXELS
+        } else {
+            crate::abi::LOD_ENTER_PIXELS
+        };
+        let exit = if skinned {
+            crate::abi::LOD_SKIN_EXIT_PIXELS
+        } else {
+            crate::abi::LOD_EXIT_PIXELS
+        };
+        let mut desired = 0u32;
+        for level in 1..4u32 {
+            if available[level as usize] && level_pixels(level) < enter {
+                desired = level;
+            }
+        }
+        if desired > current {
+            desired
+        } else if desired < current && level_pixels(current) >= exit {
+            current - 1
+        } else {
+            current
+        }
+    }
+
+    #[test]
+    fn approaching_trajectory_selects_lods_monotonically() {
+        let lod_errors = [0.0, 0.5, 1.0, 2.0];
+        let available = [true; 4];
+        for skinned in [false, true] {
+            let mut current = 0u32;
+            let mut distances = Vec::new();
+            let mut level = 1000;
+            while level > 0 {
+                distances.push(level as f32 * 4.0);
+                level -= 1;
+            }
+            let mut previous = u32::MAX;
+            let mut reached = false;
+            for distance in distances {
+                current = select_lod(
+                    current, lod_errors, available, 1080.0, 0.5, distance, skinned,
+                );
+                if previous == u32::MAX {
+                    assert!(current > 0, "a distant instance selects a coarse lod");
+                }
+                assert!(current <= previous, "lod regresses at distance {distance}");
+                previous = current;
+                reached |= current == 0;
+            }
+            assert!(reached);
+            assert_eq!(previous, 0);
+            assert!(current == 0);
+        }
+        let coarse = select_lod(0, lod_errors, available, 1080.0, 0.5, 3000.0, false);
+        assert!(coarse > 0);
+        assert_eq!(
+            select_lod(coarse, lod_errors, available, 1080.0, 0.5, 3000.0, false),
+            coarse,
+        );
+    }
+
     #[test]
     fn moving_lights_depend_on_the_phase() {
         let (world, entity) = world_with_light();

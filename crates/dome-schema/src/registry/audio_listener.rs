@@ -14,6 +14,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     fields: &[],
     runtime_fields: &[],
     observed_fields: &[],
+    observed_derived: &[],
     observed_conditions: &[],
     reach: Reach::None,
 };

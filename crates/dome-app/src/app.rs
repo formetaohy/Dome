@@ -1680,6 +1680,41 @@ mod tests {
     }
 
     #[test]
+    fn stats_line_appends_pass_timings_after_the_fixture() {
+        let mut stats = FrameStats {
+            frame: 1,
+            width: 640,
+            height: 360,
+            spot_cone_tolerance: dome_animation::SPOT_CONE_TOLERANCE,
+            reflection_generations: 2,
+            cascade_grace: 1,
+            point_grace: 1,
+            ssao_step: 0.077_254_25,
+            temporal_samples: 8,
+            lod_counts: [1, 0, 0, 0],
+            ..FrameStats::default()
+        };
+        let base = stats_line(&stats, 0, 0.0);
+        assert_eq!(base.len(), 504, "the fixture line spans its baseline");
+        stats.passes = vec![
+            dome_gpu::PassTime {
+                label: "shadow",
+                seconds: 0.001,
+            },
+            dome_gpu::PassTime {
+                label: "environment",
+                seconds: 0.0123,
+            },
+        ];
+        let line = stats_line(&stats, 0, 0.0);
+        let suffix = " shadow 1.00ms environment 12.30ms";
+        assert!(line.ends_with(suffix), "{line}");
+        assert_eq!(line.len(), base.len() + suffix.len());
+        assert_eq!(line.matches("calibration").count(), 1);
+        assert!(line.len() <= 600, "stats line spans {} chars", line.len());
+    }
+
+    #[test]
     fn an_empty_replay_journal_is_an_error() {
         let path = temp_journal("empty-replay");
         Journal::new(Step::from_hz(60.0).duration())

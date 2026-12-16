@@ -5,7 +5,7 @@ use dome_ecs::{Entity, World};
 use dome_math::Vec3;
 use dome_physics::{Character, Collider};
 use dome_scene::Scene;
-use dome_scene::field::{Axis, finite, no_axis, number, vector_toml, with_axis};
+use dome_scene::field::{Axis, no_axis, number, vector_toml, with_axis};
 use dome_scene::{
     ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField, VectorSize,
 };
@@ -31,6 +31,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
+    observed_derived: &[],
     observed_conditions: &[],
     reach: Reach::None,
 };
@@ -56,33 +57,23 @@ impl SceneComponent for CharacterRef {
         match field {
             "radius" => {
                 no_axis(axis, "the character radius")?;
-                let radius = number(value, "the character radius")?;
-                SPEC.check_number("radius", radius, "the character")?;
-                self.radius = radius;
+                self.radius = number(value, "the character radius")?;
             }
             "half_height" => {
                 no_axis(axis, "the character half height")?;
-                let half_height = number(value, "the character half height")?;
-                SPEC.check_number("half_height", half_height, "the character")?;
-                self.half_height = half_height;
+                self.half_height = number(value, "the character half height")?;
             }
             "step_height" => {
                 no_axis(axis, "the character step height")?;
-                let step_height = number(value, "the character step height")?;
-                SPEC.check_number("step_height", step_height, "the character")?;
-                self.step_height = step_height;
+                self.step_height = number(value, "the character step height")?;
             }
             "max_slope" => {
                 no_axis(axis, "the character slope")?;
-                let slope = number(value, "the character slope")?;
-                SPEC.check_number("max_slope", slope, "the character")?;
-                self.max_slope = slope;
+                self.max_slope = number(value, "the character slope")?;
             }
             "snap_distance" => {
                 no_axis(axis, "the character snap distance")?;
-                let snap_distance = number(value, "the character snap distance")?;
-                SPEC.check_number("snap_distance", snap_distance, "the character")?;
-                self.snap_distance = snap_distance;
+                self.snap_distance = number(value, "the character snap distance")?;
             }
             _ => return Err(format!("the character holds no property {field}")),
         }
@@ -125,16 +116,6 @@ impl SceneComponent for CharacterRef {
     }
 
     fn validate(&self, scene: &Scene, node: &str) -> Result<(), String> {
-        let what = format!("the character of node {node}");
-        for (field, value) in [
-            ("radius", self.radius),
-            ("half_height", self.half_height),
-            ("step_height", self.step_height),
-            ("max_slope", self.max_slope),
-            ("snap_distance", self.snap_distance),
-        ] {
-            SPEC.check_number(field, value, &what)?;
-        }
         if self.step_height >= 2.0 * (self.radius + self.half_height) {
             return Err(format!("the character of node {node} steps above itself",));
         }
@@ -235,7 +216,6 @@ impl SceneComponent for CharacterRef {
             "velocity" => {
                 let velocity =
                     with_axis(character.velocity(), axis, value, "the character velocity")?;
-                finite(velocity, "the character velocity")?;
                 character.set_velocity(velocity);
             }
             _ => return Err(format!("the runtime character holds no property {field}")),

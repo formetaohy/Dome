@@ -36,6 +36,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
+    observed_derived: &[],
     observed_conditions: &[],
     reach: Reach::None,
 };
@@ -99,9 +100,7 @@ impl SceneComponent for AudioBusRef {
             }
             "gain_db" => {
                 no_axis(axis, "the audio bus gain")?;
-                let gain = number(value, "the audio bus gain")?;
-                check_gain(gain, "the audio bus")?;
-                self.gain_db = gain;
+                self.gain_db = number(value, "the audio bus gain")?;
                 Ok(Effect::Value)
             }
             "mute" => {
@@ -111,9 +110,7 @@ impl SceneComponent for AudioBusRef {
             }
             "send_db" => {
                 no_axis(axis, "the audio bus send")?;
-                let send = number(value, "the audio bus send")?;
-                check_send(send, "the audio bus")?;
-                self.send_db = send;
+                self.send_db = number(value, "the audio bus send")?;
                 Ok(Effect::Value)
             }
             _ => Err(format!("the audio bus holds no property {field}")),
@@ -177,9 +174,6 @@ impl SceneComponent for AudioBusRef {
                 return Err(format!("the audio bus {node} {kind}s to itself"));
             }
         }
-        let what = format!("the audio bus {node}");
-        check_gain(self.gain_db, &what)?;
-        check_send(self.send_db, &what)?;
         Ok(())
     }
 
@@ -257,9 +251,7 @@ impl SceneComponent for AudioBusRef {
         match field {
             "gain_db" => {
                 no_axis(axis, "the audio bus gain")?;
-                let gain = number(value, "the audio bus gain")?;
-                check_gain(gain, "the audio bus")?;
-                bus.set_gain_db(gain);
+                bus.set_gain_db(number(value, "the audio bus gain")?);
             }
             "mute" => {
                 no_axis(axis, "the audio bus mute")?;
@@ -267,9 +259,7 @@ impl SceneComponent for AudioBusRef {
             }
             "send_db" => {
                 no_axis(axis, "the audio bus send")?;
-                let send = number(value, "the audio bus send")?;
-                check_send(send, "the audio bus")?;
-                bus.set_send_db(send);
+                bus.set_send_db(number(value, "the audio bus send")?);
             }
             _ => {
                 return Err(format!("the runtime audio bus holds no property {field}",));
@@ -311,12 +301,4 @@ fn parse_optional(value: Toml, what: &str) -> Result<Option<AudioBusId>, String>
         return Err(format!("{what} holds the id {id}"));
     }
     Ok(Some(AudioBusId::new(id)))
-}
-
-fn check_gain(gain: f32, what: &str) -> Result<(), String> {
-    SPEC.check_number("gain_db", gain, what)
-}
-
-fn check_send(send: f32, what: &str) -> Result<(), String> {
-    SPEC.check_number("send_db", send, what)
 }

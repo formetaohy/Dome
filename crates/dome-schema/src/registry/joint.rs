@@ -14,8 +14,8 @@ use dome_scene::SceneValue;
 use dome_scene::field::{Axis, no_axis, number, vector_toml, with_axis};
 use dome_scene::valid_id;
 use dome_scene::{
-    ComponentField, ComponentFields, ComponentSpec, FieldDefault, FieldRange, Reach, ReferenceKind,
-    RuntimeField, VectorSize,
+    ComponentField, ComponentFields, ComponentSpec, FieldDefault, FieldMetadata, FieldRange,
+    FieldType, Reach, ReferenceKind, RuntimeField, VectorSize,
 };
 use dome_scene::{Effect, Value};
 use dome_toml::{Toml, floats};
@@ -43,6 +43,24 @@ static OBSERVED_FIELDS: &[&str] = &[
     "position",
     "swing",
 ];
+static OBSERVED_DERIVED: &[FieldMetadata<'static>] = &[
+    FieldMetadata {
+        name: "position",
+        kind: FieldType::Number,
+        range: Some(FieldRange::finite()),
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+    FieldMetadata {
+        name: "swing",
+        kind: FieldType::Number,
+        range: Some(FieldRange::finite()),
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+];
 
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "joint",
@@ -67,6 +85,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
+    observed_derived: OBSERVED_DERIVED,
     observed_conditions: &[],
     reach: Reach::None,
 };
@@ -121,25 +140,18 @@ impl SceneComponent for JointRef {
                     .ok_or_else(|| format!("the joint holds the kind {name}"))?;
             }
             "anchor" => {
-                let anchor = with_axis(self.anchor, axis, value, "the joint anchor")?;
-                SPEC.check_vector("anchor", anchor, "the joint")?;
-                self.anchor = anchor;
+                self.anchor = with_axis(self.anchor, axis, value, "the joint anchor")?;
             }
             "other_anchor" => {
-                let anchor = with_axis(self.other_anchor, axis, value, "the joint other anchor")?;
-                SPEC.check_vector("other_anchor", anchor, "the joint")?;
-                self.other_anchor = anchor;
+                self.other_anchor =
+                    with_axis(self.other_anchor, axis, value, "the joint other anchor")?;
             }
             "axis" => {
-                let direction = with_axis(self.axis, axis, value, "the joint axis")?;
-                SPEC.check_vector("axis", direction, "the joint")?;
-                self.axis = direction;
+                self.axis = with_axis(self.axis, axis, value, "the joint axis")?;
             }
             "rest_length" => {
                 no_axis(axis, "the joint rest length")?;
-                let length = number(value, "the joint rest length")?;
-                SPEC.check_number("rest_length", length, "the joint")?;
-                self.rest_length = length;
+                self.rest_length = number(value, "the joint rest length")?;
             }
             "collide" => {
                 no_axis(axis, "the joint collide")?;
@@ -151,21 +163,15 @@ impl SceneComponent for JointRef {
             }
             "lower" => {
                 no_axis(axis, "the joint lower limit")?;
-                let limit = number(value, "the joint lower limit")?;
-                SPEC.check_number("lower", limit, "the joint")?;
-                self.lower = angle_to(self.primary(), limit);
+                self.lower = angle_to(self.primary(), number(value, "the joint lower limit")?);
             }
             "upper" => {
                 no_axis(axis, "the joint upper limit")?;
-                let limit = number(value, "the joint upper limit")?;
-                SPEC.check_number("upper", limit, "the joint")?;
-                self.upper = angle_to(self.primary(), limit);
+                self.upper = angle_to(self.primary(), number(value, "the joint upper limit")?);
             }
             "cone" => {
                 no_axis(axis, "the joint cone")?;
-                let cone = number(value, "the joint cone")?;
-                SPEC.check_number("cone", cone, "the joint")?;
-                self.cone = radians(cone);
+                self.cone = radians(number(value, "the joint cone")?);
             }
             "motor" => {
                 no_axis(axis, "the joint motor")?;
@@ -173,15 +179,12 @@ impl SceneComponent for JointRef {
             }
             "motor_speed" => {
                 no_axis(axis, "the joint motor speed")?;
-                let speed = number(value, "the joint motor speed")?;
-                SPEC.check_number("motor_speed", speed, "the joint")?;
-                self.motor_speed = angle_to(self.primary(), speed);
+                self.motor_speed =
+                    angle_to(self.primary(), number(value, "the joint motor speed")?);
             }
             "motor_force" => {
                 no_axis(axis, "the joint motor force")?;
-                let force = number(value, "the joint motor force")?;
-                SPEC.check_number("motor_force", force, "the joint")?;
-                self.motor_force = force;
+                self.motor_force = number(value, "the joint motor force")?;
             }
             _ => return Err(format!("the joint holds no property {field}")),
         }
@@ -331,10 +334,6 @@ impl SceneComponent for JointRef {
     }
 
     fn validate(&self, scene: &Scene, node: &str) -> Result<(), String> {
-        let what = format!("the joint of node {node}");
-        SPEC.check_vector("anchor", self.anchor, &what)?;
-        SPEC.check_vector("other_anchor", self.other_anchor, &what)?;
-        SPEC.check_vector("axis", self.axis, &what)?;
         if matches!(
             self.kind,
             JointKind::Hinge | JointKind::Prismatic | JointKind::Spherical
@@ -342,8 +341,6 @@ impl SceneComponent for JointRef {
         {
             return Err(format!("the joint {node} holds an axis of no direction"));
         }
-        SPEC.check_number("rest_length", self.rest_length, &what)?;
-        SPEC.check_number("cone", degrees(self.cone), &what)?;
         if self.cone > 0.0 && self.kind != JointKind::Spherical {
             return Err(format!(
                 "the joint {node} holds a cone of a {} joint",
@@ -357,8 +354,6 @@ impl SceneComponent for JointRef {
                     self.kind.name(),
                 ));
             }
-            SPEC.check_number("lower", angle_of(self.primary(), self.lower), &what)?;
-            SPEC.check_number("upper", angle_of(self.primary(), self.upper), &what)?;
             if self.lower > self.upper {
                 return Err(format!(
                     "the joint {node} holds the limits {} to {}",
@@ -377,19 +372,11 @@ impl SceneComponent for JointRef {
                 ));
             }
         }
-        if self.motor {
-            if self.primary().is_none() {
-                return Err(format!(
-                    "the joint {node} drives no coordinate of a {} joint",
-                    self.kind.name(),
-                ));
-            }
-            SPEC.check_number(
-                "motor_speed",
-                angle_of(self.primary(), self.motor_speed),
-                &what,
-            )?;
-            SPEC.check_number("motor_force", self.motor_force, &what)?;
+        if self.motor && self.primary().is_none() {
+            return Err(format!(
+                "the joint {node} drives no coordinate of a {} joint",
+                self.kind.name(),
+            ));
         }
         let self_index = scene
             .node_index(node)

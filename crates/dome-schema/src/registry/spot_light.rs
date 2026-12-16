@@ -4,7 +4,7 @@ use dome_ecs::{Entity, World};
 use dome_math::Vec3;
 use dome_render::{SpotLight, effective_radiance, effective_range, effective_spot_cone};
 use dome_scene::Scene;
-use dome_scene::field::{Axis, no_axis, vector_toml, with_axis};
+use dome_scene::field::{Axis, no_axis, number, vector_toml, with_axis};
 use dome_scene::{
     ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, RuntimeField, VectorSize,
 };
@@ -21,19 +21,7 @@ static RUNTIME_FIELDS: &[RuntimeField] = &[
 ];
 static OBSERVED_FIELDS: &[&str] = &["color", "intensity", "range", "inner", "outer"];
 
-fn check(
-    color: Vec3,
-    intensity: f32,
-    range: f32,
-    inner: f32,
-    outer: f32,
-    what: &str,
-) -> Result<(), String> {
-    SPEC.check_vector("color", color, what)?;
-    SPEC.check_number("intensity", intensity, what)?;
-    SPEC.check_number("range", range, what)?;
-    SPEC.check_number("inner", inner, what)?;
-    SPEC.check_number("outer", outer, what)?;
+fn check(inner: f32, outer: f32, what: &str) -> Result<(), String> {
     if inner > outer {
         return Err(format!("the outer cone angle of {what} is {outer}"));
     }
@@ -52,6 +40,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
+    observed_derived: &[],
     observed_conditions: &[],
     reach: Reach::World,
 };
@@ -82,23 +71,23 @@ impl SceneComponent for SpotLight {
             }
             "intensity" => {
                 no_axis(axis, "the light intensity")?;
-                intensity = value.number()?;
+                intensity = number(value, "the spot light intensity")?;
             }
             "range" => {
                 no_axis(axis, "the light range")?;
-                range = value.number()?;
+                range = number(value, "the spot light range")?;
             }
             "inner" => {
                 no_axis(axis, "the inner cone angle")?;
-                inner = value.number()?;
+                inner = number(value, "the spot light inner cone angle")?;
             }
             "outer" => {
                 no_axis(axis, "the outer cone angle")?;
-                outer = value.number()?;
+                outer = number(value, "the spot light outer cone angle")?;
             }
             _ => return Err(format!("the spot light holds no property {field}")),
         }
-        check(color, intensity, range, inner, outer, "the spot light")?;
+        check(inner, outer, "the spot light")?;
         *self = Self::new(color, intensity, range, inner, outer);
         Ok(Effect::Value)
     }
@@ -130,9 +119,6 @@ impl SceneComponent for SpotLight {
 
     fn validate(&self, _scene: &Scene, node: &str) -> Result<(), String> {
         check(
-            self.color,
-            self.intensity,
-            self.range,
             self.inner,
             self.outer,
             &format!("the spot light of node {node}"),
@@ -162,7 +148,7 @@ impl SceneComponent for SpotLight {
             .take("outer")?
             .f32_value(&format!("the outer cone angle of {what}"))?;
         fields.done()?;
-        check(color, intensity, range, inner, outer, what)?;
+        check(inner, outer, what)?;
         Ok(Self::new(color, intensity, range, inner, outer))
     }
 

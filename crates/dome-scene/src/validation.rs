@@ -64,14 +64,6 @@ impl Scene {
         for node in self.nodes.iter() {
             crate::transform::validate(&node.transform())
                 .map_err(|error| format!("{what}: {error}"))?;
-            if let Some(parent) = node.parent.as_deref()
-                && self.node_index(parent).is_none()
-            {
-                return Err(format!(
-                    "{what} parents {} to {parent}, which it does not hold",
-                    node.id,
-                ));
-            }
         }
         let mut state = vec![UNVISITED; self.nodes.len()];
         for start in 0..self.nodes.len() {
@@ -122,14 +114,19 @@ fn node_rule(scene: &Scene, node: &Node, what: &str) -> Result<(), String> {
             ));
         }
     }
-    if let Some(model) = node.model()
-        && scene.model_index(model.as_str()).is_none()
-    {
-        return Err(format!(
-            "{what} instances the node {} through the model {model}, which it does not hold",
-            node.id,
-        ));
+    let mut references = Vec::new();
+    if let Some(parent) = node.parent.as_deref() {
+        references.push(("parent", dome_toml::Toml::string(parent)));
     }
+    if let Some(model) = node.model() {
+        references.push(("model", dome_toml::Toml::string(model.as_str())));
+    }
+    crate::schema::check_object_references(
+        scene,
+        "scene.node",
+        &dome_toml::Toml::object(references),
+        what,
+    )?;
     if let Some(owner) = &node.owner
         && !scene.node_index(owner).is_some_and(|index| {
             scene.nodes[index].prefab.is_some() || scene.nodes[index].model.is_some()
@@ -148,13 +145,15 @@ fn node_rule(scene: &Scene, node: &Node, what: &str) -> Result<(), String> {
         ));
     }
     for entry in node.overrides() {
-        if entry.node.is_empty() || !valid_id(&entry.node) {
-            return Err(format!(
-                "{what} holds the override node {} of {}",
-                entry.node, node.id,
-            ));
-        }
-        if entry.path.is_empty() || entry.path == "parent" {
+        crate::schema::check_object(
+            "scene.override",
+            &dome_toml::Toml::object([
+                ("node", dome_toml::Toml::string(entry.node.as_str())),
+                ("path", dome_toml::Toml::string(entry.path.as_str())),
+            ]),
+            what,
+        )?;
+        if entry.node.is_empty() || entry.path.is_empty() || entry.path == "parent" {
             return Err(format!(
                 "{what} holds the override {}\\.{} of {}",
                 entry.node, entry.path, node.id,

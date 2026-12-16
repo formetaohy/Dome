@@ -17,7 +17,19 @@ pub enum BodyKind {
 }
 
 impl BodyKind {
-    pub const NAMES: &'static [&'static str] = &["static", "dynamic", "kinematic"];
+    pub const ALL: [Self; 3] = [Self::Static, Self::Dynamic, Self::Kinematic];
+    pub const NAMES: &'static [&'static str] = &Self::names();
+
+    const fn names() -> [&'static str; 3] {
+        let all = Self::ALL;
+        let mut names = [""; 3];
+        let mut index = 0;
+        while index < 3 {
+            names[index] = all[index].name();
+            index += 1;
+        }
+        names
+    }
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -28,12 +40,7 @@ impl BodyKind {
     }
 
     pub fn of(name: &str) -> Option<Self> {
-        match name {
-            "static" => Some(Self::Static),
-            "dynamic" => Some(Self::Dynamic),
-            "kinematic" => Some(Self::Kinematic),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|held| held.name() == name)
     }
 }
 

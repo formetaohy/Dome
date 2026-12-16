@@ -35,6 +35,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
+    observed_derived: &[],
     observed_conditions: &[],
     reach: Reach::None,
 };
@@ -68,47 +69,35 @@ impl SceneComponent for BodyRef {
             }
             "mass" => {
                 no_axis(axis, "the body mass")?;
-                let mass = number(value, "the body mass")?;
-                SPEC.check_number("mass", mass, "the body")?;
-                self.mass = mass;
+                self.mass = number(value, "the body mass")?;
             }
             "gravity_scale" => {
                 no_axis(axis, "the body gravity scale")?;
-                let gravity_scale = number(value, "the body gravity scale")?;
-                SPEC.check_number("gravity_scale", gravity_scale, "the body")?;
-                self.gravity_scale = gravity_scale;
+                self.gravity_scale = number(value, "the body gravity scale")?;
             }
             "linear_damping" => {
                 no_axis(axis, "the body linear damping")?;
-                let damping = number(value, "the body linear damping")?;
-                SPEC.check_number("linear_damping", damping, "the body")?;
-                self.linear_damping = damping;
+                self.linear_damping = number(value, "the body linear damping")?;
             }
             "angular_damping" => {
                 no_axis(axis, "the body angular damping")?;
-                let damping = number(value, "the body angular damping")?;
-                SPEC.check_number("angular_damping", damping, "the body")?;
-                self.angular_damping = damping;
+                self.angular_damping = number(value, "the body angular damping")?;
             }
             "linear_velocity" => {
-                let velocity = with_axis(
+                self.linear_velocity = with_axis(
                     self.linear_velocity,
                     axis,
                     value,
                     "the body linear velocity",
                 )?;
-                SPEC.check_vector("linear_velocity", velocity, "the body")?;
-                self.linear_velocity = velocity;
             }
             "angular_velocity" => {
-                let velocity = with_axis(
+                self.angular_velocity = with_axis(
                     self.angular_velocity,
                     axis,
                     value,
                     "the body angular velocity",
                 )?;
-                SPEC.check_vector("angular_velocity", velocity, "the body")?;
-                self.angular_velocity = velocity;
             }
             "can_sleep" => {
                 no_axis(axis, "the body sleep")?;
@@ -168,17 +157,6 @@ impl SceneComponent for BodyRef {
     }
 
     fn validate(&self, scene: &Scene, node: &str) -> Result<(), String> {
-        let what = format!("the body of node {node}");
-        for (field, value) in [
-            ("mass", self.mass),
-            ("gravity_scale", self.gravity_scale),
-            ("linear_damping", self.linear_damping),
-            ("angular_damping", self.angular_damping),
-        ] {
-            SPEC.check_number(field, value, &what)?;
-        }
-        SPEC.check_vector("linear_velocity", self.linear_velocity, &what)?;
-        SPEC.check_vector("angular_velocity", self.angular_velocity, &what)?;
         let index = scene
             .node_index(node)
             .ok_or_else(|| format!("the scene holds no node {node}"))?;
@@ -302,7 +280,6 @@ impl SceneComponent for BodyRef {
                     value,
                     "the body linear velocity",
                 )?;
-                SPEC.check_vector("linear_velocity", velocity, "the body")?;
                 body.set_linear_velocity(velocity);
             }
             "angular_velocity" => {
@@ -312,7 +289,6 @@ impl SceneComponent for BodyRef {
                     value,
                     "the body angular velocity",
                 )?;
-                SPEC.check_vector("angular_velocity", velocity, "the body")?;
                 body.set_angular_velocity(velocity);
             }
             "sleeping" => {

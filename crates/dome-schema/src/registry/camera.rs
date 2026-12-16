@@ -21,10 +21,7 @@ static RUNTIME_FIELDS: &[RuntimeField] = &[
 ];
 static OBSERVED_FIELDS: &[&str] = &["vertical_fov", "near", "far"];
 
-fn check(fov: f32, near: f32, far: f32, what: &str) -> Result<(), String> {
-    SPEC.check_number("vertical_fov", fov, what)?;
-    SPEC.check_number("near", near, what)?;
-    SPEC.check_number("far", far, what)?;
+fn check(near: f32, far: f32, what: &str) -> Result<(), String> {
     if far <= near {
         return Err(format!("{what} holds the near {near} and far {far}"));
     }
@@ -45,6 +42,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
+    observed_derived: &[],
     observed_conditions: &[],
     reach: Reach::None,
 };
@@ -73,7 +71,7 @@ impl SceneComponent for Camera {
             "far" => far = number,
             _ => return Err(format!("the camera holds no property {field}")),
         }
-        check(fov, near, far, "the camera")?;
+        check(near, far, "the camera")?;
         *self = Camera::new(fov.to_radians(), near, far);
         Ok(Effect::Value)
     }
@@ -106,12 +104,7 @@ impl SceneComponent for Camera {
     }
 
     fn validate(&self, _scene: &Scene, node: &str) -> Result<(), String> {
-        check(
-            self.vertical_fov.to_degrees(),
-            self.near,
-            self.far,
-            &format!("the camera of node {node}"),
-        )
+        check(self.near, self.far, &format!("the camera of node {node}"))
     }
 
     fn create(_scene: &Scene) -> Result<Self, String> {
@@ -130,7 +123,7 @@ impl SceneComponent for Camera {
             .take("far")?
             .f32_value(&format!("the far of {what}"))?;
         fields.done()?;
-        check(vertical_fov, near, far, what)?;
+        check(near, far, what)?;
         Ok(Self::new(vertical_fov.to_radians(), near, far))
     }
 
@@ -165,28 +158,32 @@ mod tests {
     #[test]
     fn near_plane_floor_is_enforced() {
         let minimum = dome_render::abi::MIN_NEAR_PLANE;
-        assert!(check(60.0, minimum, 100.0, "the camera").is_ok());
-        assert!(check(60.0, minimum * 0.5, 100.0, "the camera").is_err());
-    }
-
-    #[test]
-    fn runtime_near_write_respects_the_floor() {
-        let mut camera = Camera::new(1.0, 0.1, 100.0);
+        let near = SPEC.field("near").expect("the camera spec holds its near");
         assert!(
-            camera
-                .write("near", None, &Value::Number(0.000_005))
-                .is_err()
+            crate::validate::check_field(
+                near.kind,
+                near.range,
+                near.domain,
+                near.references,
+                &Value::Number(minimum),
+                None,
+                "the camera near",
+            )
+            .is_ok()
         );
-        assert_eq!(camera.near, 0.1);
         assert!(
-            camera
-                .write(
-                    "near",
-                    None,
-                    &Value::Number(dome_render::abi::MIN_NEAR_PLANE),
-                )
-                .is_ok()
+            crate::validate::check_field(
+                near.kind,
+                near.range,
+                near.domain,
+                near.references,
+                &Value::Number(minimum * 0.5),
+                None,
+                "the camera near",
+            )
+            .is_err()
         );
-        assert_eq!(camera.near, dome_render::abi::MIN_NEAR_PLANE);
+        assert!(check(minimum, 100.0, "the camera").is_ok());
+        assert!(check(100.0, 100.0, "the camera").is_err());
     }
 }

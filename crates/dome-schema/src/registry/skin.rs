@@ -22,6 +22,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
         .reference(ReferenceKind::Skin)],
     runtime_fields: &[],
     observed_fields: OBSERVED_FIELDS,
+    observed_derived: &[],
     observed_conditions: &[],
     reach: Reach::Node,
 };

@@ -42,14 +42,18 @@ impl Comparison {
         Self::Equal,
         Self::NotEqual,
     ];
-    pub const NAMES: &'static [&'static str] = &[
-        "above",
-        "above_or_equal",
-        "below",
-        "below_or_equal",
-        "equal",
-        "not_equal",
-    ];
+    pub const NAMES: &'static [&'static str] = &Self::names();
+
+    const fn names() -> [&'static str; 6] {
+        let all = Self::ALL;
+        let mut names = [""; 6];
+        let mut index = 0;
+        while index < 6 {
+            names[index] = all[index].name();
+            index += 1;
+        }
+        names
+    }
 
     pub const fn name(self) -> &'static str {
         match self {

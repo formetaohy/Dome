@@ -40,6 +40,7 @@ pub fn write(
 }
 
 pub fn parse(value: Toml, what: &str) -> Result<Transform, String> {
+    crate::schema::check_object("scene.transform", &value, what)?;
     let mut fields = Fields::of(value, what)?;
     let translation = Vec3::from_array(floats::<3>(
         fields.need("translation")?,

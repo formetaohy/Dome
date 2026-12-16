@@ -10,7 +10,8 @@ use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::field::{Axis, no_axis, number};
 use dome_scene::{
-    ComponentField, ComponentFields, ComponentSpec, FieldRange, Reach, ReferenceKind, RuntimeField,
+    ComponentField, ComponentFields, ComponentSpec, FieldMetadata, FieldRange, FieldType, Reach,
+    ReferenceKind, RuntimeField,
 };
 use dome_scene::{Effect, Value};
 use dome_toml::Toml;
@@ -22,6 +23,14 @@ static RUNTIME_FIELDS: &[RuntimeField] = &[
     RuntimeField::writable_value("parameter.*"),
 ];
 static OBSERVED_FIELDS: &[&str] = &["state", "time", "playing", "parameters"];
+static OBSERVED_DERIVED: &[FieldMetadata<'static>] = &[FieldMetadata {
+    name: "parameters",
+    kind: FieldType::Map(&[FieldType::Number, FieldType::Bool]),
+    range: None,
+    domain: None,
+    references: &[],
+    allow_empty: false,
+}];
 
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "animation",
@@ -35,6 +44,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
+    observed_derived: OBSERVED_DERIVED,
     observed_conditions: &[],
     reach: Reach::None,
 };
@@ -70,9 +80,7 @@ impl SceneComponent for AnimationRef {
             }
             "fade" => {
                 no_axis(axis, "the animation fade")?;
-                let fade = number(value, "the animation fade")?;
-                SPEC.check_number("fade", fade, "the animation")?;
-                self.fade = fade;
+                self.fade = number(value, "the animation fade")?;
                 Ok(Effect::Value)
             }
             _ => Err(format!("the animation holds no property {field}")),
@@ -136,10 +144,8 @@ impl SceneComponent for AnimationRef {
     }
 
     fn validate(&self, scene: &Scene, node: &str) -> Result<(), String> {
-        let what = format!("the animation of node {node}");
-        self.graph.validate(scene, &what)?;
-        SPEC.check_number("fade", self.fade, &what)?;
-        Ok(())
+        self.graph
+            .validate(scene, &format!("the animation of node {node}"))
     }
 
     fn create(scene: &Scene) -> Result<Self, String> {

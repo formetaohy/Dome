@@ -65,6 +65,15 @@ static COMPONENT_ENUMS: &[EnumDomain] = &[
     },
 ];
 
+pub(crate) fn domain_values(domain: &str) -> &'static [&'static str] {
+    dome_scene::enum_domains()
+        .iter()
+        .chain(COMPONENT_ENUMS)
+        .find(|held| held.name == domain)
+        .map(|held| held.values)
+        .unwrap_or_else(|| panic!("the schema declares no enum domain {domain}"))
+}
+
 fn observed_conditions(spec: &dome_scene::ComponentSpec) -> Toml {
     Toml::object(spec.observed_conditions.iter().map(|condition| {
         let branches = condition
@@ -88,6 +97,7 @@ fn field(
         range,
         domain,
         references,
+        allow_empty: false,
     }
 }
 
@@ -326,6 +336,7 @@ impl Registry {
                         range: field.range,
                         domain: field.domain,
                         references: field.references,
+                        allow_empty: false,
                     })));
                     fields.extend([
                         ("runtime_fields", strings(&runtime)),
@@ -339,6 +350,7 @@ impl Registry {
                             range: field.range,
                             domain: field.domain,
                             references: field.references,
+                            allow_empty: false,
                         }))
                     {
                         let key = match suffix {
@@ -346,6 +358,7 @@ impl Registry {
                             "ranges" => "runtime_ranges",
                             "dimensions" => "runtime_dimensions",
                             "lengths" => "runtime_lengths",
+                            "maps" => "runtime_maps",
                             "enums" => "runtime_enums",
                             "references" => "runtime_references",
                             other => unreachable!("the field schema holds the map {other}"),
@@ -353,6 +366,31 @@ impl Registry {
                         fields.push((key, value));
                     }
                     fields.push(("observed_fields", strings(spec.observed_fields)));
+                    let observed = spec
+                        .observed_fields
+                        .iter()
+                        .map(|name| {
+                            spec.observed_field(name).unwrap_or_else(|| {
+                                panic!(
+                                    "the {} component describes no observed field {name}",
+                                    spec.name,
+                                )
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    for (suffix, value) in field_maps(observed) {
+                        let key = match suffix {
+                            "types" => "observed_types",
+                            "ranges" => "observed_ranges",
+                            "dimensions" => "observed_dimensions",
+                            "lengths" => "observed_lengths",
+                            "maps" => "observed_maps",
+                            "enums" => "observed_enums",
+                            "references" => "observed_references",
+                            other => unreachable!("the field schema holds the map {other}"),
+                        };
+                        fields.push((key, value));
+                    }
                     if !spec.observed_conditions.is_empty() {
                         fields.push(("observed_conditions", observed_conditions(spec)));
                     }
@@ -1451,6 +1489,43 @@ mod tests {
     }
 
     #[test]
+    fn component_parsing_rejects_values_outside_the_declared_domains() {
+        use dome_scene::Schema;
+        let registry = Registry::default();
+        let parse = |name: &str, text: &str| {
+            registry.parse(
+                name,
+                Toml::parse(text, "the component").unwrap(),
+                "the test component",
+            )
+        };
+        let error = match parse(
+            "body",
+            "kind = \"hover\"\nmass = 1.0\ngravity_scale = 1.0\nlinear_damping = 0.0\nangular_damping = 0.0\nlinear_velocity = [0.0, 0.0, 0.0]\nangular_velocity = [0.0, 0.0, 0.0]\ncan_sleep = true\n",
+        ) {
+            Ok(_) => panic!("the body kind domain rejects unknown kinds"),
+            Err(error) => error,
+        };
+        assert!(error.contains("body_kind"), "{error}");
+        let error = match parse(
+            "audio_filter",
+            "enabled = true\nkind = \"comb\"\nfrequency = 1000.0\nq = 0.7\ngain_db = 0.0\n",
+        ) {
+            Ok(_) => panic!("the audio filter kind domain rejects unknown kinds"),
+            Err(error) => error,
+        };
+        assert!(error.contains("audio_filter_kind"), "{error}");
+        let error = match parse(
+            "collider",
+            "shape = \"sphere\"\nmesh = \"bad id\"\nradius = 1.0\nhalf_extents = [1.0, 1.0, 1.0]\nhalf_height = 0.5\ncenter = [0.0, 0.0, 0.0]\nfriction = 0.5\nrestitution = 0.0\nsensor = false\nlayer = 0\nmask = 65535\n",
+        ) {
+            Ok(_) => panic!("the mesh reference rejects invalid ids"),
+            Err(error) => error,
+        };
+        assert!(error.contains("mesh"), "{error}");
+    }
+
+    #[test]
     fn component_parsing_rejects_values_outside_the_declared_range() {
         use dome_scene::Schema;
         let registry = Registry::default();
@@ -1851,5 +1926,118 @@ mod tests {
                 .unwrap(),
             "whole"
         );
+    }
+
+    #[test]
+    fn schema_declares_observed_field_metadata() {
+        let registry = Registry::default();
+        let document = registry.schema();
+        let fields = document.object_fields("the schema").unwrap();
+        let components = field(&fields, "components")
+            .array_items("the components")
+            .unwrap();
+        let components = component_sections(&components);
+        for (name, component) in &components {
+            let names = list(field(component, "observed_fields"));
+            let types = metadata_map(component, "observed_types");
+            assert_eq!(
+                types
+                    .iter()
+                    .map(|(key, _)| key.as_str())
+                    .collect::<Vec<_>>(),
+                names.iter().map(String::as_str).collect::<Vec<_>>(),
+                "{name} types every observed field",
+            );
+            let ranges = metadata_map(component, "observed_ranges");
+            let dimensions = metadata_map(component, "observed_dimensions");
+            let lengths = metadata_map(component, "observed_lengths");
+            let maps = metadata_map(component, "observed_maps");
+            let enums = metadata_map(component, "observed_enums");
+            let references = metadata_map(component, "observed_references");
+            for (key, kind) in &types {
+                let kind = kind.clone().string_value("type").unwrap();
+                assert!(names.contains(key), "{name} types its observed field {key}",);
+                if ["number", "vector"].contains(&kind.as_str()) {
+                    assert!(
+                        ranges.iter().any(|(held, _)| held == key),
+                        "{name}.{key} ranges its observed field",
+                    );
+                }
+                if kind == "vector" {
+                    assert!(
+                        dimensions.iter().any(|(held, _)| held == key),
+                        "{name}.{key} dimensions its observed vector",
+                    );
+                }
+                if ["numbers", "texts", "objects"].contains(&kind.as_str()) {
+                    assert!(
+                        lengths.iter().any(|(held, _)| held == key),
+                        "{name}.{key} bounds its observed array",
+                    );
+                }
+                if kind == "map" {
+                    assert!(
+                        maps.iter().any(|(held, _)| held == key),
+                        "{name}.{key} types its observed map values",
+                    );
+                }
+            }
+            for (key, _) in &enums {
+                assert!(
+                    names.contains(key),
+                    "{name} enumerates its observed field {key}",
+                );
+            }
+            for (key, _) in &references {
+                assert!(
+                    names.contains(key),
+                    "{name} references its observed field {key}",
+                );
+            }
+        }
+        let find = |name: &str| {
+            components
+                .iter()
+                .find(|(held, _)| held == name)
+                .unwrap_or_else(|| panic!("the schema lists {name}"))
+                .1
+                .clone()
+        };
+        let animation = find("animation");
+        let types = metadata_map(&animation, "observed_types");
+        assert_eq!(
+            field(&types, "parameters").string_value("type").unwrap(),
+            "map"
+        );
+        let maps = metadata_map(&animation, "observed_maps");
+        assert_eq!(list(field(&maps, "parameters")), ["number", "boolean"]);
+        let joint = find("joint");
+        let types = metadata_map(&joint, "observed_types");
+        assert_eq!(
+            field(&types, "position").string_value("type").unwrap(),
+            "number"
+        );
+        let ranges = metadata_map(&joint, "observed_ranges");
+        let position = field(&ranges, "position").object_fields("range").unwrap();
+        assert!(field(&position, "finite").boolean_value("finite").unwrap());
+        let filter = find("audio_filter");
+        let enums = metadata_map(&filter, "observed_enums");
+        assert_eq!(
+            field(&enums, "kind").string_value("kind").unwrap(),
+            "audio_filter_kind"
+        );
+        let collider = find("collider");
+        let enums = metadata_map(&collider, "observed_enums");
+        assert_eq!(
+            field(&enums, "shape").string_value("shape").unwrap(),
+            "collider_shape"
+        );
+        let source = find("audio_source");
+        let references = metadata_map(&source, "observed_references");
+        assert_eq!(list(field(&references, "sound")), ["sound"]);
+        assert_eq!(list(field(&references, "bus")), ["audio_bus"]);
+        let skill = find("skin");
+        let references = metadata_map(&skill, "observed_references");
+        assert_eq!(list(field(&references, "skin")), ["skin"]);
     }
 }

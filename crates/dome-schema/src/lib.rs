@@ -14,6 +14,7 @@ mod registry;
 mod runtime;
 mod schema;
 mod sync;
+mod validate;
 
 pub use animation_library::AnimationLibrary;
 pub use assets::Assets;

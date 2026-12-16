@@ -41,6 +41,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     ],
     runtime_fields: RUNTIME_FIELDS,
     observed_fields: OBSERVED_FIELDS,
+    observed_derived: &[],
     observed_conditions: &[],
     reach: Reach::None,
 };
@@ -124,9 +125,7 @@ impl SceneComponent for AudioSourceRef {
             }
             "gain" => {
                 no_axis(axis, "the audio source gain")?;
-                let gain = number(value, "the audio source gain")?;
-                SPEC.check_number("gain", gain, "the audio source")?;
-                self.gain = gain;
+                self.gain = number(value, "the audio source gain")?;
                 Ok(Effect::Value)
             }
             "looping" => {
@@ -142,7 +141,6 @@ impl SceneComponent for AudioSourceRef {
             "min_distance" => {
                 no_axis(axis, "the audio source minimum distance")?;
                 let distance = number(value, "the audio source minimum distance")?;
-                SPEC.check_number("min_distance", distance, "the audio source")?;
                 if distance >= self.max_distance {
                     return Err(format!(
                         "the audio source holds the minimum distance {distance}",
@@ -154,7 +152,6 @@ impl SceneComponent for AudioSourceRef {
             "max_distance" => {
                 no_axis(axis, "the audio source maximum distance")?;
                 let distance = number(value, "the audio source maximum distance")?;
-                SPEC.check_number("max_distance", distance, "the audio source")?;
                 if distance <= self.min_distance {
                     return Err(format!(
                         "the audio source holds the maximum distance {distance}",
@@ -165,9 +162,7 @@ impl SceneComponent for AudioSourceRef {
             }
             "pitch" => {
                 no_axis(axis, "the audio source pitch")?;
-                let pitch = number(value, "the audio source pitch")?;
-                SPEC.check_number("pitch", pitch, "the audio source")?;
-                self.pitch = pitch;
+                self.pitch = number(value, "the audio source pitch")?;
                 Ok(Effect::Value)
             }
             "priority" => {
@@ -247,17 +242,12 @@ impl SceneComponent for AudioSourceRef {
         if let Some(bus) = &self.bus {
             bus.validate(scene, &what)?;
         }
-        SPEC.check_number("gain", self.gain, &what)?;
-        SPEC.check_number("min_distance", self.min_distance, &what)?;
-        SPEC.check_number("max_distance", self.max_distance, &what)?;
         if self.max_distance <= self.min_distance {
             return Err(format!(
                 "the audio source of node {node} holds the maximum distance {}",
                 self.max_distance,
             ));
         }
-        SPEC.check_number("pitch", self.pitch, &what)?;
-        SPEC.check_whole("priority", u64::from(self.priority), &what)?;
         Ok(())
     }
 
@@ -409,9 +399,7 @@ impl SceneComponent for AudioSourceRef {
             }
             "gain" => {
                 no_axis(axis, "the audio source gain")?;
-                let gain = number(value, "the audio source gain")?;
-                SPEC.check_number("gain", gain, "the audio source")?;
-                source.set_gain(gain);
+                source.set_gain(number(value, "the audio source gain")?);
             }
             _ => {
                 return Err(format!(

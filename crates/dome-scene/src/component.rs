@@ -1,5 +1,5 @@
 use crate::field::Axis;
-use crate::field_schema::{FieldRange, FieldType, LengthRange, VectorSize};
+use crate::field_schema::{FieldMetadata, FieldRange, FieldType, LengthRange, VectorSize};
 use crate::model::ModelEntry;
 use crate::node::Node;
 use crate::scene::Scene;
@@ -489,6 +489,7 @@ pub struct ComponentSpec {
     pub fields: &'static [ComponentField],
     pub runtime_fields: &'static [RuntimeField],
     pub observed_fields: &'static [&'static str],
+    pub observed_derived: &'static [FieldMetadata<'static>],
     pub observed_conditions: &'static [ObservedCondition],
     pub reach: Reach,
 }
@@ -645,6 +646,33 @@ impl ComponentSpec {
             .filter(|held| held.access == access)
             .map(|held| held.pattern)
             .collect()
+    }
+
+    pub fn observed_field(&self, name: &str) -> Option<FieldMetadata<'static>> {
+        if let Some(held) = self.field(name) {
+            return Some(FieldMetadata {
+                name: held.name,
+                kind: held.kind,
+                range: held.range,
+                domain: held.domain,
+                references: held.references,
+                allow_empty: false,
+            });
+        }
+        if let Some(held) = self.runtime_fields.iter().find(|held| held.pattern == name) {
+            return Some(FieldMetadata {
+                name: held.pattern,
+                kind: held.kind,
+                range: held.range,
+                domain: held.domain,
+                references: held.references,
+                allow_empty: false,
+            });
+        }
+        self.observed_derived
+            .iter()
+            .find(|held| held.name == name)
+            .copied()
     }
 }
 

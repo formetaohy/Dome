@@ -73,14 +73,164 @@ pub fn described_object(
     Toml::object(entries)
 }
 
-fn text(name: &'static str) -> FieldMetadata<'static> {
+const fn text(name: &'static str) -> FieldMetadata<'static> {
     FieldMetadata {
         name,
         kind: FieldType::Text,
         range: None,
         domain: None,
         references: &[],
+        allow_empty: false,
     }
+}
+
+const fn vector(name: &'static str, size: VectorSize) -> FieldMetadata<'static> {
+    FieldMetadata {
+        name,
+        kind: FieldType::Vector(size),
+        range: Some(FieldRange::finite()),
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    }
+}
+
+static SCENE_NODE_FIELDS: [FieldMetadata<'static>; 8] = [
+    text("id"),
+    FieldMetadata {
+        name: "parent",
+        kind: FieldType::Text,
+        range: None,
+        domain: None,
+        references: ReferenceKind::Node.slice(),
+        allow_empty: false,
+    },
+    FieldMetadata {
+        name: "transform",
+        kind: FieldType::Object,
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+    text("prefab"),
+    FieldMetadata {
+        name: "model",
+        kind: FieldType::Text,
+        range: None,
+        domain: None,
+        references: ReferenceKind::Model.slice(),
+        allow_empty: false,
+    },
+    FieldMetadata {
+        name: "overrides",
+        kind: FieldType::Objects(LengthRange::any()),
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+    FieldMetadata {
+        name: "additions",
+        kind: FieldType::Objects(LengthRange::any()),
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+    FieldMetadata {
+        name: "removals",
+        kind: FieldType::Texts(LengthRange::any()),
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+];
+static SCENE_TRANSFORM_FIELDS: [FieldMetadata<'static>; 3] = [
+    vector("translation", VectorSize::Three),
+    vector("rotation", VectorSize::Four),
+    vector("scale", VectorSize::Three),
+];
+static SCENE_OVERRIDE_FIELDS: [FieldMetadata<'static>; 3] = [
+    FieldMetadata {
+        name: "node",
+        kind: FieldType::Text,
+        range: None,
+        domain: None,
+        references: ReferenceKind::Node.slice(),
+        allow_empty: false,
+    },
+    text("path"),
+    FieldMetadata {
+        name: "value",
+        kind: FieldType::Value,
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+];
+
+pub(crate) fn scene_object_fields(name: &str) -> &'static [FieldMetadata<'static>] {
+    match name {
+        "scene.node" => &SCENE_NODE_FIELDS,
+        "scene.transform" => &SCENE_TRANSFORM_FIELDS,
+        "scene.override" => &SCENE_OVERRIDE_FIELDS,
+        _ => panic!("the scene schema holds no object {name}"),
+    }
+}
+
+pub(crate) fn check_object(name: &str, value: &Toml, what: &str) -> Result<(), String> {
+    crate::check_object_fields(scene_object_fields(name), value, &[], what)
+}
+
+pub(crate) fn parse_reference(
+    name: &str,
+    field: &str,
+    value: Toml,
+    what: &str,
+) -> Result<String, String> {
+    crate::parse_reference_field(scene_object_fields(name), field, value, what)
+}
+
+pub(crate) fn check_object_references(
+    scene: &crate::scene::Scene,
+    name: &str,
+    value: &Toml,
+    what: &str,
+) -> Result<(), String> {
+    let fields = scene_object_fields(name);
+    for (key, held) in value.clone().object_fields(what)? {
+        let Some(field) = fields.iter().find(|field| field.name == key) else {
+            continue;
+        };
+        if field.references.is_empty() {
+            continue;
+        }
+        let field_what = format!("the {key} of {what}");
+        let id = held.string_value(&field_what)?;
+        if id.is_empty() {
+            continue;
+        }
+        crate::check_reference_id(field.references, &id, &field_what)?;
+        if !field
+            .references
+            .iter()
+            .any(|kind| scene.holds_reference(*kind, &id))
+        {
+            let names = field
+                .references
+                .iter()
+                .map(|kind| kind.name())
+                .collect::<Vec<_>>()
+                .join(" or ");
+            return Err(format!(
+                "{field_what} names the {names} {id}, which the scene does not hold"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn format_fields() -> Vec<FieldMetadata<'static>> {
@@ -91,6 +241,7 @@ fn format_fields() -> Vec<FieldMetadata<'static>> {
             range: None,
             domain: None,
             references: &[],
+            allow_empty: false,
         }))
         .collect()
 }
@@ -129,94 +280,22 @@ pub fn scene_objects() -> Vec<Toml> {
         ("additions", Toml::array(Vec::new())),
         ("removals", Toml::array(Vec::new())),
     ]);
-    let objects = FieldType::Objects(LengthRange::any());
-    let texts = FieldType::Texts(LengthRange::any());
-    let node = [
-        text("id"),
-        FieldMetadata {
-            name: "parent",
-            kind: FieldType::Text,
-            range: None,
-            domain: None,
-            references: ReferenceKind::Node.slice(),
-        },
-        FieldMetadata {
-            name: "transform",
-            kind: FieldType::Object,
-            range: None,
-            domain: None,
-            references: &[],
-        },
-        text("prefab"),
-        FieldMetadata {
-            name: "model",
-            kind: FieldType::Text,
-            range: None,
-            domain: None,
-            references: ReferenceKind::Model.slice(),
-        },
-        FieldMetadata {
-            name: "overrides",
-            kind: objects,
-            range: None,
-            domain: None,
-            references: &[],
-        },
-        FieldMetadata {
-            name: "additions",
-            kind: objects,
-            range: None,
-            domain: None,
-            references: &[],
-        },
-        FieldMetadata {
-            name: "removals",
-            kind: texts,
-            range: None,
-            domain: None,
-            references: &[],
-        },
-    ];
-    let vector = |name, size| FieldMetadata {
-        name,
-        kind: FieldType::Vector(size),
-        range: Some(FieldRange::finite()),
-        domain: None,
-        references: &[],
-    };
-    let transform = [
-        vector("translation", VectorSize::Three),
-        vector("rotation", VectorSize::Four),
-        vector("scale", VectorSize::Three),
-    ];
-    let override_fields = [
-        FieldMetadata {
-            name: "node",
-            kind: FieldType::Text,
-            range: None,
-            domain: None,
-            references: ReferenceKind::Node.slice(),
-        },
-        text("path"),
-        FieldMetadata {
-            name: "value",
-            kind: FieldType::Value,
-            range: None,
-            domain: None,
-            references: &[],
-        },
-    ];
     vec![
-        described_object("scene.node", &node, &NODE_REQUIRED, node_defaults),
+        described_object(
+            "scene.node",
+            &SCENE_NODE_FIELDS,
+            &NODE_REQUIRED,
+            node_defaults,
+        ),
         described_object(
             "scene.transform",
-            &transform,
+            &SCENE_TRANSFORM_FIELDS,
             &TRANSFORM_FIELDS,
             empty_object(),
         ),
         described_object(
             "scene.override",
-            &override_fields,
+            &SCENE_OVERRIDE_FIELDS,
             &OVERRIDE_FIELDS,
             empty_object(),
         ),
@@ -406,5 +485,37 @@ mod tests {
         let types = field(&scene, "types").object_fields("scene types").unwrap();
         assert_eq!(kind(&types, "format"), "text");
         assert_eq!(kind(&types, "nodes"), "objects");
+    }
+
+    #[test]
+    fn scene_object_metadata_drives_node_validation() {
+        let bad_transform = Toml::object([(
+            "translation",
+            Toml::array(vec![Toml::from(1.0), Toml::from(2.0)]),
+        )]);
+        let error = check_object("scene.transform", &bad_transform, "the transform").unwrap_err();
+        assert!(error.contains("translation"), "{error}");
+        let node = Toml::object([
+            ("id", Toml::string("n")),
+            ("transform", Toml::string("bad")),
+        ]);
+        let error = check_object("scene.node", &node, "the node").unwrap_err();
+        assert!(error.contains("transform"), "{error}");
+        let node = Toml::object([("id", Toml::string("n")), ("model", Toml::string("bad id"))]);
+        let error = check_object("scene.node", &node, "the node").unwrap_err();
+        assert!(error.contains("model"), "{error}");
+        let node = Toml::object([
+            ("id", Toml::string("n")),
+            ("parent", Toml::string("bad id")),
+        ]);
+        let error = check_object("scene.node", &node, "the node").unwrap_err();
+        assert!(error.contains("parent"), "{error}");
+        let held = Toml::object([
+            ("node", Toml::string("bad id")),
+            ("path", Toml::string("camera.near")),
+            ("value", Toml::from(0.1)),
+        ]);
+        let error = check_object("scene.override", &held, "the override").unwrap_err();
+        assert!(error.contains("node"), "{error}");
     }
 }
