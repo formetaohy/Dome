@@ -2,24 +2,26 @@ use crate::animation::{AnimationAsset, AnimationEntry};
 use crate::component::{ReferenceKind, Schema};
 use crate::environment::EnvironmentEntry;
 use crate::graph::{GraphEntry, parse as graph};
-use crate::image::{ImageEntry, address_of, filter_of};
+use crate::image::{ImageEntry, address_of, filter_of, mip_of};
 use crate::material::{MaterialAsset, MaterialEntry, MaterialTexture};
 use crate::mesh::{MeshAsset, MeshEntry};
 use crate::model::ModelEntry;
 use crate::node::{InstanceOverride, Node};
 use crate::nodes::Nodes;
+use crate::object::ObjectFields;
 use crate::reference::{ImageId, ModelId, NodeId};
 use crate::scene::{FORMAT, Scene};
 use crate::shape::Shape;
 use crate::sound::SoundEntry;
 use crate::table::Table;
 use crate::value::Value;
+use dome_material::{
+    AlphaMode, MaterialFactors, SamplerDesc, TextureCoordinate, TextureSlot, TextureTransform,
+};
 use dome_math::{Vec2, Vec3};
-use dome_render::SamplerDesc;
 use dome_render::Vertex;
 use dome_render::environment::Atmosphere;
-use dome_render::{AlphaMode, TextureCoordinate, TextureTransform};
-use dome_toml::{Fields, Toml, floats};
+use dome_toml::Toml;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -33,24 +35,6 @@ fn checked(id: String, kind: ReferenceKind) -> Result<String, String> {
             kind.name(),
         ))
     }
-}
-
-fn defaulted(fields: &mut Fields, entry: &str, name: &str) -> Toml {
-    crate::asset_schema::take_or_default(fields, entry, name)
-        .unwrap_or_else(|| panic!("the schema entry {entry} defaults no {name}"))
-}
-
-fn defaulted_bool(
-    fields: &mut Fields,
-    entry: &str,
-    name: &str,
-    what: &str,
-) -> Result<bool, String> {
-    defaulted(fields, entry, name).boolean_value(what)
-}
-
-fn defaulted_f32(fields: &mut Fields, entry: &str, name: &str, what: &str) -> Result<f32, String> {
-    defaulted(fields, entry, name).f32_unbounded(what)
 }
 
 pub(crate) fn document(
@@ -117,14 +101,9 @@ fn read_models(value: Toml, what: &str) -> Result<Vec<ModelEntry>, String> {
 }
 
 fn model(value: Toml, what: &str) -> Result<ModelEntry, String> {
-    crate::asset_schema::check_entry_complete("models", &value, what)?;
-    let mut fields = Fields::of(value, what)?;
-    let id = fields
-        .need("id")?
-        .string_value(&format!("the id of {what}"))?;
-    let path = fields
-        .need("path")?
-        .string_value(&format!("the path of {what}"))?;
+    let mut fields = ObjectFields::of(crate::asset_schema::spec("models"), value, what)?;
+    let id = fields.take_text("id")?;
+    let path = fields.take_text("path")?;
     fields.done()?;
     let path = crate::folder::relative_path(&path);
     if !crate::folder::Folder::Asset.holds(&path) {
@@ -146,20 +125,10 @@ fn sounds(value: Toml, what: &str) -> Result<Vec<SoundEntry>, String> {
 }
 
 fn sound(value: Toml, what: &str) -> Result<SoundEntry, String> {
-    crate::asset_schema::check_entry_complete("sounds", &value, what)?;
-    let mut fields = Fields::of(value, what)?;
-    let id = fields
-        .need("id")?
-        .string_value(&format!("the id of {what}"))?;
-    let path = fields
-        .need("path")?
-        .string_value(&format!("the path of {what}"))?;
-    let stream = defaulted_bool(
-        &mut fields,
-        "sounds",
-        "stream",
-        &format!("the stream of {what}"),
-    )?;
+    let mut fields = ObjectFields::of(crate::asset_schema::spec("sounds"), value, what)?;
+    let id = fields.take_text("id")?;
+    let path = fields.take_text("path")?;
+    let stream = fields.take_bool("stream")?;
     fields.done()?;
     let mut entry = SoundEntry::new(id, crate::folder::relative_path(&path));
     entry.stream = stream;
@@ -176,27 +145,21 @@ fn environments(value: Toml, what: &str) -> Result<Vec<EnvironmentEntry>, String
 }
 
 fn environment(value: Toml, what: &str) -> Result<EnvironmentEntry, String> {
-    crate::asset_schema::check_entry_complete("environments", &value, what)?;
-    let source = crate::asset_schema::choose_one_of("environments", &value, what)?;
-    let mut fields = Fields::of(value, what)?;
-    let id = fields
-        .need("id")?
-        .string_value(&format!("the id of {what}"))?;
-    let capture = defaulted_bool(
-        &mut fields,
-        "environments",
-        "capture",
-        &format!("the capture of {what}"),
-    )?;
+    let spec = crate::asset_schema::spec("environments");
+    let source = spec.choose_one_of(&value, what)?;
+    let mut fields = ObjectFields::of(spec, value, what)?;
+    let id = fields.take_text("id")?;
+    let path = fields.take_optional_text("path")?;
+    let atmosphere = fields.take_optional("atmosphere")?;
+    let capture = fields.take_bool("capture")?;
+    fields.done()?;
     let entry = match source {
         0 => {
-            let path = fields
-                .need("path")?
-                .string_value(&format!("the path of {what}"))?;
+            let path = path.expect("the selected environment holds its path");
             EnvironmentEntry::new(id, crate::folder::relative_path(&path))
         }
         1 => {
-            let value = fields.need("atmosphere")?;
+            let value = atmosphere.expect("the selected environment holds its atmosphere");
             let what = format!("the atmosphere of {what}");
             EnvironmentEntry::with_atmosphere(id, atmosphere_asset(value, &what)?)
         }
@@ -206,53 +169,27 @@ fn environment(value: Toml, what: &str) -> Result<EnvironmentEntry, String> {
         }
         _ => unreachable!("the environments schema holds its alternatives"),
     };
-    fields.done()?;
     Ok(entry)
 }
 
-fn atmosphere_asset(value: Toml, what: &str) -> Result<Atmosphere, String> {
-    crate::asset_schema::check_entry_complete("environment.atmosphere", &value, what)?;
-    let mut fields = Fields::of(value, what)?;
-    let sun_elevation = fields
-        .need("sun_elevation")?
-        .f32_value(&format!("the sun elevation of {what}"))?;
-    let sun_azimuth = fields
-        .need("sun_azimuth")?
-        .f32_value(&format!("the sun azimuth of {what}"))?;
-    let sun_intensity = fields
-        .need("sun_intensity")?
-        .f32_value(&format!("the sun intensity of {what}"))?;
-    let rayleigh = fields
-        .need("rayleigh")?
-        .f32_value(&format!("the Rayleigh scale of {what}"))?;
-    let mie = fields
-        .need("mie")?
-        .f32_value(&format!("the Mie scale of {what}"))?;
-    let mie_anisotropy = fields
-        .need("mie_anisotropy")?
-        .f32_value(&format!("the Mie anisotropy of {what}"))?;
-    let ozone = fields
-        .need("ozone")?
-        .f32_value(&format!("the ozone scale of {what}"))?;
-    let ground_albedo = Vec3::from_array(floats::<3>(
-        fields.need("ground_albedo")?,
-        &format!("the ground albedo of {what}"),
-    )?);
-    let altitude = fields
-        .need("altitude")?
-        .f32_value(&format!("the altitude of {what}"))?;
-    fields.done()?;
+pub(crate) fn atmosphere_asset(value: Toml, what: &str) -> Result<Atmosphere, String> {
+    let mut fields = ObjectFields::of(
+        crate::asset_schema::spec("environment.atmosphere"),
+        value,
+        what,
+    )?;
     let held = Atmosphere {
-        sun_elevation,
-        sun_azimuth,
-        sun_intensity,
-        rayleigh,
-        mie,
-        mie_anisotropy,
-        ozone,
-        ground_albedo,
-        altitude,
+        sun_elevation: fields.take_number("sun_elevation")?,
+        sun_azimuth: fields.take_number("sun_azimuth")?,
+        sun_intensity: fields.take_number("sun_intensity")?,
+        rayleigh: fields.take_number("rayleigh")?,
+        mie: fields.take_number("mie")?,
+        mie_anisotropy: fields.take_number("mie_anisotropy")?,
+        ozone: fields.take_number("ozone")?,
+        ground_albedo: Vec3::from_array(fields.take_vector::<3>("ground_albedo")?),
+        altitude: fields.take_number("altitude")?,
     };
+    fields.done()?;
     held.validate().map_err(|error| format!("{what} {error}"))?;
     Ok(held)
 }
@@ -267,37 +204,19 @@ fn images(value: Toml, what: &str) -> Result<Vec<ImageEntry>, String> {
 }
 
 fn image(value: Toml, what: &str) -> Result<ImageEntry, String> {
-    crate::asset_schema::check_entry_complete("images", &value, what)?;
-    let source = crate::asset_schema::choose_one_of("images", &value, what)?;
-    let mut fields = Fields::of(value, what)?;
-    let id = fields
-        .need("id")?
-        .string_value(&format!("the id of {what}"))?;
-    let min_filter = filter(
-        fields.need("min_filter")?,
-        "min_filter",
-        &format!("the min filter of {what}"),
-    )?;
-    let mag_filter = filter(
-        fields.need("mag_filter")?,
-        "mag_filter",
-        &format!("the mag filter of {what}"),
-    )?;
-    let mip_filter = mip(
-        fields.need("mip_filter")?,
-        "mip_filter",
-        &format!("the mip filter of {what}"),
-    )?;
-    let wrap_u = address(
-        fields.need("wrap_u")?,
-        "wrap_u",
-        &format!("the wrap u of {what}"),
-    )?;
-    let wrap_v = address(
-        fields.need("wrap_v")?,
-        "wrap_v",
-        &format!("the wrap v of {what}"),
-    )?;
+    let spec = crate::asset_schema::spec("images");
+    let source = spec.choose_one_of(&value, what)?;
+    let mut fields = ObjectFields::of(spec, value, what)?;
+    let id = fields.take_text("id")?;
+    let min_filter = fields.take_enum("min_filter", filter_of)?;
+    let mag_filter = fields.take_enum("mag_filter", filter_of)?;
+    let mip_filter = fields.take_enum("mip_filter", mip_of)?;
+    let wrap_u = fields.take_enum("wrap_u", address_of)?;
+    let wrap_v = fields.take_enum("wrap_v", address_of)?;
+    let path = fields.take_optional_text("path")?;
+    let model = fields.take_optional_reference("model")?;
+    let image = fields.take_optional_whole("image")?;
+    fields.done()?;
     let sampler = SamplerDesc {
         min_filter,
         mag_filter,
@@ -308,24 +227,19 @@ fn image(value: Toml, what: &str) -> Result<ImageEntry, String> {
     };
     let entry = match source {
         0 => {
-            let path = fields
-                .need("path")?
-                .string_value(&format!("the path of {what}"))?;
+            let path = path.expect("the selected image holds its path");
             ImageEntry::new(id, crate::folder::relative_path(&path))
         }
         1 => {
-            let model = ModelId::new(crate::asset_schema::parse_reference(
-                "images",
-                "model",
-                fields.need("model")?,
-                &format!("the model of {what}"),
-            )?);
-            let index = index_count(fields.need("image")?, &format!("the image of {what}"))?;
-            ImageEntry::embedded(id, model, index)
+            let model = model.expect("the selected image holds its model");
+            let index = index_count(
+                image.expect("the selected image holds its index"),
+                &format!("the image of {what}"),
+            )?;
+            ImageEntry::embedded(id, ModelId::new(model), index)
         }
         _ => unreachable!("the images schema holds its alternatives"),
     };
-    fields.done()?;
     Ok(entry.with_sampler(sampler))
 }
 
@@ -339,76 +253,54 @@ fn meshes(value: Toml, what: &str) -> Result<Vec<MeshEntry>, String> {
 }
 
 fn mesh(value: Toml, what: &str) -> Result<MeshEntry, String> {
-    crate::asset_schema::check_entry_complete("meshes", &value, what)?;
-    let source = crate::asset_schema::choose_one_of("meshes", &value, what)?;
-    let mut fields = Fields::of(value, what)?;
-    let id = fields
-        .need("id")?
-        .string_value(&format!("the id of {what}"))?;
+    let spec = crate::asset_schema::spec("meshes");
+    let source = spec.choose_one_of(&value, what)?;
+    let mut fields = ObjectFields::of(spec, value, what)?;
+    let id = fields.take_text("id")?;
+    let shape = fields.take_optional_enum("shape", Shape::from_name)?;
+    let vertices = fields.take_optional_array("vertices")?;
+    let model = fields.take_optional_reference("model")?;
+    let mesh = fields.take_optional_whole("mesh")?;
+    let primitive = fields.take_optional_whole("primitive")?;
+    fields.done()?;
     let asset = match source {
-        0 => {
-            let shape = crate::asset_schema::parse_enum(
-                "meshes",
-                "shape",
-                fields.need("shape")?,
-                &format!("the shape of {what}"),
-                Shape::from_name,
-            )?;
-            MeshAsset::shape(shape)
-        }
-        1 => {
-            let vertices = fields.need("vertices")?;
-            let items = vertices.array_items(&format!("the vertices of {what}"))?;
-            MeshAsset::vertices(
-                items
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, item)| vertex(item, &format!("vertex {index} of {what}")))
-                    .collect::<Result<Vec<Vertex>, String>>()?,
-            )
-        }
+        0 => MeshAsset::shape(shape.expect("the selected mesh holds its shape")),
+        1 => MeshAsset::vertices(
+            vertices
+                .expect("the selected mesh holds its vertices")
+                .into_iter()
+                .enumerate()
+                .map(|(index, item)| vertex(item, &format!("vertex {index} of {what}")))
+                .collect::<Result<Vec<Vertex>, String>>()?,
+        ),
         2 => MeshAsset::model(
-            ModelId::new(crate::asset_schema::parse_reference(
-                "meshes",
-                "model",
-                fields.need("model")?,
-                &format!("the model of {what}"),
-            )?),
-            index_count(fields.need("mesh")?, &format!("the mesh of {what}"))?,
+            ModelId::new(model.expect("the selected mesh holds its model")),
             index_count(
-                fields.need("primitive")?,
+                mesh.expect("the selected mesh holds its mesh index"),
+                &format!("the mesh of {what}"),
+            )?,
+            index_count(
+                primitive.expect("the selected mesh holds its primitive index"),
                 &format!("the primitive of {what}"),
             )?,
         ),
         _ => unreachable!("the meshes schema holds its alternatives"),
     };
-    fields.done()?;
     Ok(MeshEntry::new(id, asset))
 }
 
-fn index_count(value: Toml, what: &str) -> Result<u32, String> {
-    let count = value.u64_value(what)?;
+fn index_count(count: u64, what: &str) -> Result<u32, String> {
     u32::try_from(count).map_err(|_| format!("{what} holds {count}"))
 }
 
 fn vertex(value: Toml, what: &str) -> Result<Vertex, String> {
-    crate::asset_schema::check_entry_complete("mesh.vertex", &value, what)?;
-    let mut fields = Fields::of(value, what)?;
-    let position = floats(fields.need("position")?, &format!("the position of {what}"))?;
-    let normal = floats(fields.need("normal")?, &format!("the normal of {what}"))?;
-    let uv = floats(fields.need("uv")?, &format!("the uv of {what}"))?;
-    let uv1 = floats(
-        defaulted(&mut fields, "mesh.vertex", "uv1"),
-        &format!("the second uv of {what}"),
-    )?;
-    let color = floats(
-        defaulted(&mut fields, "mesh.vertex", "color"),
-        &format!("the color of {what}"),
-    )?;
-    let tangent = floats(
-        defaulted(&mut fields, "mesh.vertex", "tangent"),
-        &format!("the tangent of {what}"),
-    )?;
+    let mut fields = ObjectFields::of(crate::asset_schema::spec("mesh.vertex"), value, what)?;
+    let position = fields.take_vector::<3>("position")?;
+    let normal = fields.take_vector::<3>("normal")?;
+    let uv = fields.take_vector::<2>("uv")?;
+    let uv1 = fields.take_vector::<2>("uv1")?;
+    let color = fields.take_vector::<4>("color")?;
+    let tangent = fields.take_vector::<4>("tangent")?;
     fields.done()?;
     Ok(Vertex {
         position,
@@ -430,35 +322,18 @@ fn animations(value: Toml, what: &str) -> Result<Vec<AnimationEntry>, String> {
 }
 
 fn animation(value: Toml, what: &str) -> Result<AnimationEntry, String> {
-    crate::asset_schema::check_entry_complete("animations", &value, what)?;
-    let mut fields = Fields::of(value, what)?;
-    let id = fields
-        .need("id")?
-        .string_value(&format!("the id of {what}"))?;
-    let model = ModelId::new(crate::asset_schema::parse_reference(
-        "animations",
-        "model",
-        fields.need("model")?,
-        &format!("the model of {what}"),
-    )?);
+    let mut fields = ObjectFields::of(crate::asset_schema::spec("animations"), value, what)?;
+    let id = fields.take_text("id")?;
+    let model = ModelId::new(fields.take_reference("model")?);
     let index = index_count(
-        fields.need("animation")?,
+        fields.take_whole("animation")?,
         &format!("the animation of {what}"),
     )?;
     let targets = fields
-        .need("targets")?
-        .array_items(&format!("the targets of {what}"))?
+        .take_references("targets")?
         .into_iter()
-        .enumerate()
-        .map(|(at, target)| {
-            Ok(NodeId::new(crate::asset_schema::parse_reference(
-                "animations",
-                "targets",
-                target,
-                &format!("target {at} of {what}"),
-            )?))
-        })
-        .collect::<Result<Vec<NodeId>, String>>()?;
+        .map(NodeId::new)
+        .collect::<Vec<NodeId>>();
     fields.done()?;
     Ok(AnimationEntry::new(
         id,
@@ -476,130 +351,81 @@ fn materials(value: Toml, what: &str) -> Result<Vec<MaterialEntry>, String> {
 }
 
 fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
-    crate::asset_schema::check_entry_complete("materials", &value, what)?;
-    let mut fields = Fields::of(value, what)?;
-    let id = fields
-        .need("id")?
-        .string_value(&format!("the id of {what}"))?;
-    let mut factors = dome_material::MaterialFactors::default();
+    let mut fields = ObjectFields::of(crate::asset_schema::spec("materials"), value, what)?;
+    let id = fields.take_text("id")?;
+    let mut factors = MaterialFactors::default();
     for spec in dome_material::FACTORS {
         let name = spec.field.name();
-        let value = defaulted(&mut fields, "materials", name);
-        let field_what = format!("the {name} of {what}");
         let parsed = match spec.kind {
             dome_material::FactorKind::Number => {
-                dome_material::FactorValue::number(value.f32_unbounded(&field_what)?)
+                dome_material::FactorValue::number(fields.take_number(name)?)
             }
             dome_material::FactorKind::Vector3 => dome_material::FactorValue::vector3(
-                Vec3::from_array(floats::<3>(value, &field_what)?),
+                Vec3::from_array(fields.take_vector::<3>(name)?),
             ),
             dome_material::FactorKind::Bool => {
-                dome_material::FactorValue::Bool(value.boolean_value(&field_what)?)
+                dome_material::FactorValue::Bool(fields.take_bool(name)?)
             }
             dome_material::FactorKind::Mode => {
-                dome_material::FactorValue::Mode(alpha_mode(value, &field_what)?)
+                dome_material::FactorValue::Mode(fields.take_enum(name, AlphaMode::of)?)
             }
         };
         factors.set_factor(spec.field, parsed);
     }
     let mut textures = std::array::from_fn(|_| None);
-    for slot in dome_material::TextureSlot::ALL {
+    for slot in TextureSlot::ALL {
         textures[slot.index()] = material_texture(&mut fields, slot.name(), what)?;
     }
     fields.done()?;
     Ok(MaterialEntry::new(id, MaterialAsset { factors, textures }))
 }
+
 fn material_texture(
-    fields: &mut Fields,
+    fields: &mut ObjectFields,
     slot: &str,
     what: &str,
 ) -> Result<Option<MaterialTexture>, String> {
-    let image = image_field(
-        fields.take(&format!("{slot}_image")),
-        &format!("{slot}_image"),
-        what,
+    let image_name = format!("{slot}_image");
+    let coordinate_name = format!("{slot}_coordinate");
+    let transform_name = format!("{slot}_transform");
+    let coordinate_explicit = fields.holds(&coordinate_name);
+    let transform_explicit = fields.holds(&transform_name);
+    let image = fields.take_optional_reference(&image_name)?;
+    let coordinate = fields.take_enum(&coordinate_name, TextureCoordinate::of)?;
+    let transform = texture_transform(
+        fields.take(&transform_name)?,
+        &format!("the {slot} transform of {what}"),
     )?;
-    let coordinate = fields.take(&format!("{slot}_coordinate"));
-    let transform = fields.take(&format!("{slot}_transform"));
     let Some(image) = image else {
-        if coordinate.is_some() || transform.is_some() {
+        if coordinate_explicit || transform_explicit {
             return Err(format!(
                 "{what} places the {slot} texture it holds no image"
             ));
         }
         return Ok(None);
     };
-    let coordinate = texture_coordinate(
-        coordinate.unwrap_or_else(|| defaulted(fields, "materials", &format!("{slot}_coordinate"))),
-        &format!("{slot}_coordinate"),
-        &format!("the {slot} coordinate of {what}"),
-    )?;
-    let transform = texture_transform(
-        transform.unwrap_or_else(|| defaulted(fields, "materials", &format!("{slot}_transform"))),
-        &format!("the {slot} transform of {what}"),
-    )?;
     Ok(Some(
-        MaterialTexture::new(image)
+        MaterialTexture::new(ImageId::new(image))
             .coordinate(coordinate)
             .transform(transform),
     ))
 }
 
-fn texture_coordinate(value: Toml, field: &str, what: &str) -> Result<TextureCoordinate, String> {
-    crate::asset_schema::parse_enum("materials", field, value, what, TextureCoordinate::of)
-}
-
 fn texture_transform(value: Toml, what: &str) -> Result<TextureTransform, String> {
-    crate::asset_schema::check_entry_complete("material.texture_transform", &value, what)?;
-    let mut fields = Fields::of(value, what)?;
-    let offset = Vec2::from_array(floats(
-        defaulted(&mut fields, "material.texture_transform", "offset"),
-        &format!("the offset of {what}"),
-    )?);
-    let rotation = defaulted_f32(
-        &mut fields,
-        "material.texture_transform",
-        "rotation",
-        &format!("the rotation of {what}"),
+    let mut fields = ObjectFields::of(
+        crate::asset_schema::spec("material.texture_transform"),
+        value,
+        what,
     )?;
-    let scale = Vec2::from_array(floats(
-        defaulted(&mut fields, "material.texture_transform", "scale"),
-        &format!("the scale of {what}"),
-    )?);
+    let offset = Vec2::from_array(fields.take_vector::<2>("offset")?);
+    let rotation = fields.take_number("rotation")?;
+    let scale = Vec2::from_array(fields.take_vector::<2>("scale")?);
     fields.done()?;
     Ok(TextureTransform {
         offset,
         rotation,
         scale,
     })
-}
-
-fn image_field(value: Option<Toml>, field: &str, what: &str) -> Result<Option<ImageId>, String> {
-    match value {
-        Some(value) => Ok(Some(ImageId::new(crate::asset_schema::parse_reference(
-            "materials",
-            field,
-            value,
-            what,
-        )?))),
-        None => Ok(None),
-    }
-}
-
-fn alpha_mode(value: Toml, what: &str) -> Result<AlphaMode, String> {
-    crate::asset_schema::parse_enum("materials", "alpha_mode", value, what, AlphaMode::of)
-}
-
-fn filter(value: Toml, field: &str, what: &str) -> Result<dome_render::FilterMode, String> {
-    crate::asset_schema::parse_enum("images", field, value, what, filter_of)
-}
-
-fn mip(value: Toml, field: &str, what: &str) -> Result<dome_render::MipFilter, String> {
-    crate::asset_schema::parse_enum("images", field, value, what, crate::image::mip_of)
-}
-
-fn address(value: Toml, field: &str, what: &str) -> Result<dome_render::AddressMode, String> {
-    crate::asset_schema::parse_enum("images", field, value, what, address_of)
 }
 
 fn nodes(value: Toml, what: &str, schema: &dyn Schema) -> Result<Vec<Node>, String> {
@@ -814,5 +640,164 @@ mod tests {
         assert_eq!(vertex.uv1, [0.0, 0.0]);
         assert_eq!(vertex.color, [1.0, 1.0, 1.0, 1.0]);
         assert_eq!(vertex.tangent, [0.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn every_asset_parser_reads_its_whole_schema() {
+        let model = model(
+            Toml::object([
+                ("id", Toml::string("m")),
+                ("path", Toml::string("assets/models/a.glb")),
+            ]),
+            "the model",
+        )
+        .unwrap();
+        assert_eq!(model.id, "m");
+        let sound = sound(
+            Toml::object([
+                ("id", Toml::string("s")),
+                ("path", Toml::string("assets/a.wav")),
+                ("stream", Toml::boolean(true)),
+            ]),
+            "the sound",
+        )
+        .unwrap();
+        assert!(sound.stream);
+        let panorama = environment(
+            Toml::object([
+                ("id", Toml::string("sky")),
+                ("path", Toml::string("assets/sky.hdr")),
+            ]),
+            "the environment",
+        )
+        .unwrap();
+        assert!(panorama.panorama().is_some());
+        let atmosphere = environment(
+            Toml::parse(
+                "id = \"air\"\n[atmosphere]\nsun_elevation = 10\nsun_azimuth = 20\nsun_intensity = 2\nrayleigh = 1\nmie = 1\nmie_anisotropy = 0.5\nozone = 1\nground_albedo = [0.1, 0.2, 0.3]\naltitude = 100\n",
+                "the environment",
+            )
+            .unwrap(),
+            "the environment",
+        )
+        .unwrap();
+        let held = atmosphere.atmosphere().unwrap();
+        assert_eq!(held.sun_elevation, 10.0);
+        assert_eq!(held.altitude, 100.0);
+        let captured = environment(
+            Toml::object([
+                ("id", Toml::string("shot")),
+                ("capture", Toml::boolean(true)),
+            ]),
+            "the environment",
+        )
+        .unwrap();
+        assert!(captured.capture());
+        let path_image = image(
+            Toml::object([
+                ("id", Toml::string("i")),
+                ("path", Toml::string("assets/a.png")),
+                ("min_filter", Toml::string("linear")),
+                ("mag_filter", Toml::string("nearest")),
+                ("mip_filter", Toml::string("linear")),
+                ("wrap_u", Toml::string("repeat")),
+                ("wrap_v", Toml::string("clamp")),
+            ]),
+            "the image",
+        )
+        .unwrap();
+        assert!(path_image.source.path().is_some());
+        let embedded = image(
+            Toml::object([
+                ("id", Toml::string("i")),
+                ("model", Toml::string("m")),
+                ("image", Toml::whole(1)),
+                ("min_filter", Toml::string("linear")),
+                ("mag_filter", Toml::string("linear")),
+                ("mip_filter", Toml::string("linear")),
+                ("wrap_u", Toml::string("repeat")),
+                ("wrap_v", Toml::string("repeat")),
+            ]),
+            "the image",
+        )
+        .unwrap();
+        assert_eq!(embedded.source.model().unwrap().1, 1);
+        let shaped = mesh(
+            Toml::object([("id", Toml::string("m")), ("shape", Toml::string("cube"))]),
+            "the mesh",
+        )
+        .unwrap();
+        assert_eq!(shaped.asset.shape_of(), Some(Shape::Cube));
+        let vertex_toml = || {
+            Toml::object([
+                (
+                    "position",
+                    Toml::array(vec![Toml::from(0.0), Toml::from(1.0), Toml::from(2.0)]),
+                ),
+                (
+                    "normal",
+                    Toml::array(vec![Toml::from(0.0), Toml::from(0.0), Toml::from(1.0)]),
+                ),
+                ("uv", Toml::array(vec![Toml::from(0.0), Toml::from(0.0)])),
+            ])
+        };
+        let vertices = mesh(
+            Toml::object([
+                ("id", Toml::string("v")),
+                (
+                    "vertices",
+                    Toml::array(vec![vertex_toml(), vertex_toml(), vertex_toml()]),
+                ),
+            ]),
+            "the mesh",
+        )
+        .unwrap();
+        assert_eq!(vertices.asset.vertex_count(), 3);
+        let imported = mesh(
+            Toml::object([
+                ("id", Toml::string("i")),
+                ("model", Toml::string("m")),
+                ("mesh", Toml::whole(0)),
+                ("primitive", Toml::whole(2)),
+            ]),
+            "the mesh",
+        )
+        .unwrap();
+        assert_eq!(imported.asset.model_of().unwrap().2, 2);
+        let clip = animation(
+            Toml::object([
+                ("id", Toml::string("walk")),
+                ("model", Toml::string("m")),
+                ("animation", Toml::whole(0)),
+                ("targets", Toml::array(vec![Toml::string("joint")])),
+            ]),
+            "the animation",
+        )
+        .unwrap();
+        assert_eq!(clip.asset.targets()[0].as_str(), "joint");
+        let material_entry = material(
+            Toml::parse(
+                "id = \"m\"\nmetallic = 0.5\nbase_color_image = \"i\"\nbase_color_coordinate = \"second\"\nbase_color_transform = { offset = [0.25, 0.5], rotation = 0.5, scale = [2, 3] }\n",
+                "the material",
+            )
+            .unwrap(),
+            "the material",
+        )
+        .unwrap();
+        let texture = material_entry.asset.texture_of("base_color").unwrap();
+        assert_eq!(texture.coordinate, TextureCoordinate::Second);
+        assert_eq!(texture.transform.offset, Vec2::new(0.25, 0.5));
+        let graph_entry = graph(
+            Toml::parse(
+                "id = \"g\"\nentry = \"idle\"\nparameters = [{ name = \"speed\", number = 1.0 }, { name = \"run\", boolean = true }]\nstates = [{ id = \"idle\", clip = \"walk\", speed = 1.0, looped = true }, { id = \"run\", clip = \"walk\", speed = 2.0, looped = false }]\ntransitions = [{ from = \"idle\", to = \"run\", fade = 0.2, exit = 0.5, conditions = [{ parameter = \"speed\", comparison = \"above\", number = 0.5 }, { parameter = \"run\", comparison = \"equal\", boolean = true }] }]\n",
+                "the graph",
+            )
+            .unwrap(),
+            "the graph",
+        )
+        .unwrap();
+        assert_eq!(graph_entry.asset.parameters().len(), 2);
+        assert_eq!(graph_entry.asset.states().len(), 2);
+        assert_eq!(graph_entry.asset.transitions()[0].conditions().len(), 2);
     }
 }

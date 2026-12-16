@@ -221,10 +221,14 @@ impl Simulation {
 }
 
 #[cfg(test)]
-mod state_tests {
+pub(crate) mod state_tests {
     use super::*;
+    use crate::broad_phase::BroadPhase;
+    use crate::character::Walk;
+    use crate::narrow::Narrow;
+    use crate::solve::Solve;
     use crate::{BodyKind, Character, Collider, Joint, RigidBody, Shape};
-    use dome_ecs::{State, StateHasher};
+    use dome_ecs::{State, StateHasher, World};
 
     fn digest(simulation: &Simulation) -> u64 {
         let mut state = StateHasher::new();
@@ -232,7 +236,7 @@ mod state_tests {
         state.finish()
     }
 
-    fn fixture() -> World {
+    pub(crate) fn fixture() -> (World, Simulation) {
         let mut world = World::new();
         let ground = world.spawn();
         world.insert(
@@ -248,19 +252,23 @@ mod state_tests {
         world.insert(
             ball,
             dome_ecs::LocalTransform(dome_math::Transform::from_translation(
-                dome_math::Vec3::new(0.0, 2.0, 0.0),
+                dome_math::Vec3::new(0.0, 0.95, 0.0),
             )),
         );
-        world.insert(ball, RigidBody::new(BodyKind::Dynamic));
+        let mut body = RigidBody::new(BodyKind::Dynamic);
+        body.set_linear_velocity(dome_math::Vec3::new(0.5, 0.0, 0.0));
+        world.insert(ball, body);
         world.insert(ball, Collider::new(Shape::sphere(0.5)));
         let second = world.spawn();
         world.insert(
             second,
             dome_ecs::LocalTransform(dome_math::Transform::from_translation(
-                dome_math::Vec3::new(1.0, 2.0, 0.0),
+                dome_math::Vec3::new(1.2, 0.95, 0.0),
             )),
         );
-        world.insert(second, RigidBody::new(BodyKind::Dynamic));
+        let mut other = RigidBody::new(BodyKind::Dynamic);
+        other.set_linear_velocity(dome_math::Vec3::new(-0.5, 0.0, 0.0));
+        world.insert(second, other);
         world.insert(second, Collider::new(Shape::sphere(0.5)));
         world.insert(
             ball,
@@ -280,17 +288,35 @@ mod state_tests {
         );
         world.insert(character, Character::default());
         step(&mut world, dome_time::Step::from_hz(60.0));
-        world
+        let simulation = world
+            .remove_resource::<Simulation>()
+            .expect("a stepped world holds its simulation");
+        (world, simulation)
+    }
+
+    pub(crate) fn walk_of(simulation: &mut Simulation) -> &mut Walk {
+        &mut simulation.walk
+    }
+
+    pub(crate) fn broad_phase_of(simulation: &mut Simulation) -> &mut BroadPhase {
+        &mut simulation.broad
+    }
+
+    pub(crate) fn narrow_of(simulation: &mut Simulation) -> &mut Narrow {
+        &mut simulation.narrow
+    }
+
+    pub(crate) fn solve_of(simulation: &mut Simulation) -> &mut Solve {
+        &mut simulation.solve
     }
 
     #[test]
     fn every_simulation_subsystem_reaches_the_digest() {
-        let mut world = fixture();
-        let entities = world.entities().collect::<Vec<_>>();
-        let first = entities[0];
-        let second = entities[1];
         for at in 0..7 {
-            let mut held = world.remove_resource::<Simulation>().unwrap();
+            let (world, mut held) = fixture();
+            let entities = world.entities().collect::<Vec<_>>();
+            let first = entities[0];
+            let second = entities[1];
             let before = digest(&held);
             match at {
                 0 => held.walk.perturb(first),
@@ -303,8 +329,6 @@ mod state_tests {
                 _ => unreachable!(),
             }
             assert_ne!(before, digest(&held), "subsystem {at}");
-            held.walk = crate::character::Walk::default();
-            world.insert_resource(held);
         }
     }
 }

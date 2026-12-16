@@ -138,3 +138,20 @@ impl State for Adjacency {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::digest_state;
+
+    #[test]
+    fn adjacency_links_reach_the_digest() {
+        let mut held = Adjacency::default();
+        held.reset(2);
+        let before = digest_state(&held);
+        assert!(held.link(0, 1));
+        assert_ne!(before, digest_state(&held));
+        held.push();
+        assert_ne!(before, digest_state(&held));
+    }
+}

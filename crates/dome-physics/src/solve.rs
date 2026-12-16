@@ -90,3 +90,38 @@ impl Solve {
         ));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::joint_solver::state_tests::sample_constraint;
+    use crate::state::digest_state;
+    use crate::step::state_tests::{fixture, solve_of};
+    use dome_ecs::World;
+
+    #[test]
+    fn every_solve_cache_field_reaches_the_digest() {
+        let before = {
+            let (_, mut simulation) = fixture();
+            digest_state(solve_of(&mut simulation))
+        };
+        let (_, mut simulation) = fixture();
+        solve_of(&mut simulation)
+            .constraints
+            .push(sample_constraint());
+        assert_ne!(
+            before,
+            digest_state(solve_of(&mut simulation)),
+            "constraints"
+        );
+        let (_, mut simulation) = fixture();
+        let mut world = World::new();
+        let first = world.spawn();
+        let second = world.spawn();
+        solve_of(&mut simulation).joints.push((
+            first,
+            Joint::distance(second, dome_math::Vec3::ZERO, dome_math::Vec3::Y, 1.0),
+        ));
+        assert_ne!(before, digest_state(solve_of(&mut simulation)), "joints");
+    }
+}

@@ -345,6 +345,9 @@ static POSITIONAL_SPEC: ObjectSpec = ObjectSpec {
     defaults: empty_object,
     domains: COMMAND_ENUMS,
     format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
 };
 
 static FLAG_SPEC: ObjectSpec = ObjectSpec {
@@ -353,6 +356,9 @@ static FLAG_SPEC: ObjectSpec = ObjectSpec {
     defaults: empty_object,
     domains: COMMAND_ENUMS,
     format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
 };
 
 static REQUIREMENT_SPEC: ObjectSpec = ObjectSpec {
@@ -361,6 +367,9 @@ static REQUIREMENT_SPEC: ObjectSpec = ObjectSpec {
     defaults: empty_object,
     domains: &[],
     format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
 };
 
 static CONFLICT_SPEC: ObjectSpec = ObjectSpec {
@@ -369,6 +378,9 @@ static CONFLICT_SPEC: ObjectSpec = ObjectSpec {
     defaults: empty_object,
     domains: &[],
     format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
 };
 
 static CHOICE_SPEC: ObjectSpec = ObjectSpec {
@@ -377,6 +389,9 @@ static CHOICE_SPEC: ObjectSpec = ObjectSpec {
     defaults: empty_object,
     domains: &[],
     format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
 };
 
 static COMMAND_SPEC: ObjectSpec = ObjectSpec {
@@ -385,6 +400,9 @@ static COMMAND_SPEC: ObjectSpec = ObjectSpec {
     defaults: empty_object,
     domains: &[],
     format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
 };
 
 pub(crate) fn schema() -> SchemaFragment {

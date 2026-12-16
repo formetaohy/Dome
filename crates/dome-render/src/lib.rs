@@ -42,10 +42,8 @@ pub use abi::{PROBE_LIMIT, SkinVertexRecord, Vertex};
 pub use camera::Camera;
 pub use capture::{Capture, CaptureProbe, PROBE_RESOLUTION, install_captures};
 pub use damage::SceneDamage;
-pub use dome_gpu::{
-    AddressMode, FilterMode, MipFilter, Sampler, SamplerDesc, Texture, TextureFormat,
-    TextureFormatExt, TextureUsages,
-};
+pub use dome_gpu::{Sampler, Texture, TextureFormat, TextureFormatExt, TextureUsages};
+pub use dome_material::{AddressMode, CompareFunction, FilterMode, MipFilter, SamplerDesc};
 pub use effect::{
     blend_distance, blend_f32, blend_vec3, blend_vec4, effective_cone, effective_radiance,
     effective_range, effective_spot_cone,

@@ -280,4 +280,95 @@ impl BroadPhase {
     pub(crate) fn perturb(&mut self, entity: Entity) {
         self.stream.push(entity);
     }
+
+    pub(crate) fn table_ref(&self) -> &Table {
+        &self.table
+    }
+
+    pub(crate) fn table_mut(&mut self) -> &mut Table {
+        &mut self.table
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::state::{digest_state, sample_entity};
+    use crate::step::state_tests::{broad_phase_of, fixture};
+    use crate::table::Table;
+
+    fn before() -> u64 {
+        let (_, mut simulation) = fixture();
+        digest_state(broad_phase_of(&mut simulation))
+    }
+
+    #[test]
+    fn every_broad_phase_cache_field_reaches_the_digest() {
+        let base = before();
+        let (_, mut simulation) = fixture();
+        broad_phase_of(&mut simulation).table = Table::new();
+        assert_ne!(base, digest_state(broad_phase_of(&mut simulation)), "table");
+        let (_, mut simulation) = fixture();
+        {
+            let held = broad_phase_of(&mut simulation);
+            let item = held.held[0];
+            held.held.push(item);
+        }
+        assert_ne!(base, digest_state(broad_phase_of(&mut simulation)), "held");
+        let (_, mut simulation) = fixture();
+        {
+            let held = broad_phase_of(&mut simulation);
+            let item = held.active[0];
+            held.active.push(item);
+        }
+        assert_ne!(
+            base,
+            digest_state(broad_phase_of(&mut simulation)),
+            "active"
+        );
+        let (_, mut simulation) = fixture();
+        {
+            let held = broad_phase_of(&mut simulation);
+            let item = held.joints[0];
+            held.joints.push(item);
+        }
+        assert_ne!(
+            base,
+            digest_state(broad_phase_of(&mut simulation)),
+            "joints"
+        );
+        let (_, mut simulation) = fixture();
+        broad_phase_of(&mut simulation).jointed.push();
+        assert_ne!(
+            base,
+            digest_state(broad_phase_of(&mut simulation)),
+            "jointed"
+        );
+        let (_, mut simulation) = fixture();
+        let held = broad_phase_of(&mut simulation);
+        held.reader = match held.reader {
+            Some(_) => None,
+            None => Some(0),
+        };
+        assert_ne!(
+            base,
+            digest_state(broad_phase_of(&mut simulation)),
+            "reader"
+        );
+        let (_, mut simulation) = fixture();
+        broad_phase_of(&mut simulation).stream.push(sample_entity());
+        assert_ne!(
+            base,
+            digest_state(broad_phase_of(&mut simulation)),
+            "stream"
+        );
+        let (_, mut simulation) = fixture();
+        broad_phase_of(&mut simulation)
+            .changed_ends
+            .push(sample_entity());
+        assert_ne!(
+            base,
+            digest_state(broad_phase_of(&mut simulation)),
+            "changed_ends"
+        );
+    }
 }

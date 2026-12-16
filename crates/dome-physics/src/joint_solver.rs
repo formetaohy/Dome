@@ -702,3 +702,159 @@ impl State for Block {
         self.mass.feed_state(state);
     }
 }
+
+#[cfg(test)]
+pub(crate) mod state_tests {
+    use super::*;
+    use crate::state::digest_state;
+    use arrayvec::ArrayVec;
+
+    fn block() -> Block {
+        Block {
+            axes: ArrayVec::new(),
+            angular: false,
+            offset_first: Vec3::ZERO,
+            offset_second: Vec3::ZERO,
+            mass: [[0.0; AXES]; AXES],
+        }
+    }
+
+    pub(crate) fn sample_constraint() -> JointConstraint {
+        JointConstraint {
+            first: 0,
+            second: 1,
+            kind: JointKind::Fixed,
+            anchor: Vec3::ZERO,
+            other_anchor: Vec3::ZERO,
+            axis: Vec3::Y,
+            other_axis: Vec3::Y,
+            reference: Quat::IDENTITY,
+            linear: block(),
+            angular: block(),
+            drives: [None; COORDINATES],
+            cache: JointCache::default(),
+        }
+    }
+
+    #[test]
+    fn every_joint_constraint_field_reaches_the_digest() {
+        let before = digest_state(&sample_constraint());
+        let mut held = sample_constraint();
+        held.first = 1;
+        assert_ne!(before, digest_state(&held), "first");
+        let mut held = sample_constraint();
+        held.second = 2;
+        assert_ne!(before, digest_state(&held), "second");
+        let mut held = sample_constraint();
+        held.kind = JointKind::Hinge;
+        assert_ne!(before, digest_state(&held), "kind");
+        let mut held = sample_constraint();
+        held.anchor.x = 1.0;
+        assert_ne!(before, digest_state(&held), "anchor");
+        let mut held = sample_constraint();
+        held.other_anchor.x = 1.0;
+        assert_ne!(before, digest_state(&held), "other_anchor");
+        let mut held = sample_constraint();
+        held.axis = Vec3::X;
+        assert_ne!(before, digest_state(&held), "axis");
+        let mut held = sample_constraint();
+        held.other_axis = Vec3::X;
+        assert_ne!(before, digest_state(&held), "other_axis");
+        let mut held = sample_constraint();
+        held.reference = Quat::new(0.0, 0.0, 0.0, -1.0);
+        assert_ne!(before, digest_state(&held), "reference");
+        let mut held = sample_constraint();
+        held.linear.angular = true;
+        assert_ne!(before, digest_state(&held), "linear");
+        let mut held = sample_constraint();
+        held.angular.angular = true;
+        assert_ne!(before, digest_state(&held), "angular");
+        let mut held = sample_constraint();
+        held.drives[0] = Some(Drive {
+            coordinate: Coordinate::Twist,
+            limit: None,
+            motor: None,
+        });
+        assert_ne!(before, digest_state(&held), "drives");
+        let mut held = sample_constraint();
+        held.cache.linear[0] = 1.0;
+        assert_ne!(before, digest_state(&held), "cache");
+    }
+
+    #[test]
+    fn joint_constraint_block_fields_reach_the_digest() {
+        let base = block();
+        let before = digest_state(&base);
+        let mut held = block();
+        held.axes.push(Vec3::X);
+        assert_ne!(before, digest_state(&held), "axes");
+        let mut held = block();
+        held.angular = true;
+        assert_ne!(before, digest_state(&held), "angular");
+        let mut held = block();
+        held.offset_first.x = 1.0;
+        assert_ne!(before, digest_state(&held), "offset_first");
+        let mut held = block();
+        held.offset_second.x = 1.0;
+        assert_ne!(before, digest_state(&held), "offset_second");
+        let mut held = block();
+        held.mass[0][0] = 1.0;
+        assert_ne!(before, digest_state(&held), "mass");
+    }
+
+    #[test]
+    fn joint_constraint_drive_and_cache_fields_reach_the_digest() {
+        let drive = Drive {
+            coordinate: Coordinate::Twist,
+            limit: None,
+            motor: None,
+        };
+        let before = digest_state(&drive);
+        let mut held = Drive {
+            coordinate: Coordinate::Twist,
+            limit: None,
+            motor: None,
+        };
+        held.coordinate = Coordinate::Swing;
+        assert_ne!(before, digest_state(&held), "coordinate");
+        let mut held = Drive {
+            coordinate: Coordinate::Twist,
+            limit: Some(Limit::new(-1.0, 1.0)),
+            motor: None,
+        };
+        assert_ne!(before, digest_state(&held), "limit");
+        held = Drive {
+            coordinate: Coordinate::Twist,
+            limit: None,
+            motor: Some(Motor::new(1.0, 1.0)),
+        };
+        assert_ne!(before, digest_state(&held), "motor");
+
+        let cache = JointCache::default();
+        let before = digest_state(&cache);
+        let mut held = JointCache::default();
+        held.linear[0] = 1.0;
+        assert_ne!(before, digest_state(&held), "linear");
+        let mut held = JointCache::default();
+        held.angular[0] = 1.0;
+        assert_ne!(before, digest_state(&held), "angular");
+        let mut held = JointCache::default();
+        held.drives[0].limit[0] = 1.0;
+        assert_ne!(before, digest_state(&held), "drive limit");
+        let mut held = JointCache::default();
+        held.drives[0].motor = 1.0;
+        assert_ne!(before, digest_state(&held), "drive motor");
+        let mut held = JointCache::default();
+        held.drives[0].value = 1.0;
+        assert_ne!(before, digest_state(&held), "drive value");
+
+        let limit = crate::Limit::new(-1.0, 1.0);
+        let before = digest_state(&limit);
+        assert_ne!(before, digest_state(&crate::Limit::new(-2.0, 1.0)));
+        assert_ne!(before, digest_state(&crate::Limit::new(-1.0, 2.0)));
+        let motor = crate::Motor::new(1.0, 1.0);
+        let before = digest_state(&motor);
+        assert_ne!(before, digest_state(&crate::Motor::new(2.0, 1.0)));
+        assert_ne!(before, digest_state(&crate::Motor::new(1.0, 2.0)));
+    }
+}

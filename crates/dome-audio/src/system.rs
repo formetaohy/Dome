@@ -5,10 +5,11 @@ use crate::deck::Deck;
 use crate::device::Hangup;
 use crate::graph::{self, BusParams, Layout};
 use crate::mixer::MAX_VOICES;
-use crate::playback::{Playback, State};
+use crate::playback::{Playback, State as PlaybackState};
 use crate::playing::{End, Fate, MISSING_BEATS, Params, Playing, Voices};
 use crate::source::Source;
 use crate::spatial::{self, Listener};
+use dome_ecs::State as _;
 use dome_ecs::{EffectiveHidden, Entity, World};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -362,7 +363,7 @@ impl Audio {
             entity,
             Playing {
                 voice,
-                state: State::Pending,
+                state: PlaybackState::Pending,
                 fate: Fate::Natural,
                 position: start,
                 starved: 0,
@@ -395,7 +396,7 @@ impl Audio {
         let Some(held) = self.voices.playing.get(&entity) else {
             return true;
         };
-        if held.state == State::Fading {
+        if held.state == PlaybackState::Fading {
             return true;
         }
         let voice = held.voice;
@@ -403,7 +404,7 @@ impl Audio {
             return false;
         }
         if let Some(held) = self.voices.playing.get_mut(&entity) {
-            held.state = State::Fading;
+            held.state = PlaybackState::Fading;
             held.fate = fate;
             held.missing = 0;
         }
@@ -459,7 +460,7 @@ impl Audio {
                 continue;
             };
             let Some(entity) = self.voices.owner(report.token) else {
-                if report.state == State::Finished {
+                if report.state == PlaybackState::Finished {
                     self.playback.release(slot, report.token);
                 }
                 continue;
@@ -470,12 +471,12 @@ impl Audio {
             if playing.voice.slot as usize != slot {
                 continue;
             }
-            if report.state == State::Finished {
+            if report.state == PlaybackState::Finished {
                 ended.push((entity, End::Played));
                 continue;
             }
             playing.missing = 0;
-            if report.state != State::Pending {
+            if report.state != PlaybackState::Pending {
                 playing.position = report.position;
             }
             playing.state = report.state;
@@ -520,7 +521,7 @@ impl Audio {
             self.start(entity, source, params, 0);
             return;
         };
-        if state == State::Fading {
+        if state == PlaybackState::Fading {
             return;
         }
         if generation != source.generation() {
@@ -757,42 +758,44 @@ fn listener(world: &World, phase: f32) -> Option<Listener> {
     Some(Listener::of(&transform))
 }
 
-impl dome_ecs::State for Audio {
-    fn feed_state(&self, state: &mut dome_ecs::StateHasher) {
+impl Audio {
+    fn feed_deterministic(&self, state: &mut dome_ecs::StateHasher) {
+        self.voices.feed_state(state);
         state.feed_u64(self.beat);
         state.feed_u64(self.underruns);
         state.feed_f32(self.master);
         state.feed_bool(self.paused);
-        state.feed_u64(self.generation);
-        state.feed_u64(self.revision);
-        state.feed_bool(self.reopen);
-        state.feed_u64(self.bus_entities.len() as u64);
-        for entity in &self.bus_entities {
-            state.feed_entity(*entity);
-        }
+        self.sent.feed_state(state);
+        self.layout.feed_state(state);
+        self.described.feed_state(state);
+        self.bus_entities.feed_state(state);
+        self.buses.feed_state(state);
+        self.scratch.feed_state(state);
         state.feed_u64(self.queue.len() as u64);
         for (priority, entity) in &self.queue {
             state.feed_u32(u32::from(priority.0));
             state.feed_entity(*entity);
         }
-        state.feed_u64(self.stale.len() as u64);
-        for entity in &self.stale {
-            state.feed_entity(*entity);
-        }
+        self.stale.feed_state(state);
         state.feed_u64(self.ended.len() as u64);
         for (entity, end) in &self.ended {
             state.feed_entity(*entity);
-            state.feed_u32(match end {
-                End::Played => 0,
-                End::Lost => 1,
-            });
+            end.feed_state(state);
         }
-        for bus in self.buses() {
-            state.feed_text(bus.id);
-            state.feed_f32(bus.gain_db);
-            state.feed_bool(bus.mute);
-            state.feed_f32(bus.send_db);
-        }
+        state.feed_u64(self.generation);
+        state.feed_u32(match self.pending {
+            Pending::Synced => 0,
+            Pending::Layout => 1,
+            Pending::Params => 2,
+        });
+        state.feed_u64(self.revision);
+        state.feed_bool(self.reopen);
+    }
+}
+
+impl dome_ecs::State for Audio {
+    fn feed_state(&self, state: &mut dome_ecs::StateHasher) {
+        self.feed_deterministic(state);
     }
 }
 
@@ -809,6 +812,110 @@ mod tests {
             LocalTransform(Transform::from_translation(Vec3::new(x, 0.0, 0.0))),
         );
         entity
+    }
+
+    fn digest(audio: &Audio) -> u64 {
+        let mut state = dome_ecs::StateHasher::new();
+        dome_ecs::State::feed_state(audio, &mut state);
+        state.finish()
+    }
+
+    fn entity() -> Entity {
+        World::new().spawn()
+    }
+
+    fn silent() -> Audio {
+        Audio {
+            deck: None,
+            failure: None,
+            stream_failure: None,
+            retry: Instant::now(),
+            playback: Playback::new(MAX_VOICES),
+            voices: Voices::new(MAX_VOICES),
+            beat: 0,
+            underruns: 0,
+            master: 1.0,
+            paused: false,
+            sent: None,
+            layout: Arc::new(Layout::master()),
+            described: Arc::new(Layout::master()),
+            bus_entities: Vec::new(),
+            buses: vec![BusParams::default()],
+            scratch: vec![BusParams::default()],
+            queue: Vec::new(),
+            stale: Vec::new(),
+            ended: Vec::new(),
+            generation: 0,
+            pending: Pending::Synced,
+            revision: 0,
+            reopen: true,
+        }
+    }
+
+    fn assert_effect(name: &str, mutate: impl FnOnce(&mut Audio)) {
+        let base = silent();
+        let before = digest(&base);
+        let mut held = silent();
+        mutate(&mut held);
+        assert_ne!(before, digest(&held), "{name}");
+    }
+
+    #[test]
+    fn every_audio_deterministic_field_reaches_the_digest() {
+        assert_effect("voices", |audio| {
+            audio.voices.tokens = audio.voices.tokens.wrapping_add(1);
+        });
+        assert_effect("beat", |audio| audio.beat = 1);
+        assert_effect("underruns", |audio| audio.underruns = 1);
+        assert_effect("master", |audio| audio.master = 0.5);
+        assert_effect("paused", |audio| audio.paused = true);
+        assert_effect("sent", |audio| audio.sent = Some((0.5, true)));
+        assert_effect("layout", |audio| {
+            audio.layout = Arc::new(crate::graph::state_tests::sample_layout());
+        });
+        assert_effect("described", |audio| {
+            audio.described = Arc::new(crate::graph::state_tests::sample_layout());
+        });
+        assert_effect("bus_entities", |audio| {
+            audio.bus_entities.push(entity());
+        });
+        assert_effect("buses", |audio| {
+            audio.buses.push(BusParams::default());
+        });
+        assert_effect("scratch", |audio| {
+            audio.scratch.push(BusParams::default());
+        });
+        assert_effect("queue", |audio| {
+            audio.queue.push((std::cmp::Reverse(1), entity()));
+        });
+        assert_effect("stale", |audio| {
+            audio.stale.push(entity());
+        });
+        assert_effect("ended", |audio| {
+            audio.ended.push((entity(), End::Played));
+        });
+        assert_effect("generation", |audio| audio.generation = 1);
+        assert_effect("pending", |audio| audio.pending = Pending::Layout);
+        assert_effect("revision", |audio| audio.revision = 1);
+        assert_effect("reopen", |audio| audio.reopen = false);
+    }
+
+    #[test]
+    fn audio_device_and_clock_state_is_excluded_from_the_digest() {
+        let base = silent();
+        let before = digest(&base);
+        let mut held = silent();
+        held.failure = Some(AudioUnavailable::new("no output device"));
+        assert_eq!(before, digest(&held));
+        let mut held = silent();
+        held.stream_failure = Some(String::from("broken stream"));
+        assert_eq!(before, digest(&held));
+        let mut held = silent();
+        held.retry += RETRY;
+        assert_eq!(before, digest(&held));
+        let held = silent();
+        held.playback.tick();
+        assert_eq!(before, digest(&held));
     }
 
     #[test]

@@ -352,3 +352,58 @@ impl State for Tree {
         state.feed_u64(self.height as u64);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::digest_state;
+
+    fn aabb() -> Aabb {
+        Aabb::new(Vec3::ZERO, Vec3::ONE)
+    }
+
+    fn node() -> Node {
+        Node {
+            aabb: aabb(),
+            parent: 1,
+            left: 2,
+            right: 3,
+            height: 4,
+        }
+    }
+
+    #[test]
+    fn every_tree_cache_field_reaches_the_digest() {
+        let before = digest_state(&Tree::new());
+        let mut held = Tree::new();
+        held.nodes.push(node());
+        assert_ne!(before, digest_state(&held), "nodes");
+        let mut held = Tree::new();
+        held.free.push(1);
+        assert_ne!(before, digest_state(&held), "free");
+        let mut held = Tree::new();
+        held.root = 0;
+        assert_ne!(before, digest_state(&held), "root");
+        let mut held = Tree::new();
+        held.height = 1;
+        assert_ne!(before, digest_state(&held), "height");
+    }
+
+    #[test]
+    fn tree_node_fields_reach_the_digest() {
+        let base = node();
+        let before = digest_state(&base);
+        assert_ne!(
+            before,
+            digest_state(&Node {
+                aabb: Aabb::new(Vec3::ZERO, Vec3::splat(2.0)),
+                ..base
+            }),
+            "aabb"
+        );
+        assert_ne!(before, digest_state(&Node { parent: 9, ..base }), "parent");
+        assert_ne!(before, digest_state(&Node { left: 9, ..base }), "left");
+        assert_ne!(before, digest_state(&Node { right: 9, ..base }), "right");
+        assert_ne!(before, digest_state(&Node { height: 9, ..base }), "height");
+    }
+}

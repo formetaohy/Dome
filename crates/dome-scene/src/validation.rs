@@ -325,10 +325,20 @@ fn sound_rule(scene: &Scene, sound: &SoundEntry, what: &str) -> Result<(), Strin
 }
 
 fn environment_rule(
-    _scene: &Scene,
+    scene: &Scene,
     environment: &EnvironmentEntry,
     what: &str,
 ) -> Result<(), String> {
+    let entry_what = format!("the environment {} of {what}", environment.id);
+    check_entry(scene, "environments", environment, &entry_what)?;
+    if let Some(atmosphere) = environment.atmosphere() {
+        crate::check_structured(
+            scene,
+            &crate::asset_schema::access("environment.atmosphere"),
+            atmosphere,
+            &format!("the atmosphere of {entry_what}"),
+        )?;
+    }
     if let EnvironmentSource::Panorama(path) = &environment.source
         && !Folder::Asset.holds(path)
     {
@@ -429,8 +439,8 @@ mod tests {
         AnimationAsset, FieldValue, ImageId, InstanceOverride, MaterialTexture, MeshAsset, ModelId,
         NodeId, Shape, StructuredEntry, Value,
     };
+    use dome_material::{TextureCoordinate, TextureTransform};
     use dome_math::Vec2;
-    use dome_render::{TextureCoordinate, TextureTransform};
 
     fn full_material() -> MaterialEntry {
         let mut asset = crate::material::MaterialAsset::default();
@@ -520,6 +530,71 @@ mod tests {
             visited(&SoundEntry::new("s", "assets/a.wav")),
             declared("sounds")
         );
+        let mut environment_names = visited(&EnvironmentEntry::new("e", "assets/a.hdr"));
+        environment_names.extend(visited(&EnvironmentEntry::with_atmosphere(
+            "e",
+            crate::Atmosphere::default(),
+        )));
+        environment_names.extend(visited(&EnvironmentEntry::captured("e")));
+        environment_names.sort_unstable();
+        environment_names.dedup();
+        assert_eq!(environment_names, declared("environments"));
+        assert_eq!(
+            visited(&crate::Atmosphere::default()),
+            declared("environment.atmosphere")
+        );
+    }
+
+    #[test]
+    fn atmosphere_fields_and_defaults_match_the_runtime_type() {
+        use crate::StructuredEntry;
+        use dome_render::environment::Atmosphere;
+        let atmosphere = Atmosphere::default();
+        atmosphere.validate().unwrap();
+        let access = crate::asset_schema::access("environment.atmosphere");
+        for (name, value) in {
+            let mut fields = Vec::new();
+            atmosphere.visit_fields(&mut fields);
+            fields
+        } {
+            access
+                .check(name, &value, &format!("the default {name}"))
+                .expect("every default atmosphere field fits the schema");
+        }
+        let expected = [
+            ("sun_elevation", atmosphere.sun_elevation),
+            ("sun_azimuth", atmosphere.sun_azimuth),
+            ("sun_intensity", atmosphere.sun_intensity),
+            ("rayleigh", atmosphere.rayleigh),
+            ("mie", atmosphere.mie),
+            ("mie_anisotropy", atmosphere.mie_anisotropy),
+            ("ozone", atmosphere.ozone),
+            ("altitude", atmosphere.altitude),
+        ];
+        for (name, value) in expected {
+            let default = crate::asset_schema::default_value("environment.atmosphere", name)
+                .unwrap_or_else(|| panic!("the schema defaults {name}"));
+            assert_eq!(
+                default.f32_value(name).unwrap(),
+                value,
+                "the default {name} matches the runtime default"
+            );
+        }
+        let default = crate::asset_schema::default_value("environment.atmosphere", "ground_albedo")
+            .expect("the schema defaults ground_albedo");
+        let albedo = default
+            .array_items("ground albedo")
+            .unwrap()
+            .into_iter()
+            .map(|item| item.f32_value("ground albedo").unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(albedo, atmosphere.ground_albedo.to_array());
+        let parsed = crate::parse::atmosphere_asset(
+            dome_toml::Toml::object(std::iter::empty::<(&str, dome_toml::Toml)>()),
+            "the atmosphere",
+        )
+        .expect("an empty atmosphere takes its defaults");
+        assert_eq!(parsed, atmosphere);
     }
 
     #[test]
@@ -562,6 +637,24 @@ mod tests {
             )
             .expect_err("a parent reference holds no space");
         assert!(error.contains("parent"), "{error}");
+        let atmosphere = crate::asset_schema::access("environment.atmosphere");
+        let error = atmosphere
+            .check(
+                "sun_intensity",
+                &FieldValue::Number(0.0),
+                "the sun intensity",
+            )
+            .expect_err("an atmosphere sun intensity below zero lies outside its range");
+        assert!(error.contains("sun intensity"), "{error}");
+        let environment = crate::asset_schema::access("environments");
+        let error = environment
+            .check(
+                "capture",
+                &FieldValue::Text(String::from("yes")),
+                "the capture",
+            )
+            .expect_err("a capture flag holds no text");
+        assert!(error.contains("capture"), "{error}");
     }
 
     #[test]

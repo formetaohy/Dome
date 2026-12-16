@@ -14,15 +14,16 @@ mod uri;
 mod vertex;
 
 pub use blobs::{Blobs, Files};
+pub use dome_material::{
+    AddressMode, FilterMode, MipFilter, SamplerDesc, TextureCoordinate, TextureTransform,
+};
 pub use image::{BufferSource, ImageSource};
 pub use material::AlphaMode;
-pub use material::Material;
-pub use material::{TextureCoordinate, TextureSlot, TextureTransform};
+pub use material::{Material, TextureSlot};
 pub use model::{
     Animation, Camera, Channel, ChannelTarget, Light, LightKind, Mesh, Model, ModelSources,
     MorphTarget, Primitive,
 };
 pub use node::{Instance, Node};
-pub use sampler::{Filter, Sampler, Wrap};
 pub use texture::Texture;
 pub use vertex::{SkinVertex, Vertex};

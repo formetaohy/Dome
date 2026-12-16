@@ -52,3 +52,27 @@ impl State for Marks {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{digest_state, sample_entity};
+
+    #[test]
+    fn mark_stamps_and_epoch_reach_the_digest() {
+        let entity = sample_entity();
+        let base = Marks::default();
+        let before = digest_state(&base);
+        let mut held = Marks::default();
+        held.begin();
+        assert_ne!(before, digest_state(&held), "epoch");
+        let mut held = Marks::default();
+        held.mark(entity);
+        assert_ne!(before, digest_state(&held), "stamps");
+        let mut held = Marks::default();
+        held.mark(entity);
+        let marked = digest_state(&held);
+        held.begin();
+        assert_ne!(marked, digest_state(&held), "epoch after marking");
+    }
+}

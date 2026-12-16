@@ -463,3 +463,54 @@ impl Narrow {
         self.wakes.push(usize::MAX);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::solver::state_tests::sample_contact;
+    use crate::state::digest_state;
+    use crate::step::state_tests::{fixture, narrow_of};
+    use dome_ecs::World;
+
+    fn assert_effect(name: &str, mutate: impl FnOnce(&mut Narrow)) {
+        let (_, mut simulation) = fixture();
+        let before = digest_state(narrow_of(&mut simulation));
+        mutate(narrow_of(&mut simulation));
+        assert_ne!(before, digest_state(narrow_of(&mut simulation)), "{name}");
+    }
+
+    fn touch() -> Touch {
+        let mut world = World::new();
+        let first = world.spawn();
+        let second = world.spawn();
+        Touch::struck((first, second))
+    }
+
+    #[test]
+    fn every_narrow_cache_field_reaches_the_digest() {
+        assert_effect("held", |narrow| {
+            narrow.held.begin();
+        });
+        assert_effect("contacts", |narrow| {
+            narrow.contacts.push(sample_contact());
+        });
+        assert_effect("revived", |narrow| {
+            narrow.revived.push(sample_contact());
+        });
+        assert_effect("touched", |narrow| {
+            narrow.touched.push(touch());
+        });
+        assert_effect("merged", |narrow| {
+            narrow.merged.push(touch());
+        });
+        assert_effect("wakes", |narrow| {
+            narrow.wakes.push(0);
+        });
+        assert_effect("retired", |narrow| {
+            narrow.retired.push(sample_contact());
+        });
+        assert_effect("stale", |narrow| {
+            narrow.stale.push(Pair::new(0, 1, 0, 0));
+        });
+    }
+}

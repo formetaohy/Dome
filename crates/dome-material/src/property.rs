@@ -141,6 +141,17 @@ impl FactorSpec {
         }
     }
 
+    pub fn default_value(&self) -> FactorValue {
+        match self.default {
+            FactorDefault::Number(value) => FactorValue::Number(value.to_bits()),
+            FactorDefault::Vector3(value) => {
+                FactorValue::Vector3(value.to_array().map(f32::to_bits))
+            }
+            FactorDefault::Bool(value) => FactorValue::Bool(value),
+            FactorDefault::Mode(value) => FactorValue::Mode(value),
+        }
+    }
+
     fn check_scalar(&self, value: f32, what: &str) -> Result<(), String> {
         match self.range {
             Some(range) if !range.contains(value) => {
@@ -254,6 +265,7 @@ macro_rules! factor_spec {
 macro_rules! material_factor_table {
     ($($variant:ident, $field:ident, $name:literal, $kind:ident, $range:ident, $default:ident;)*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #[repr(usize)]
         pub enum FactorField {
             $($variant),*
         }
@@ -265,6 +277,14 @@ macro_rules! material_factor_table {
                 match self {
                     $(Self::$variant => $name),*
                 }
+            }
+
+            pub const fn index(self) -> usize {
+                self as usize
+            }
+
+            pub const fn spec(self) -> &'static FactorSpec {
+                &FACTORS[self.index()]
             }
         }
 
@@ -720,6 +740,19 @@ impl MaterialFactors {
         self.set_value(property, blended);
     }
 
+    pub fn try_set(&mut self, field: FactorField, value: FactorValue) -> Result<(), String> {
+        let spec = field.spec();
+        spec.check(value, &format!("the {} of the material", field.name()))?;
+        self.set_factor(field, value);
+        Ok(())
+    }
+
+    pub fn set_checked(&mut self, field: FactorField, value: FactorValue) {
+        if let Err(error) = self.try_set(field, value) {
+            panic!("{error}");
+        }
+    }
+
     pub fn validate(&self, what: &str) -> Result<(), String> {
         for spec in FACTORS {
             spec.check(
@@ -862,6 +895,7 @@ mod tests {
                 "the factor {} stands once in the table",
                 field.name()
             );
+            assert_eq!(field.spec().field, *field);
             names.push(field.name());
         }
         names.sort_unstable();
@@ -886,6 +920,79 @@ mod tests {
             FactorDefault::Bool(value) => FactorValue::Bool(value),
             FactorDefault::Mode(value) => FactorValue::Mode(value),
         }
+    }
+
+    #[test]
+    fn factor_metadata_bounds_checked_values_at_the_boundaries() {
+        let in_range = |range: FactorRange| -> Vec<f32> {
+            match range {
+                FactorRange::Finite => vec![-1.0, 0.0, 1.0],
+                FactorRange::Unit => vec![0.0, 0.5, 1.0],
+                FactorRange::NonNegative => vec![0.0, f32::MAX],
+                FactorRange::Positive => vec![f32::MIN_POSITIVE, 1.0, f32::MAX],
+                FactorRange::PositiveInfinite => vec![f32::MIN_POSITIVE, f32::INFINITY],
+                FactorRange::AtLeastOne => vec![1.0, f32::MAX],
+            }
+        };
+        let out_of_range = |range: FactorRange| -> Vec<f32> {
+            match range {
+                FactorRange::Finite => vec![f32::NAN, f32::INFINITY, f32::NEG_INFINITY],
+                FactorRange::Unit => vec![-f32::MIN_POSITIVE, 1.0 + f32::EPSILON, f32::NAN],
+                FactorRange::NonNegative => vec![-f32::MIN_POSITIVE, f32::INFINITY, f32::NAN],
+                FactorRange::Positive => vec![0.0, -1.0, f32::INFINITY, f32::NAN],
+                FactorRange::PositiveInfinite => vec![0.0, -1.0, f32::NAN],
+                FactorRange::AtLeastOne => vec![1.0 - f32::EPSILON, 0.0, f32::INFINITY, f32::NAN],
+            }
+        };
+        for spec in FACTORS {
+            let Some(range) = spec.range else {
+                continue;
+            };
+            for value in in_range(range) {
+                let accepted = match spec.kind {
+                    FactorKind::Number => {
+                        let mut factors = MaterialFactors::default();
+                        factors
+                            .try_set(spec.field, FactorValue::number(value))
+                            .is_ok()
+                    }
+                    FactorKind::Vector3 => {
+                        let mut factors = MaterialFactors::default();
+                        factors
+                            .try_set(spec.field, FactorValue::vector3(Vec3::splat(value)))
+                            .is_ok()
+                    }
+                    FactorKind::Bool | FactorKind::Mode => true,
+                };
+                assert!(accepted, "{} accepts {value}", spec.field.name());
+            }
+            for value in out_of_range(range) {
+                let rejected = match spec.kind {
+                    FactorKind::Number => {
+                        let mut factors = MaterialFactors::default();
+                        factors
+                            .try_set(spec.field, FactorValue::number(value))
+                            .is_err()
+                    }
+                    FactorKind::Vector3 => {
+                        let mut factors = MaterialFactors::default();
+                        factors
+                            .try_set(spec.field, FactorValue::vector3(Vec3::splat(value)))
+                            .is_err()
+                    }
+                    FactorKind::Bool | FactorKind::Mode => false,
+                };
+                assert!(rejected, "{} rejects {value}", spec.field.name());
+            }
+        }
+        let mut factors = MaterialFactors::default();
+        let before = factors;
+        assert!(
+            factors
+                .try_set(FactorField::Alpha, FactorValue::number(2.0))
+                .is_err()
+        );
+        assert_eq!(factors, before);
     }
 
     #[test]

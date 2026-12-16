@@ -1,5 +1,38 @@
 use super::*;
 
+fn sampler_desc(desc: crate::SamplerDesc) -> dome_gpu::SamplerDesc {
+    let filter = |filter: crate::FilterMode| match filter {
+        crate::FilterMode::Linear => dome_gpu::FilterMode::Linear,
+        crate::FilterMode::Nearest => dome_gpu::FilterMode::Nearest,
+    };
+    let address = |address: crate::AddressMode| match address {
+        crate::AddressMode::Repeat => dome_gpu::AddressMode::Repeat,
+        crate::AddressMode::MirrorRepeat => dome_gpu::AddressMode::MirrorRepeat,
+        crate::AddressMode::ClampToEdge => dome_gpu::AddressMode::ClampToEdge,
+    };
+    dome_gpu::SamplerDesc {
+        mag_filter: filter(desc.mag_filter),
+        min_filter: filter(desc.min_filter),
+        mip_filter: match desc.mip_filter {
+            crate::MipFilter::None => dome_gpu::MipFilter::None,
+            crate::MipFilter::Nearest => dome_gpu::MipFilter::Nearest,
+            crate::MipFilter::Linear => dome_gpu::MipFilter::Linear,
+        },
+        address_mode_u: address(desc.address_mode_u),
+        address_mode_v: address(desc.address_mode_v),
+        compare: desc.compare.map(|function| match function {
+            crate::CompareFunction::Never => dome_gpu::CompareFunction::Never,
+            crate::CompareFunction::Less => dome_gpu::CompareFunction::Less,
+            crate::CompareFunction::Equal => dome_gpu::CompareFunction::Equal,
+            crate::CompareFunction::LessEqual => dome_gpu::CompareFunction::LessEqual,
+            crate::CompareFunction::Greater => dome_gpu::CompareFunction::Greater,
+            crate::CompareFunction::NotEqual => dome_gpu::CompareFunction::NotEqual,
+            crate::CompareFunction::GreaterEqual => dome_gpu::CompareFunction::GreaterEqual,
+            crate::CompareFunction::Always => dome_gpu::CompareFunction::Always,
+        }),
+    }
+}
+
 impl Renderer {
     pub fn set_interpolation(&mut self, phase: f32) {
         assert!(
@@ -195,8 +228,8 @@ impl Renderer {
         texture.write_level_rows(&self.queue, level, first_row, rows, pixels);
     }
 
-    pub fn sampler(&self, desc: SamplerDesc) -> Sampler {
-        Sampler::new(&self.device, desc)
+    pub fn sampler(&self, desc: crate::SamplerDesc) -> Sampler {
+        Sampler::new(&self.device, sampler_desc(desc))
     }
 
     pub fn set_shadow_grace_frames(&mut self, frames: u8) {

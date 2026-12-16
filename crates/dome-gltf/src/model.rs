@@ -1556,7 +1556,7 @@ mod tests {
 
     #[test]
     fn texture_transform_parses() {
-        use crate::material::TextureCoordinate;
+        use crate::TextureCoordinate;
         let png = dome_image::encode(1, 1, &[255, 255, 255, 255]);
         let document = serde_json::json!({
             "asset": {"version": "2.0"},

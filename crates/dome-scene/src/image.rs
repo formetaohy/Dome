@@ -1,5 +1,5 @@
 use crate::reference::ModelId;
-use dome_render::{AddressMode, FilterMode, MipFilter, SamplerDesc};
+use dome_material::{AddressMode, FilterMode, MipFilter, SamplerDesc};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,85 +55,35 @@ impl ImageEntry {
 }
 
 pub fn material_sampler() -> SamplerDesc {
-    SamplerDesc {
-        min_filter: FilterMode::Linear,
-        mag_filter: FilterMode::Linear,
-        mip_filter: MipFilter::Linear,
-        address_mode_u: AddressMode::Repeat,
-        address_mode_v: AddressMode::Repeat,
-        compare: None,
-    }
+    SamplerDesc::default()
 }
 
-const FILTERS: [(&str, FilterMode); 2] = [
-    ("linear", FilterMode::Linear),
-    ("nearest", FilterMode::Nearest),
-];
-const MIP_FILTERS: [(&str, MipFilter); 3] = [
-    ("none", MipFilter::None),
-    ("linear", MipFilter::Linear),
-    ("nearest", MipFilter::Nearest),
-];
-const ADDRESSES: [(&str, AddressMode); 3] = [
-    ("repeat", AddressMode::Repeat),
-    ("mirror", AddressMode::MirrorRepeat),
-    ("clamp", AddressMode::ClampToEdge),
-];
-
-const fn names<const N: usize, T: Copy>(table: &[(&'static str, T); N]) -> [&'static str; N] {
-    let mut names = [""; N];
-    let mut index = 0;
-    while index < N {
-        names[index] = table[index].0;
-        index += 1;
-    }
-    names
-}
-
-fn lookup<const N: usize, T: Copy>(table: &[(&'static str, T); N], name: &str) -> Option<T> {
-    table
-        .iter()
-        .find(|(held, _)| *held == name)
-        .map(|(_, value)| *value)
-}
-
-pub const FILTER_NAMES: &[&str] = &names(&FILTERS);
-pub const MIP_FILTER_NAMES: &[&str] = &names(&MIP_FILTERS);
-pub const ADDRESS_NAMES: &[&str] = &names(&ADDRESSES);
+pub const FILTER_NAMES: &[&str] = FilterMode::NAMES;
+pub const MIP_FILTER_NAMES: &[&str] = MipFilter::NAMES;
+pub const ADDRESS_NAMES: &[&str] = AddressMode::NAMES;
 
 pub fn filter_of(name: &str) -> Option<FilterMode> {
-    lookup(&FILTERS, name)
+    FilterMode::of(name)
 }
 
 pub fn mip_of(name: &str) -> Option<MipFilter> {
-    lookup(&MIP_FILTERS, name)
+    MipFilter::of(name)
 }
 
 pub fn address_of(name: &str) -> Option<AddressMode> {
-    lookup(&ADDRESSES, name)
-}
-
-fn name_of<const N: usize, T: Copy + PartialEq>(
-    table: &[(&'static str, T); N],
-    value: T,
-) -> &'static str {
-    table
-        .iter()
-        .find(|(_, held)| *held == value)
-        .map(|(name, _)| *name)
-        .unwrap_or_else(|| panic!("a sampler value names no table entry"))
+    AddressMode::of(name)
 }
 
 pub fn filter_name(value: FilterMode) -> &'static str {
-    name_of(&FILTERS, value)
+    value.name()
 }
 
 pub fn mip_name(value: MipFilter) -> &'static str {
-    name_of(&MIP_FILTERS, value)
+    value.name()
 }
 
 pub fn address_name(value: AddressMode) -> &'static str {
-    name_of(&ADDRESSES, value)
+    value.name()
 }
 
 impl crate::table::Identified for ImageEntry {

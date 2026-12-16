@@ -185,6 +185,9 @@ static ROOT_SPEC: ObjectSpec = ObjectSpec {
     defaults: empty_object,
     domains: JOURNAL_ENUMS,
     format: Some(FORMAT),
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
 };
 
 static STEP_SPEC: ObjectSpec = ObjectSpec {
@@ -193,6 +196,9 @@ static STEP_SPEC: ObjectSpec = ObjectSpec {
     defaults: empty_object,
     domains: JOURNAL_ENUMS,
     format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
 };
 
 static TOUCH_SPEC: ObjectSpec = ObjectSpec {
@@ -201,6 +207,9 @@ static TOUCH_SPEC: ObjectSpec = ObjectSpec {
     defaults: empty_object,
     domains: JOURNAL_ENUMS,
     format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
 };
 
 static GESTURE_SPEC: ObjectSpec = ObjectSpec {
@@ -209,6 +218,9 @@ static GESTURE_SPEC: ObjectSpec = ObjectSpec {
     defaults: empty_object,
     domains: JOURNAL_ENUMS,
     format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
 };
 
 pub fn journal_schema() -> SchemaFragment {

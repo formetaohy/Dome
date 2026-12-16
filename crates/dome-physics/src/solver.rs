@@ -606,3 +606,144 @@ impl State for ContactPoint {
         state.feed_f32(self.normal_impulse);
     }
 }
+
+#[cfg(test)]
+pub(crate) mod state_tests {
+    use super::*;
+    use crate::state::digest_state;
+
+    fn sample_point() -> ContactPoint {
+        ContactPoint {
+            feature: 1,
+            local_first: Vec3::ZERO,
+            local_second: Vec3::ZERO,
+            separation: 0.1,
+            tangent: Tangent::revived([Vec3::X, Vec3::Z], Vec2::ZERO),
+            normal_mass: 1.0,
+            normal_impulse: 2.0,
+        }
+    }
+
+    pub(crate) fn sample_contact() -> Contact {
+        let mut points = ArrayVec::new();
+        points.push(sample_point());
+        Contact {
+            pair: Pair::new(0, 1, 0, 0),
+            part: 0,
+            normal: Vec3::Y,
+            friction: 0.5,
+            rolling: 0.1,
+            roll_radius: 0.2,
+            restitution: 0.3,
+            points,
+            poses: Poses::new(
+                (Vec3::ZERO, dome_math::Quat::IDENTITY),
+                (Vec3::new(0.0, 1.0, 0.0), dome_math::Quat::IDENTITY),
+            ),
+            roll_impulse: Vec3::ZERO,
+            bounce: Some(Bounce {
+                local_first: Vec3::ZERO,
+                local_second: Vec3::ZERO,
+                target: 0.0,
+            }),
+        }
+    }
+
+    #[test]
+    fn every_contact_field_reaches_the_digest() {
+        let before = digest_state(&sample_contact());
+        let mut held = sample_contact();
+        held.pair = Pair::new(1, 2, 0, 0);
+        assert_ne!(before, digest_state(&held), "pair");
+        let mut held = sample_contact();
+        held.part = 1;
+        assert_ne!(before, digest_state(&held), "part");
+        let mut held = sample_contact();
+        held.normal = Vec3::X;
+        assert_ne!(before, digest_state(&held), "normal");
+        let mut held = sample_contact();
+        held.friction = 0.7;
+        assert_ne!(before, digest_state(&held), "friction");
+        let mut held = sample_contact();
+        held.rolling = 0.3;
+        assert_ne!(before, digest_state(&held), "rolling");
+        let mut held = sample_contact();
+        held.roll_radius = 0.4;
+        assert_ne!(before, digest_state(&held), "roll_radius");
+        let mut held = sample_contact();
+        held.restitution = 0.5;
+        assert_ne!(before, digest_state(&held), "restitution");
+        let mut held = sample_contact();
+        held.points.push(sample_point());
+        assert_ne!(before, digest_state(&held), "points");
+        let mut held = sample_contact();
+        held.poses = Poses::new(
+            (Vec3::X, dome_math::Quat::IDENTITY),
+            (Vec3::new(0.0, 1.0, 0.0), dome_math::Quat::IDENTITY),
+        );
+        assert_ne!(before, digest_state(&held), "poses");
+        let mut held = sample_contact();
+        held.roll_impulse = Vec3::X;
+        assert_ne!(before, digest_state(&held), "roll_impulse");
+        let mut held = sample_contact();
+        held.bounce = None;
+        assert_ne!(before, digest_state(&held), "bounce");
+    }
+
+    #[test]
+    fn contact_point_and_bounce_fields_reach_the_digest() {
+        let before = digest_state(&sample_point());
+        let mut held = sample_point();
+        held.feature = 2;
+        assert_ne!(before, digest_state(&held), "feature");
+        let mut held = sample_point();
+        held.local_first = Vec3::X;
+        assert_ne!(before, digest_state(&held), "local_first");
+        let mut held = sample_point();
+        held.local_second = Vec3::X;
+        assert_ne!(before, digest_state(&held), "local_second");
+        let mut held = sample_point();
+        held.separation = 0.2;
+        assert_ne!(before, digest_state(&held), "separation");
+        let mut held = sample_point();
+        held.tangent.set_impulse(Vec2::new(1.0, 0.0));
+        assert_ne!(before, digest_state(&held), "tangent");
+        let mut held = sample_point();
+        held.normal_mass = 2.0;
+        assert_ne!(before, digest_state(&held), "normal_mass");
+        let mut held = sample_point();
+        held.normal_impulse = 3.0;
+        assert_ne!(before, digest_state(&held), "normal_impulse");
+
+        let bounce = Bounce {
+            local_first: Vec3::ZERO,
+            local_second: Vec3::ZERO,
+            target: 0.0,
+        };
+        let before = digest_state(&bounce);
+        assert_ne!(
+            before,
+            digest_state(&Bounce {
+                local_first: Vec3::X,
+                ..bounce
+            }),
+            "local_first"
+        );
+        assert_ne!(
+            before,
+            digest_state(&Bounce {
+                local_second: Vec3::X,
+                ..bounce
+            }),
+            "local_second"
+        );
+        assert_ne!(
+            before,
+            digest_state(&Bounce {
+                target: 1.0,
+                ..bounce
+            }),
+            "target"
+        );
+    }
+}

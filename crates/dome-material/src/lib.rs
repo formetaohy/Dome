@@ -2,12 +2,16 @@ use dome_image::ColorSpace;
 
 pub mod default;
 mod property;
+mod sampler;
+mod texture;
 
 pub use property::{
     FACTORS, FactorDefault, FactorField, FactorKind, FactorRange, FactorSpec, FactorValue,
     MATERIAL_PROPERTIES, MATERIAL_PROPERTY_COUNT, MaterialFactors, MaterialOverride,
     MaterialProperty, MaterialPropertyKind, MaterialPropertySpec, OverrideValue,
 };
+pub use sampler::{AddressMode, CompareFunction, FilterMode, MipFilter, SamplerDesc};
+pub use texture::{TextureCoordinate, TextureTransform};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AlphaMode {

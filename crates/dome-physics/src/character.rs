@@ -386,3 +386,27 @@ impl Walk {
         self.skip.push(entity);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::state::{digest_state, sample_entity};
+    use crate::step::state_tests::{fixture, walk_of};
+
+    #[test]
+    fn every_walk_cache_field_reaches_the_digest() {
+        let before = {
+            let (_, mut simulation) = fixture();
+            digest_state(walk_of(&mut simulation))
+        };
+        let entity = sample_entity();
+        let (_, mut simulation) = fixture();
+        walk_of(&mut simulation).character.push(entity);
+        assert_ne!(before, digest_state(walk_of(&mut simulation)), "character");
+        let (_, mut simulation) = fixture();
+        walk_of(&mut simulation).skip.push(entity);
+        assert_ne!(before, digest_state(walk_of(&mut simulation)), "skip");
+        let (_, mut simulation) = fixture();
+        walk_of(&mut simulation).stack.push(entity);
+        assert_ne!(before, digest_state(walk_of(&mut simulation)), "stack");
+    }
+}

@@ -114,3 +114,24 @@ impl State for Tangent {
         self.impulse.feed_state(state);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::digest_state;
+
+    #[test]
+    fn every_tangent_field_reaches_the_digest() {
+        let base = Tangent::new([Vec3::X, Vec3::Z]);
+        let before = digest_state(&base);
+        let mut held = Tangent::revived([Vec3::X, Vec3::Z], Vec2::ZERO);
+        held.set_axes([Vec3::Y, Vec3::Z]);
+        assert_ne!(before, digest_state(&held), "axes");
+        let mut held = Tangent::revived([Vec3::X, Vec3::Z], Vec2::ZERO);
+        held.response[0] = Vec2::new(1.0, 0.0);
+        assert_ne!(before, digest_state(&held), "response");
+        let mut held = Tangent::revived([Vec3::X, Vec3::Z], Vec2::ZERO);
+        held.set_impulse(Vec2::new(1.0, 0.0));
+        assert_ne!(before, digest_state(&held), "impulse");
+    }
+}

@@ -372,6 +372,17 @@ pub struct ObjectSpec {
     pub defaults: fn() -> Toml,
     pub domains: &'static [EnumDomain],
     pub format: Option<&'static str>,
+    pub one_of: &'static [&'static [&'static str]],
+    pub objects: &'static [&'static str],
+    pub scene_section: Option<bool>,
+}
+
+fn same_value(first: &Toml, second: &Toml) -> bool {
+    if first.is_number() && second.is_number() {
+        first.clone().f32_value("a value").ok() == second.clone().f32_value("a value").ok()
+    } else {
+        first == second
+    }
 }
 
 impl ObjectSpec {
@@ -380,6 +391,53 @@ impl ObjectSpec {
             .iter()
             .find(|field| field.name == name)
             .unwrap_or_else(|| panic!("the object schema holds no field {name}"))
+    }
+
+    pub fn choose_one_of(&self, value: &Toml, what: &str) -> Result<usize, String> {
+        assert!(
+            !self.one_of.is_empty(),
+            "the object schema declares no one_of",
+        );
+        let defaults = (self.defaults)().object_fields(what)?;
+        let fields = value.clone().object_fields(what)?;
+        let active = |name: &str| -> bool {
+            let Some((_, held)) = fields.iter().find(|(key, _)| key == name) else {
+                return false;
+            };
+            match defaults.iter().find(|(key, _)| key == name) {
+                Some((_, default)) => !same_value(held, default),
+                None => true,
+            }
+        };
+        let mut selected = None;
+        for (at, group) in self.one_of.iter().enumerate() {
+            if group.iter().all(|name| active(name)) {
+                if selected.is_some() {
+                    return Err(format!("{what} holds more than one of its alternatives"));
+                }
+                selected = Some(at);
+            }
+        }
+        let Some(selected) = selected else {
+            let alternatives = self
+                .one_of
+                .iter()
+                .map(|group| group.join("+"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!("{what} holds no single one of {alternatives}"));
+        };
+        for (at, group) in self.one_of.iter().enumerate() {
+            if at == selected {
+                continue;
+            }
+            if let Some(stray) = group.iter().find(|name| active(name)) {
+                return Err(format!(
+                    "{what} holds {stray} beside its selected alternative"
+                ));
+            }
+        }
+        Ok(selected)
     }
 }
 
@@ -434,6 +492,15 @@ impl ObjectFields {
         Ok(value.clone())
     }
 
+    fn field_what(&self, name: &str) -> String {
+        format!("the {name} of {}", self.what)
+    }
+
+    pub fn holds(&self, name: &str) -> bool {
+        self.spec.field(name);
+        self.fields.contains(name)
+    }
+
     pub fn take(&mut self, name: &str) -> Result<Toml, String> {
         if let Some(value) = self.fields.take(name) {
             return self.validate(name, &value);
@@ -465,6 +532,155 @@ impl ObjectFields {
         );
         self.taken.push(field.name);
         Ok(None)
+    }
+
+    pub fn take_text(&mut self, name: &str) -> Result<String, String> {
+        let value = self.take(name)?;
+        let what = self.field_what(name);
+        value.string_value(&what)
+    }
+
+    pub fn take_optional_text(&mut self, name: &str) -> Result<Option<String>, String> {
+        let value = self.take_optional(name)?;
+        let what = self.field_what(name);
+        value.map(|value| value.string_value(&what)).transpose()
+    }
+
+    pub fn take_bool(&mut self, name: &str) -> Result<bool, String> {
+        let value = self.take(name)?;
+        let what = self.field_what(name);
+        value.boolean_value(&what)
+    }
+
+    pub fn take_optional_bool(&mut self, name: &str) -> Result<Option<bool>, String> {
+        let value = self.take_optional(name)?;
+        let what = self.field_what(name);
+        value.map(|value| value.boolean_value(&what)).transpose()
+    }
+
+    pub fn take_number(&mut self, name: &str) -> Result<f32, String> {
+        let value = self.take(name)?;
+        let what = self.field_what(name);
+        value.f32_unbounded(&what)
+    }
+
+    pub fn take_optional_number(&mut self, name: &str) -> Result<Option<f32>, String> {
+        let value = self.take_optional(name)?;
+        let what = self.field_what(name);
+        value.map(|value| value.f32_unbounded(&what)).transpose()
+    }
+
+    pub fn take_whole(&mut self, name: &str) -> Result<u64, String> {
+        let value = self.take(name)?;
+        let what = self.field_what(name);
+        value.u64_value(&what)
+    }
+
+    pub fn take_optional_whole(&mut self, name: &str) -> Result<Option<u64>, String> {
+        let value = self.take_optional(name)?;
+        let what = self.field_what(name);
+        value.map(|value| value.u64_value(&what)).transpose()
+    }
+
+    pub fn take_vector<const N: usize>(&mut self, name: &str) -> Result<[f32; N], String> {
+        let value = self.take(name)?;
+        let what = self.field_what(name);
+        dome_toml::floats::<N>(value, &what)
+    }
+
+    pub fn take_texts(&mut self, name: &str) -> Result<Vec<String>, String> {
+        let value = self.take(name)?;
+        let what = self.field_what(name);
+        value
+            .array_items(&what)?
+            .into_iter()
+            .map(|item| item.string_value(&what))
+            .collect()
+    }
+
+    pub fn take_array(&mut self, name: &str) -> Result<Vec<Toml>, String> {
+        let value = self.take(name)?;
+        let what = self.field_what(name);
+        value.array_items(&what)
+    }
+
+    pub fn take_optional_array(&mut self, name: &str) -> Result<Option<Vec<Toml>>, String> {
+        let value = self.take_optional(name)?;
+        let what = self.field_what(name);
+        value.map(|value| value.array_items(&what)).transpose()
+    }
+
+    pub fn take_enum<T>(
+        &mut self,
+        name: &str,
+        convert: impl Fn(&str) -> Option<T>,
+    ) -> Result<T, String> {
+        let value = self.take(name)?;
+        let what = self.field_what(name);
+        parse_enum_field(
+            self.spec.fields,
+            self.spec.domains,
+            name,
+            value,
+            &what,
+            convert,
+        )
+    }
+
+    pub fn take_optional_enum<T>(
+        &mut self,
+        name: &str,
+        convert: impl Fn(&str) -> Option<T>,
+    ) -> Result<Option<T>, String> {
+        let Some(value) = self.take_optional(name)? else {
+            return Ok(None);
+        };
+        let what = self.field_what(name);
+        parse_optional_enum_field(
+            self.spec.fields,
+            self.spec.domains,
+            name,
+            value,
+            &what,
+            convert,
+        )
+    }
+
+    pub fn take_reference(&mut self, name: &str) -> Result<String, String> {
+        let value = self.take(name)?;
+        let what = self.field_what(name);
+        parse_reference_field(self.spec.fields, name, value, &what)
+    }
+
+    pub fn take_optional_reference(&mut self, name: &str) -> Result<Option<String>, String> {
+        let Some(value) = self.take_optional(name)? else {
+            return Ok(None);
+        };
+        let what = self.field_what(name);
+        parse_reference_field(self.spec.fields, name, value, &what).map(Some)
+    }
+
+    pub fn take_references(&mut self, name: &str) -> Result<Vec<String>, String> {
+        let field = self.spec.field(name);
+        assert!(
+            matches!(field.kind, FieldType::Texts(_)),
+            "the schema field {name} holds no text list"
+        );
+        assert!(
+            !field.references.is_empty(),
+            "the schema field {name} declares no references"
+        );
+        let value = self.take(name)?;
+        let what = self.field_what(name);
+        let mut ids = Vec::new();
+        for item in value.array_items(&what)? {
+            let id = item.string_value(&what)?;
+            if !(field.allow_empty && id.is_empty()) {
+                check_reference_id(field.references, &id, &what)?;
+            }
+            ids.push(id);
+        }
+        Ok(ids)
     }
 
     pub fn done(self) -> Result<(), String> {
@@ -613,6 +829,9 @@ mod tests {
         defaults: no_defaults,
         domains: &[],
         format: None,
+        one_of: &[],
+        objects: &[],
+        scene_section: None,
     };
 
     #[test]

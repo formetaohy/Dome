@@ -213,6 +213,18 @@ impl State for Collisions {
 }
 
 #[cfg(test)]
+pub(crate) fn digest_state<T: State>(value: &T) -> u64 {
+    let mut state = StateHasher::new();
+    value.feed_state(&mut state);
+    state.finish()
+}
+
+#[cfg(test)]
+pub(crate) fn sample_entity() -> dome_ecs::Entity {
+    dome_ecs::World::new().spawn()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::BodyKind;

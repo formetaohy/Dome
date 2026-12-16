@@ -2,7 +2,10 @@ use crate::component::ReferenceKind;
 use crate::field_schema::{
     FieldMetadata, FieldRange, FieldType, LengthRange, VectorSize, field_maps,
 };
+use crate::object::ObjectSpec;
 use crate::schema::EnumDomain;
+use dome_material::default as shared;
+use dome_material::{FACTORS, FactorDefault, FactorSpec, TextureSlot};
 use dome_toml::Toml;
 use std::sync::LazyLock;
 
@@ -11,204 +14,114 @@ const IMAGE_REF: &[ReferenceKind] = &[ReferenceKind::Image];
 const ANIMATION_REF: &[ReferenceKind] = &[ReferenceKind::Animation];
 const ANIMATION_TARGET_REFS: &[ReferenceKind] = &[ReferenceKind::Node, ReferenceKind::Material];
 
-#[derive(Clone, Copy)]
-struct AssetField {
+static ENUM_DOMAINS: [EnumDomain; 7] = [
+    EnumDomain {
+        name: "filter_mode",
+        values: crate::image::FILTER_NAMES,
+    },
+    EnumDomain {
+        name: "mip_filter",
+        values: crate::image::MIP_FILTER_NAMES,
+    },
+    EnumDomain {
+        name: "address_mode",
+        values: crate::image::ADDRESS_NAMES,
+    },
+    EnumDomain {
+        name: "alpha_mode",
+        values: dome_material::AlphaMode::NAMES,
+    },
+    EnumDomain {
+        name: "texture_coordinate",
+        values: dome_material::TextureCoordinate::NAMES,
+    },
+    EnumDomain {
+        name: "mesh_shape",
+        values: crate::shape::Shape::NAMES,
+    },
+    EnumDomain {
+        name: "comparison",
+        values: dome_animation::Comparison::NAMES,
+    },
+];
+
+const fn field(
     name: &'static str,
     kind: FieldType,
     range: Option<FieldRange>,
     domain: Option<&'static str>,
     references: &'static [ReferenceKind],
-}
-
-impl AssetField {
-    fn new(name: &'static str, kind: FieldType) -> Self {
-        Self {
-            name,
-            kind,
-            range: None,
-            domain: None,
-            references: &[],
-        }
-    }
-
-    fn metadata(self) -> FieldMetadata<'static> {
-        FieldMetadata {
-            name: self.name,
-            kind: self.kind,
-            range: self.range,
-            domain: self.domain,
-            references: self.references,
-            allow_empty: false,
-        }
+) -> FieldMetadata<'static> {
+    FieldMetadata {
+        name,
+        kind,
+        range,
+        domain,
+        references,
+        allow_empty: false,
     }
 }
 
-fn static_name(name: String) -> &'static str {
-    Box::leak(name.into_boxed_str())
+const fn text(name: &'static str) -> FieldMetadata<'static> {
+    field(name, FieldType::Text, None, None, &[])
 }
 
-struct Entry {
+const fn enum_text(name: &'static str, domain: &'static str) -> FieldMetadata<'static> {
+    field(name, FieldType::Text, None, Some(domain), &[])
+}
+
+const fn reference_text(
     name: &'static str,
-    required: Option<bool>,
-    fields: Vec<AssetField>,
-    required_fields: Vec<String>,
-    defaults: Vec<(String, Toml)>,
-    one_of: Vec<Vec<String>>,
-    objects: Vec<String>,
+    references: &'static [ReferenceKind],
+) -> FieldMetadata<'static> {
+    field(name, FieldType::Text, None, None, references)
 }
 
-impl Entry {
-    fn asset(name: &'static str, required: bool) -> Self {
-        Self {
-            name,
-            required: Some(required),
-            fields: Vec::new(),
-            required_fields: Vec::new(),
-            defaults: Vec::new(),
-            one_of: Vec::new(),
-            objects: Vec::new(),
-        }
-    }
-
-    fn schema_object(name: &'static str) -> Self {
-        Self {
-            name,
-            required: None,
-            fields: Vec::new(),
-            required_fields: Vec::new(),
-            defaults: Vec::new(),
-            one_of: Vec::new(),
-            objects: Vec::new(),
-        }
-    }
-
-    fn push(mut self, field: AssetField) -> Self {
-        self.fields.push(field);
-        self
-    }
-
-    fn text(self, name: &'static str) -> Self {
-        self.push(AssetField::new(name, FieldType::Text))
-    }
-
-    fn enum_text(self, name: &'static str, domain: &'static str) -> Self {
-        let mut field = AssetField::new(name, FieldType::Text);
-        field.domain = Some(domain);
-        self.push(field)
-    }
-
-    fn reference_text(self, name: &'static str, references: &'static [ReferenceKind]) -> Self {
-        let mut field = AssetField::new(name, FieldType::Text);
-        field.references = references;
-        self.push(field)
-    }
-
-    fn number(self, name: &'static str, range: FieldRange) -> Self {
-        let mut field = AssetField::new(name, FieldType::Number);
-        field.range = Some(range);
-        self.push(field)
-    }
-
-    fn whole(self, name: &'static str) -> Self {
-        self.push(AssetField::new(name, FieldType::Whole))
-    }
-
-    fn boolean(self, name: &'static str) -> Self {
-        self.push(AssetField::new(name, FieldType::Bool))
-    }
-
-    fn vector(self, name: &'static str, range: FieldRange, size: VectorSize) -> Self {
-        let mut field = AssetField::new(name, FieldType::Vector(size));
-        field.range = Some(range);
-        self.push(field)
-    }
-
-    fn texts(self, name: &'static str, length: LengthRange) -> Self {
-        self.push(AssetField::new(name, FieldType::Texts(length)))
-    }
-
-    fn object(self, name: &'static str) -> Self {
-        self.push(AssetField::new(name, FieldType::Object))
-    }
-
-    fn object_list(self, name: &'static str, length: LengthRange) -> Self {
-        self.push(AssetField::new(name, FieldType::Objects(length)))
-    }
-
-    fn references(mut self, name: &str, references: &'static [ReferenceKind]) -> Self {
-        self.field_mut(name).references = references;
-        self
-    }
-
-    fn field_mut(&mut self, name: &str) -> &mut AssetField {
-        let self_name = self.name;
-        self.fields
-            .iter_mut()
-            .find(|field| field.name == name)
-            .unwrap_or_else(|| panic!("the schema entry {self_name} holds no field {name}"))
-    }
-
-    fn required_fields(mut self, names: &[&str]) -> Self {
-        self.required_fields = names.iter().map(|name| String::from(*name)).collect();
-        self
-    }
-
-    fn default(mut self, name: impl Into<String>, value: Toml) -> Self {
-        self.defaults.push((name.into(), value));
-        self
-    }
-
-    fn one_of(mut self, groups: &[&[&str]]) -> Self {
-        self.one_of = groups
-            .iter()
-            .map(|group| group.iter().map(|name| String::from(*name)).collect())
-            .collect();
-        self
-    }
-
-    fn nested_objects(mut self, names: &[&str]) -> Self {
-        self.objects = names.iter().map(|name| String::from(*name)).collect();
-        self
-    }
-
-    fn render(&self) -> Toml {
-        let names = self
-            .fields
-            .iter()
-            .map(|field| String::from(field.name))
-            .collect::<Vec<_>>();
-        let one_of = self.one_of.iter().map(|group| strings(group)).collect();
-        let mut fields = vec![("name", Toml::string(self.name))];
-        if let Some(required) = self.required {
-            fields.push(("required", Toml::boolean(required)));
-        }
-        fields.push(("fields", strings(&names)));
-        fields.push(("required_fields", strings(&self.required_fields)));
-        fields.push(("defaults", Toml::object(self.defaults.clone())));
-        fields.push(("one_of", Toml::array(one_of)));
-        fields.extend(field_maps(self.fields.iter().map(|field| field.metadata())));
-        if self.required.is_some() {
-            fields.push(("objects", strings(&self.objects)));
-        }
-        Toml::object(fields)
-    }
+const fn number(name: &'static str, range: FieldRange) -> FieldMetadata<'static> {
+    field(name, FieldType::Number, Some(range), None, &[])
 }
 
-fn strings(values: &[String]) -> Toml {
-    Toml::array(
-        values
-            .iter()
-            .map(|value| Toml::string(value.as_str()))
-            .collect(),
-    )
+const fn whole(name: &'static str) -> FieldMetadata<'static> {
+    field(name, FieldType::Whole, None, None, &[])
+}
+
+const fn boolean(name: &'static str) -> FieldMetadata<'static> {
+    field(name, FieldType::Bool, None, None, &[])
+}
+
+const fn vector(name: &'static str, range: FieldRange, size: VectorSize) -> FieldMetadata<'static> {
+    field(name, FieldType::Vector(size), Some(range), None, &[])
+}
+
+const fn texts(
+    name: &'static str,
+    length: LengthRange,
+    references: &'static [ReferenceKind],
+) -> FieldMetadata<'static> {
+    field(name, FieldType::Texts(length), None, None, references)
+}
+
+const fn object(name: &'static str) -> FieldMetadata<'static> {
+    field(name, FieldType::Object, None, None, &[])
+}
+
+const fn objects(name: &'static str, length: LengthRange) -> FieldMetadata<'static> {
+    field(name, FieldType::Objects(length), None, None, &[])
+}
+
+fn empty_defaults() -> Toml {
+    Toml::object(std::iter::empty::<(&str, Toml)>())
 }
 
 fn numbers(values: &[f32]) -> Toml {
     Toml::array(values.iter().map(|value| Toml::from(*value)).collect())
 }
 
+fn strings<'a>(values: impl IntoIterator<Item = &'a str>) -> Toml {
+    Toml::array(values.into_iter().map(Toml::string).collect())
+}
+
 fn transform() -> Toml {
-    use dome_material::default as shared;
     Toml::object([
         ("offset", numbers(&shared::TRANSFORM_OFFSET.to_array())),
         ("rotation", Toml::from(shared::TRANSFORM_ROTATION)),
@@ -228,414 +141,560 @@ fn factor_range(range: dome_material::FactorRange) -> FieldRange {
     }
 }
 
-fn material_entry() -> Entry {
-    use dome_material::default as shared;
-    use dome_material::{FACTORS, FactorDefault, FactorKind};
-    let mut entry = Entry::asset("materials", true).text("id");
-    for spec in FACTORS {
-        let name = spec.field.name();
-        entry = match spec.kind {
-            FactorKind::Number => entry.number(
-                name,
-                factor_range(spec.range.expect("a number factor bounds its range")),
-            ),
-            FactorKind::Vector3 => entry.vector(
-                name,
-                factor_range(spec.range.expect("a vector factor bounds its range")),
-                VectorSize::Three,
-            ),
-            FactorKind::Bool => entry.boolean(name),
-            FactorKind::Mode => entry.enum_text(name, "alpha_mode"),
-        };
-        let default = match spec.default {
-            FactorDefault::Number(value) if value.is_finite() => Toml::from(value),
-            FactorDefault::Number(_) => Toml::infinite(),
-            FactorDefault::Vector3(value) => numbers(&value.to_array()),
-            FactorDefault::Bool(value) => Toml::boolean(value),
-            FactorDefault::Mode(mode) => Toml::string(mode.name()),
-        };
-        entry = entry.default(name, default);
+fn factor_metadata(spec: &FactorSpec) -> FieldMetadata<'static> {
+    let name = spec.field.name();
+    match spec.kind {
+        dome_material::FactorKind::Number => number(
+            name,
+            factor_range(spec.range.expect("a number factor bounds its range")),
+        ),
+        dome_material::FactorKind::Vector3 => vector(
+            name,
+            factor_range(spec.range.expect("a vector factor bounds its range")),
+            VectorSize::Three,
+        ),
+        dome_material::FactorKind::Bool => boolean(name),
+        dome_material::FactorKind::Mode => enum_text(name, "alpha_mode"),
     }
-    entry = entry
-        .required_fields(&["id"])
-        .nested_objects(&["material.texture_transform"]);
-    for slot in crate::TEXTURE_SLOT_NAMES {
+}
+
+fn static_name(name: String) -> &'static str {
+    Box::leak(name.into_boxed_str())
+}
+
+static MATERIAL_FIELDS: LazyLock<Vec<FieldMetadata<'static>>> = LazyLock::new(|| {
+    let mut fields = vec![text("id")];
+    fields.extend(FACTORS.iter().map(factor_metadata));
+    for slot in TextureSlot::NAMES {
         let image = static_name(format!("{slot}_image"));
         let coordinate = static_name(format!("{slot}_coordinate"));
         let held = static_name(format!("{slot}_transform"));
-        entry = entry
-            .reference_text(image, IMAGE_REF)
-            .enum_text(coordinate, "texture_coordinate")
-            .object(held)
-            .default(coordinate, Toml::string(shared::TEXTURE_COORDINATE))
-            .default(held, transform());
+        fields.push(reference_text(image, IMAGE_REF));
+        fields.push(enum_text(coordinate, "texture_coordinate"));
+        fields.push(object(held));
     }
-    entry
-}
-
-fn entries() -> Vec<Entry> {
-    vec![
-        Entry::asset("models", false)
-            .text("id")
-            .text("path")
-            .required_fields(&["id", "path"]),
-        Entry::asset("images", true)
-            .text("id")
-            .text("path")
-            .reference_text("model", MODEL_REF)
-            .whole("image")
-            .enum_text("min_filter", "filter_mode")
-            .enum_text("mag_filter", "filter_mode")
-            .enum_text("mip_filter", "mip_filter")
-            .enum_text("wrap_u", "address_mode")
-            .enum_text("wrap_v", "address_mode")
-            .required_fields(&[
-                "id",
-                "min_filter",
-                "mag_filter",
-                "mip_filter",
-                "wrap_u",
-                "wrap_v",
-            ])
-            .one_of(&[&["path"], &["model", "image"]]),
-        Entry::asset("sounds", false)
-            .text("id")
-            .text("path")
-            .boolean("stream")
-            .required_fields(&["id", "path"])
-            .default("stream", Toml::boolean(false)),
-        Entry::asset("environments", false)
-            .text("id")
-            .text("path")
-            .object("atmosphere")
-            .boolean("capture")
-            .required_fields(&["id"])
-            .default("capture", Toml::boolean(false))
-            .one_of(&[&["path"], &["atmosphere"], &["capture"]])
-            .nested_objects(&["environment.atmosphere"]),
-        Entry::asset("meshes", true)
-            .text("id")
-            .enum_text("shape", "mesh_shape")
-            .object_list("vertices", LengthRange::at_least(3).multiple_of(3))
-            .reference_text("model", MODEL_REF)
-            .whole("mesh")
-            .whole("primitive")
-            .required_fields(&["id"])
-            .one_of(&[&["shape"], &["vertices"], &["model", "mesh", "primitive"]])
-            .nested_objects(&["mesh.vertex"]),
-        material_entry(),
-        Entry::asset("animations", false)
-            .text("id")
-            .reference_text("model", MODEL_REF)
-            .whole("animation")
-            .texts("targets", LengthRange::at_least(1))
-            .references("targets", ANIMATION_TARGET_REFS)
-            .required_fields(&["id", "model", "animation", "targets"]),
-        Entry::asset("graphs", false)
-            .text("id")
-            .text("entry")
-            .object_list("parameters", LengthRange::any())
-            .object_list("states", LengthRange::at_least(1))
-            .object_list("transitions", LengthRange::any())
-            .required_fields(&["id", "entry", "states"])
-            .default("parameters", Toml::array(Vec::new()))
-            .default("transitions", Toml::array(Vec::new()))
-            .nested_objects(&[
-                "graph.parameter",
-                "graph.state",
-                "graph.transition",
-                "graph.condition",
-            ]),
-    ]
-}
-
-fn objects() -> Vec<Entry> {
-    vec![
-        Entry::schema_object("mesh.vertex")
-            .vector("position", FieldRange::finite(), VectorSize::Three)
-            .vector("normal", FieldRange::finite(), VectorSize::Three)
-            .vector("uv", FieldRange::finite(), VectorSize::Two)
-            .vector("uv1", FieldRange::finite(), VectorSize::Two)
-            .vector("color", FieldRange::finite(), VectorSize::Four)
-            .vector("tangent", FieldRange::finite(), VectorSize::Four)
-            .required_fields(&["position", "normal", "uv"])
-            .default("uv1", numbers(&[0.0, 0.0]))
-            .default("color", numbers(&[1.0, 1.0, 1.0, 1.0]))
-            .default("tangent", numbers(&[0.0, 0.0, 0.0, 0.0])),
-        Entry::schema_object("material.texture_transform")
-            .vector("offset", FieldRange::finite(), VectorSize::Two)
-            .number("rotation", FieldRange::finite())
-            .vector("scale", FieldRange::finite(), VectorSize::Two)
-            .default("offset", numbers(&[0.0, 0.0]))
-            .default("rotation", Toml::from(0.0))
-            .default("scale", numbers(&[1.0, 1.0])),
-        Entry::schema_object("environment.atmosphere")
-            .number("sun_elevation", FieldRange::between(-90.0, 90.0))
-            .number("sun_azimuth", FieldRange::finite())
-            .number("sun_intensity", FieldRange::positive())
-            .number("rayleigh", FieldRange::non_negative())
-            .number("mie", FieldRange::non_negative())
-            .number("mie_anisotropy", FieldRange::exclusive_between(-1.0, 1.0))
-            .number("ozone", FieldRange::non_negative())
-            .vector("ground_albedo", FieldRange::unit(), VectorSize::Three)
-            .number(
-                "altitude",
-                FieldRange::at_least(0.0)
-                    .with_max_exclusive(dome_render::abi::ATMOSPHERE_THICKNESS * 1000.0),
-            )
-            .required_fields(&[
-                "sun_elevation",
-                "sun_azimuth",
-                "sun_intensity",
-                "rayleigh",
-                "mie",
-                "mie_anisotropy",
-                "ozone",
-                "ground_albedo",
-                "altitude",
-            ]),
-        Entry::schema_object("graph.parameter")
-            .text("name")
-            .number("number", FieldRange::finite())
-            .boolean("boolean")
-            .required_fields(&["name"])
-            .one_of(&[&["number"], &["boolean"]]),
-        Entry::schema_object("graph.state")
-            .text("id")
-            .reference_text("clip", ANIMATION_REF)
-            .number("speed", FieldRange::finite())
-            .boolean("looped")
-            .required_fields(&["id", "clip", "speed", "looped"]),
-        Entry::schema_object("graph.transition")
-            .text("from")
-            .text("to")
-            .number("fade", FieldRange::non_negative())
-            .number("exit", FieldRange::unit())
-            .object_list("conditions", LengthRange::any())
-            .required_fields(&["from", "to", "fade", "exit"])
-            .default("conditions", Toml::array(Vec::new())),
-        Entry::schema_object("graph.condition")
-            .text("parameter")
-            .enum_text("comparison", "comparison")
-            .number("number", FieldRange::finite())
-            .boolean("boolean")
-            .required_fields(&["parameter", "comparison"])
-            .one_of(&[&["number"], &["boolean"]]),
-    ]
-}
-
-static ENTRIES: LazyLock<Vec<Entry>> = LazyLock::new(|| {
-    let entries = entries();
-    validate_entries(&entries);
-    entries
-});
-static OBJECTS: LazyLock<Vec<Entry>> = LazyLock::new(|| {
-    let objects = objects();
-    validate_entries(&objects);
-    objects
+    fields
 });
 
-fn validate_entries(entries: &[Entry]) {
-    for entry in entries {
-        for required in &entry.required_fields {
+fn factor_default(default: FactorDefault) -> Toml {
+    match default {
+        FactorDefault::Number(value) if value.is_finite() => Toml::from(value),
+        FactorDefault::Number(_) => Toml::infinite(),
+        FactorDefault::Vector3(value) => numbers(&value.to_array()),
+        FactorDefault::Bool(value) => Toml::boolean(value),
+        FactorDefault::Mode(mode) => Toml::string(mode.name()),
+    }
+}
+
+fn material_defaults() -> Toml {
+    let mut entries = Vec::new();
+    for spec in FACTORS {
+        entries.push((
+            String::from(spec.field.name()),
+            factor_default(spec.default),
+        ));
+    }
+    for slot in TextureSlot::NAMES {
+        entries.push((
+            format!("{slot}_coordinate"),
+            Toml::string(shared::TEXTURE_COORDINATE),
+        ));
+        entries.push((format!("{slot}_transform"), transform()));
+    }
+    Toml::object(entries)
+}
+
+fn sound_defaults() -> Toml {
+    Toml::object([("stream", Toml::boolean(false))])
+}
+
+fn environment_defaults() -> Toml {
+    Toml::object([("capture", Toml::boolean(false))])
+}
+
+fn graph_defaults() -> Toml {
+    Toml::object([
+        ("parameters", Toml::array(Vec::new())),
+        ("transitions", Toml::array(Vec::new())),
+    ])
+}
+
+fn transition_defaults() -> Toml {
+    Toml::object([("conditions", Toml::array(Vec::new()))])
+}
+
+fn vertex_defaults() -> Toml {
+    Toml::object([
+        ("uv1", numbers(&[0.0, 0.0])),
+        ("color", numbers(&[1.0, 1.0, 1.0, 1.0])),
+        ("tangent", numbers(&[0.0, 0.0, 0.0, 0.0])),
+    ])
+}
+
+fn transform_defaults() -> Toml {
+    transform()
+}
+
+fn atmosphere_defaults() -> Toml {
+    let held = dome_render::environment::Atmosphere::default();
+    Toml::object([
+        ("sun_elevation", Toml::from(held.sun_elevation)),
+        ("sun_azimuth", Toml::from(held.sun_azimuth)),
+        ("sun_intensity", Toml::from(held.sun_intensity)),
+        ("rayleigh", Toml::from(held.rayleigh)),
+        ("mie", Toml::from(held.mie)),
+        ("mie_anisotropy", Toml::from(held.mie_anisotropy)),
+        ("ozone", Toml::from(held.ozone)),
+        ("ground_albedo", numbers(&held.ground_albedo.to_array())),
+        ("altitude", Toml::from(held.altitude)),
+    ])
+}
+
+static MODEL_FIELDS: [FieldMetadata<'static>; 2] = [text("id"), text("path")];
+static MODELS: ObjectSpec = ObjectSpec {
+    fields: &MODEL_FIELDS,
+    required: &["id", "path"],
+    defaults: empty_defaults,
+    domains: &ENUM_DOMAINS,
+    format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: Some(false),
+};
+
+static IMAGE_FIELDS: [FieldMetadata<'static>; 9] = [
+    text("id"),
+    text("path"),
+    reference_text("model", MODEL_REF),
+    whole("image"),
+    enum_text("min_filter", "filter_mode"),
+    enum_text("mag_filter", "filter_mode"),
+    enum_text("mip_filter", "mip_filter"),
+    enum_text("wrap_u", "address_mode"),
+    enum_text("wrap_v", "address_mode"),
+];
+static IMAGES: ObjectSpec = ObjectSpec {
+    fields: &IMAGE_FIELDS,
+    required: &[
+        "id",
+        "min_filter",
+        "mag_filter",
+        "mip_filter",
+        "wrap_u",
+        "wrap_v",
+    ],
+    defaults: empty_defaults,
+    domains: &ENUM_DOMAINS,
+    format: None,
+    one_of: &[&["path"], &["model", "image"]],
+    objects: &[],
+    scene_section: Some(true),
+};
+
+static SOUND_FIELDS: [FieldMetadata<'static>; 3] = [text("id"), text("path"), boolean("stream")];
+static SOUNDS: ObjectSpec = ObjectSpec {
+    fields: &SOUND_FIELDS,
+    required: &["id", "path"],
+    defaults: sound_defaults,
+    domains: &ENUM_DOMAINS,
+    format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: Some(false),
+};
+
+static ENVIRONMENT_FIELDS: [FieldMetadata<'static>; 4] = [
+    text("id"),
+    text("path"),
+    object("atmosphere"),
+    boolean("capture"),
+];
+static ENVIRONMENTS: ObjectSpec = ObjectSpec {
+    fields: &ENVIRONMENT_FIELDS,
+    required: &["id"],
+    defaults: environment_defaults,
+    domains: &ENUM_DOMAINS,
+    format: None,
+    one_of: &[&["path"], &["atmosphere"], &["capture"]],
+    objects: &["environment.atmosphere"],
+    scene_section: Some(false),
+};
+
+static MESH_FIELDS: [FieldMetadata<'static>; 6] = [
+    text("id"),
+    enum_text("shape", "mesh_shape"),
+    objects("vertices", LengthRange::at_least(3).multiple_of(3)),
+    reference_text("model", MODEL_REF),
+    whole("mesh"),
+    whole("primitive"),
+];
+static MESHES: ObjectSpec = ObjectSpec {
+    fields: &MESH_FIELDS,
+    required: &["id"],
+    defaults: empty_defaults,
+    domains: &ENUM_DOMAINS,
+    format: None,
+    one_of: &[&["shape"], &["vertices"], &["model", "mesh", "primitive"]],
+    objects: &["mesh.vertex"],
+    scene_section: Some(true),
+};
+
+static MATERIAL: LazyLock<ObjectSpec> = LazyLock::new(|| ObjectSpec {
+    fields: Box::leak(MATERIAL_FIELDS.clone().into_boxed_slice()),
+    required: &["id"],
+    defaults: material_defaults,
+    domains: &ENUM_DOMAINS,
+    format: None,
+    one_of: &[],
+    objects: &["material.texture_transform"],
+    scene_section: Some(true),
+});
+
+static ANIMATION_FIELDS: [FieldMetadata<'static>; 4] = [
+    text("id"),
+    reference_text("model", MODEL_REF),
+    whole("animation"),
+    texts("targets", LengthRange::at_least(1), ANIMATION_TARGET_REFS),
+];
+static ANIMATIONS: ObjectSpec = ObjectSpec {
+    fields: &ANIMATION_FIELDS,
+    required: &["id", "model", "animation", "targets"],
+    defaults: empty_defaults,
+    domains: &ENUM_DOMAINS,
+    format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: Some(false),
+};
+
+static GRAPH_FIELDS: [FieldMetadata<'static>; 5] = [
+    text("id"),
+    text("entry"),
+    objects("parameters", LengthRange::any()),
+    objects("states", LengthRange::at_least(1)),
+    objects("transitions", LengthRange::any()),
+];
+static GRAPHS: ObjectSpec = ObjectSpec {
+    fields: &GRAPH_FIELDS,
+    required: &["id", "entry", "states"],
+    defaults: graph_defaults,
+    domains: &ENUM_DOMAINS,
+    format: None,
+    one_of: &[],
+    objects: &[
+        "graph.parameter",
+        "graph.state",
+        "graph.transition",
+        "graph.condition",
+    ],
+    scene_section: Some(false),
+};
+
+static VERTEX_FIELDS: [FieldMetadata<'static>; 6] = [
+    vector("position", FieldRange::finite(), VectorSize::Three),
+    vector("normal", FieldRange::finite(), VectorSize::Three),
+    vector("uv", FieldRange::finite(), VectorSize::Two),
+    vector("uv1", FieldRange::finite(), VectorSize::Two),
+    vector("color", FieldRange::finite(), VectorSize::Four),
+    vector("tangent", FieldRange::finite(), VectorSize::Four),
+];
+static MESH_VERTEX: ObjectSpec = ObjectSpec {
+    fields: &VERTEX_FIELDS,
+    required: &["position", "normal", "uv"],
+    defaults: vertex_defaults,
+    domains: &ENUM_DOMAINS,
+    format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
+};
+
+static TEXTURE_TRANSFORM_FIELDS: [FieldMetadata<'static>; 3] = [
+    vector("offset", FieldRange::finite(), VectorSize::Two),
+    number("rotation", FieldRange::finite()),
+    vector("scale", FieldRange::finite(), VectorSize::Two),
+];
+static TEXTURE_TRANSFORM: ObjectSpec = ObjectSpec {
+    fields: &TEXTURE_TRANSFORM_FIELDS,
+    required: &[],
+    defaults: transform_defaults,
+    domains: &ENUM_DOMAINS,
+    format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
+};
+
+static ATMOSPHERE_FIELDS: [FieldMetadata<'static>; 9] = [
+    number("sun_elevation", FieldRange::between(-90.0, 90.0)),
+    number("sun_azimuth", FieldRange::finite()),
+    number("sun_intensity", FieldRange::positive()),
+    number("rayleigh", FieldRange::non_negative()),
+    number("mie", FieldRange::non_negative()),
+    number("mie_anisotropy", FieldRange::exclusive_between(-1.0, 1.0)),
+    number("ozone", FieldRange::non_negative()),
+    vector("ground_albedo", FieldRange::unit(), VectorSize::Three),
+    number(
+        "altitude",
+        FieldRange::at_least(0.0)
+            .with_max_exclusive(dome_render::abi::ATMOSPHERE_THICKNESS * 1000.0),
+    ),
+];
+static ENVIRONMENT_ATMOSPHERE: ObjectSpec = ObjectSpec {
+    fields: &ATMOSPHERE_FIELDS,
+    required: &[],
+    defaults: atmosphere_defaults,
+    domains: &ENUM_DOMAINS,
+    format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
+};
+
+static PARAMETER_FIELDS: [FieldMetadata<'static>; 3] = [
+    text("name"),
+    number("number", FieldRange::finite()),
+    boolean("boolean"),
+];
+static GRAPH_PARAMETER: ObjectSpec = ObjectSpec {
+    fields: &PARAMETER_FIELDS,
+    required: &["name"],
+    defaults: empty_defaults,
+    domains: &ENUM_DOMAINS,
+    format: None,
+    one_of: &[&["number"], &["boolean"]],
+    objects: &[],
+    scene_section: None,
+};
+
+static STATE_FIELDS: [FieldMetadata<'static>; 4] = [
+    text("id"),
+    reference_text("clip", ANIMATION_REF),
+    number("speed", FieldRange::finite()),
+    boolean("looped"),
+];
+static GRAPH_STATE: ObjectSpec = ObjectSpec {
+    fields: &STATE_FIELDS,
+    required: &["id", "clip", "speed", "looped"],
+    defaults: empty_defaults,
+    domains: &ENUM_DOMAINS,
+    format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
+};
+
+static TRANSITION_FIELDS: [FieldMetadata<'static>; 5] = [
+    text("from"),
+    text("to"),
+    number("fade", FieldRange::non_negative()),
+    number("exit", FieldRange::unit()),
+    objects("conditions", LengthRange::any()),
+];
+static GRAPH_TRANSITION: ObjectSpec = ObjectSpec {
+    fields: &TRANSITION_FIELDS,
+    required: &["from", "to", "fade", "exit"],
+    defaults: transition_defaults,
+    domains: &ENUM_DOMAINS,
+    format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
+};
+
+static CONDITION_FIELDS: [FieldMetadata<'static>; 4] = [
+    text("parameter"),
+    enum_text("comparison", "comparison"),
+    number("number", FieldRange::finite()),
+    boolean("boolean"),
+];
+static GRAPH_CONDITION: ObjectSpec = ObjectSpec {
+    fields: &CONDITION_FIELDS,
+    required: &["parameter", "comparison"],
+    defaults: empty_defaults,
+    domains: &ENUM_DOMAINS,
+    format: None,
+    one_of: &[&["number"], &["boolean"]],
+    objects: &[],
+    scene_section: None,
+};
+
+struct Schema {
+    entries: Vec<(&'static str, &'static ObjectSpec)>,
+    objects: Vec<(&'static str, &'static ObjectSpec)>,
+}
+
+impl Schema {
+    fn all(&self) -> impl Iterator<Item = (&'static str, &'static ObjectSpec)> {
+        self.entries
+            .iter()
+            .copied()
+            .chain(self.objects.iter().copied())
+    }
+
+    fn spec(&self, name: &str) -> &'static ObjectSpec {
+        self.all()
+            .find(|(held, _)| *held == name)
+            .map(|(_, spec)| spec)
+            .unwrap_or_else(|| panic!("the schema holds no entry {name}"))
+    }
+}
+
+static SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
+    let entries = vec![
+        ("models", &MODELS),
+        ("images", &IMAGES),
+        ("sounds", &SOUNDS),
+        ("environments", &ENVIRONMENTS),
+        ("meshes", &MESHES),
+        ("materials", &*MATERIAL),
+        ("animations", &ANIMATIONS),
+        ("graphs", &GRAPHS),
+    ];
+    let objects = vec![
+        ("mesh.vertex", &MESH_VERTEX),
+        ("material.texture_transform", &TEXTURE_TRANSFORM),
+        ("environment.atmosphere", &ENVIRONMENT_ATMOSPHERE),
+        ("graph.parameter", &GRAPH_PARAMETER),
+        ("graph.state", &GRAPH_STATE),
+        ("graph.transition", &GRAPH_TRANSITION),
+        ("graph.condition", &GRAPH_CONDITION),
+    ];
+    let schema = Schema { entries, objects };
+    validate_schema(&schema);
+    schema
+});
+
+fn validate_schema(schema: &Schema) {
+    let mut names = Vec::new();
+    for (name, spec) in schema.all() {
+        assert!(
+            !names.contains(&name),
+            "the schema declares the entry {name} twice"
+        );
+        names.push(name);
+        let mut fields = Vec::new();
+        for field in spec.fields {
             assert!(
-                entry.fields.iter().any(|field| field.name == required),
-                "the schema entry {} requires no field {required}",
-                entry.name,
+                !field.name.is_empty(),
+                "the schema entry {name} holds an unnamed field"
             );
+            assert!(
+                !fields.contains(&field.name),
+                "the schema entry {name} lists the field {} twice",
+                field.name
+            );
+            fields.push(field.name);
         }
-        for (name, value) in &entry.defaults {
-            let field = entry
-                .fields
-                .iter()
-                .find(|field| field.name == name)
-                .unwrap_or_else(|| {
-                    panic!("the schema entry {} defaults no field {name}", entry.name)
-                });
+        for required in spec.required {
+            spec.field(required);
+        }
+        let defaults = (spec.defaults)()
+            .object_fields(&format!("the defaults of {name}"))
+            .unwrap_or_else(|error| panic!("{error}"));
+        for (field_name, value) in &defaults {
+            let field = spec.field(field_name);
             crate::check_field_value(
-                &field.metadata(),
+                field,
                 value,
-                ENUM_DOMAINS,
-                &format!("the default {name} of the schema entry {}", entry.name),
+                spec.domains,
+                &format!("the default {field_name} of the schema entry {name}"),
             )
             .unwrap_or_else(|error| panic!("{error}"));
         }
+        for group in spec.one_of {
+            assert!(
+                !group.is_empty(),
+                "the schema entry {name} holds an empty alternative"
+            );
+            for field_name in *group {
+                spec.field(field_name);
+            }
+        }
+        for object in spec.objects {
+            assert!(
+                schema.all().any(|(held, _)| held == *object),
+                "the schema entry {name} names the object {object}, which it does not declare"
+            );
+        }
     }
 }
 
-fn entry_of(name: &str) -> &'static Entry {
-    ENTRIES
-        .iter()
-        .chain(OBJECTS.iter())
-        .find(|entry| entry.name == name)
-        .unwrap_or_else(|| panic!("the schema holds no entry {name}"))
+pub fn entry_fields(name: &str) -> Vec<FieldMetadata<'static>> {
+    spec(name).fields.to_vec()
 }
 
-pub fn entry_fields(name: &str) -> Vec<FieldMetadata<'static>> {
-    entry_of(name)
-        .fields
-        .iter()
-        .map(|field| field.metadata())
-        .collect()
+pub(crate) fn spec(name: &str) -> &'static ObjectSpec {
+    SCHEMA.spec(name)
 }
 
 pub(crate) fn access(name: &str) -> crate::object::ObjectAccess {
-    crate::object::ObjectAccess::new(entry_fields(name), ENUM_DOMAINS)
+    let spec = spec(name);
+    crate::object::ObjectAccess::new(spec.fields.to_vec(), spec.domains)
 }
 
 #[cfg(test)]
 pub(crate) fn declared_fields(name: &str) -> Vec<&'static str> {
-    entry_of(name)
-        .fields
-        .iter()
-        .map(|field| field.name)
-        .collect()
+    spec(name).fields.iter().map(|field| field.name).collect()
 }
 
-fn field_of(entry: &str, field: &str) -> &'static AssetField {
-    entry_of(entry)
-        .fields
-        .iter()
-        .find(|held| held.name == field)
-        .unwrap_or_else(|| panic!("the schema entry {entry} holds no field {field}"))
+#[cfg(test)]
+pub(crate) fn default_value(entry: &str, field_name: &str) -> Option<Toml> {
+    let defaults = (spec(entry).defaults)()
+        .object_fields(&format!("the defaults of {entry}"))
+        .unwrap_or_else(|error| panic!("{error}"));
+    defaults
+        .into_iter()
+        .find(|(name, _)| name == field_name)
+        .map(|(_, value)| value)
 }
 
-pub(crate) fn default_value(entry: &str, field: &str) -> Option<Toml> {
-    entry_of(entry)
-        .defaults
-        .iter()
-        .find(|(name, _)| name == field)
-        .map(|(_, value)| value.clone())
-}
-
-pub(crate) fn take_or_default(
-    fields: &mut dome_toml::Fields,
-    entry: &str,
-    field: &str,
-) -> Option<Toml> {
-    fields.take(field).or_else(|| default_value(entry, field))
-}
-
+#[cfg(test)]
 pub(crate) fn check_required(entry: &str, value: &Toml, what: &str) -> Result<(), String> {
-    let held = entry_of(entry);
     let present = value.clone().object_fields(what)?;
-    for field in &held.required_fields {
-        if !present.iter().any(|(name, _)| name == field) {
-            return Err(format!("{what} holds no {field}"));
+    for field_name in spec(entry).required {
+        if !present.iter().any(|(name, _)| name == field_name) {
+            return Err(format!("{what} holds no {field_name}"));
         }
     }
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn check_entry_complete(entry: &str, value: &Toml, what: &str) -> Result<(), String> {
     check_entry(entry, value, what)?;
     check_required(entry, value, what)
 }
 
-fn same_value(first: &Toml, second: &Toml) -> bool {
-    if first.is_number() && second.is_number() {
-        first.clone().f32_value("a value").ok() == second.clone().f32_value("a value").ok()
-    } else {
-        first == second
-    }
-}
-
+#[cfg(test)]
 pub(crate) fn choose_one_of(entry_name: &str, value: &Toml, what: &str) -> Result<usize, String> {
-    let entry = entry_of(entry_name);
-    assert!(
-        !entry.one_of.is_empty(),
-        "the schema entry {entry_name} declares no one_of",
-    );
-    let fields = value.clone().object_fields(what)?;
-    let active = |name: &str| -> bool {
-        let Some((_, held)) = fields.iter().find(|(key, _)| key == name) else {
-            return false;
-        };
-        match entry.defaults.iter().find(|(key, _)| key == name) {
-            Some((_, default)) => !same_value(held, default),
-            None => true,
-        }
-    };
-    let mut selected = None;
-    for (at, group) in entry.one_of.iter().enumerate() {
-        if group.iter().all(|name| active(name)) {
-            if selected.is_some() {
-                return Err(format!("{what} holds more than one of its alternatives"));
-            }
-            selected = Some(at);
-        }
-    }
-    let Some(selected) = selected else {
-        let alternatives = entry
-            .one_of
-            .iter()
-            .map(|group| group.join("+"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(format!("{what} holds no single one of {alternatives}"));
-    };
-    for (at, group) in entry.one_of.iter().enumerate() {
-        if at == selected {
-            continue;
-        }
-        if let Some(stray) = group.iter().find(|name| active(name)) {
-            return Err(format!(
-                "{what} holds {stray} beside its selected alternative"
-            ));
-        }
-    }
-    Ok(selected)
+    spec(entry_name).choose_one_of(value, what)
 }
 
+#[cfg(test)]
 pub(crate) fn check_entry(name: &str, value: &Toml, what: &str) -> Result<(), String> {
-    let entry = entry_of(name);
-    for (key, held) in value.clone().object_fields(what)? {
-        let Some(field) = entry.fields.iter().find(|field| field.name == key) else {
-            continue;
-        };
-        let field_what = format!("the {key} of {what}");
-        crate::check_field_value(&field.metadata(), &held, ENUM_DOMAINS, &field_what)?;
-    }
-    Ok(())
+    let spec = spec(name);
+    crate::check_object_fields(spec.fields, value, spec.domains, what)
 }
 
-pub(crate) fn parse_enum<T>(
-    entry: &str,
-    field: &str,
-    value: Toml,
-    what: &str,
-    convert: impl Fn(&str) -> Option<T>,
-) -> Result<T, String> {
-    let held = field_of(entry, field);
-    held.domain
-        .unwrap_or_else(|| panic!("the schema field {entry}.{field} declares no enum domain"));
-    crate::parse_enum_field(
-        &[held.metadata()],
-        ENUM_DOMAINS,
-        field,
-        value,
-        what,
-        convert,
-    )
-}
-
+#[cfg(test)]
 pub(crate) fn parse_reference(
     entry: &str,
-    field: &str,
+    field_name: &str,
     value: Toml,
     what: &str,
 ) -> Result<String, String> {
-    let held = field_of(entry, field);
+    let held = spec(entry).field(field_name);
     assert!(
         !held.references.is_empty(),
-        "the schema field {entry}.{field} declares no references"
+        "the schema field {entry}.{field_name} declares no references"
     );
-    crate::parse_reference_field(&[held.metadata()], field, value, what)
+    crate::parse_reference_field(spec(entry).fields, field_name, value, what)
 }
 
 #[cfg(test)]
 pub(crate) fn reference_fields(entry: &str) -> Vec<&'static str> {
-    entry_of(entry)
+    spec(entry)
         .fields
         .iter()
         .filter(|field| !field.references.is_empty())
@@ -643,47 +702,50 @@ pub(crate) fn reference_fields(entry: &str) -> Vec<&'static str> {
         .collect()
 }
 
-pub fn asset_schema() -> Toml {
-    Toml::array(ENTRIES.iter().map(Entry::render).collect())
+fn render(name: &str, spec: &ObjectSpec) -> Toml {
+    let names = spec.fields.iter().map(|field| field.name);
+    let one_of = spec
+        .one_of
+        .iter()
+        .map(|group| strings(group.iter().copied()))
+        .collect();
+    let mut fields = vec![("name", Toml::string(name))];
+    if let Some(required) = spec.scene_section {
+        fields.push(("required", Toml::boolean(required)));
+    }
+    fields.push(("fields", strings(names)));
+    fields.push(("required_fields", strings(spec.required.iter().copied())));
+    fields.push(("defaults", (spec.defaults)()));
+    fields.push(("one_of", Toml::array(one_of)));
+    fields.extend(field_maps(spec.fields.iter().copied()));
+    if spec.scene_section.is_some() {
+        fields.push(("objects", strings(spec.objects.iter().copied())));
+    }
+    Toml::object(fields)
 }
 
-static ENUM_DOMAINS: &[EnumDomain] = &[
-    EnumDomain {
-        name: "filter_mode",
-        values: crate::image::FILTER_NAMES,
-    },
-    EnumDomain {
-        name: "mip_filter",
-        values: crate::image::MIP_FILTER_NAMES,
-    },
-    EnumDomain {
-        name: "address_mode",
-        values: crate::image::ADDRESS_NAMES,
-    },
-    EnumDomain {
-        name: "alpha_mode",
-        values: dome_material::AlphaMode::NAMES,
-    },
-    EnumDomain {
-        name: "texture_coordinate",
-        values: dome_render::TextureCoordinate::NAMES,
-    },
-    EnumDomain {
-        name: "mesh_shape",
-        values: crate::shape::Shape::NAMES,
-    },
-    EnumDomain {
-        name: "comparison",
-        values: dome_animation::Comparison::NAMES,
-    },
-];
+pub fn asset_schema() -> Toml {
+    Toml::array(
+        SCHEMA
+            .entries
+            .iter()
+            .map(|(name, spec)| render(name, spec))
+            .collect(),
+    )
+}
 
 pub fn enum_domains() -> &'static [EnumDomain] {
-    ENUM_DOMAINS
+    &ENUM_DOMAINS
 }
 
 pub fn object_schema() -> Toml {
-    Toml::array(OBJECTS.iter().map(Entry::render).collect())
+    Toml::array(
+        SCHEMA
+            .objects
+            .iter()
+            .map(|(name, spec)| render(name, spec))
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -915,7 +977,7 @@ mod tests {
         assert_eq!(domain("alpha_mode"), dome_render::AlphaMode::NAMES);
         assert_eq!(
             domain("texture_coordinate"),
-            dome_render::TextureCoordinate::NAMES
+            dome_material::TextureCoordinate::NAMES
         );
         assert_eq!(domain("mesh_shape"), crate::shape::Shape::NAMES);
         assert_eq!(domain("comparison"), dome_animation::Comparison::NAMES);
@@ -931,8 +993,11 @@ mod tests {
         for name in dome_render::AlphaMode::NAMES {
             assert!(dome_render::AlphaMode::of(name).is_some(), "{name}");
         }
-        for name in dome_render::TextureCoordinate::NAMES {
-            assert!(dome_render::TextureCoordinate::of(name).is_some(), "{name}");
+        for name in dome_material::TextureCoordinate::NAMES {
+            assert!(
+                dome_material::TextureCoordinate::of(name).is_some(),
+                "{name}"
+            );
         }
         for name in crate::shape::Shape::NAMES {
             assert!(crate::shape::Shape::from_name(name).is_some(), "{name}");

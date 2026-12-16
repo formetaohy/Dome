@@ -105,6 +105,9 @@ static ROOT_SPEC: ObjectSpec = ObjectSpec {
     defaults: section_defaults,
     domains: &[],
     format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
 };
 
 pub(crate) fn root_spec() -> &'static ObjectSpec {

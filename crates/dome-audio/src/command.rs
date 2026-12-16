@@ -56,6 +56,13 @@ pub(crate) enum Command {
     },
 }
 
+impl dome_ecs::State for Voice {
+    fn feed_state(&self, state: &mut dome_ecs::StateHasher) {
+        state.feed_u32(self.slot);
+        state.feed_u32(self.token);
+    }
+}
+
 impl Command {
     pub(crate) fn master(gain: f32) -> Self {
         assert!(

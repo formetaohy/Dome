@@ -416,13 +416,8 @@ mod tests {
         state.finish()
     }
 
-    fn cached_contacts() -> Contacts {
-        let mut world = World::new();
-        let a = world.spawn();
-        let b = world.spawn();
-        let c = world.spawn();
-        let d = world.spawn();
-        let point = Point {
+    fn sample_point() -> Point {
+        Point {
             feature: 7,
             local_first: Vec3::new(0.5, 0.0, 0.0),
             local_second: Vec3::new(-0.5, 0.0, 0.0),
@@ -431,13 +426,25 @@ mod tests {
             normal_impulse: 2.0,
             tangent_impulse: dome_math::Vec2::new(0.1, 0.2),
             used: false,
-        };
-        let manifold = Manifold {
+        }
+    }
+
+    fn sample_manifold() -> Manifold {
+        Manifold {
             part: 0,
             normal: Vec3::Y,
             roll_impulse: Vec3::ZERO,
-            points: ArrayVec::from_iter([point]),
-        };
+            points: ArrayVec::from_iter([sample_point()]),
+        }
+    }
+
+    fn cached_contacts() -> Contacts {
+        let mut world = World::new();
+        let a = world.spawn();
+        let b = world.spawn();
+        let c = world.spawn();
+        let d = world.spawn();
+        let manifold = sample_manifold();
         Contacts {
             held: vec![Held {
                 pair: (a, b, c, d),
@@ -452,6 +459,14 @@ mod tests {
             }],
             epoch: 4,
         }
+    }
+
+    fn assert_effect(name: &str, mutate: impl FnOnce(&mut Contacts)) {
+        let base = cached_contacts();
+        let before = digest(&base);
+        let mut held = cached_contacts();
+        mutate(&mut held);
+        assert_ne!(before, digest(&held), "{name}");
     }
 
     #[test]
@@ -469,5 +484,71 @@ mod tests {
         contacts.held[0].manifolds[0].roll_impulse = Vec3::ZERO;
         contacts.held[0].poses.first.0 = Vec3::new(0.0, 0.5, 0.0);
         assert_ne!(rest, digest(&contacts));
+    }
+
+    #[test]
+    fn every_contact_cache_field_reaches_the_digest() {
+        assert_effect("contacts epoch", |contacts| {
+            contacts.epoch = contacts.epoch.wrapping_add(1);
+        });
+        assert_effect("contacts held", |contacts| {
+            let mut other = cached_contacts();
+            contacts.held.push(other.held.pop().unwrap());
+        });
+        assert_effect("held pair", |contacts| {
+            let held = &mut contacts.held[0];
+            held.pair = (held.pair.1, held.pair.0, held.pair.3, held.pair.2);
+        });
+        assert_effect("held first_shape", |contacts| {
+            contacts.held[0].first_shape = Shape::cuboid(Vec3::ONE);
+        });
+        assert_effect("held second_shape", |contacts| {
+            contacts.held[0].second_shape = Shape::cuboid(Vec3::ONE);
+        });
+        assert_effect("held poses", |contacts| {
+            contacts.held[0].poses.first.0 = Vec3::X;
+        });
+        assert_effect("held epoch", |contacts| {
+            contacts.held[0].epoch = contacts.held[0].epoch.wrapping_add(1);
+        });
+        assert_effect("held manifolds", |contacts| {
+            contacts.held[0].manifolds.push(sample_manifold());
+        });
+        assert_effect("manifold part", |contacts| {
+            contacts.held[0].manifolds[0].part = 1;
+        });
+        assert_effect("manifold normal", |contacts| {
+            contacts.held[0].manifolds[0].normal = Vec3::X;
+        });
+        assert_effect("manifold roll_impulse", |contacts| {
+            contacts.held[0].manifolds[0].roll_impulse = Vec3::X;
+        });
+        assert_effect("manifold points", |contacts| {
+            contacts.held[0].manifolds[0].points.push(sample_point());
+        });
+        assert_effect("point feature", |contacts| {
+            contacts.held[0].manifolds[0].points[0].feature = 8;
+        });
+        assert_effect("point local_first", |contacts| {
+            contacts.held[0].manifolds[0].points[0].local_first = Vec3::X;
+        });
+        assert_effect("point local_second", |contacts| {
+            contacts.held[0].manifolds[0].points[0].local_second = Vec3::X;
+        });
+        assert_effect("point tangent", |contacts| {
+            contacts.held[0].manifolds[0].points[0].tangent[0] = Vec3::Y;
+        });
+        assert_effect("point separation", |contacts| {
+            contacts.held[0].manifolds[0].points[0].separation = -0.02;
+        });
+        assert_effect("point normal_impulse", |contacts| {
+            contacts.held[0].manifolds[0].points[0].normal_impulse = 3.0;
+        });
+        assert_effect("point tangent_impulse", |contacts| {
+            contacts.held[0].manifolds[0].points[0].tangent_impulse.y = 0.3;
+        });
+        assert_effect("point used", |contacts| {
+            contacts.held[0].manifolds[0].points[0].used = true;
+        });
     }
 }

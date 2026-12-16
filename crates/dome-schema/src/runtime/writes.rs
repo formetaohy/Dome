@@ -80,6 +80,9 @@ static ROOT_SPEC: ObjectSpec = ObjectSpec {
     defaults: empty_object,
     domains: &[],
     format: Some(FORMAT),
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
 };
 
 pub(crate) fn root_spec() -> &'static ObjectSpec {
@@ -98,6 +101,9 @@ static WRITE_SPEC: ObjectSpec = ObjectSpec {
     defaults: empty_object,
     domains: &[],
     format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
 };
 
 struct Write {

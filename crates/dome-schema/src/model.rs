@@ -1,11 +1,9 @@
 use crate::NodeComponents;
 use crate::node::{MeshRef, SkinRef};
-use dome_gltf::{Filter, LightKind, Model, Sampler, TextureSlot, Wrap};
+use dome_gltf::{LightKind, Model, TextureSlot};
+use dome_material::SamplerDesc;
 use dome_math::{Quat, Transform, Vec3};
-use dome_render::{
-    AddressMode, DirectionalLight, FilterMode, MipFilter, PointLight, SamplerDesc,
-    SkinVertexRecord, SpotLight, TextureCoordinate, TextureTransform,
-};
+use dome_render::{DirectionalLight, PointLight, SkinVertexRecord, SpotLight};
 use dome_scene::{
     AnimationAsset, AnimationEntry, ImageEntry, MaterialAsset, MaterialEntry, MaterialTexture,
     MeshAsset, MeshEntry, ModelEntry, ModelExpansion, ModelId, Node, NodeId, SkinAsset, SkinEntry,
@@ -59,12 +57,8 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
     let material_id = |material: usize| format!("{}_material_{material}", model.id);
     let texture = |held: TextureSlot| {
         MaterialTexture::new(image_id(held.texture).into())
-            .coordinate(coordinate(held.coordinate))
-            .transform(TextureTransform {
-                offset: held.transform.offset,
-                rotation: held.transform.rotation,
-                scale: held.transform.scale,
-            })
+            .coordinate(held.coordinate)
+            .transform(held.transform)
     };
     let mesh_id = |mesh: usize, primitive: usize| format!("{}_mesh_{mesh}_{primitive}", model.id);
     let mut needs_default = false;
@@ -112,7 +106,7 @@ pub fn expand(instance: &Node, model: &ModelEntry, held: &Model) -> Result<Model
                 )
                 .expect("a model holds fewer than four billion images"),
             )
-            .with_sampler(sampler(held.sampler())),
+            .with_sampler(held.sampler()),
         );
     }
     let mut materials = used_materials
@@ -519,71 +513,15 @@ pub fn skin_vertex(vertex: dome_gltf::SkinVertex) -> SkinVertexRecord {
     SkinVertexRecord::new(vertex.joints, vertex.weights)
 }
 
-fn sampler(sampler: Sampler) -> SamplerDesc {
-    SamplerDesc {
-        min_filter: filter(sampler.min_filter),
-        mag_filter: filter(sampler.mag_filter),
-        mip_filter: mip_filter(sampler.mip_filter),
-        address_mode_u: wrap(sampler.wrap_u),
-        address_mode_v: wrap(sampler.wrap_v),
-        compare: None,
-    }
-}
-
-fn sampler_name(sampler: Sampler) -> String {
+fn sampler_name(sampler: SamplerDesc) -> String {
     format!(
         "{}_{}_{}_{}_{}",
-        filter_name(sampler.min_filter),
-        filter_name(sampler.mag_filter),
-        sampler.mip_filter.map_or("none", filter_name),
-        wrap_name(sampler.wrap_u),
-        wrap_name(sampler.wrap_v),
+        sampler.min_filter.name(),
+        sampler.mag_filter.name(),
+        sampler.mip_filter.name(),
+        sampler.address_mode_u.name(),
+        sampler.address_mode_v.name(),
     )
-}
-
-fn filter_name(filter: Filter) -> &'static str {
-    match filter {
-        Filter::Nearest => "nearest",
-        Filter::Linear => "linear",
-    }
-}
-
-fn wrap_name(wrap: Wrap) -> &'static str {
-    match wrap {
-        Wrap::Repeat => "repeat",
-        Wrap::MirroredRepeat => "mirror",
-        Wrap::ClampToEdge => "clamp",
-    }
-}
-
-fn mip_filter(filter: Option<Filter>) -> MipFilter {
-    match filter {
-        None => MipFilter::None,
-        Some(Filter::Nearest) => MipFilter::Nearest,
-        Some(Filter::Linear) => MipFilter::Linear,
-    }
-}
-
-fn coordinate(held: dome_gltf::TextureCoordinate) -> TextureCoordinate {
-    match held {
-        dome_gltf::TextureCoordinate::First => TextureCoordinate::First,
-        dome_gltf::TextureCoordinate::Second => TextureCoordinate::Second,
-    }
-}
-
-fn filter(filter: Filter) -> FilterMode {
-    match filter {
-        Filter::Nearest => FilterMode::Nearest,
-        Filter::Linear => FilterMode::Linear,
-    }
-}
-
-fn wrap(wrap: Wrap) -> AddressMode {
-    match wrap {
-        Wrap::Repeat => AddressMode::Repeat,
-        Wrap::MirroredRepeat => AddressMode::MirrorRepeat,
-        Wrap::ClampToEdge => AddressMode::ClampToEdge,
-    }
 }
 
 struct Reach {

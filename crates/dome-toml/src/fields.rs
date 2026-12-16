@@ -19,6 +19,10 @@ impl Fields {
         Some(self.pairs.remove(at).1)
     }
 
+    pub fn contains(&self, key: &str) -> bool {
+        self.pairs.iter().any(|(held, _)| held == key)
+    }
+
     pub fn need(&mut self, key: &str) -> Result<Toml, String> {
         self.take(key)
             .ok_or_else(|| format!("{} holds no `{key}`", self.what))

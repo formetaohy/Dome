@@ -300,3 +300,114 @@ impl State for Broad {
         self.reader.feed_state(state);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{digest_state, sample_entity};
+    use crate::step::state_tests::fixture;
+    use crate::tree::Tree;
+
+    fn assert_effect(name: &str, mutate: impl FnOnce(&mut Broad)) {
+        let (mut world, _) = fixture();
+        let mut broad = world
+            .remove_resource::<Broad>()
+            .expect("a stepped world keeps its broad phase");
+        let before = digest_state(&broad);
+        mutate(&mut broad);
+        assert_ne!(before, digest_state(&broad), "{name}");
+    }
+
+    #[test]
+    fn every_broad_cache_field_reaches_the_digest() {
+        assert_effect("leaves", |broad| {
+            broad.leaves.push(None);
+        });
+        assert_effect("free", |broad| {
+            broad.free.push(0);
+        });
+        assert_effect("slots", |broad| {
+            broad.slots.push(Slot {
+                generation: 7,
+                handle: VACANT,
+            });
+        });
+        assert_effect("tree", |broad| {
+            broad.tree = Tree::new();
+        });
+        assert_effect("drained", |broad| {
+            broad.drained.push(sample_entity());
+        });
+        assert_effect("shared", |broad| {
+            broad.shared.push(sample_entity());
+        });
+        assert_effect("stamps", |broad| {
+            broad.stamps.push(None);
+        });
+        assert_effect("epoch", |broad| {
+            broad.epoch = broad.epoch.wrapping_add(1);
+        });
+        assert_effect("found", |broad| {
+            broad.found.push(0);
+        });
+        assert_effect("hits", |broad| {
+            broad.hits.push((0, 1.0));
+        });
+        assert_effect("stack", |broad| {
+            broad.stack.push(0);
+        });
+        assert_effect("scanned", |broad| {
+            broad.scanned = !broad.scanned;
+        });
+        assert_effect("reader", |broad| {
+            broad.reader = match broad.reader {
+                Some(_) => None,
+                None => Some(0),
+            };
+        });
+    }
+
+    #[test]
+    fn broad_slot_and_leaf_fields_reach_the_digest() {
+        let slot = Slot {
+            generation: 1,
+            handle: 2,
+        };
+        let before = digest_state(&slot);
+        assert_ne!(
+            before,
+            digest_state(&Slot {
+                generation: 2,
+                ..slot
+            })
+        );
+        assert_ne!(before, digest_state(&Slot { handle: 3, ..slot }));
+
+        let entity = sample_entity();
+        let aabb = Aabb::new(Vec3::ZERO, Vec3::ONE);
+        let mut world = dome_ecs::World::new();
+        world.spawn();
+        let other = world.spawn();
+        let leaf = Leaf {
+            entity,
+            aabb,
+            node: 4,
+        };
+        let before = digest_state(&leaf);
+        assert_ne!(
+            before,
+            digest_state(&Leaf {
+                entity: other,
+                ..leaf
+            })
+        );
+        assert_ne!(
+            before,
+            digest_state(&Leaf {
+                aabb: Aabb::new(Vec3::ZERO, Vec3::splat(2.0)),
+                ..leaf
+            })
+        );
+        assert_ne!(before, digest_state(&Leaf { node: 5, ..leaf }));
+    }
+}

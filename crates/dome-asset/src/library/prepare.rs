@@ -514,7 +514,7 @@ pub(super) fn material_fingerprint(entry: &MaterialEntry, images: &[Digest]) -> 
         match held {
             Some(held) => digest
                 .text(held.image.as_str())
-                .number(u64::from(held.coordinate.index()))
+                .number(held.coordinate.index() as u64)
                 .number(held.transform.offset.x.to_bits() as u64)
                 .number(held.transform.offset.y.to_bits() as u64)
                 .number(held.transform.rotation.to_bits() as u64)
@@ -616,7 +616,11 @@ fn sampler_digest(digest: &mut DigestBuilder, sampler: SamplerDesc) {
         .number(mip_code(sampler.mip_filter))
         .number(address_code(sampler.address_mode_u))
         .number(address_code(sampler.address_mode_v))
-        .number(sampler.compare.map_or(0, |function| function as u64 + 1));
+        .number(
+            sampler
+                .compare
+                .map_or(0, |function| function.code() as u64 + 1),
+        );
 }
 
 fn filter_code(filter: FilterMode) -> u64 {
@@ -639,7 +643,6 @@ fn address_code(mode: AddressMode) -> u64 {
         AddressMode::ClampToEdge => 0,
         AddressMode::Repeat => 1,
         AddressMode::MirrorRepeat => 2,
-        AddressMode::ClampToBorder => 3,
     }
 }
 

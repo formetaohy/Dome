@@ -28,6 +28,9 @@ static SPEC: ObjectSpec = ObjectSpec {
     defaults: no_defaults,
     domains: &[],
     format: Some(FORMAT),
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
 };
 
 pub(crate) fn schema() -> SchemaFragment {

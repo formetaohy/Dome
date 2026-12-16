@@ -1,13 +1,13 @@
 use crate::document::Document;
-use crate::sampler::Sampler;
+use dome_material::SamplerDesc;
 
 pub struct Texture {
     image: Option<usize>,
-    sampler: Sampler,
+    sampler: SamplerDesc,
 }
 
 impl Texture {
-    pub(crate) fn new(image: Option<usize>, sampler: Sampler) -> Self {
+    pub(crate) fn new(image: Option<usize>, sampler: SamplerDesc) -> Self {
         Self { image, sampler }
     }
 
@@ -15,7 +15,7 @@ impl Texture {
         self.image
     }
 
-    pub fn sampler(&self) -> Sampler {
+    pub fn sampler(&self) -> SamplerDesc {
         self.sampler
     }
 }

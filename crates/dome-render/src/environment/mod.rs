@@ -6,6 +6,7 @@ mod panorama;
 mod sample;
 
 use dome_gpu::{ResourceId, Sampler, Texture, TextureFormat, TextureRange};
+use dome_material::{AddressMode, CompareFunction, FilterMode, MipFilter, SamplerDesc};
 use dome_math::Vec3;
 
 pub use atmosphere::{Atmosphere, MODEL_VERSION, PANORAMA_HEIGHT, PANORAMA_WIDTH};
@@ -170,8 +171,114 @@ impl Environment {
     }
 }
 
-impl State for Environment {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TextureState {
+    width: u32,
+    height: u32,
+    mip_count: u32,
+    format: TextureFormat,
+    usages: u64,
+    base: u32,
+    levels: u32,
+    revision: u64,
+}
+
+impl TextureState {
+    fn of(texture: &Texture) -> Self {
+        let range = texture.range();
+        Self {
+            width: texture.width(),
+            height: texture.height(),
+            mip_count: texture.mip_count(),
+            format: texture.format(),
+            usages: texture.usages().bits() as u64,
+            base: range.base,
+            levels: range.levels,
+            revision: texture.revision(),
+        }
+    }
+}
+
+impl State for TextureState {
     fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_u32(self.width);
+        state.feed_u32(self.height);
+        state.feed_u32(self.mip_count);
+        state.feed_text(&format!("{:?}", self.format));
+        state.feed_u64(self.usages);
+        state.feed_u32(self.base);
+        state.feed_u32(self.levels);
+        state.feed_u64(self.revision);
+    }
+}
+
+fn sampler_state(sampler: &Sampler) -> SamplerDesc {
+    let desc = sampler.desc();
+    SamplerDesc {
+        min_filter: match desc.min_filter {
+            dome_gpu::FilterMode::Linear => FilterMode::Linear,
+            dome_gpu::FilterMode::Nearest => FilterMode::Nearest,
+        },
+        mag_filter: match desc.mag_filter {
+            dome_gpu::FilterMode::Linear => FilterMode::Linear,
+            dome_gpu::FilterMode::Nearest => FilterMode::Nearest,
+        },
+        mip_filter: match desc.mip_filter {
+            dome_gpu::MipFilter::None => MipFilter::None,
+            dome_gpu::MipFilter::Nearest => MipFilter::Nearest,
+            dome_gpu::MipFilter::Linear => MipFilter::Linear,
+        },
+        address_mode_u: match desc.address_mode_u {
+            dome_gpu::AddressMode::Repeat => AddressMode::Repeat,
+            dome_gpu::AddressMode::MirrorRepeat => AddressMode::MirrorRepeat,
+            dome_gpu::AddressMode::ClampToEdge => AddressMode::ClampToEdge,
+            other => panic!("a sampler holds the unknown u address mode {other:?}"),
+        },
+        address_mode_v: match desc.address_mode_v {
+            dome_gpu::AddressMode::Repeat => AddressMode::Repeat,
+            dome_gpu::AddressMode::MirrorRepeat => AddressMode::MirrorRepeat,
+            dome_gpu::AddressMode::ClampToEdge => AddressMode::ClampToEdge,
+            other => panic!("a sampler holds the unknown v address mode {other:?}"),
+        },
+        compare: desc.compare.map(|function| match function {
+            dome_gpu::CompareFunction::Never => CompareFunction::Never,
+            dome_gpu::CompareFunction::Less => CompareFunction::Less,
+            dome_gpu::CompareFunction::Equal => CompareFunction::Equal,
+            dome_gpu::CompareFunction::LessEqual => CompareFunction::LessEqual,
+            dome_gpu::CompareFunction::Greater => CompareFunction::Greater,
+            dome_gpu::CompareFunction::NotEqual => CompareFunction::NotEqual,
+            dome_gpu::CompareFunction::GreaterEqual => CompareFunction::GreaterEqual,
+            dome_gpu::CompareFunction::Always => CompareFunction::Always,
+        }),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct EnvironmentState {
+    radiance: TextureState,
+    panorama: TextureState,
+    sampler: SamplerDesc,
+    reach: Option<TextureState>,
+    levels: u32,
+    irradiance: [Vec3; 9],
+    intensity: f32,
+    background: bool,
+    local: bool,
+    blend: f32,
+    fog_density: f32,
+    fog_height: f32,
+    fog_scale: f32,
+    fog_color: Vec3,
+    fog_volume: f32,
+    atmosphere: Option<Atmosphere>,
+}
+
+impl State for EnvironmentState {
+    fn feed_state(&self, state: &mut StateHasher) {
+        self.radiance.feed_state(state);
+        self.panorama.feed_state(state);
+        self.sampler.feed_state(state);
+        self.reach.feed_state(state);
         state.feed_u32(self.levels);
         self.irradiance.feed_state(state);
         state.feed_f32(self.intensity);
@@ -181,8 +288,165 @@ impl State for Environment {
         state.feed_f32(self.fog_density);
         state.feed_f32(self.fog_height);
         state.feed_f32(self.fog_scale);
-        state.feed_vec3(self.fog_color);
+        self.fog_color.feed_state(state);
         state.feed_f32(self.fog_volume);
         self.atmosphere.feed_state(state);
+    }
+}
+
+impl Environment {
+    fn deterministic(&self) -> EnvironmentState {
+        EnvironmentState {
+            radiance: TextureState::of(&self.radiance),
+            panorama: TextureState::of(&self.panorama),
+            sampler: sampler_state(&self.sampler),
+            reach: self.reach.as_ref().map(TextureState::of),
+            levels: self.levels,
+            irradiance: self.irradiance,
+            intensity: self.intensity,
+            background: self.background,
+            local: self.local,
+            blend: self.blend,
+            fog_density: self.fog_density,
+            fog_height: self.fog_height,
+            fog_scale: self.fog_scale,
+            fog_color: self.fog_color,
+            fog_volume: self.fog_volume,
+            atmosphere: self.atmosphere,
+        }
+    }
+}
+
+impl State for Environment {
+    fn feed_state(&self, state: &mut StateHasher) {
+        self.deterministic().feed_state(state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dome_ecs::StateHasher;
+
+    fn digest<T: State>(value: &T) -> u64 {
+        let mut state = StateHasher::new();
+        value.feed_state(&mut state);
+        state.finish()
+    }
+
+    fn texture() -> TextureState {
+        TextureState {
+            width: 4,
+            height: 2,
+            mip_count: 3,
+            format: TextureFormat::Rgba16Float,
+            usages: 2,
+            base: 0,
+            levels: 3,
+            revision: 4,
+        }
+    }
+
+    fn sample() -> EnvironmentState {
+        EnvironmentState {
+            radiance: texture(),
+            panorama: texture(),
+            sampler: SamplerDesc::default(),
+            reach: Some(texture()),
+            levels: 3,
+            irradiance: [Vec3::ZERO; 9],
+            intensity: 1.0,
+            background: true,
+            local: false,
+            blend: 1.0,
+            fog_density: 0.0,
+            fog_height: 0.0,
+            fog_scale: 1.0,
+            fog_color: Vec3::ZERO,
+            fog_volume: 0.0,
+            atmosphere: None,
+        }
+    }
+
+    #[test]
+    fn every_texture_state_field_reaches_the_digest() {
+        let before = digest(&texture());
+        let mut held = texture();
+        held.width += 1;
+        assert_ne!(before, digest(&held), "width");
+        let mut held = texture();
+        held.height += 1;
+        assert_ne!(before, digest(&held), "height");
+        let mut held = texture();
+        held.mip_count += 1;
+        assert_ne!(before, digest(&held), "mip_count");
+        let mut held = texture();
+        held.format = TextureFormat::Rgba8Unorm;
+        assert_ne!(before, digest(&held), "format");
+        let mut held = texture();
+        held.usages += 1;
+        assert_ne!(before, digest(&held), "usages");
+        let mut held = texture();
+        held.base += 1;
+        assert_ne!(before, digest(&held), "base");
+        let mut held = texture();
+        held.levels += 1;
+        assert_ne!(before, digest(&held), "levels");
+        let mut held = texture();
+        held.revision += 1;
+        assert_ne!(before, digest(&held), "revision");
+    }
+
+    #[test]
+    fn every_environment_state_field_reaches_the_digest() {
+        let before = digest(&sample());
+        let mut held = sample();
+        held.radiance.width += 1;
+        assert_ne!(before, digest(&held), "radiance");
+        let mut held = sample();
+        held.panorama.height += 1;
+        assert_ne!(before, digest(&held), "panorama");
+        let mut held = sample();
+        held.sampler.mip_filter = MipFilter::Nearest;
+        assert_ne!(before, digest(&held), "sampler");
+        let mut held = sample();
+        held.reach = None;
+        assert_ne!(before, digest(&held), "reach");
+        let mut held = sample();
+        held.levels += 1;
+        assert_ne!(before, digest(&held), "levels");
+        let mut held = sample();
+        held.irradiance[0] = Vec3::X;
+        assert_ne!(before, digest(&held), "irradiance");
+        let mut held = sample();
+        held.intensity = 2.0;
+        assert_ne!(before, digest(&held), "intensity");
+        let mut held = sample();
+        held.background = false;
+        assert_ne!(before, digest(&held), "background");
+        let mut held = sample();
+        held.local = true;
+        assert_ne!(before, digest(&held), "local");
+        let mut held = sample();
+        held.blend = 0.5;
+        assert_ne!(before, digest(&held), "blend");
+        let mut held = sample();
+        held.fog_density = 0.1;
+        assert_ne!(before, digest(&held), "fog_density");
+        let mut held = sample();
+        held.fog_height = 1.0;
+        assert_ne!(before, digest(&held), "fog_height");
+        let mut held = sample();
+        held.fog_scale = 2.0;
+        assert_ne!(before, digest(&held), "fog_scale");
+        let mut held = sample();
+        held.fog_color = Vec3::Y;
+        assert_ne!(before, digest(&held), "fog_color");
+        let mut held = sample();
+        held.fog_volume = 0.5;
+        assert_ne!(before, digest(&held), "fog_volume");
+        let mut held = sample();
+        held.atmosphere = Some(Atmosphere::default());
+        assert_ne!(before, digest(&held), "atmosphere");
     }
 }

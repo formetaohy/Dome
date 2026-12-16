@@ -37,8 +37,6 @@ pub(crate) struct Table {
     stamps: Vec<Option<(u64, u64)>>,
     epoch: u64,
     scanned: bool,
-    #[cfg(debug_assertions)]
-    audit: usize,
 }
 
 impl Default for Table {
@@ -68,8 +66,6 @@ impl Table {
             stamps: Vec::new(),
             epoch: 0,
             scanned: false,
-            #[cfg(debug_assertions)]
-            audit: 0,
         }
     }
 
@@ -432,9 +428,10 @@ impl Table {
             return;
         }
         let batch = AUDIT.min(count);
+        let start = self.epoch as usize % count;
         let mut found = std::mem::take(&mut self.found);
         for step in 0..batch {
-            let at = (self.audit + step) % count;
+            let at = (start + step) % count;
             let Some(swept) = self.bodies[at].swept else {
                 continue;
             };
@@ -460,7 +457,6 @@ impl Table {
                 );
             }
         }
-        self.audit = (self.audit + batch) % count;
         self.found = found;
     }
 
@@ -583,7 +579,108 @@ impl State for Table {
         self.stamps.feed_state(state);
         state.feed_u64(self.epoch);
         state.feed_bool(self.scanned);
-        #[cfg(debug_assertions)]
-        state.feed_u64(self.audit as u64);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::digest_state;
+    use crate::step::state_tests::{broad_phase_of, fixture};
+
+    fn digest_table(table: &Table) -> u64 {
+        digest_state(table)
+    }
+
+    fn assert_effect(name: &str, mutate: impl FnOnce(&mut Table)) {
+        let (_, mut simulation) = fixture();
+        let before = digest_table(broad_phase_of(&mut simulation).table_ref());
+        mutate(broad_phase_of(&mut simulation).table_mut());
+        let after = digest_table(broad_phase_of(&mut simulation).table_ref());
+        assert_ne!(before, after, "{name}");
+    }
+
+    #[test]
+    fn every_table_cache_field_reaches_the_digest() {
+        assert_effect("bodies", |table| {
+            table.bodies[0].position.x += 1.0;
+        });
+        assert_effect("slots", |table| {
+            table.slots.push(Slot {
+                generation: 7,
+                body: VACANT,
+            });
+        });
+        assert_effect("partners", |table| {
+            table.partners.push();
+        });
+        assert_effect("active", |table| {
+            table.active[0] = !table.active[0];
+        });
+        assert_effect("dirty", |table| {
+            table.dirty[0] = !table.dirty[0];
+        });
+        assert_effect("dirty_set", |table| {
+            let entity = table.bodies[0].entity;
+            table.dirty_set.push(entity);
+        });
+        assert_effect("wandering", |table| {
+            table.wandering[0] = !table.wandering[0];
+        });
+        assert_effect("requery", |table| {
+            table.requery[0] = !table.requery[0];
+        });
+        assert_effect("dead", |table| {
+            table.dead.push(0);
+        });
+        assert_effect("found", |table| {
+            let entity = table.bodies[0].entity;
+            table.found.push(entity);
+        });
+        assert_effect("stale", |table| {
+            let entity = table.bodies[0].entity;
+            table.stale.push(entity);
+        });
+        assert_effect("rewritten", |table| {
+            let entity = table.bodies[0].entity;
+            table.rewritten.push(entity);
+        });
+        assert_effect("rebuilt", |table| {
+            let entity = table.bodies[0].entity;
+            table.rebuilt.push(entity);
+        });
+        assert_effect("joint_ends", |table| {
+            table.joint_ends.begin();
+        });
+        assert_effect("touched", |table| {
+            let entity = table.bodies[0].entity;
+            table.touched.push(entity);
+        });
+        assert_effect("stamps", |table| {
+            table.stamps.push(None);
+        });
+        assert_effect("epoch", |table| {
+            table.epoch = table.epoch.wrapping_add(1);
+        });
+        assert_effect("scanned", |table| {
+            table.scanned = !table.scanned;
+        });
+    }
+
+    #[test]
+    fn table_slot_fields_reach_the_digest() {
+        let slot = Slot {
+            generation: 1,
+            body: 2,
+        };
+        let before = digest_state(&slot);
+        assert_ne!(
+            before,
+            digest_state(&Slot {
+                generation: 2,
+                ..slot
+            })
+        );
+        assert_ne!(before, digest_state(&Slot { body: 3, ..slot }));
     }
 }

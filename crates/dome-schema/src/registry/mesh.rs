@@ -54,6 +54,9 @@ static INSTANCE_SPEC: ObjectSpec = ObjectSpec {
     defaults: instance_defaults,
     domains: &[],
     format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
 };
 
 static OBJECTS: &[ObjectBinding] = &[ObjectBinding {

@@ -47,6 +47,9 @@ static SPEC: ObjectSpec = ObjectSpec {
     defaults,
     domains: &[],
     format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
 };
 
 pub(crate) fn spec() -> &'static ObjectSpec {

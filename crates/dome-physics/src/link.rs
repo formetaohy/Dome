@@ -67,3 +67,26 @@ impl Link {
         self.pending.push(usize::MAX);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::digest_state;
+
+    #[test]
+    fn every_link_cache_field_reaches_the_digest() {
+        let before = digest_state(&Link::default());
+        let mut held = Link::default();
+        held.driven.push(true);
+        assert_ne!(before, digest_state(&held), "driven");
+        let mut held = Link::default();
+        held.adjacency.push(vec![1]);
+        assert_ne!(before, digest_state(&held), "adjacency");
+        let mut held = Link::default();
+        held.pending.push(1);
+        assert_ne!(before, digest_state(&held), "pending");
+        let mut held = Link::default();
+        held.links.push((0, 1));
+        assert_ne!(before, digest_state(&held), "links");
+    }
+}

@@ -1,7 +1,5 @@
 use crate::reference::ImageId;
-use dome_material::{MaterialFactors, TextureSlot};
-
-use dome_render::{TextureCoordinate, TextureTransform};
+use dome_material::{MaterialFactors, TextureCoordinate, TextureSlot, TextureTransform};
 
 pub const TEXTURE_SLOTS: usize = TextureSlot::COUNT;
 pub const TEXTURE_SLOT_NAMES: [&str; TEXTURE_SLOTS] = TextureSlot::NAMES;

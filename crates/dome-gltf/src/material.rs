@@ -4,7 +4,7 @@ use crate::document::{
 use crate::texture::Texture;
 pub use dome_material::AlphaMode;
 use dome_material::default as shared;
-use dome_material::{MaterialFactors, TextureSlot as Slot};
+use dome_material::{MaterialFactors, TextureCoordinate, TextureSlot as Slot, TextureTransform};
 use dome_math::{Vec2, Vec3};
 
 const TEXTURE_TRANSFORM: &str = "KHR_texture_transform";
@@ -111,44 +111,6 @@ struct Anisotropy {
     anisotropy_strength: Option<f32>,
     anisotropy_rotation: Option<f32>,
     anisotropy_texture: Option<TextureInfo>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TextureCoordinate {
-    First,
-    Second,
-}
-
-impl TextureCoordinate {
-    pub fn index(self) -> usize {
-        match self {
-            Self::First => 0,
-            Self::Second => 1,
-        }
-    }
-
-    fn of(index: u32, what: &str) -> Result<Self, String> {
-        match index {
-            0 => Ok(Self::First),
-            1 => Ok(Self::Second),
-            held => Err(format!("{what} samples the texture coordinate set {held}")),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TextureTransform {
-    pub offset: Vec2,
-    pub rotation: f32,
-    pub scale: Vec2,
-}
-
-impl TextureTransform {
-    pub const IDENTITY: Self = Self {
-        offset: shared::TRANSFORM_OFFSET,
-        rotation: shared::TRANSFORM_ROTATION,
-        scale: shared::TRANSFORM_SCALE,
-    };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -508,7 +470,7 @@ fn placement(
     let Some(transform) = held else {
         return Ok((
             TextureTransform::IDENTITY,
-            TextureCoordinate::of(coordinate.unwrap_or(0), what)?,
+            coordinate_of(coordinate.unwrap_or(0), what)?,
         ));
     };
     let offset = Vec2::from_array(
@@ -522,23 +484,23 @@ fn placement(
             .unwrap_or(shared::TRANSFORM_SCALE.to_array()),
     );
     let rotation = transform.rotation.unwrap_or(shared::TRANSFORM_ROTATION);
-    if !offset.x.is_finite()
-        || !offset.y.is_finite()
-        || !scale.x.is_finite()
-        || !scale.y.is_finite()
-        || !rotation.is_finite()
-    {
-        return Err(format!(
-            "{what} holds a texture transform of no finite number"
-        ));
-    }
     let held = TextureTransform {
         offset,
         rotation,
         scale,
     };
+    if !held.is_finite() {
+        return Err(format!(
+            "{what} holds a texture transform of no finite number"
+        ));
+    }
     let coordinate = transform.tex_coord.or(coordinate).unwrap_or(0);
-    Ok((held, TextureCoordinate::of(coordinate, what)?))
+    Ok((held, coordinate_of(coordinate, what)?))
+}
+
+fn coordinate_of(index: u32, what: &str) -> Result<TextureCoordinate, String> {
+    TextureCoordinate::from_index(index)
+        .ok_or_else(|| format!("{what} samples the texture coordinate set {index}"))
 }
 
 #[cfg(test)]

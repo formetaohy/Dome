@@ -8,9 +8,10 @@ use dome_gpu::{
     TableCapacity, Texture, TextureFormat, TextureRange, TextureTable, TextureUsages,
 };
 pub use dome_material::AlphaMode;
-use dome_material::{MaterialFactors, MaterialOverride, TextureSlot};
+use dome_material::{FactorField, FactorValue, MaterialFactors, MaterialOverride, TextureSlot};
+pub use dome_material::{TextureCoordinate, TextureTransform};
 
-use dome_math::{Vec2, Vec3};
+use dome_math::Vec3;
 
 const UNWATCHED: u32 = u32::MAX;
 const WHITE: [u8; 4] = [255, 255, 255, 255];
@@ -29,77 +30,22 @@ fn alpha_code(mode: AlphaMode) -> u32 {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TextureCoordinate {
-    First,
-    Second,
-}
-
-impl TextureCoordinate {
-    pub const ALL: [Self; 2] = [Self::First, Self::Second];
-    pub const NAMES: &'static [&'static str] = &Self::names();
-
-    const fn names() -> [&'static str; 2] {
-        let all = Self::ALL;
-        let mut names = [""; 2];
-        let mut index = 0;
-        while index < 2 {
-            names[index] = all[index].name();
-            index += 1;
-        }
-        names
-    }
-
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::First => "first",
-            Self::Second => "second",
-        }
-    }
-
-    pub fn of(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|held| held.name() == name)
-    }
-
-    pub const fn index(self) -> u32 {
-        match self {
-            Self::First => crate::abi::TEXTURE_COORDINATE_FIRST,
-            Self::Second => crate::abi::TEXTURE_COORDINATE_SECOND,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TextureTransform {
-    pub offset: Vec2,
-    pub rotation: f32,
-    pub scale: Vec2,
-}
-
-impl TextureTransform {
-    pub const IDENTITY: Self = Self {
-        offset: Vec2::ZERO,
-        rotation: 0.0,
-        scale: Vec2::ONE,
-    };
-
-    fn record(self) -> (Fvec4, Fvec4) {
-        let (sine, cosine) = self.rotation.sin_cos();
-        (
-            Fvec4 {
-                x: self.offset.x,
-                y: self.offset.y,
-                z: self.scale.x,
-                w: self.scale.y,
-            },
-            Fvec4 {
-                x: cosine,
-                y: sine,
-                z: 0.0,
-                w: 0.0,
-            },
-        )
-    }
+fn transform_record(transform: TextureTransform) -> (Fvec4, Fvec4) {
+    let (sine, cosine) = transform.rotation.sin_cos();
+    (
+        Fvec4 {
+            x: transform.offset.x,
+            y: transform.offset.y,
+            z: transform.scale.x,
+            w: transform.scale.y,
+        },
+        Fvec4 {
+            x: cosine,
+            y: sine,
+            z: 0.0,
+            w: 0.0,
+        },
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -143,11 +89,7 @@ impl MaterialImage {
 
     pub fn transform(mut self, transform: TextureTransform) -> Self {
         assert!(
-            transform.offset.x.is_finite()
-                && transform.offset.y.is_finite()
-                && transform.scale.x.is_finite()
-                && transform.scale.y.is_finite()
-                && transform.rotation.is_finite(),
+            transform.is_finite(),
             "a material image holds a texture transform of no finite number",
         );
         self.transform = transform;
@@ -176,19 +118,9 @@ impl std::ops::DerefMut for MaterialDesc {
 
 impl MaterialDesc {
     pub fn new(base_color: Vec3) -> Self {
-        assert!(
-            (0.0..=1.0).contains(&base_color.x)
-                && (0.0..=1.0).contains(&base_color.y)
-                && (0.0..=1.0).contains(&base_color.z),
-            "a material of base color {base_color:?} lies outside the unit cube",
-        );
-        Self {
-            factors: MaterialFactors {
-                base_color,
-                ..MaterialFactors::default()
-            },
-            images: std::array::from_fn(|_| None),
-        }
+        let mut held = Self::from_factors(MaterialFactors::default());
+        held.set(FactorField::BaseColor, FactorValue::vector3(base_color));
+        held
     }
 
     pub fn from_factors(factors: MaterialFactors) -> Self {
@@ -201,17 +133,17 @@ impl MaterialDesc {
         }
     }
 
+    fn set(&mut self, field: FactorField, value: FactorValue) {
+        self.factors.set_checked(field, value);
+    }
+
     pub fn dispersion(mut self, dispersion: f32) -> Self {
-        assert!(
-            dispersion.is_finite() && dispersion >= 0.0,
-            "a material dispersion of {dispersion} is no finite non-negative number",
-        );
-        self.dispersion = dispersion;
+        self.set(FactorField::Dispersion, FactorValue::number(dispersion));
         self
     }
 
     pub fn double_sided(mut self, double_sided: bool) -> Self {
-        self.double_sided = double_sided;
+        self.set(FactorField::DoubleSided, FactorValue::Bool(double_sided));
         self
     }
 
@@ -221,149 +153,100 @@ impl MaterialDesc {
     }
 
     pub fn alpha(mut self, alpha: f32) -> Self {
-        assert!(
-            (0.0..=1.0).contains(&alpha),
-            "a material of alpha {alpha} lies outside the unit range",
-        );
-        self.alpha = alpha;
+        self.set(FactorField::Alpha, FactorValue::number(alpha));
         self
     }
 
     pub fn alpha_mode(mut self, mode: AlphaMode) -> Self {
-        self.alpha_mode = mode;
+        self.set(FactorField::AlphaMode, FactorValue::Mode(mode));
         self
     }
 
     pub fn alpha_cutoff(mut self, cutoff: f32) -> Self {
-        assert!(
-            cutoff.is_finite() && cutoff >= 0.0,
-            "a material of alpha cutoff {cutoff} lies below zero",
-        );
-        self.alpha_cutoff = cutoff;
+        self.set(FactorField::AlphaCutoff, FactorValue::number(cutoff));
         self
     }
 
     pub fn metallic(mut self, metallic: f32) -> Self {
-        assert!(
-            (0.0..=1.0).contains(&metallic),
-            "a material of metallic {metallic} lies outside the metallic range",
-        );
-        self.metallic = metallic;
+        self.set(FactorField::Metallic, FactorValue::number(metallic));
         self
     }
 
     pub fn roughness(mut self, roughness: f32) -> Self {
-        assert!(
-            (0.0..=1.0).contains(&roughness),
-            "a material of roughness {roughness} lies outside the scatter range",
-        );
-        self.roughness = roughness;
+        self.set(FactorField::Roughness, FactorValue::number(roughness));
         self
     }
 
     pub fn normal_scale(mut self, scale: f32) -> Self {
-        assert!(
-            scale.is_finite(),
-            "a material of normal scale {scale} scales no normal",
-        );
-        self.normal_scale = scale;
+        self.set(FactorField::NormalScale, FactorValue::number(scale));
         self
     }
 
     pub fn occlusion_strength(mut self, strength: f32) -> Self {
-        assert!(
-            (0.0..=1.0).contains(&strength),
-            "a material of occlusion strength {strength} lies outside the unit range",
+        self.set(
+            FactorField::OcclusionStrength,
+            FactorValue::number(strength),
         );
-        self.occlusion_strength = strength;
         self
     }
 
     pub fn emissive(mut self, emissive: Vec3) -> Self {
-        assert!(
-            emissive.x >= 0.0 && emissive.y >= 0.0 && emissive.z >= 0.0,
-            "a material emits the light {emissive:?}",
-        );
-        self.emissive = emissive;
+        self.set(FactorField::Emissive, FactorValue::vector3(emissive));
         self
     }
 
     pub fn emissive_strength(mut self, strength: f32) -> Self {
-        assert!(
-            strength.is_finite() && strength >= 0.0,
-            "a material emissive strength {strength} lies below zero",
-        );
-        self.emissive_strength = strength;
+        self.set(FactorField::EmissiveStrength, FactorValue::number(strength));
         self
     }
 
     pub fn unlit(mut self, unlit: bool) -> Self {
-        self.unlit = unlit;
+        self.set(FactorField::Unlit, FactorValue::Bool(unlit));
         self
     }
 
     pub fn clearcoat(mut self, clearcoat: f32, clearcoat_roughness: f32) -> Self {
-        assert!(
-            (0.0..=1.0).contains(&clearcoat) && (0.0..=1.0).contains(&clearcoat_roughness),
-            "a material clearcoat of {clearcoat} and roughness {clearcoat_roughness} lies outside the unit cube",
+        self.set(FactorField::Clearcoat, FactorValue::number(clearcoat));
+        self.set(
+            FactorField::ClearcoatRoughness,
+            FactorValue::number(clearcoat_roughness),
         );
-        self.clearcoat = clearcoat;
-        self.clearcoat_roughness = clearcoat_roughness;
         self
     }
 
     pub fn specular(mut self, specular: f32) -> Self {
-        assert!(
-            (0.0..=1.0).contains(&specular),
-            "a material specular factor {specular} lies outside the unit range",
-        );
-        self.specular = specular;
+        self.set(FactorField::Specular, FactorValue::number(specular));
         self
     }
 
     pub fn specular_color(mut self, specular_color: Vec3) -> Self {
-        assert!(
-            specular_color.x >= 0.0
-                && specular_color.y >= 0.0
-                && specular_color.z >= 0.0
-                && specular_color.x.is_finite()
-                && specular_color.y.is_finite()
-                && specular_color.z.is_finite(),
-            "a material specular color {specular_color:?} lies outside the non-negative range",
+        self.set(
+            FactorField::SpecularColor,
+            FactorValue::vector3(specular_color),
         );
-        self.specular_color = specular_color;
         self
     }
 
     pub fn clearcoat_normal_scale(mut self, scale: f32) -> Self {
-        assert!(
-            scale.is_finite(),
-            "a material clearcoat normal scale {scale} scales no normal",
+        self.set(
+            FactorField::ClearcoatNormalScale,
+            FactorValue::number(scale),
         );
-        self.clearcoat_normal_scale = scale;
         self
     }
 
     pub fn sheen(mut self, color: Vec3, roughness: f32) -> Self {
-        assert!(
-            (0.0..=1.0).contains(&color.x)
-                && (0.0..=1.0).contains(&color.y)
-                && (0.0..=1.0).contains(&color.z)
-                && (0.0..=1.0).contains(&roughness),
-            "a material sheen of {color:?} and roughness {roughness} lies outside the unit cube",
-        );
-        self.sheen_color = color;
-        self.sheen_roughness = roughness;
+        self.set(FactorField::SheenColor, FactorValue::vector3(color));
+        self.set(FactorField::SheenRoughness, FactorValue::number(roughness));
         self
     }
 
     pub fn anisotropy(mut self, strength: f32, rotation: f32) -> Self {
-        assert!(
-            (0.0..=1.0).contains(&strength) && rotation.is_finite(),
-            "a material anisotropy of {strength} at rotation {rotation} lies outside its range",
+        self.set(FactorField::Anisotropy, FactorValue::number(strength));
+        self.set(
+            FactorField::AnisotropyRotation,
+            FactorValue::number(rotation),
         );
-        self.anisotropy = strength;
-        self.anisotropy_rotation = rotation;
         self
     }
 
@@ -375,23 +258,17 @@ impl MaterialDesc {
         attenuation_color: Vec3,
         attenuation_distance: f32,
     ) -> Self {
-        assert!(
-            (0.0..=1.0).contains(&transmission)
-                && ior.is_finite()
-                && ior >= 1.0
-                && thickness.is_finite()
-                && thickness >= 0.0
-                && (0.0..=1.0).contains(&attenuation_color.x)
-                && (0.0..=1.0).contains(&attenuation_color.y)
-                && (0.0..=1.0).contains(&attenuation_color.z)
-                && attenuation_distance > 0.0,
-            "a material transmission of {transmission} at index of refraction {ior} and thickness {thickness} over attenuation distance {attenuation_distance} lies outside its range",
+        self.set(FactorField::Transmission, FactorValue::number(transmission));
+        self.set(FactorField::Ior, FactorValue::number(ior));
+        self.set(FactorField::Thickness, FactorValue::number(thickness));
+        self.set(
+            FactorField::AttenuationColor,
+            FactorValue::vector3(attenuation_color),
         );
-        self.transmission = transmission;
-        self.ior = ior;
-        self.thickness = thickness;
-        self.attenuation_color = attenuation_color;
-        self.attenuation_distance = attenuation_distance;
+        self.set(
+            FactorField::AttenuationDistance,
+            FactorValue::number(attenuation_distance),
+        );
         self
     }
 
@@ -402,29 +279,21 @@ impl MaterialDesc {
         thickness_minimum: f32,
         thickness_maximum: f32,
     ) -> Self {
-        assert!(
-            (0.0..=1.0).contains(&strength)
-                && ior.is_finite()
-                && ior >= 1.0
-                && thickness_minimum.is_finite()
-                && thickness_minimum >= 0.0
-                && thickness_maximum.is_finite()
-                && thickness_maximum >= 0.0,
-            "a material iridescence of {strength} at index of refraction {ior} over thickness {thickness_minimum}..{thickness_maximum} lies outside its range",
+        self.set(FactorField::Iridescence, FactorValue::number(strength));
+        self.set(FactorField::IridescenceIor, FactorValue::number(ior));
+        self.set(
+            FactorField::IridescenceThicknessMinimum,
+            FactorValue::number(thickness_minimum),
         );
-        self.iridescence = strength;
-        self.iridescence_ior = ior;
-        self.iridescence_thickness_minimum = thickness_minimum;
-        self.iridescence_thickness_maximum = thickness_maximum;
+        self.set(
+            FactorField::IridescenceThicknessMaximum,
+            FactorValue::number(thickness_maximum),
+        );
         self
     }
 
     pub fn dielectric(mut self, dielectric: f32) -> Self {
-        assert!(
-            (0.0..=1.0).contains(&dielectric),
-            "a material dielectric reflectance {dielectric} lies outside the unit cube",
-        );
-        self.dielectric = dielectric;
+        self.set(FactorField::Dielectric, FactorValue::number(dielectric));
         self
     }
 
@@ -579,8 +448,8 @@ impl Page {
             Some(image) => (
                 self.acquire_texture(&image.texture),
                 self.acquire_sampler(&image.sampler),
-                image.coordinate.index(),
-                image.transform.record(),
+                image.coordinate.index() as u32,
+                transform_record(image.transform),
             ),
             None => {
                 self.acquire_texture_index(texture);
@@ -588,8 +457,8 @@ impl Page {
                 (
                     texture,
                     sampler,
-                    TextureCoordinate::First.index(),
-                    TextureTransform::IDENTITY.record(),
+                    TextureCoordinate::First.index() as u32,
+                    transform_record(TextureTransform::IDENTITY),
                 )
             }
         };
@@ -699,10 +568,13 @@ impl ShadowTexture {
     fn of(desc: &MaterialDesc) -> Self {
         let base = desc.images[TextureSlot::BaseColor.index()].as_ref();
         let (coordinate, (placement, rotation)) = match base {
-            Some(image) => (image.coordinate.index(), image.transform.record()),
+            Some(image) => (
+                image.coordinate.index() as u32,
+                transform_record(image.transform),
+            ),
             None => (
-                TextureCoordinate::First.index(),
-                TextureTransform::IDENTITY.record(),
+                TextureCoordinate::First.index() as u32,
+                transform_record(TextureTransform::IDENTITY),
             ),
         };
         Self {
@@ -1309,6 +1181,151 @@ mod tests {
         );
         assert_eq!(TextureTransform::IDENTITY.scale, shared::TRANSFORM_SCALE);
     }
+    #[test]
+    fn material_desc_builders_enforce_factor_metadata_boundaries() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let panics = |run: &dyn Fn()| catch_unwind(AssertUnwindSafe(run)).is_err();
+        let accepts = |run: &dyn Fn()| catch_unwind(AssertUnwindSafe(run)).is_ok();
+        let base = Vec3::splat(0.5);
+
+        assert!(accepts(&|| {
+            MaterialDesc::new(Vec3::ZERO);
+            MaterialDesc::new(Vec3::ONE);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(Vec3::new(-0.001, 0.0, 0.0));
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(Vec3::new(1.001, 0.0, 0.0));
+        }));
+        assert!(accepts(&|| {
+            MaterialDesc::new(base).alpha(0.0).alpha(1.0);
+            MaterialDesc::new(base).alpha_cutoff(0.0).alpha_cutoff(1.0);
+            MaterialDesc::new(base).metallic(0.0).metallic(1.0);
+            MaterialDesc::new(base).roughness(0.0).roughness(1.0);
+            MaterialDesc::new(base).normal_scale(-2.0).normal_scale(2.0);
+            MaterialDesc::new(base)
+                .occlusion_strength(0.0)
+                .occlusion_strength(1.0);
+            MaterialDesc::new(base).dispersion(0.0).dispersion(4.0);
+            MaterialDesc::new(base)
+                .emissive(Vec3::ZERO)
+                .emissive(Vec3::ONE);
+            MaterialDesc::new(base)
+                .emissive_strength(0.0)
+                .emissive_strength(4.0);
+            MaterialDesc::new(base)
+                .clearcoat(0.0, 1.0)
+                .clearcoat(1.0, 0.0);
+            MaterialDesc::new(base).specular(0.0).specular(1.0);
+            MaterialDesc::new(base)
+                .specular_color(Vec3::ZERO)
+                .specular_color(Vec3::splat(3.0));
+            MaterialDesc::new(base)
+                .clearcoat_normal_scale(-2.0)
+                .clearcoat_normal_scale(2.0);
+            MaterialDesc::new(base)
+                .sheen(Vec3::ZERO, 1.0)
+                .sheen(Vec3::ONE, 0.0);
+            MaterialDesc::new(base)
+                .anisotropy(0.0, -2.0)
+                .anisotropy(1.0, 2.0);
+            MaterialDesc::new(base).transmission(0.0, 1.0, 0.0, Vec3::ZERO, f32::INFINITY);
+            MaterialDesc::new(base).transmission(1.0, 2.0, 2.0, Vec3::ONE, 1.0);
+            MaterialDesc::new(base)
+                .iridescence(0.0, 1.0, 0.0, 0.0)
+                .iridescence(1.0, 2.0, 5.0, 5.0);
+            MaterialDesc::new(base).dielectric(0.0).dielectric(1.0);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).alpha(-0.001);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).alpha(f32::NAN);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).alpha_cutoff(1.001);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).metallic(-0.001);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).roughness(1.001);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).normal_scale(f32::INFINITY);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).occlusion_strength(1.001);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).dispersion(-0.001);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).emissive(Vec3::new(1.001, 0.0, 0.0));
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).emissive_strength(-0.001);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).clearcoat(1.001, 0.0);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).clearcoat(0.0, 1.001);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).specular(1.001);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).specular_color(Vec3::new(-0.001, 0.0, 0.0));
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).clearcoat_normal_scale(f32::NAN);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).sheen(Vec3::new(1.001, 0.0, 0.0), 0.0);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).sheen(Vec3::ZERO, 1.001);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).anisotropy(1.001, 0.0);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).anisotropy(0.0, f32::INFINITY);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).transmission(1.001, 1.5, 0.0, Vec3::ONE, 1.0);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).transmission(0.0, 0.999, 0.0, Vec3::ONE, 1.0);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).transmission(0.0, 1.5, -0.001, Vec3::ONE, 1.0);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).transmission(0.0, 1.5, 0.0, Vec3::ONE, 0.0);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).transmission(0.0, 1.5, 0.0, Vec3::splat(1.001), 1.0);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).iridescence(1.001, 1.5, 0.0, 0.0);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).iridescence(0.0, 0.999, 0.0, 0.0);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).iridescence(0.0, 1.5, -0.001, 0.0);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).iridescence(0.0, 1.5, 0.0, -0.001);
+        }));
+        assert!(panics(&|| {
+            MaterialDesc::new(base).dielectric(1.001);
+        }));
+    }
+
     #[test]
     fn every_material_factor_reaches_the_material_record() {
         use dome_material::{FACTORS, FactorDefault, FactorField, FactorValue};

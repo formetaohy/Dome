@@ -1,5 +1,5 @@
 use crate::bus::{AudioBus, AudioCompressor, AudioFilter, AudioReverb};
-use dome_ecs::{Entity, World};
+use dome_ecs::{Entity, State, StateHasher, World};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -291,4 +291,178 @@ fn resolve(
         .position(|link| link.id == name)
         .map(Some)
         .ok_or_else(|| format!("the audio bus {id} {kind}s to {name}, which it does not hold"))
+}
+
+impl State for BusParams {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_f32(self.gain_db);
+        state.feed_bool(self.mute);
+        state.feed_f32(self.send_db);
+        self.filter.feed_state(state);
+        self.compressor.feed_state(state);
+        self.reverb.feed_state(state);
+    }
+}
+
+impl State for BusNode {
+    fn feed_state(&self, state: &mut StateHasher) {
+        state.feed_text(&self.id);
+        self.parent.feed_state(state);
+        self.send.feed_state(state);
+    }
+}
+
+impl State for Layout {
+    fn feed_state(&self, state: &mut StateHasher) {
+        self.buses.feed_state(state);
+        state.feed_u64(self.order.len() as u64);
+        for held in &self.order {
+            held.feed_state(state);
+        }
+        state.feed_u64(self.root as u64);
+        state.feed_bool(self.synthetic);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod state_tests {
+    use super::*;
+    use crate::FilterKind;
+    use dome_ecs::{State, StateHasher};
+
+    pub(crate) fn sample_layout() -> Layout {
+        Layout {
+            buses: vec![
+                BusNode {
+                    id: Arc::from("master"),
+                    parent: None,
+                    send: Some(1),
+                },
+                BusNode {
+                    id: Arc::from("reverb"),
+                    parent: Some(0),
+                    send: None,
+                },
+            ],
+            order: vec![1, 0],
+            root: 0,
+            synthetic: false,
+        }
+    }
+
+    fn digest<T: State>(value: &T) -> u64 {
+        let mut state = StateHasher::new();
+        value.feed_state(&mut state);
+        state.finish()
+    }
+
+    #[test]
+    fn every_layout_field_reaches_the_digest() {
+        let base = sample_layout();
+        let before = digest(&base);
+        let mut held = sample_layout();
+        held.buses.push(BusNode {
+            id: Arc::from("extra"),
+            parent: None,
+            send: None,
+        });
+        assert_ne!(before, digest(&held), "buses");
+        let mut held = sample_layout();
+        held.order.push(1);
+        assert_ne!(before, digest(&held), "order");
+        let mut held = sample_layout();
+        held.root = 1;
+        assert_ne!(before, digest(&held), "root");
+        let mut held = sample_layout();
+        held.synthetic = !held.synthetic;
+        assert_ne!(before, digest(&held), "synthetic");
+
+        let node = BusNode {
+            id: Arc::from("master"),
+            parent: None,
+            send: Some(1),
+        };
+        let before = digest(&node);
+        assert_ne!(
+            before,
+            digest(&BusNode {
+                id: Arc::from("other"),
+                parent: None,
+                send: Some(1),
+            }),
+            "id"
+        );
+        assert_ne!(
+            before,
+            digest(&BusNode {
+                id: Arc::from("master"),
+                parent: Some(1),
+                send: Some(1),
+            }),
+            "parent"
+        );
+        assert_ne!(
+            before,
+            digest(&BusNode {
+                id: Arc::from("master"),
+                parent: None,
+                send: None,
+            }),
+            "send"
+        );
+    }
+
+    #[test]
+    fn every_bus_params_field_reaches_the_digest() {
+        let base = BusParams::default();
+        let before = digest(&base);
+        assert_ne!(
+            before,
+            digest(&BusParams {
+                gain_db: -1.0,
+                ..BusParams::default()
+            }),
+            "gain_db"
+        );
+        assert_ne!(
+            before,
+            digest(&BusParams {
+                mute: true,
+                ..BusParams::default()
+            }),
+            "mute"
+        );
+        assert_ne!(
+            before,
+            digest(&BusParams {
+                send_db: -1.0,
+                ..BusParams::default()
+            }),
+            "send_db"
+        );
+        assert_ne!(
+            before,
+            digest(&BusParams {
+                filter: AudioFilter::new(true, FilterKind::HighPass, 1000.0, 0.7, 0.0),
+                ..BusParams::default()
+            }),
+            "filter"
+        );
+        assert_ne!(
+            before,
+            digest(&BusParams {
+                compressor: AudioCompressor::new(true, -12.0, 4.0, 10.0, 100.0, 1.0),
+                ..BusParams::default()
+            }),
+            "compressor"
+        );
+        assert_ne!(
+            before,
+            digest(&BusParams {
+                reverb: AudioReverb::new(true, 0.5, 0.3, 0.3),
+                ..BusParams::default()
+            }),
+            "reverb"
+        );
+    }
 }

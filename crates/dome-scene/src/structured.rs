@@ -1,4 +1,5 @@
 use crate::animation::AnimationEntry;
+use crate::environment::{EnvironmentEntry, EnvironmentSource};
 use crate::image::{ImageEntry, ImageSource, address_name, filter_name, mip_name};
 use crate::material::MaterialEntry;
 use crate::mesh::{Geometry, MeshEntry};
@@ -6,6 +7,7 @@ use crate::node::{InstanceOverride, Node};
 use crate::object::{FieldValue, StructuredEntry};
 use crate::sound::SoundEntry;
 use dome_material::{FACTORS, FactorValue};
+use dome_render::environment::Atmosphere;
 
 fn factor_field_value(value: FactorValue) -> FieldValue {
     match value {
@@ -68,6 +70,41 @@ impl StructuredEntry for SoundEntry {
             FieldValue::Text(self.path.to_string_lossy().into_owned()),
         ));
         out.push(("stream", FieldValue::Bool(self.stream)));
+    }
+}
+
+impl StructuredEntry for EnvironmentEntry {
+    const SCHEMA: &'static str = "environments";
+
+    fn visit_fields(&self, out: &mut Vec<(&'static str, FieldValue)>) {
+        out.push(("id", FieldValue::Text(self.id.clone())));
+        match &self.source {
+            EnvironmentSource::Panorama(path) => out.push((
+                "path",
+                FieldValue::Text(path.to_string_lossy().into_owned()),
+            )),
+            EnvironmentSource::Atmosphere(_) => out.push(("atmosphere", FieldValue::Object)),
+            EnvironmentSource::Capture => out.push(("capture", FieldValue::Bool(true))),
+        }
+    }
+}
+
+impl StructuredEntry for Atmosphere {
+    const SCHEMA: &'static str = "environment.atmosphere";
+
+    fn visit_fields(&self, out: &mut Vec<(&'static str, FieldValue)>) {
+        out.push(("sun_elevation", FieldValue::Number(self.sun_elevation)));
+        out.push(("sun_azimuth", FieldValue::Number(self.sun_azimuth)));
+        out.push(("sun_intensity", FieldValue::Number(self.sun_intensity)));
+        out.push(("rayleigh", FieldValue::Number(self.rayleigh)));
+        out.push(("mie", FieldValue::Number(self.mie)));
+        out.push(("mie_anisotropy", FieldValue::Number(self.mie_anisotropy)));
+        out.push(("ozone", FieldValue::Number(self.ozone)));
+        out.push((
+            "ground_albedo",
+            FieldValue::Vector(self.ground_albedo.to_array().to_vec()),
+        ));
+        out.push(("altitude", FieldValue::Number(self.altitude)));
     }
 }
 
@@ -197,7 +234,7 @@ static TRANSFORM_NAMES: std::sync::LazyLock<[&'static str; dome_material::Textur
     std::sync::LazyLock::new(|| texture_names("transform"));
 
 pub(crate) fn texture_transform_fields(
-    transform: dome_render::TextureTransform,
+    transform: dome_material::TextureTransform,
 ) -> Vec<(&'static str, FieldValue)> {
     vec![
         (

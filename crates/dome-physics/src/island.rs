@@ -193,3 +193,36 @@ impl Islands {
         self.levels.push(u32::MAX);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::digest_state;
+
+    #[test]
+    fn every_island_cache_field_reaches_the_digest() {
+        let base = Islands::default();
+        let before = digest_state(&base);
+        let mut held = Islands::default();
+        held.parents.push(1);
+        assert_ne!(before, digest_state(&held), "parents");
+        let mut held = Islands::default();
+        held.levels.push(1);
+        assert_ne!(before, digest_state(&held), "levels");
+        let mut held = Islands::default();
+        held.frontier.push(1);
+        assert_ne!(before, digest_state(&held), "frontier");
+        let mut held = Islands::default();
+        held.slow.push(true);
+        assert_ne!(before, digest_state(&held), "slow");
+        let mut held = Islands::default();
+        held.moving.push(true);
+        assert_ne!(before, digest_state(&held), "moving");
+        let mut held = Islands::default();
+        held.clock.push(1.0);
+        assert_ne!(before, digest_state(&held), "clock");
+        let mut held = Islands::default();
+        held.next.push(1.0);
+        assert_ne!(before, digest_state(&held), "next");
+    }
+}

@@ -12,6 +12,10 @@ pub(crate) enum State {
 }
 
 impl State {
+    pub(crate) const fn code(self) -> u32 {
+        self as u32
+    }
+
     fn of(code: u32) -> Option<Self> {
         match code {
             1 => Some(Self::Pending),
