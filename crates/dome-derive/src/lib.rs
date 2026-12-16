@@ -54,11 +54,12 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         .map(|(name, _)| name)
         .unwrap_or_else(|| snake(&input.ident.to_string()));
     let mut runtime = Vec::new();
+    let mut observed = Vec::new();
+    let mut observed_fields = Vec::new();
     let mut field_names = Vec::new();
     let mut reads = Vec::new();
     let mut writes = Vec::new();
     let mut authored = Vec::new();
-    let mut observed = Vec::new();
     let mut runtime_values = Vec::new();
     let mut parses = Vec::new();
     let mut validates = Vec::new();
@@ -125,6 +126,9 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         }
         if options.runtime {
             runtime.push(quote! {
+                ::dome_scene::__private::RuntimeField::writable(#field_name)
+            });
+            observed_fields.push(quote! {
                 #field_name
             });
             runtime_values.push(quote! {
@@ -233,6 +237,7 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     };
     let fields = quote! { &[#(#field_names),*] };
     let runtime_fields = quote! { &[#(#runtime),*] };
+    let observed_fields = quote! { &[#(#observed_fields),*] };
     let reach = match options.reach.map(|(reach, _)| reach).unwrap_or(Reach::None) {
         Reach::None => quote! { ::dome_scene::__private::Reach::None },
         Reach::Node => quote! { ::dome_scene::__private::Reach::Node },
@@ -248,12 +253,14 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         impl ::dome_schema::SceneComponent for #ident {
             const SPEC: &'static ::dome_scene::__private::ComponentSpec = {
                 const FIELDS: &[&str] = #fields;
-                const RUNTIME_FIELDS: &[&str] = #runtime_fields;
+                const RUNTIME_FIELDS: &[::dome_scene::__private::RuntimeField] = #runtime_fields;
+                const OBSERVED_FIELDS: &[&str] = #observed_fields;
                 &::dome_scene::__private::ComponentSpec {
                     name: #name,
                     required: #required,
                     fields: FIELDS,
                     runtime_fields: RUNTIME_FIELDS,
+                    observed_fields: OBSERVED_FIELDS,
                     reach: #reach,
                 }
             };
@@ -338,9 +345,14 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                 axis: ::core::option::Option<::dome_scene::__private::Axis>,
                 value: &::dome_scene::__private::Value,
             ) -> ::core::result::Result<(), ::std::string::String> {
-                if !<Self as ::dome_schema::SceneComponent>::SPEC.runtime_fields.contains(&field) {
+                let writable = <Self as ::dome_schema::SceneComponent>::SPEC
+                    .runtime_field(field)
+                    .is_some_and(|held| {
+                        held.access == ::dome_scene::__private::RuntimeAccess::Writable
+                    });
+                if !writable {
                     return ::core::result::Result::Err(format!(
-                        "the runtime {} holds no property {field}",
+                        "the runtime {} holds no writable property {field}",
                         <Self as ::dome_schema::SceneComponent>::SPEC.name,
                     ));
                 }

@@ -70,12 +70,77 @@ impl Reach {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeAccess {
+    ReadOnly,
+    Writable,
+}
+
+impl RuntimeAccess {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read_only",
+            Self::Writable => "writable",
+        }
+    }
+
+    pub const fn writable(self) -> bool {
+        matches!(self, Self::Writable)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RuntimeField {
+    pub pattern: &'static str,
+    pub access: RuntimeAccess,
+}
+
+impl RuntimeField {
+    pub const fn writable(pattern: &'static str) -> Self {
+        Self {
+            pattern,
+            access: RuntimeAccess::Writable,
+        }
+    }
+
+    pub const fn read_only(pattern: &'static str) -> Self {
+        Self {
+            pattern,
+            access: RuntimeAccess::ReadOnly,
+        }
+    }
+
+    pub fn matches(&self, field: &str) -> bool {
+        match self.pattern.strip_suffix(".*") {
+            Some(prefix) => field
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('.') && rest.len() > 1),
+            None => self.pattern == field,
+        }
+    }
+}
+
 pub struct ComponentSpec {
     pub name: &'static str,
     pub required: bool,
     pub fields: &'static [&'static str],
-    pub runtime_fields: &'static [&'static str],
+    pub runtime_fields: &'static [RuntimeField],
+    pub observed_fields: &'static [&'static str],
     pub reach: Reach,
+}
+
+impl ComponentSpec {
+    pub fn runtime_field(&self, field: &str) -> Option<&'static RuntimeField> {
+        self.runtime_fields.iter().find(|held| held.matches(field))
+    }
+
+    pub fn runtime_names(&self, access: RuntimeAccess) -> Vec<&'static str> {
+        self.runtime_fields
+            .iter()
+            .filter(|held| held.access == access)
+            .map(|held| held.pattern)
+            .collect()
+    }
 }
 
 pub trait Component: Send + Sync {

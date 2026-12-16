@@ -38,7 +38,7 @@ use dome_scene::Scene;
 use dome_scene::Value;
 use dome_scene::field::Axis;
 use dome_scene::valid_id;
-use dome_scene::{Component, ComponentSpec, Schema};
+use dome_scene::{Component, ComponentSpec, RuntimeAccess, Schema};
 use dome_toml::Toml;
 
 type WorldWriter = fn(&mut World, Entity, &str, Option<Axis>, &Value) -> Result<(), String>;
@@ -96,7 +96,7 @@ impl Registry {
         &self.specs
     }
 
-    pub fn runtime_paths(&self) -> Vec<String> {
+    pub fn runtime_paths(&self, access: RuntimeAccess) -> Vec<String> {
         self.registrations
             .iter()
             .flat_map(|registration| {
@@ -104,7 +104,8 @@ impl Registry {
                     .spec
                     .runtime_fields
                     .iter()
-                    .map(move |field| format!("{}.{field}", registration.spec.name))
+                    .filter(move |field| field.access == access)
+                    .map(move |field| format!("{}.{}", registration.spec.name, field.pattern))
             })
             .collect()
     }
@@ -162,6 +163,13 @@ impl Registry {
         let registration = self
             .registration(name)
             .ok_or_else(|| format!("the scene holds no component {name}"))?;
+        let runtime = registration
+            .spec
+            .runtime_field(field)
+            .ok_or_else(|| format!("the runtime {name} holds no property {field}"))?;
+        if runtime.access != RuntimeAccess::Writable {
+            return Err(format!("the runtime property {name}.{field} is read-only"));
+        }
         (registration.write_world)(world, entity, field, axis, value)
     }
 }

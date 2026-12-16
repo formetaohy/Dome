@@ -7,11 +7,23 @@ use dome_scene::EnvironmentId;
 use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::field::{Axis, no_axis, non_negative, number, positive, vector_toml, with_axis};
-use dome_scene::{ComponentSpec, Reach, ReferenceKind};
+use dome_scene::{ComponentSpec, Reach, ReferenceKind, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_toml::{Fields, Toml};
 
-static RUNTIME_FIELDS: &[&str] = &[
+static RUNTIME_FIELDS: &[RuntimeField] = &[
+    RuntimeField::writable("intensity"),
+    RuntimeField::writable("sky"),
+    RuntimeField::writable("local"),
+    RuntimeField::writable("blend"),
+    RuntimeField::writable("fog_density"),
+    RuntimeField::writable("fog_height"),
+    RuntimeField::writable("fog_scale"),
+    RuntimeField::writable("fog_color"),
+    RuntimeField::writable("fog_volume"),
+];
+static OBSERVED_FIELDS: &[&str] = &[
+    "environment",
     "intensity",
     "sky",
     "local",
@@ -39,6 +51,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
         "fog_volume",
     ],
     runtime_fields: RUNTIME_FIELDS,
+    observed_fields: OBSERVED_FIELDS,
     reach: Reach::World,
 };
 

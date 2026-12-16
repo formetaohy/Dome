@@ -5,12 +5,19 @@ use dome_math::Vec3;
 use dome_render::{SpotLight, effective_radiance, effective_range, effective_spot_cone};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, positive, unit, vector_toml, with_axis};
-use dome_scene::{ComponentSpec, Reach};
+use dome_scene::{ComponentSpec, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_toml::{Fields, Toml, floats};
 use std::f32::consts::FRAC_PI_2;
 
-static RUNTIME_FIELDS: &[&str] = &["color", "intensity", "range", "inner", "outer"];
+static RUNTIME_FIELDS: &[RuntimeField] = &[
+    RuntimeField::writable("color"),
+    RuntimeField::writable("intensity"),
+    RuntimeField::writable("range"),
+    RuntimeField::writable("inner"),
+    RuntimeField::writable("outer"),
+];
+static OBSERVED_FIELDS: &[&str] = &["color", "intensity", "range", "inner", "outer"];
 
 fn check(
     color: Vec3,
@@ -37,6 +44,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     required: false,
     fields: &["color", "intensity", "range", "inner", "outer"],
     runtime_fields: RUNTIME_FIELDS,
+    observed_fields: OBSERVED_FIELDS,
     reach: Reach::World,
 };
 

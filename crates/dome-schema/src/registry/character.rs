@@ -6,11 +6,16 @@ use dome_math::Vec3;
 use dome_physics::{Character, Collider};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, finite, no_axis, number, positive, vector_toml, with_axis};
-use dome_scene::{ComponentSpec, Reach};
+use dome_scene::{ComponentSpec, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_toml::{Fields, Toml};
 
-static RUNTIME_FIELDS: &[&str] = &["velocity", "grounded", "ground_normal"];
+static RUNTIME_FIELDS: &[RuntimeField] = &[
+    RuntimeField::writable("velocity"),
+    RuntimeField::read_only("grounded"),
+    RuntimeField::read_only("ground_normal"),
+];
+static OBSERVED_FIELDS: &[&str] = &["velocity", "grounded", "ground_normal"];
 
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "character",
@@ -23,6 +28,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
         "snap_distance",
     ],
     runtime_fields: RUNTIME_FIELDS,
+    observed_fields: OBSERVED_FIELDS,
     reach: Reach::None,
 };
 

@@ -12,6 +12,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     required: false,
     fields: &[],
     runtime_fields: &[],
+    observed_fields: &[],
     reach: Reach::Node,
 };
 

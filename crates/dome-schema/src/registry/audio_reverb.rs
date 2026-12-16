@@ -5,17 +5,24 @@ use dome_audio::AudioReverb as Held;
 use dome_ecs::{Entity, World};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, number};
-use dome_scene::{ComponentSpec, Reach};
+use dome_scene::{ComponentSpec, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_toml::{Fields, Toml};
 
-static RUNTIME_FIELDS: &[&str] = &["enabled", "room", "damping", "mix"];
+static RUNTIME_FIELDS: &[RuntimeField] = &[
+    RuntimeField::writable("enabled"),
+    RuntimeField::writable("room"),
+    RuntimeField::writable("damping"),
+    RuntimeField::writable("mix"),
+];
+static OBSERVED_FIELDS: &[&str] = &["enabled", "room", "damping", "mix"];
 
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "audio_reverb",
     required: false,
     fields: &["enabled", "room", "damping", "mix"],
     runtime_fields: RUNTIME_FIELDS,
+    observed_fields: OBSERVED_FIELDS,
     reach: Reach::None,
 };
 

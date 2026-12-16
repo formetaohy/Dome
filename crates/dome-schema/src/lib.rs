@@ -34,6 +34,7 @@ pub use registry::{
     AudioSourceRef, CAMERA, Registry,
 };
 pub use runtime::{
-    WriteScript, observe_materials, observe_runtime, read_runtime_property, set_runtime_property,
+    WriteScript, observe_document, observe_materials, observe_runtime, read_runtime_property,
+    set_runtime_property,
 };
 pub use sync::SceneSync;

@@ -12,13 +12,14 @@ use dome_scene::{ComponentSpec, Reach, ReferenceKind};
 use dome_scene::{Effect, Value};
 use dome_toml::{Fields, Toml};
 
-static RUNTIME_FIELDS: &[&str] = &[];
+static OBSERVED_FIELDS: &[&str] = &["skin"];
 
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "skin",
     required: false,
     fields: &["skin"],
-    runtime_fields: RUNTIME_FIELDS,
+    runtime_fields: &[],
+    observed_fields: OBSERVED_FIELDS,
     reach: Reach::Node,
 };
 

@@ -7,12 +7,13 @@ use dome_render::{MaterialBinding, MeshInstance};
 use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::field::{Axis, non_negative, vector_toml, with_axis};
-use dome_scene::{ComponentSpec, Reach, ReferenceKind};
+use dome_scene::{ComponentSpec, Reach, ReferenceKind, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_scene::{MaterialId, MeshId};
 use dome_toml::{Fields, Toml, floats};
 
-static RUNTIME_FIELDS: &[&str] = &["tint"];
+static RUNTIME_FIELDS: &[RuntimeField] = &[RuntimeField::writable("tint")];
+static OBSERVED_FIELDS: &[&str] = &["tint"];
 
 const MAX_INSTANCES: usize = 4096;
 
@@ -21,6 +22,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     required: false,
     fields: &["mesh", "material", "tint", "morph_weights", "instances"],
     runtime_fields: RUNTIME_FIELDS,
+    observed_fields: OBSERVED_FIELDS,
     reach: Reach::Node,
 };
 

@@ -14,6 +14,20 @@ use dome_scene::{ComponentSpec, Reach, ReferenceKind};
 use dome_scene::{Effect, Value};
 use dome_toml::{Fields, Toml, floats};
 
+static OBSERVED_FIELDS: &[&str] = &[
+    "shape",
+    "center",
+    "friction",
+    "rolling_friction",
+    "restitution",
+    "sensor",
+    "layer",
+    "mask",
+    "radius",
+    "half_extents",
+    "half_height",
+];
+
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "collider",
     required: false,
@@ -32,6 +46,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
         "mask",
     ],
     runtime_fields: &[],
+    observed_fields: OBSERVED_FIELDS,
     reach: Reach::None,
 };
 

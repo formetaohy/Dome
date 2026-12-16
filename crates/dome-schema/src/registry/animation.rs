@@ -9,17 +9,24 @@ use dome_scene::GraphId;
 use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::field::{Axis, no_axis, number};
-use dome_scene::{ComponentSpec, Reach, ReferenceKind};
+use dome_scene::{ComponentSpec, Reach, ReferenceKind, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_toml::{Fields, Toml};
 
-static RUNTIME_FIELDS: &[&str] = &["state", "time", "playing", "parameter.*"];
+static RUNTIME_FIELDS: &[RuntimeField] = &[
+    RuntimeField::writable("state"),
+    RuntimeField::writable("time"),
+    RuntimeField::writable("playing"),
+    RuntimeField::writable("parameter.*"),
+];
+static OBSERVED_FIELDS: &[&str] = &["state", "time", "playing", "parameters"];
 
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "animation",
     required: false,
     fields: &["graph", "playing", "fade"],
     runtime_fields: RUNTIME_FIELDS,
+    observed_fields: OBSERVED_FIELDS,
     reach: Reach::None,
 };
 

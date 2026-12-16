@@ -6,11 +6,15 @@ use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::field::{Axis, no_axis, number};
 use dome_scene::{AudioBusId, SoundId};
-use dome_scene::{ComponentSpec, Reach, ReferenceKind};
+use dome_scene::{ComponentSpec, Reach, ReferenceKind, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_toml::{Fields, Toml};
 
-static RUNTIME_FIELDS: &[&str] = &["playing", "gain"];
+static RUNTIME_FIELDS: &[RuntimeField] = &[
+    RuntimeField::writable("playing"),
+    RuntimeField::writable("gain"),
+];
+static OBSERVED_FIELDS: &[&str] = &["sound", "bus", "playing", "gain"];
 
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "audio_source",
@@ -28,6 +32,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
         "autoplay",
     ],
     runtime_fields: RUNTIME_FIELDS,
+    observed_fields: OBSERVED_FIELDS,
     reach: Reach::None,
 };
 

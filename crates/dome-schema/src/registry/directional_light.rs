@@ -5,11 +5,16 @@ use dome_math::Vec3;
 use dome_render::{DirectionalLight, effective_radiance};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, positive, unit, vector_toml, with_axis};
-use dome_scene::{ComponentSpec, Reach};
+use dome_scene::{ComponentSpec, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_toml::{Fields, Toml, floats};
 
-static RUNTIME_FIELDS: &[&str] = &["color", "intensity", "shadow_distance"];
+static RUNTIME_FIELDS: &[RuntimeField] = &[
+    RuntimeField::writable("color"),
+    RuntimeField::writable("intensity"),
+    RuntimeField::writable("shadow_distance"),
+];
+static OBSERVED_FIELDS: &[&str] = &["color", "intensity", "shadow_distance"];
 
 fn check(color: Vec3, intensity: f32, shadow_distance: f32, what: &str) -> Result<(), String> {
     unit(color, &format!("the color of {what}"))?;
@@ -23,6 +28,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     required: false,
     fields: &["color", "intensity", "shadow_distance"],
     runtime_fields: RUNTIME_FIELDS,
+    observed_fields: OBSERVED_FIELDS,
     reach: Reach::World,
 };
 

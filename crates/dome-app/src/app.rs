@@ -858,19 +858,12 @@ impl App {
 
     pub fn observe(&self) -> dome_toml::Toml {
         let frames = self.world.resource::<Time>().map_or(0, Time::frame);
-        dome_toml::Toml::object([
-            ("format", dome_toml::Toml::string("dome_observe")),
-            ("frames", dome_toml::Toml::whole(frames)),
-            (
-                "digest",
-                dome_toml::Toml::string(format!("{:016x}", state_digest(&self.world))),
-            ),
-            (
-                "nodes",
-                dome_schema::observe_runtime(&self.world, &self.config.registry),
-            ),
-            ("materials", dome_schema::observe_materials(&self.world)),
-        ])
+        dome_schema::observe_document(
+            &self.world,
+            &self.config.registry,
+            frames,
+            state_digest(&self.world),
+        )
     }
 
     pub fn replayed(&self) -> usize {

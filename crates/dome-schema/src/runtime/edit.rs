@@ -1,9 +1,9 @@
 use crate::SceneNode;
 use crate::registry::Registry;
 use dome_ecs::World;
-use dome_scene::Schema;
-use dome_scene::Value;
+use dome_scene::field::Axis;
 use dome_scene::field::{axis_value, split};
+use dome_scene::{ComponentSpec, RuntimeField, Schema, Value};
 
 pub fn read_runtime_property(
     world: &World,
@@ -22,14 +22,7 @@ pub fn read_runtime_property(
             .and_then(|value| axis_value(value, axis));
     }
     let spec = registry.spec(component)?;
-    if !spec
-        .runtime_fields
-        .iter()
-        .any(|held| holds_runtime_field(held, rest) || holds_runtime_field(held, split(rest).0))
-    {
-        return None;
-    }
-    let (field, axis) = field_of(spec.runtime_fields, rest);
+    let (field, axis, _) = resolve(spec, rest)?;
     let held = registry.observe(component, world, entity)?;
     axis_value(held.read(field)?, axis)
 }
@@ -57,30 +50,22 @@ pub fn set_runtime_property(
     let spec = registry
         .spec(component)
         .ok_or_else(|| format!("the runtime node {node} holds no component {component}"))?;
-    if !spec
-        .runtime_fields
-        .iter()
-        .any(|held| holds_runtime_field(held, rest) || holds_runtime_field(held, split(rest).0))
-    {
-        return Err(format!("the runtime node {node} holds no property {path}"));
+    let (field, axis, runtime) = resolve(spec, rest)
+        .ok_or_else(|| format!("the runtime node {node} holds no property {path}"))?;
+    if !runtime.access.writable() {
+        return Err(format!("the runtime property {path} is read-only"));
     }
-    let (field, axis) = field_of(spec.runtime_fields, rest);
     registry.write_world(component, world, entity, field, axis, value)
 }
 
-fn field_of<'a>(patterns: &[&str], rest: &'a str) -> (&'a str, Option<dome_scene::field::Axis>) {
-    if patterns.iter().any(|held| holds_runtime_field(held, rest)) {
-        (rest, None)
-    } else {
-        split(rest)
+fn resolve<'a>(
+    spec: &'static ComponentSpec,
+    rest: &'a str,
+) -> Option<(&'a str, Option<Axis>, &'static RuntimeField)> {
+    if let Some(runtime) = spec.runtime_field(rest) {
+        return Some((rest, None, runtime));
     }
-}
-
-fn holds_runtime_field(pattern: &str, field: &str) -> bool {
-    match pattern.strip_suffix(".*") {
-        Some(prefix) => field
-            .strip_prefix(prefix)
-            .is_some_and(|rest| rest.starts_with('.') && rest.len() > 1),
-        None => pattern == field,
-    }
+    let (field, axis) = split(rest);
+    spec.runtime_field(field)
+        .map(|runtime| (field, axis, runtime))
 }

@@ -5,7 +5,9 @@ use dome_scene::Value;
 use dome_toml::{Fields, Toml};
 use std::path::Path;
 
-const FORMAT: &str = "dome_writes";
+pub(crate) const FORMAT: &str = "dome_writes";
+pub(crate) const ROOT_FIELDS: &[&str] = &["format", "writes"];
+pub(crate) const WRITE_FIELDS: &[&str] = &["frame", "node", "path", "value"];
 
 struct Write {
     frame: u64,
@@ -366,6 +368,52 @@ value = 0.000005
         let error = held.apply(&mut world, &registry, 0).unwrap_err();
         assert!(error.contains("frame 0"), "{error}");
         assert!(error.contains("cube.camera.near"), "{error}");
+    }
+
+    #[test]
+    fn read_only_runtime_fields_read_but_reject_writes() {
+        let registry = Registry::default();
+        let mut world = fixture();
+        let hero = world.spawn();
+        world.insert(
+            hero,
+            SceneNode {
+                id: String::from("hero"),
+            },
+        );
+        world.insert(hero, LocalTransform(Transform::IDENTITY));
+        world.insert(hero, dome_physics::Character::default());
+        assert_eq!(
+            crate::read_runtime_property(&world, &registry, "hero", "character.grounded"),
+            Some(Value::Bool(false))
+        );
+        assert_eq!(
+            crate::read_runtime_property(&world, &registry, "hero", "character.ground_normal"),
+            Some(Value::Vector(Vec3::ZERO))
+        );
+        for path in ["character.grounded", "character.ground_normal.x"] {
+            let value = if path.ends_with("grounded") {
+                Value::Bool(true)
+            } else {
+                Value::Number(1.0)
+            };
+            let error = crate::set_runtime_property(&mut world, &registry, "hero", path, &value)
+                .expect_err("a read-only runtime field rejects writes");
+            assert!(error.contains("read-only"), "{error}");
+            assert!(error.contains(path), "{error}");
+        }
+        crate::set_runtime_property(
+            &mut world,
+            &registry,
+            "hero",
+            "character.velocity",
+            &Value::Vector(Vec3::new(1.0, 2.0, 3.0)),
+        )
+        .expect("a writable runtime field writes");
+        assert_eq!(
+            crate::read_runtime_property(&world, &registry, "hero", "character.velocity"),
+            Some(Value::Vector(Vec3::new(1.0, 2.0, 3.0)))
+        );
     }
 
     #[test]

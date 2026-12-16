@@ -4,6 +4,21 @@ use dome_ecs::World;
 use dome_scene::Schema;
 use dome_toml::Toml;
 
+pub(crate) const FORMAT: &str = "dome_observe";
+pub(crate) const DOCUMENT_FIELDS: &[&str] = &["format", "frames", "digest", "nodes", "materials"];
+pub(crate) const NODE_FIELDS: &[&str] = &["id", "entity", "transform", "world_transform"];
+pub(crate) const NODE_REQUIRED_FIELDS: &[&str] = &["id", "entity"];
+
+pub fn observe_document(world: &World, registry: &Registry, frames: u64, digest: u64) -> Toml {
+    Toml::object([
+        ("format", Toml::string(FORMAT)),
+        ("frames", Toml::whole(frames)),
+        ("digest", Toml::string(format!("{digest:016x}"))),
+        ("nodes", observe_runtime(world, registry)),
+        ("materials", crate::observe_materials(world)),
+    ])
+}
+
 pub fn observe_runtime(world: &World, registry: &Registry) -> Toml {
     let mut nodes = world
         .iter::<SceneNode>()
@@ -208,6 +223,53 @@ mod tests {
     }
 
     #[test]
+    fn observation_component_fields_follow_the_component_specs() {
+        let mut world = World::new();
+        let node = world.spawn();
+        world.insert(
+            node,
+            SceneNode {
+                id: String::from("hero"),
+            },
+        );
+        world.insert(node, LocalTransform(Transform::IDENTITY));
+        world.insert(node, Camera::new(1.0, 0.1, 100.0));
+        world.insert(
+            node,
+            dome_physics::RigidBody::new(dome_physics::BodyKind::Dynamic),
+        );
+        world.insert(node, dome_physics::Character::default());
+        let registry = Registry::default();
+        let nodes = observe_nodes(&world, &registry);
+        let hero = nodes
+            .iter()
+            .find(|(id, _)| id == "hero")
+            .expect("the hero is observed")
+            .1
+            .clone();
+        for component in ["camera", "body", "character"] {
+            let section = find(&hero, component)
+                .object_fields("a component section")
+                .unwrap();
+            let keys = section
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>();
+            let spec = registry
+                .components()
+                .iter()
+                .find(|spec| spec.name == component)
+                .expect("the registry holds the component");
+            let expected = spec
+                .observed_fields
+                .iter()
+                .map(|name| String::from(*name))
+                .collect::<Vec<_>>();
+            assert_eq!(keys, expected, "{component}");
+        }
+    }
+
+    #[test]
     fn observation_reports_effective_materials() {
         use crate::NodeMap;
         use dome_ecs::{
@@ -286,6 +348,13 @@ camera = { vertical_fov = 60.0, near = 0.1, far = 1000.0 }
         let items = observed.array_items("materials").unwrap();
         assert_eq!(items.len(), 1);
         let fields = items[0].clone().object_fields("a material").unwrap();
+        assert_eq!(
+            fields
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            crate::runtime::material::FIELDS
+        );
         assert_eq!(find(&fields, "id").string_value("id").unwrap(), "paint");
         assert_eq!(numbers(find(&fields, "base_color")), [0.6, 0.2, 0.3]);
         assert_eq!(find(&fields, "alpha").f32_value("alpha").unwrap(), 1.0);

@@ -4,11 +4,16 @@ use dome_ecs::{Entity, World};
 use dome_render::Camera;
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, positive};
-use dome_scene::{ComponentSpec, Reach};
+use dome_scene::{ComponentSpec, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_toml::{Fields, Toml};
 
-static RUNTIME_FIELDS: &[&str] = &["vertical_fov", "near", "far"];
+static RUNTIME_FIELDS: &[RuntimeField] = &[
+    RuntimeField::writable("vertical_fov"),
+    RuntimeField::writable("near"),
+    RuntimeField::writable("far"),
+];
+static OBSERVED_FIELDS: &[&str] = &["vertical_fov", "near", "far"];
 
 fn check(fov: f32, near: f32, far: f32, what: &str) -> Result<(), String> {
     if !(1.0..=179.0).contains(&fov) {
@@ -30,6 +35,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     required: false,
     fields: &["vertical_fov", "near", "far"],
     runtime_fields: RUNTIME_FIELDS,
+    observed_fields: OBSERVED_FIELDS,
     reach: Reach::None,
 };
 

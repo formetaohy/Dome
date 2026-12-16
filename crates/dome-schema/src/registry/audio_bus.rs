@@ -6,17 +6,23 @@ use dome_scene::AudioBusId;
 use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::field::{Axis, no_axis, number};
-use dome_scene::{ComponentSpec, Reach, ReferenceKind};
+use dome_scene::{ComponentSpec, Reach, ReferenceKind, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_toml::{Fields, Toml};
 
-static RUNTIME_FIELDS: &[&str] = &["gain_db", "mute", "send_db"];
+static RUNTIME_FIELDS: &[RuntimeField] = &[
+    RuntimeField::writable("gain_db"),
+    RuntimeField::writable("mute"),
+    RuntimeField::writable("send_db"),
+];
+static OBSERVED_FIELDS: &[&str] = &["parent", "send", "gain_db", "mute", "send_db"];
 
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "audio_bus",
     required: false,
     fields: &["parent", "send", "gain_db", "mute", "send_db"],
     runtime_fields: RUNTIME_FIELDS,
+    observed_fields: OBSERVED_FIELDS,
     reach: Reach::None,
 };
 

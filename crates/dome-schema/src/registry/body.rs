@@ -6,11 +6,16 @@ use dome_math::Vec3;
 use dome_physics::{BodyKind, RigidBody};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, number, vector_toml, with_axis};
-use dome_scene::{ComponentSpec, Reach};
+use dome_scene::{ComponentSpec, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_toml::{Fields, Toml, floats};
 
-static RUNTIME_FIELDS: &[&str] = &["linear_velocity", "angular_velocity", "sleeping"];
+static RUNTIME_FIELDS: &[RuntimeField] = &[
+    RuntimeField::writable("linear_velocity"),
+    RuntimeField::writable("angular_velocity"),
+    RuntimeField::writable("sleeping"),
+];
+static OBSERVED_FIELDS: &[&str] = &["linear_velocity", "angular_velocity", "sleeping"];
 
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "body",
@@ -26,6 +31,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
         "can_sleep",
     ],
     runtime_fields: RUNTIME_FIELDS,
+    observed_fields: OBSERVED_FIELDS,
     reach: Reach::None,
 };
 

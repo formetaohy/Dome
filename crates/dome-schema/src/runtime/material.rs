@@ -13,6 +13,32 @@ use dome_scene::MaterialEntry;
 use dome_scene::field::vector_toml;
 use dome_toml::Toml;
 
+pub(crate) const FIELDS: &[&str] = &[
+    "id",
+    "base_color",
+    "alpha",
+    "emissive",
+    "emissive_strength",
+    "metallic",
+    "roughness",
+    "dispersion",
+    "sheen_color",
+    "sheen_roughness",
+    "specular",
+    "specular_color",
+    "clearcoat",
+    "clearcoat_roughness",
+    "iridescence",
+    "iridescence_ior",
+    "iridescence_thickness_minimum",
+    "iridescence_thickness_maximum",
+    "ior",
+    "transmission",
+    "attenuation_color",
+    "attenuation_distance",
+    "thickness",
+];
+
 pub fn observe_materials(world: &World) -> Toml {
     let Some(nodes) = world.resource::<NodeMap>() else {
         return Toml::array(Vec::new());

@@ -4,6 +4,9 @@ use dome_scene::Value;
 use dome_scene::field::{Axis, array_toml, euler, vector_toml};
 use dome_toml::Toml;
 
+pub(crate) const FIELDS: &[&str] = &["translation", "rotation", "scale"];
+pub(crate) const WORLD_FIELDS: &[&str] = &["x", "y", "z", "w"];
+
 pub fn split(path: &str) -> (&str, Option<Axis>) {
     dome_scene::field::split(path)
 }

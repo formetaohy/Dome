@@ -5,11 +5,19 @@ use dome_audio::AudioCompressor as Held;
 use dome_ecs::{Entity, World};
 use dome_scene::Scene;
 use dome_scene::field::{Axis, no_axis, number};
-use dome_scene::{ComponentSpec, Reach};
+use dome_scene::{ComponentSpec, Reach, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_toml::{Fields, Toml};
 
-static RUNTIME_FIELDS: &[&str] = &[
+static RUNTIME_FIELDS: &[RuntimeField] = &[
+    RuntimeField::writable("enabled"),
+    RuntimeField::writable("threshold_db"),
+    RuntimeField::writable("ratio"),
+    RuntimeField::writable("attack_ms"),
+    RuntimeField::writable("release_ms"),
+    RuntimeField::writable("makeup_db"),
+];
+static OBSERVED_FIELDS: &[&str] = &[
     "enabled",
     "threshold_db",
     "ratio",
@@ -30,6 +38,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
         "makeup_db",
     ],
     runtime_fields: RUNTIME_FIELDS,
+    observed_fields: OBSERVED_FIELDS,
     reach: Reach::None,
 };
 

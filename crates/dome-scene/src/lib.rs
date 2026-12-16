@@ -33,7 +33,9 @@ mod value;
 pub use animation::{AnimationAsset, AnimationEntry};
 pub use asset_schema::{asset_schema, object_schema};
 pub use change::Changed;
-pub use component::{Component, ComponentSpec, Reach, ReferenceKind, Schema};
+pub use component::{
+    Component, ComponentSpec, Reach, ReferenceKind, RuntimeAccess, RuntimeField, Schema,
+};
 pub use diff::diff;
 pub use dome_render::environment::Atmosphere;
 pub use environment::{EnvironmentEntry, EnvironmentSource};
@@ -62,6 +64,8 @@ pub use value::{Effect, Value};
 
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::{Axis, ComponentSpec, Effect, Reach, Scene, SceneValue, Value};
+    pub use crate::{
+        Axis, ComponentSpec, Effect, Reach, RuntimeAccess, RuntimeField, Scene, SceneValue, Value,
+    };
     pub use dome_toml::{Fields, Toml, floats};
 }

@@ -13,12 +13,30 @@ use dome_scene::Scene;
 use dome_scene::SceneValue;
 use dome_scene::field::{Axis, finite, no_axis, number, vector_toml, with_axis};
 use dome_scene::valid_id;
-use dome_scene::{ComponentSpec, Reach, ReferenceKind};
+use dome_scene::{ComponentSpec, Reach, ReferenceKind, RuntimeField};
 use dome_scene::{Effect, Value};
 use dome_toml::{Fields, Toml, floats};
 use std::f32::consts::PI;
 
-static RUNTIME_FIELDS: &[&str] = &["motor_speed"];
+static RUNTIME_FIELDS: &[RuntimeField] = &[RuntimeField::writable("motor_speed")];
+static OBSERVED_FIELDS: &[&str] = &[
+    "other",
+    "kind",
+    "anchor",
+    "other_anchor",
+    "axis",
+    "rest_length",
+    "collide",
+    "limit",
+    "lower",
+    "upper",
+    "cone",
+    "motor",
+    "motor_speed",
+    "motor_force",
+    "position",
+    "swing",
+];
 
 pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     name: "joint",
@@ -40,6 +58,7 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
         "motor_force",
     ],
     runtime_fields: RUNTIME_FIELDS,
+    observed_fields: OBSERVED_FIELDS,
     reach: Reach::None,
 };
 
