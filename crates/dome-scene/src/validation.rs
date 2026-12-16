@@ -412,22 +412,52 @@ fn mesh_rule(scene: &Scene, mesh: &MeshEntry, what: &str) -> Result<(), String> 
 }
 
 fn material_rule(scene: &Scene, material: &MaterialEntry, what: &str) -> Result<(), String> {
-    let fields = material_fields(&material.asset);
+    let fields = material_fields(material);
     let what = format!("the material {} of {what}", material.id);
-    crate::asset_schema::check_entry("materials", &fields, &what)?;
+    crate::asset_schema::check_entry_complete("materials", &fields, &what)?;
+    for slot in dome_material::TextureSlot::ALL {
+        if let Some(texture) = material.asset.texture(slot) {
+            let held = material_transform(texture.transform);
+            crate::asset_schema::check_entry_complete(
+                "material.texture_transform",
+                &held,
+                &format!("the {} transform of {what}", slot.name()),
+            )?;
+        }
+    }
     crate::asset_schema::check_references(scene, "materials", &fields, &what)
 }
 
-fn material_fields(asset: &crate::material::MaterialAsset) -> dome_toml::Toml {
+fn material_transform(transform: dome_render::TextureTransform) -> dome_toml::Toml {
+    dome_toml::Toml::object([
+        (
+            "offset",
+            crate::field::array_toml(transform.offset.to_array()),
+        ),
+        ("rotation", dome_toml::Toml::from(transform.rotation)),
+        (
+            "scale",
+            crate::field::array_toml(transform.scale.to_array()),
+        ),
+    ])
+}
+
+fn material_fields(material: &MaterialEntry) -> dome_toml::Toml {
+    let asset = &material.asset;
     let vector = |value: dome_math::Vec3| crate::field::vector_toml(value.to_array());
     let distance = if asset.attenuation_distance.is_finite() {
         dome_toml::Toml::from(asset.attenuation_distance)
     } else {
         dome_toml::Toml::infinite()
     };
-    let mut fields = vec![
+    let mut fields: Vec<(String, dome_toml::Toml)> = vec![
+        ("id", dome_toml::Toml::string(material.id.as_str())),
         ("base_color", vector(asset.base_color)),
         ("alpha", dome_toml::Toml::from(asset.alpha)),
+        (
+            "alpha_mode",
+            dome_toml::Toml::string(asset.alpha_mode.name()),
+        ),
         ("alpha_cutoff", dome_toml::Toml::from(asset.alpha_cutoff)),
         ("double_sided", dome_toml::Toml::boolean(asset.double_sided)),
         ("metallic", dome_toml::Toml::from(asset.metallic)),
@@ -484,13 +514,25 @@ fn material_fields(asset: &crate::material::MaterialAsset) -> dome_toml::Toml {
             dome_toml::Toml::from(asset.iridescence_thickness_maximum),
         ),
         ("dispersion", dome_toml::Toml::from(asset.dispersion)),
-    ];
-    for name in crate::asset_schema::reference_fields("materials") {
-        let slot = name
-            .strip_suffix("_image")
-            .expect("the material schema references the image slots");
-        if let Some(texture) = asset.texture_of(slot) {
-            fields.push((name, dome_toml::Toml::string(texture.image.as_str())));
+    ]
+    .into_iter()
+    .map(|(name, value)| (String::from(name), value))
+    .collect();
+    for slot in dome_material::TextureSlot::ALL {
+        let name = slot.name();
+        if let Some(texture) = asset.texture(slot) {
+            fields.push((
+                format!("{name}_image"),
+                dome_toml::Toml::string(texture.image.as_str()),
+            ));
+            fields.push((
+                format!("{name}_coordinate"),
+                dome_toml::Toml::string(texture.coordinate.name()),
+            ));
+            fields.push((
+                format!("{name}_transform"),
+                material_transform(texture.transform),
+            ));
         }
     }
     dome_toml::Toml::object(fields)
@@ -517,4 +559,95 @@ fn unique<'a, T: Identified + 'a>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ImageId, MaterialTexture};
+    use dome_math::Vec2;
+    use dome_render::{TextureCoordinate, TextureTransform};
+
+    fn full_material() -> MaterialEntry {
+        let mut asset = crate::material::MaterialAsset::grey();
+        for slot in dome_material::TextureSlot::ALL {
+            asset.textures[slot.index()] = Some(
+                MaterialTexture::new(ImageId::new("img"))
+                    .coordinate(TextureCoordinate::Second)
+                    .transform(TextureTransform {
+                        offset: Vec2::new(0.25, 0.5),
+                        rotation: 0.5,
+                        scale: Vec2::new(2.0, 3.0),
+                    }),
+            );
+        }
+        MaterialEntry::new("m", asset)
+    }
+
+    #[test]
+    fn material_rule_checks_every_declared_material_field() {
+        let entry = full_material();
+        let fields = material_fields(&entry);
+        let names = fields
+            .clone()
+            .object_fields("the material fields")
+            .unwrap()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>();
+        let schema = crate::asset_schema::asset_schema();
+        let material = schema
+            .array_items("assets")
+            .unwrap()
+            .into_iter()
+            .find(|entry| {
+                entry
+                    .clone()
+                    .object_fields("an asset entry")
+                    .unwrap()
+                    .iter()
+                    .any(|(key, value)| {
+                        key == "name"
+                            && value.clone().string_value("name").unwrap_or_default() == "materials"
+                    })
+            })
+            .unwrap();
+        let material = material.object_fields("materials").unwrap();
+        let schema_fields = material
+            .iter()
+            .find(|(key, _)| key == "fields")
+            .unwrap()
+            .1
+            .clone()
+            .array_items("fields")
+            .unwrap()
+            .into_iter()
+            .map(|item| item.string_value("field").unwrap())
+            .collect::<Vec<_>>();
+        for name in schema_fields {
+            assert!(names.contains(&name), "material fields omit {name}");
+        }
+        crate::asset_schema::check_entry_complete("materials", &fields, "the material")
+            .expect("the material fields satisfy the schema");
+    }
+
+    #[test]
+    fn material_rule_validates_every_texture_transform() {
+        let entry = full_material();
+        let fields = material_fields(&entry);
+        let held = fields.object_fields("the material fields").unwrap();
+        for slot in dome_material::TextureSlot::ALL {
+            let name = format!("{}_transform", slot.name());
+            let transform = held
+                .iter()
+                .find(|(key, _)| key == &name)
+                .unwrap_or_else(|| panic!("the material holds {name}"));
+            crate::asset_schema::check_entry_complete(
+                "material.texture_transform",
+                &transform.1,
+                "the texture transform",
+            )
+            .expect("every material texture transform validates");
+        }
+    }
 }

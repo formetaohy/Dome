@@ -55,6 +55,17 @@ const fn text(name: &'static str) -> FieldMetadata<'static> {
     field(name, FieldType::Text, None, None)
 }
 
+const fn empty_allowed_text(name: &'static str) -> FieldMetadata<'static> {
+    FieldMetadata {
+        name,
+        kind: FieldType::Text,
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: true,
+    }
+}
+
 const fn domain_text(name: &'static str, domain: &'static str) -> FieldMetadata<'static> {
     field(name, FieldType::Text, None, Some(domain))
 }
@@ -115,7 +126,7 @@ const STEP_META: [FieldMetadata<'static>; 20] = [
         None,
     ),
     field("focused", FieldType::Bool, None, None),
-    text("preedit"),
+    empty_allowed_text("preedit"),
     field(
         "preedit_cursor",
         PAIR,
@@ -126,7 +137,7 @@ const STEP_META: [FieldMetadata<'static>; 20] = [
     texts("released", Some("key")),
     texts("buttons_pressed", Some("mouse_button")),
     texts("buttons_released", Some("mouse_button")),
-    text("text"),
+    empty_allowed_text("text"),
     vector("cursor_delta"),
     vector("scroll"),
     optional_domain_text("scroll_phase", "touch_phase"),
@@ -1055,14 +1066,10 @@ mod tests {
                 .iter()
                 .map(|(key, _)| key.as_str())
                 .collect::<Vec<_>>(),
-            ["scroll_phase"]
+            ["preedit", "text", "scroll_phase"]
         );
-        assert!(
-            allow_empty[0]
-                .1
-                .clone()
-                .boolean_value("allow empty")
-                .unwrap()
-        );
+        for (_, held) in &allow_empty {
+            assert!(held.clone().boolean_value("allow empty").unwrap());
+        }
     }
 }

@@ -420,12 +420,11 @@ pub(super) fn image_modes(
 ) -> [(Option<&str>, ColorSpace); dome_scene::TEXTURE_SLOTS] {
     let textures = entry.asset.textures();
     std::array::from_fn(|at| {
-        let slot = dome_scene::TEXTURE_SLOT_NAMES[at];
-        let color = match slot {
-            "base_color" | "emissive" | "sheen_color" | "specular_color" => ColorSpace::Srgb,
-            _ => ColorSpace::Linear,
-        };
-        (textures[at].as_ref().map(|held| held.image.as_str()), color)
+        let slot = dome_material::TextureSlot::ALL[at];
+        (
+            textures[at].as_ref().map(|held| held.image.as_str()),
+            slot.color_space(),
+        )
     })
 }
 
@@ -626,24 +625,10 @@ mod tests {
     #[test]
     fn image_modes_align_with_asset_textures() {
         let mut asset = MaterialAsset::grey();
-        let slot = |at: usize| Some(MaterialTexture::new(ImageId::new(format!("slot{at}"))));
-        asset.base_color_image = slot(0);
-        asset.metallic_roughness_image = slot(1);
-        asset.normal_image = slot(2);
-        asset.occlusion_image = slot(3);
-        asset.emissive_image = slot(4);
-        asset.specular_image = slot(5);
-        asset.clearcoat_image = slot(6);
-        asset.clearcoat_roughness_image = slot(7);
-        asset.clearcoat_normal_image = slot(8);
-        asset.sheen_color_image = slot(9);
-        asset.sheen_roughness_image = slot(10);
-        asset.anisotropy_image = slot(11);
-        asset.transmission_image = slot(12);
-        asset.thickness_image = slot(13);
-        asset.iridescence_image = slot(14);
-        asset.iridescence_thickness_image = slot(15);
-        asset.specular_color_image = slot(16);
+        for (at, held) in dome_material::TextureSlot::ALL.into_iter().enumerate() {
+            asset.textures[held.index()] =
+                Some(MaterialTexture::new(ImageId::new(format!("slot{at}"))));
+        }
         let entry = MaterialEntry::new("m", asset);
         let modes = image_modes(&entry);
         assert_eq!(modes.len(), entry.asset.textures().len());

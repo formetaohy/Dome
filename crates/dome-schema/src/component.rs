@@ -249,10 +249,7 @@ impl<T: SceneComponent> Component for Erased<T> {
     fn write(&mut self, field: &str, axis: Option<Axis>, value: &Value) -> Result<Effect, String> {
         if let Some(held) = T::SPEC.field(field) {
             crate::validate::check_field(
-                held.kind,
-                held.range,
-                held.domain,
-                held.references,
+                &held.metadata(),
                 value,
                 axis,
                 &format!("the {field} of the {} component", T::SPEC.name),

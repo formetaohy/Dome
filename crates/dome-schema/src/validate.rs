@@ -1,6 +1,6 @@
 use crate::schema::domain_values;
 use dome_scene::field::no_axis;
-use dome_scene::{Axis, FieldRange, FieldType, ReferenceKind, Value};
+use dome_scene::{Axis, FieldRange, FieldType, Value};
 use dome_toml::Toml;
 
 fn toml_of(value: &Value) -> Toml {
@@ -80,15 +80,33 @@ pub(crate) fn check_component_toml(
             }
         }
         if !field.references.is_empty() {
+            let names = field
+                .references
+                .iter()
+                .map(|kind| kind.name())
+                .collect::<Vec<_>>()
+                .join(" or ");
             match field.kind {
                 FieldType::Text => {
                     let id = held.clone().string_value(&field_what)?;
-                    check_reference_id(field.references, &id, &field_what)?;
+                    if id.is_empty() {
+                        if !field.allow_empty {
+                            return Err(format!("{field_what} holds no {names} id"));
+                        }
+                    } else {
+                        check_reference_id(field.references, &id, &field_what)?;
+                    }
                 }
                 FieldType::Texts(_) => {
                     for item in held.clone().array_items(&field_what)? {
                         let id = item.string_value(&field_what)?;
-                        check_reference_id(field.references, &id, &field_what)?;
+                        if id.is_empty() {
+                            if !field.allow_empty {
+                                return Err(format!("{field_what} holds no {names} id"));
+                            }
+                        } else {
+                            check_reference_id(field.references, &id, &field_what)?;
+                        }
                     }
                 }
                 _ => panic!("the schema field {key} declares references on no text field"),
@@ -107,14 +125,13 @@ fn check_reference_id(
 }
 
 pub(crate) fn check_field(
-    kind: FieldType,
-    range: Option<FieldRange>,
-    domain: Option<&str>,
-    references: &[ReferenceKind],
+    field: &dome_scene::FieldMetadata<'static>,
     value: &Value,
     axis: Option<Axis>,
     what: &str,
 ) -> Result<(), String> {
+    let kind = field.kind;
+    let range = field.range;
     match kind {
         FieldType::Number => {
             no_axis(axis, what)?;
@@ -124,44 +141,47 @@ pub(crate) fn check_field(
             no_axis(axis, what)?;
             check_whole(kind, range, value, what)?;
         }
-        FieldType::Bool | FieldType::Text => {
-            no_axis(axis, what)?;
-            kind.check_value(&toml_of(value), range, what)?;
-        }
         FieldType::Vector(_) => check_vector(kind, range, value, axis, what)?,
-        FieldType::Numbers(_) | FieldType::Texts(_) | FieldType::Object | FieldType::Objects(_) => {
-            no_axis(axis, what)?;
-            kind.check_value(&toml_of(value), range, what)?;
-        }
-        FieldType::Map(_) => {
-            no_axis(axis, what)?;
-            kind.check_value(&toml_of(value), range, what)?;
-        }
-        FieldType::Union(_) => {
-            no_axis(axis, what)?;
-            kind.check_value(&toml_of(value), range, what)?;
-        }
-        FieldType::Value => {
+        FieldType::Bool
+        | FieldType::Text
+        | FieldType::Numbers(_)
+        | FieldType::Texts(_)
+        | FieldType::Object
+        | FieldType::Objects(_)
+        | FieldType::Map(_)
+        | FieldType::Union(_)
+        | FieldType::Value => {
             no_axis(axis, what)?;
             kind.check_value(&toml_of(value), range, what)?;
         }
     }
-    if let Some(domain) = domain {
+    if let Some(domain) = field.domain {
         if !kind.same_kind(FieldType::Text) {
             panic!("the field metadata bounds the domain {domain} on no text field");
         }
         let name = value.text()?;
-        if !domain_values(domain).contains(&name) {
+        if !(field.allow_empty && name.is_empty()) && !domain_values(domain).contains(&name) {
             return Err(format!("{what} holds {name}, which is no {domain}"));
         }
     }
-    if !references.is_empty() {
+    if !field.references.is_empty() {
         if !kind.same_kind(FieldType::Text) {
             panic!("the field metadata declares references on no text field");
         }
         let id = value.text()?;
-        if !id.is_empty() && !dome_scene::valid_id(id) {
-            let names = references
+        if id.is_empty() {
+            if !field.allow_empty {
+                let names = field
+                    .references
+                    .iter()
+                    .map(|kind| kind.name())
+                    .collect::<Vec<_>>()
+                    .join(" or ");
+                return Err(format!("{what} holds no {names} id"));
+            }
+        } else if !dome_scene::valid_id(id) {
+            let names = field
+                .references
                 .iter()
                 .map(|kind| kind.name())
                 .collect::<Vec<_>>()

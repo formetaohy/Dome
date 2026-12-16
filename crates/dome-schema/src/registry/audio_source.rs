@@ -28,7 +28,8 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
             .reference(ReferenceKind::Sound),
         ComponentField::default("bus", FieldDefault::Text(""))
             .text()
-            .reference(ReferenceKind::AudioBus),
+            .reference(ReferenceKind::AudioBus)
+            .allow_empty(),
         ComponentField::required("gain").number(FieldRange::non_negative()),
         ComponentField::required("looping").boolean(),
         ComponentField::required("spatial").boolean(),

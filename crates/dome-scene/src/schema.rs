@@ -3,6 +3,7 @@ use crate::field_schema::{
     FieldMetadata, FieldRange, FieldType, LengthRange, VectorSize, field_maps,
 };
 use crate::folder::Folder;
+use crate::object::ObjectSpec;
 use crate::scene::FORMAT;
 use dome_toml::Toml;
 
@@ -12,17 +13,87 @@ pub struct EnumDomain {
     pub values: &'static [&'static str],
 }
 
-const FORMAT_FIELDS: [&str; 10] = [
-    "format",
-    "models",
-    "images",
-    "sounds",
-    "environments",
-    "meshes",
-    "materials",
-    "animations",
-    "graphs",
-    "nodes",
+const ROOT_FIELDS: [FieldMetadata<'static>; 10] = [
+    FieldMetadata {
+        name: "format",
+        kind: FieldType::Text,
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+    FieldMetadata {
+        name: "models",
+        kind: FieldType::Objects(LengthRange::any()),
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+    FieldMetadata {
+        name: "images",
+        kind: FieldType::Objects(LengthRange::any()),
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+    FieldMetadata {
+        name: "sounds",
+        kind: FieldType::Objects(LengthRange::any()),
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+    FieldMetadata {
+        name: "environments",
+        kind: FieldType::Objects(LengthRange::any()),
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+    FieldMetadata {
+        name: "meshes",
+        kind: FieldType::Objects(LengthRange::any()),
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+    FieldMetadata {
+        name: "materials",
+        kind: FieldType::Objects(LengthRange::any()),
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+    FieldMetadata {
+        name: "animations",
+        kind: FieldType::Objects(LengthRange::any()),
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+    FieldMetadata {
+        name: "graphs",
+        kind: FieldType::Objects(LengthRange::any()),
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+    FieldMetadata {
+        name: "nodes",
+        kind: FieldType::Objects(LengthRange::any()),
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
 ];
 const REQUIRED: [&str; 5] = ["format", "images", "meshes", "materials", "nodes"];
 const OPTIONAL: [&str; 5] = ["models", "sounds", "environments", "animations", "graphs"];
@@ -30,6 +101,17 @@ const NODE_REQUIRED: [&str; 1] = ["id"];
 const TRANSFORM_FIELDS: [&str; 3] = ["translation", "rotation", "scale"];
 const OVERRIDE_FIELDS: [&str; 3] = ["node", "path", "value"];
 const SCENE_OBJECTS: [&str; 3] = ["scene.node", "scene.transform", "scene.override"];
+
+static ROOT_SPEC: ObjectSpec = ObjectSpec {
+    fields: &ROOT_FIELDS,
+    required: &REQUIRED,
+    defaults: section_defaults,
+    domains: &[],
+};
+
+pub(crate) fn root_spec() -> &'static ObjectSpec {
+    &ROOT_SPEC
+}
 
 fn strings(values: &[&str]) -> Toml {
     Toml::array(values.iter().map(|value| Toml::string(*value)).collect())
@@ -211,6 +293,15 @@ pub(crate) fn check_object_references(
         let field_what = format!("the {key} of {what}");
         let id = held.string_value(&field_what)?;
         if id.is_empty() {
+            if !field.allow_empty {
+                let names = field
+                    .references
+                    .iter()
+                    .map(|kind| kind.name())
+                    .collect::<Vec<_>>()
+                    .join(" or ");
+                return Err(format!("{field_what} holds no {names} id"));
+            }
             continue;
         }
         crate::check_reference_id(field.references, &id, &field_what)?;
@@ -233,29 +324,20 @@ pub(crate) fn check_object_references(
     Ok(())
 }
 
-fn format_fields() -> Vec<FieldMetadata<'static>> {
-    std::iter::once(text("format"))
-        .chain(FORMAT_FIELDS[1..].iter().map(|name| FieldMetadata {
-            name,
-            kind: FieldType::Objects(LengthRange::any()),
-            range: None,
-            domain: None,
-            references: &[],
-            allow_empty: false,
-        }))
-        .collect()
-}
-
 fn format_schema(format: &str) -> Vec<(&'static str, Toml)> {
+    let names = ROOT_FIELDS
+        .iter()
+        .map(|field| field.name)
+        .collect::<Vec<_>>();
     let mut fields = vec![
         ("format", Toml::string(format)),
-        ("fields", strings(&FORMAT_FIELDS)),
+        ("fields", strings(&names)),
         ("required_fields", strings(&REQUIRED)),
         ("optional_fields", strings(&OPTIONAL)),
         ("defaults", section_defaults()),
         ("objects", strings(&SCENE_OBJECTS)),
     ];
-    fields.extend(field_maps(format_fields()));
+    fields.extend(field_maps(ROOT_FIELDS.iter().copied()));
     fields
 }
 

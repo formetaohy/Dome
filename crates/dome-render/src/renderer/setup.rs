@@ -420,7 +420,7 @@ impl Renderer {
             queue,
             device,
             graph: Graph::default(),
-            frames: VecDeque::new(),
+            frames: InFlight::new(MAX_IN_FLIGHT_FRAMES),
             retired: Vec::new(),
             timestamps,
             profiling: false,

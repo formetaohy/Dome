@@ -17,7 +17,7 @@ mod record;
 use channel::ChannelFrame;
 use graph::Graph;
 use groups::Groups;
-use present::{Queued, spot_cone_gap};
+use present::{InFlight, MAX_IN_FLIGHT_FRAMES, Queued, spot_cone_gap};
 use record::{FrameRecord, FrameShared};
 use scene::Collection;
 use scratch::Scratch;
@@ -245,7 +245,7 @@ pub struct Renderer {
     probes: Probes,
     interpolation: f32,
     graph: Graph,
-    frames: VecDeque<(u64, SubmissionIndex)>,
+    frames: InFlight<SubmissionIndex>,
     retired: Vec<(u64, Retired)>,
     timestamps: Option<Timestamps>,
     profiling: bool,

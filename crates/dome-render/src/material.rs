@@ -7,6 +7,7 @@ use dome_gpu::{
     AddressMode, Device, FilterMode, MipFilter, Queue, Sampler, SamplerDesc, SamplerTable,
     TableCapacity, Texture, TextureFormat, TextureRange, TextureTable, TextureUsages,
 };
+use dome_material::TextureSlot;
 use dome_math::{Vec2, Vec3, Vec4};
 
 const UNWATCHED: u32 = u32::MAX;
@@ -16,7 +17,7 @@ const ANISOTROPY_DEFAULT: [u8; 4] = [255, 128, 255, 255];
 
 pub(crate) const DEFAULT_TEXTURES: u32 = 4;
 pub(crate) const DEFAULT_SAMPLERS: u32 = 1;
-pub(crate) const IMAGE_SLOTS: u32 = 16;
+pub(crate) const IMAGE_SLOTS: u32 = TextureSlot::COUNT as u32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AlphaMode {
@@ -193,49 +194,33 @@ pub struct MaterialDesc {
     alpha_mode: AlphaMode,
     alpha_cutoff: f32,
     double_sided: bool,
-    base_color_image: Option<MaterialImage>,
+    images: [Option<MaterialImage>; TextureSlot::COUNT],
     metallic: f32,
     roughness: f32,
-    metallic_roughness_image: Option<MaterialImage>,
-    normal_image: Option<MaterialImage>,
     normal_scale: f32,
-    occlusion_image: Option<MaterialImage>,
     occlusion_strength: f32,
     emissive: Vec3,
     emissive_strength: f32,
-    emissive_image: Option<MaterialImage>,
     dielectric: f32,
     specular: f32,
     specular_color: Vec3,
-    specular_color_image: Option<MaterialImage>,
-    specular_image: Option<MaterialImage>,
     unlit: bool,
     clearcoat: f32,
     clearcoat_roughness: f32,
-    clearcoat_image: Option<MaterialImage>,
-    clearcoat_roughness_image: Option<MaterialImage>,
-    clearcoat_normal_image: Option<MaterialImage>,
     clearcoat_normal_scale: f32,
     sheen_color: Vec3,
     sheen_roughness: f32,
-    sheen_color_image: Option<MaterialImage>,
-    sheen_roughness_image: Option<MaterialImage>,
     anisotropy: f32,
     anisotropy_rotation: f32,
-    anisotropy_image: Option<MaterialImage>,
     ior: f32,
     transmission: f32,
-    transmission_image: Option<MaterialImage>,
     thickness: f32,
-    thickness_image: Option<MaterialImage>,
     attenuation_color: Vec3,
     attenuation_distance: f32,
     iridescence: f32,
     iridescence_ior: f32,
     iridescence_thickness_minimum: f32,
     iridescence_thickness_maximum: f32,
-    iridescence_image: Option<MaterialImage>,
-    iridescence_thickness_image: Option<MaterialImage>,
     dispersion: f32,
 }
 
@@ -253,49 +238,33 @@ impl MaterialDesc {
             alpha_mode: AlphaMode::Opaque,
             alpha_cutoff: 0.5,
             double_sided: false,
-            base_color_image: None,
+            images: std::array::from_fn(|_| None),
             metallic: 0.0,
             roughness: 1.0,
-            metallic_roughness_image: None,
-            normal_image: None,
             normal_scale: 1.0,
-            occlusion_image: None,
             occlusion_strength: 1.0,
             emissive: Vec3::ZERO,
             emissive_strength: 1.0,
-            emissive_image: None,
             dielectric: 0.04,
             specular: 1.0,
             specular_color: Vec3::ONE,
-            specular_color_image: None,
-            specular_image: None,
             unlit: false,
             clearcoat: 0.0,
             clearcoat_roughness: 0.0,
-            clearcoat_image: None,
-            clearcoat_roughness_image: None,
-            clearcoat_normal_image: None,
             clearcoat_normal_scale: 1.0,
             sheen_color: Vec3::ZERO,
             sheen_roughness: 0.0,
-            sheen_color_image: None,
-            sheen_roughness_image: None,
             anisotropy: 0.0,
             anisotropy_rotation: 0.0,
-            anisotropy_image: None,
             ior: 1.5,
             transmission: 0.0,
-            transmission_image: None,
             thickness: 0.0,
-            thickness_image: None,
             attenuation_color: Vec3::ONE,
             attenuation_distance: f32::INFINITY,
             iridescence: 0.0,
             iridescence_ior: 1.3,
             iridescence_thickness_minimum: 100.0,
             iridescence_thickness_maximum: 400.0,
-            iridescence_image: None,
-            iridescence_thickness_image: None,
             dispersion: 0.0,
         }
     }
@@ -314,8 +283,8 @@ impl MaterialDesc {
         self
     }
 
-    pub fn base_color_image(mut self, image: MaterialImage) -> Self {
-        self.base_color_image = Some(image);
+    pub fn image(mut self, slot: TextureSlot, image: MaterialImage) -> Self {
+        self.images[slot.index()] = Some(image);
         self
     }
 
@@ -360,27 +329,12 @@ impl MaterialDesc {
         self
     }
 
-    pub fn metallic_roughness_image(mut self, image: MaterialImage) -> Self {
-        self.metallic_roughness_image = Some(image);
-        self
-    }
-
-    pub fn normal_image(mut self, image: MaterialImage) -> Self {
-        self.normal_image = Some(image);
-        self
-    }
-
     pub fn normal_scale(mut self, scale: f32) -> Self {
         assert!(
             scale.is_finite(),
             "a material of normal scale {scale} scales no normal",
         );
         self.normal_scale = scale;
-        self
-    }
-
-    pub fn occlusion_image(mut self, image: MaterialImage) -> Self {
-        self.occlusion_image = Some(image);
         self
     }
 
@@ -408,11 +362,6 @@ impl MaterialDesc {
             "a material emissive strength {strength} lies below zero",
         );
         self.emissive_strength = strength;
-        self
-    }
-
-    pub fn emissive_image(mut self, image: MaterialImage) -> Self {
-        self.emissive_image = Some(image);
         self
     }
 
@@ -454,31 +403,6 @@ impl MaterialDesc {
         self
     }
 
-    pub fn specular_color_image(mut self, image: MaterialImage) -> Self {
-        self.specular_color_image = Some(image);
-        self
-    }
-
-    pub fn specular_image(mut self, image: MaterialImage) -> Self {
-        self.specular_image = Some(image);
-        self
-    }
-
-    pub fn clearcoat_image(mut self, image: MaterialImage) -> Self {
-        self.clearcoat_image = Some(image);
-        self
-    }
-
-    pub fn clearcoat_roughness_image(mut self, image: MaterialImage) -> Self {
-        self.clearcoat_roughness_image = Some(image);
-        self
-    }
-
-    pub fn clearcoat_normal_image(mut self, image: MaterialImage) -> Self {
-        self.clearcoat_normal_image = Some(image);
-        self
-    }
-
     pub fn clearcoat_normal_scale(mut self, scale: f32) -> Self {
         assert!(
             scale.is_finite(),
@@ -501,16 +425,6 @@ impl MaterialDesc {
         self
     }
 
-    pub fn sheen_color_image(mut self, image: MaterialImage) -> Self {
-        self.sheen_color_image = Some(image);
-        self
-    }
-
-    pub fn sheen_roughness_image(mut self, image: MaterialImage) -> Self {
-        self.sheen_roughness_image = Some(image);
-        self
-    }
-
     pub fn anisotropy(mut self, strength: f32, rotation: f32) -> Self {
         assert!(
             (0.0..=1.0).contains(&strength) && rotation.is_finite(),
@@ -518,11 +432,6 @@ impl MaterialDesc {
         );
         self.anisotropy = strength;
         self.anisotropy_rotation = rotation;
-        self
-    }
-
-    pub fn anisotropy_image(mut self, image: MaterialImage) -> Self {
-        self.anisotropy_image = Some(image);
         self
     }
 
@@ -554,16 +463,6 @@ impl MaterialDesc {
         self
     }
 
-    pub fn transmission_image(mut self, image: MaterialImage) -> Self {
-        self.transmission_image = Some(image);
-        self
-    }
-
-    pub fn thickness_image(mut self, image: MaterialImage) -> Self {
-        self.thickness_image = Some(image);
-        self
-    }
-
     pub fn iridescence(
         mut self,
         strength: f32,
@@ -588,16 +487,6 @@ impl MaterialDesc {
         self
     }
 
-    pub fn iridescence_image(mut self, image: MaterialImage) -> Self {
-        self.iridescence_image = Some(image);
-        self
-    }
-
-    pub fn iridescence_thickness_image(mut self, image: MaterialImage) -> Self {
-        self.iridescence_thickness_image = Some(image);
-        self
-    }
-
     pub fn dielectric(mut self, dielectric: f32) -> Self {
         assert!(
             (0.0..=1.0).contains(&dielectric),
@@ -607,25 +496,8 @@ impl MaterialDesc {
         self
     }
 
-    fn images(&self) -> [Option<&MaterialImage>; IMAGE_SLOTS as usize] {
-        [
-            self.base_color_image.as_ref(),
-            self.metallic_roughness_image.as_ref(),
-            self.normal_image.as_ref(),
-            self.occlusion_image.as_ref(),
-            self.emissive_image.as_ref(),
-            self.specular_image.as_ref(),
-            self.clearcoat_image.as_ref(),
-            self.clearcoat_roughness_image.as_ref(),
-            self.clearcoat_normal_image.as_ref(),
-            self.sheen_color_image.as_ref(),
-            self.sheen_roughness_image.as_ref(),
-            self.anisotropy_image.as_ref(),
-            self.transmission_image.as_ref(),
-            self.thickness_image.as_ref(),
-            self.iridescence_image.as_ref(),
-            self.iridescence_thickness_image.as_ref(),
-        ]
+    fn images(&self) -> [Option<&MaterialImage>; TextureSlot::COUNT] {
+        std::array::from_fn(|at| self.images[at].as_ref())
     }
 }
 
@@ -726,107 +598,79 @@ impl Page {
         self.fits(self.demand(desc))
     }
 
-    fn record(&mut self, desc: &MaterialDesc) -> MaterialRecord {
-        let (white_srgb, white_linear, flat_normal, anisotropy_default, clamp) = (
-            self.white_srgb_index,
-            self.white_linear_index,
-            self.flat_normal_index,
-            self.anisotropy_index,
-            self.clamp_index,
-        );
-        MaterialRecord {
-            base_color: Fvec4 {
-                x: desc.base_color.x,
-                y: desc.base_color.y,
-                z: desc.base_color.z,
-                w: desc.alpha,
-            },
-            emissive: vector(desc.emissive),
-            base_color_texture: self.texture(desc.base_color_image.as_ref(), white_srgb, clamp),
-            metallic_roughness_texture: self.texture(
-                desc.metallic_roughness_image.as_ref(),
-                white_linear,
-                clamp,
-            ),
-            normal_texture: self.texture(desc.normal_image.as_ref(), flat_normal, clamp),
-            occlusion_texture: self.texture(desc.occlusion_image.as_ref(), white_linear, clamp),
-            emissive_texture: self.texture(desc.emissive_image.as_ref(), white_srgb, clamp),
-            specular_texture: self.texture(desc.specular_image.as_ref(), white_linear, clamp),
-            specular_color_texture: self.texture(
-                desc.specular_color_image.as_ref(),
-                white_srgb,
-                clamp,
-            ),
-            clearcoat_texture: self.texture(desc.clearcoat_image.as_ref(), white_linear, clamp),
-            clearcoat_roughness_texture: self.texture(
-                desc.clearcoat_roughness_image.as_ref(),
-                white_linear,
-                clamp,
-            ),
-            clearcoat_normal_texture: self.texture(
-                desc.clearcoat_normal_image.as_ref(),
-                flat_normal,
-                clamp,
-            ),
-            sheen_color_texture: self.texture(desc.sheen_color_image.as_ref(), white_srgb, clamp),
-            sheen_roughness_texture: self.texture(
-                desc.sheen_roughness_image.as_ref(),
-                white_linear,
-                clamp,
-            ),
-            anisotropy_texture: self.texture(
-                desc.anisotropy_image.as_ref(),
-                anisotropy_default,
-                clamp,
-            ),
-            transmission_texture: self.texture(
-                desc.transmission_image.as_ref(),
-                white_linear,
-                clamp,
-            ),
-            thickness_texture: self.texture(desc.thickness_image.as_ref(), white_linear, clamp),
-            iridescence_texture: self.texture(desc.iridescence_image.as_ref(), white_linear, clamp),
-            iridescence_thickness_texture: self.texture(
-                desc.iridescence_thickness_image.as_ref(),
-                white_linear,
-                clamp,
-            ),
-            metallic: desc.metallic,
-            roughness: desc.roughness,
-            normal_scale: desc.normal_scale,
-            occlusion_strength: desc.occlusion_strength,
-            alpha_mode: desc.alpha_mode.code(),
-            alpha_cutoff: desc.alpha_cutoff,
-            double_sided: u32::from(desc.double_sided),
-            dielectric: desc.dielectric,
-            unlit: u32::from(desc.unlit),
-            clearcoat: desc.clearcoat,
-            clearcoat_roughness: desc.clearcoat_roughness,
-            specular: desc.specular,
-            clearcoat_normal_scale: desc.clearcoat_normal_scale,
-            sheen_color: vector(desc.sheen_color),
-            sheen_roughness: desc.sheen_roughness,
-            anisotropy: desc.anisotropy,
-            anisotropy_rotation: desc.anisotropy_rotation,
-            attenuation_color: vector(desc.attenuation_color),
-            emissive_strength: desc.emissive_strength,
-            transmission: desc.transmission,
-            ior: desc.ior,
-            thickness: desc.thickness,
-            attenuation_distance: desc.attenuation_distance,
-            iridescence: desc.iridescence,
-            iridescence_ior: desc.iridescence_ior,
-            iridescence_thickness_minimum: desc.iridescence_thickness_minimum,
-            iridescence_thickness_maximum: desc.iridescence_thickness_maximum,
-            dispersion: desc.dispersion,
-            specular_color: vector(desc.specular_color),
-            pad0: 0,
-            pad1: 0,
-            pad2: 0,
-            pad3: 0,
-            pad4: 0,
-            pad5: 0,
+    fn slot_defaults(&self, slot: TextureSlot) -> (u32, u32) {
+        match slot {
+            TextureSlot::Normal | TextureSlot::ClearcoatNormal => {
+                (self.flat_normal_index, self.clamp_index)
+            }
+            TextureSlot::Anisotropy => (self.anisotropy_index, self.clamp_index),
+            _ if slot.srgb() => (self.white_srgb_index, self.clamp_index),
+            _ => (self.white_linear_index, self.clamp_index),
         }
+    }
+
+    fn slot_texture(&mut self, desc: &MaterialDesc, slot: TextureSlot) -> MaterialTextureRecord {
+        let (texture, sampler) = self.slot_defaults(slot);
+        self.texture(desc.images[slot.index()].as_ref(), texture, sampler)
+    }
+
+    fn record(&mut self, desc: &MaterialDesc) -> MaterialRecord {
+        let mut held: MaterialRecord = bytemuck::Zeroable::zeroed();
+        held.base_color = Fvec4 {
+            x: desc.base_color.x,
+            y: desc.base_color.y,
+            z: desc.base_color.z,
+            w: desc.alpha,
+        };
+        held.emissive = vector(desc.emissive);
+        held.base_color_texture = self.slot_texture(desc, TextureSlot::BaseColor);
+        held.metallic_roughness_texture = self.slot_texture(desc, TextureSlot::MetallicRoughness);
+        held.normal_texture = self.slot_texture(desc, TextureSlot::Normal);
+        held.occlusion_texture = self.slot_texture(desc, TextureSlot::Occlusion);
+        held.emissive_texture = self.slot_texture(desc, TextureSlot::Emissive);
+        held.specular_texture = self.slot_texture(desc, TextureSlot::Specular);
+        held.specular_color_texture = self.slot_texture(desc, TextureSlot::SpecularColor);
+        held.clearcoat_texture = self.slot_texture(desc, TextureSlot::Clearcoat);
+        held.clearcoat_roughness_texture = self.slot_texture(desc, TextureSlot::ClearcoatRoughness);
+        held.clearcoat_normal_texture = self.slot_texture(desc, TextureSlot::ClearcoatNormal);
+        held.sheen_color_texture = self.slot_texture(desc, TextureSlot::SheenColor);
+        held.sheen_roughness_texture = self.slot_texture(desc, TextureSlot::SheenRoughness);
+        held.anisotropy_texture = self.slot_texture(desc, TextureSlot::Anisotropy);
+        held.transmission_texture = self.slot_texture(desc, TextureSlot::Transmission);
+        held.thickness_texture = self.slot_texture(desc, TextureSlot::Thickness);
+        held.iridescence_texture = self.slot_texture(desc, TextureSlot::Iridescence);
+        held.iridescence_thickness_texture =
+            self.slot_texture(desc, TextureSlot::IridescenceThickness);
+        held.metallic = desc.metallic;
+        held.roughness = desc.roughness;
+        held.normal_scale = desc.normal_scale;
+        held.occlusion_strength = desc.occlusion_strength;
+        held.alpha_mode = desc.alpha_mode.code();
+        held.alpha_cutoff = desc.alpha_cutoff;
+        held.double_sided = u32::from(desc.double_sided);
+        held.dielectric = desc.dielectric;
+        held.unlit = u32::from(desc.unlit);
+        held.clearcoat = desc.clearcoat;
+        held.clearcoat_roughness = desc.clearcoat_roughness;
+        held.specular = desc.specular;
+        held.clearcoat_normal_scale = desc.clearcoat_normal_scale;
+        held.sheen_color = vector(desc.sheen_color);
+        held.sheen_roughness = desc.sheen_roughness;
+        held.anisotropy = desc.anisotropy;
+        held.anisotropy_rotation = desc.anisotropy_rotation;
+        held.attenuation_color = vector(desc.attenuation_color);
+        held.emissive_strength = desc.emissive_strength;
+        held.transmission = desc.transmission;
+        held.ior = desc.ior;
+        held.thickness = desc.thickness;
+        held.attenuation_distance = desc.attenuation_distance;
+        held.iridescence = desc.iridescence;
+        held.iridescence_ior = desc.iridescence_ior;
+        held.iridescence_thickness_minimum = desc.iridescence_thickness_minimum;
+        held.iridescence_thickness_maximum = desc.iridescence_thickness_maximum;
+        held.dispersion = desc.dispersion;
+        held.specular_color = vector(desc.specular_color);
+        held
     }
 
     fn texture(
@@ -918,28 +762,33 @@ impl Page {
     }
 
     fn release(&mut self, record: &MaterialRecord) {
-        for held in [
-            record.base_color_texture,
-            record.metallic_roughness_texture,
-            record.normal_texture,
-            record.occlusion_texture,
-            record.emissive_texture,
-            record.specular_texture,
-            record.clearcoat_texture,
-            record.clearcoat_roughness_texture,
-            record.clearcoat_normal_texture,
-            record.sheen_color_texture,
-            record.sheen_roughness_texture,
-            record.anisotropy_texture,
-            record.transmission_texture,
-            record.thickness_texture,
-            record.iridescence_texture,
-            record.iridescence_thickness_texture,
-        ] {
+        for held in record_textures(record) {
             self.release_texture(held.image);
             self.release_sampler(held.sampler);
         }
     }
+}
+
+fn record_textures(record: &MaterialRecord) -> [MaterialTextureRecord; TextureSlot::COUNT] {
+    [
+        record.base_color_texture,
+        record.metallic_roughness_texture,
+        record.normal_texture,
+        record.occlusion_texture,
+        record.emissive_texture,
+        record.specular_texture,
+        record.clearcoat_texture,
+        record.clearcoat_roughness_texture,
+        record.clearcoat_normal_texture,
+        record.sheen_color_texture,
+        record.sheen_roughness_texture,
+        record.anisotropy_texture,
+        record.transmission_texture,
+        record.thickness_texture,
+        record.iridescence_texture,
+        record.iridescence_thickness_texture,
+        record.specular_color_texture,
+    ]
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -952,7 +801,8 @@ struct ShadowTexture {
 
 impl ShadowTexture {
     fn of(desc: &MaterialDesc) -> Self {
-        let (coordinate, (placement, rotation)) = match &desc.base_color_image {
+        let base = desc.images[TextureSlot::BaseColor.index()].as_ref();
+        let (coordinate, (placement, rotation)) = match base {
             Some(image) => (image.coordinate.index(), image.transform.record()),
             None => (
                 TextureCoordinate::First.index(),
@@ -960,10 +810,7 @@ impl ShadowTexture {
             ),
         };
         Self {
-            image: desc
-                .base_color_image
-                .as_ref()
-                .map(|image| image.texture.range()),
+            image: base.map(|image| image.texture.range()),
             coordinate,
             placement: [
                 placement.x.to_bits(),
@@ -1005,7 +852,10 @@ impl ShadowMaterial {
 }
 
 fn shadow_texture_of(desc: &MaterialDesc) -> Option<(Texture, u64)> {
-    let texture = desc.base_color_image.as_ref()?.texture.clone();
+    let texture = desc.images[TextureSlot::BaseColor.index()]
+        .as_ref()?
+        .texture
+        .clone();
     let revision = texture.revision();
     Some((texture, revision))
 }
@@ -1326,95 +1176,18 @@ impl MaterialLibrary {
     }
 
     fn validate(&self, desc: &MaterialDesc) {
-        assert!(
-            desc.base_color_image
-                .as_ref()
-                .is_none_or(|image| image.texture.format() == TextureFormat::Rgba8UnormSrgb),
-            "a material samples a base color image of another format",
-        );
-        assert!(
-            desc.emissive_image
-                .as_ref()
-                .is_none_or(|image| image.texture.format() == TextureFormat::Rgba8UnormSrgb),
-            "a material samples an emissive image of another format",
-        );
-        assert!(
-            desc.metallic_roughness_image
-                .as_ref()
-                .is_none_or(|image| image.texture.format() == TextureFormat::Rgba8Unorm),
-            "a material samples a metallic roughness image of another format",
-        );
-        assert!(
-            desc.normal_image
-                .as_ref()
-                .is_none_or(|image| image.texture.format() == TextureFormat::Rgba8Unorm),
-            "a material samples a normal image of another format",
-        );
-        assert!(
-            desc.occlusion_image
-                .as_ref()
-                .is_none_or(|image| image.texture.format() == TextureFormat::Rgba8Unorm),
-            "a material samples an occlusion image of another format",
-        );
-        assert!(
-            desc.sheen_color_image
-                .as_ref()
-                .is_none_or(|image| image.texture.format() == TextureFormat::Rgba8UnormSrgb),
-            "a material samples a sheen color image of another format",
-        );
-        assert!(
-            desc.specular_color_image
-                .as_ref()
-                .is_none_or(|image| image.texture.format() == TextureFormat::Rgba8UnormSrgb),
-            "a material samples a specular color image of another format",
-        );
-        for (image, name) in [
-            (
-                &desc.specular_image,
-                "a material samples a specular image of another format",
-            ),
-            (
-                &desc.clearcoat_image,
-                "a material samples a clearcoat image of another format",
-            ),
-            (
-                &desc.clearcoat_roughness_image,
-                "a material samples a clearcoat roughness image of another format",
-            ),
-            (
-                &desc.clearcoat_normal_image,
-                "a material samples a clearcoat normal image of another format",
-            ),
-            (
-                &desc.sheen_roughness_image,
-                "a material samples a sheen roughness image of another format",
-            ),
-            (
-                &desc.anisotropy_image,
-                "a material samples an anisotropy image of another format",
-            ),
-            (
-                &desc.transmission_image,
-                "a material samples a transmission image of another format",
-            ),
-            (
-                &desc.thickness_image,
-                "a material samples a thickness image of another format",
-            ),
-            (
-                &desc.iridescence_image,
-                "a material samples an iridescence image of another format",
-            ),
-            (
-                &desc.iridescence_thickness_image,
-                "a material samples an iridescence thickness image of another format",
-            ),
-        ] {
+        for slot in TextureSlot::ALL {
+            let expected = if slot.srgb() {
+                TextureFormat::Rgba8UnormSrgb
+            } else {
+                TextureFormat::Rgba8Unorm
+            };
             assert!(
-                image
+                desc.images[slot.index()]
                     .as_ref()
-                    .is_none_or(|image| image.texture.format() == TextureFormat::Rgba8Unorm),
-                "{name}",
+                    .is_none_or(|image| image.texture.format() == expected),
+                "a material samples a {} image of another format",
+                slot.name(),
             );
         }
         assert!(
@@ -2029,5 +1802,16 @@ fn vector(value: Vec3) -> Fvec4 {
         y: value.y,
         z: value.z,
         w: 0.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn material_image_table_covers_every_texture_slot() {
+        assert_eq!(IMAGE_SLOTS, TextureSlot::COUNT as u32);
+        assert_eq!(IMAGE_SLOTS, 17);
     }
 }

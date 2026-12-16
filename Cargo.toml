@@ -39,12 +39,12 @@ dome-animation = { version = "0.1.1", path = "crates/dome-animation" }
 dome-app = { version = "0.1.1", path = "crates/dome-app" }
 dome-asset = { version = "0.1.1", path = "crates/dome-asset" }
 dome-audio = { version = "0.1.1", path = "crates/dome-audio" }
-dome-derive = { version = "0.1.1", path = "crates/dome-derive" }
 dome-ecs = { version = "0.1.1", path = "crates/dome-ecs" }
 dome-gltf = { version = "0.1.1", path = "crates/dome-gltf" }
 dome-gpu = { version = "0.1.1", path = "crates/dome-gpu" }
 dome-image = { version = "0.1.1", path = "crates/dome-image" }
 dome-math = { version = "0.1.1", path = "crates/dome-math" }
+dome-material = { version = "0.1.1", path = "crates/dome-material" }
 dome-physics = { version = "0.1.1", path = "crates/dome-physics" }
 dome-render = { version = "0.1.1", path = "crates/dome-render" }
 dome-scene = { version = "0.1.1", path = "crates/dome-scene" }

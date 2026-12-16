@@ -68,7 +68,8 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     fields: &[
         ComponentField::default("other", FieldDefault::Text(""))
             .text()
-            .reference(ReferenceKind::Node),
+            .reference(ReferenceKind::Node)
+            .allow_empty(),
         ComponentField::required("kind").text().domain("joint_kind"),
         ComponentField::required("anchor").vector(FieldRange::finite(), VectorSize::Three),
         ComponentField::required("other_anchor").vector(FieldRange::finite(), VectorSize::Three),

@@ -59,43 +59,33 @@ pub(crate) fn document(
     what: &str,
     schema: Arc<dyn Schema>,
 ) -> Result<Scene, String> {
-    let mut scene = Fields::of(Toml::parse(text, what)?, what)?;
+    let mut scene = crate::object::ObjectFields::of(
+        crate::schema::root_spec(),
+        Toml::parse(text, what)?,
+        what,
+    )?;
     let format = scene
-        .need("format")?
+        .take("format")?
         .string_value(&format!("the format of {what}"))?;
     if format != FORMAT && format != crate::prefab::FORMAT {
         return Err(format!("{what} holds the format {format}"));
     }
     let prefab = format == crate::prefab::FORMAT;
-    let models = match scene.take("models") {
-        Some(value) => read_models(value, what)?,
-        None => Vec::new(),
-    };
-    let images = images(scene.need("images")?, what)?;
-    let sounds = match scene.take("sounds") {
-        Some(value) => sounds(value, what)?,
-        None => Vec::new(),
-    };
-    let environments = match scene.take("environments") {
-        Some(value) => environments(value, what)?,
-        None => Vec::new(),
-    };
-    let meshes = meshes(scene.need("meshes")?, what)?;
-    let materials = materials(scene.need("materials")?, what)?;
-    let animations = match scene.take("animations") {
-        Some(value) => animations(value, what)?,
-        None => Vec::new(),
-    };
-    let graphs = match scene.take("graphs") {
-        Some(value) => value
-            .array_items(&format!("the graphs of {what}"))?
-            .into_iter()
-            .enumerate()
-            .map(|(index, item)| graph(item, &format!("graph {index} of {what}")))
-            .collect::<Result<Vec<GraphEntry>, String>>()?,
-        None => Vec::new(),
-    };
-    let nodes = nodes(scene.need("nodes")?, what, schema.as_ref())?;
+    let models = read_models(scene.take("models")?, what)?;
+    let images = images(scene.take("images")?, what)?;
+    let sounds = sounds(scene.take("sounds")?, what)?;
+    let environments = environments(scene.take("environments")?, what)?;
+    let meshes = meshes(scene.take("meshes")?, what)?;
+    let materials = materials(scene.take("materials")?, what)?;
+    let animations = animations(scene.take("animations")?, what)?;
+    let graphs = scene
+        .take("graphs")?
+        .array_items(&format!("the graphs of {what}"))?
+        .into_iter()
+        .enumerate()
+        .map(|(index, item)| graph(item, &format!("graph {index} of {what}")))
+        .collect::<Result<Vec<GraphEntry>, String>>()?;
+    let nodes = nodes(scene.take("nodes")?, what, schema.as_ref())?;
     scene.done()?;
     Ok(Scene {
         revision: crate::revision::next(),
@@ -511,24 +501,19 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
         "double_sided",
         &format!("the double sided flag of {what}"),
     )?;
-    let base_color_image = material_texture(&mut fields, "base_color", what)?;
     let metallic = fields
         .need("metallic")?
         .f32_value(&format!("the metallic of {what}"))?;
     let roughness = fields
         .need("roughness")?
         .f32_value(&format!("the roughness of {what}"))?;
-    let metallic_roughness_image = material_texture(&mut fields, "metallic_roughness", what)?;
-    let normal_image = material_texture(&mut fields, "normal", what)?;
     let normal_scale = fields
         .need("normal_scale")?
         .f32_value(&format!("the normal scale of {what}"))?;
-    let occlusion_image = material_texture(&mut fields, "occlusion", what)?;
     let occlusion_strength = fields
         .need("occlusion_strength")?
         .f32_value(&format!("the occlusion strength of {what}"))?;
     let emissive = vec3(fields.need("emissive")?, &format!("the emissive of {what}"))?;
-    let emissive_image = material_texture(&mut fields, "emissive", what)?;
     let emissive_strength = defaulted_f32(
         &mut fields,
         "materials",
@@ -569,11 +554,6 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
         defaulted(&mut fields, "materials", "specular_color"),
         &format!("the specular color of {what}"),
     )?;
-    let specular_image = material_texture(&mut fields, "specular", what)?;
-    let specular_color_image = material_texture(&mut fields, "specular_color", what)?;
-    let clearcoat_image = material_texture(&mut fields, "clearcoat", what)?;
-    let clearcoat_roughness_image = material_texture(&mut fields, "clearcoat_roughness", what)?;
-    let clearcoat_normal_image = material_texture(&mut fields, "clearcoat_normal", what)?;
     let clearcoat_normal_scale = defaulted_f32(
         &mut fields,
         "materials",
@@ -590,8 +570,6 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
         "sheen_roughness",
         &format!("the sheen roughness factor of {what}"),
     )?;
-    let sheen_color_image = material_texture(&mut fields, "sheen_color", what)?;
-    let sheen_roughness_image = material_texture(&mut fields, "sheen_roughness", what)?;
     let anisotropy = defaulted_f32(
         &mut fields,
         "materials",
@@ -604,7 +582,6 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
         "anisotropy_rotation",
         &format!("the anisotropy rotation of {what}"),
     )?;
-    let anisotropy_image = material_texture(&mut fields, "anisotropy", what)?;
     let ior = defaulted_f32(
         &mut fields,
         "materials",
@@ -617,14 +594,12 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
         "transmission",
         &format!("the transmission factor of {what}"),
     )?;
-    let transmission_image = material_texture(&mut fields, "transmission", what)?;
     let thickness = defaulted_f32(
         &mut fields,
         "materials",
         "thickness",
         &format!("the thickness factor of {what}"),
     )?;
-    let thickness_image = material_texture(&mut fields, "thickness", what)?;
     let attenuation_color = vec3(
         defaulted(&mut fields, "materials", "attenuation_color"),
         &format!("the attenuation color of {what}"),
@@ -641,7 +616,6 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
         "iridescence",
         &format!("the iridescence factor of {what}"),
     )?;
-    let iridescence_image = material_texture(&mut fields, "iridescence", what)?;
     let iridescence_ior = defaulted_f32(
         &mut fields,
         "materials",
@@ -660,13 +634,16 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
         "iridescence_thickness_maximum",
         &format!("the iridescence thickness maximum of {what}"),
     )?;
-    let iridescence_thickness_image = material_texture(&mut fields, "iridescence_thickness", what)?;
     let dispersion = defaulted_f32(
         &mut fields,
         "materials",
         "dispersion",
         &format!("the dispersion of {what}"),
     )?;
+    let mut textures = std::array::from_fn(|_| None);
+    for slot in dome_material::TextureSlot::ALL {
+        textures[slot.index()] = material_texture(&mut fields, slot.name(), what)?;
+    }
     fields.done()?;
     Ok(MaterialEntry::new(
         id,
@@ -676,49 +653,33 @@ fn material(value: Toml, what: &str) -> Result<MaterialEntry, String> {
             alpha_mode,
             alpha_cutoff,
             double_sided,
-            base_color_image,
+            textures,
             metallic,
             roughness,
-            metallic_roughness_image,
-            normal_image,
             normal_scale,
-            occlusion_image,
             occlusion_strength,
             emissive,
-            emissive_image,
             emissive_strength,
             dielectric,
             specular,
             specular_color,
-            specular_color_image,
-            specular_image,
             unlit,
             clearcoat,
             clearcoat_roughness,
-            clearcoat_image,
-            clearcoat_roughness_image,
-            clearcoat_normal_image,
             clearcoat_normal_scale,
             sheen_color,
             sheen_roughness,
-            sheen_color_image,
-            sheen_roughness_image,
             anisotropy,
             anisotropy_rotation,
-            anisotropy_image,
             ior,
             transmission,
-            transmission_image,
             thickness,
-            thickness_image,
             attenuation_color,
             attenuation_distance,
             iridescence,
             iridescence_ior,
             iridescence_thickness_minimum,
             iridescence_thickness_maximum,
-            iridescence_image,
-            iridescence_thickness_image,
             dispersion,
         },
     ))
@@ -958,29 +919,29 @@ mod tests {
         assert_eq!(asset.specular_color.x, 1.2);
         assert_eq!(asset.specular_color.y, 0.6);
         assert_eq!(asset.specular_color.z, 0.3);
-        assert!(asset.specular_color_image.is_some());
-        assert!(asset.specular_image.is_some());
+        assert!(asset.texture_of("specular_color").is_some());
+        assert!(asset.texture_of("specular").is_some());
         assert_eq!(asset.clearcoat, 0.8);
-        assert!(asset.clearcoat_image.is_some());
+        assert!(asset.texture_of("clearcoat").is_some());
         assert_eq!(asset.clearcoat_normal_scale, 2.0);
         assert_eq!(asset.sheen_color.y, 0.8);
         assert_eq!(asset.sheen_roughness, 0.4);
         assert_eq!(asset.anisotropy, 0.6);
         assert_eq!(asset.anisotropy_rotation, 1.5);
-        assert!(asset.anisotropy_image.is_some());
+        assert!(asset.texture_of("anisotropy").is_some());
         assert_eq!(asset.ior, 1.33);
         assert_eq!(asset.transmission, 0.9);
-        assert!(asset.transmission_image.is_some());
+        assert!(asset.texture_of("transmission").is_some());
         assert_eq!(asset.thickness, 0.25);
-        assert!(asset.thickness_image.is_some());
+        assert!(asset.texture_of("thickness").is_some());
         assert_eq!(asset.attenuation_color.y, 0.5);
         assert_eq!(asset.attenuation_distance, 0.5);
         assert_eq!(asset.iridescence, 0.9);
-        assert!(asset.iridescence_image.is_some());
+        assert!(asset.texture_of("iridescence").is_some());
         assert_eq!(asset.iridescence_ior, 1.6);
         assert_eq!(asset.iridescence_thickness_minimum, 200.0);
         assert_eq!(asset.iridescence_thickness_maximum, 800.0);
-        assert!(asset.iridescence_thickness_image.is_some());
+        assert!(asset.texture_of("iridescence_thickness").is_some());
         assert_eq!(asset.dispersion, 0.5);
     }
 

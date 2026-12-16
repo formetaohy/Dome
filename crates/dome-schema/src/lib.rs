@@ -22,7 +22,6 @@ pub use body::BodyRef;
 pub use character::CharacterRef;
 pub use collider::{ColliderRef, ShapeKind};
 pub use component::{NodeComponents, SceneComponent};
-pub use dome_derive::SceneComponent;
 pub use dome_ecs::{Entity, World};
 pub use environment::EnvironmentRef;
 pub use graph_library::GraphLibrary;

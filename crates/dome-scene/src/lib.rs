@@ -40,6 +40,7 @@ pub use component::{
     ObservedCondition, Reach, ReferenceKind, RuntimeAccess, RuntimeField, Schema,
 };
 pub use diff::diff;
+pub use dome_material::TextureSlot;
 pub use dome_render::environment::Atmosphere;
 pub use environment::{EnvironmentEntry, EnvironmentSource};
 pub use field::Axis;
@@ -57,8 +58,9 @@ pub use model::{ModelEntry, ModelExpansion};
 pub use node::{InstanceOverride, Node};
 pub use nodes::Nodes;
 pub use object::{
-    check_domain_value, check_object_fields, check_reference_id, enum_values, parse_enum_field,
-    parse_optional_enum_field, parse_reference_field,
+    ObjectFields, ObjectSpec, check_domain_value, check_field_value, check_object_fields,
+    check_reference_id, enum_values, parse_enum_field, parse_optional_enum_field,
+    parse_reference_field,
 };
 pub use reference::{
     AnimationId, AudioBusId, EnvironmentId, GraphId, ImageId, MaterialId, MeshId, ModelId, NodeId,

@@ -177,10 +177,7 @@ impl Registry {
             Some(Axis::Z) => format!("{name}.{field}.z"),
         };
         crate::validate::check_field(
-            runtime.kind,
-            runtime.range,
-            runtime.domain,
-            runtime.references,
+            &runtime.metadata(),
             value,
             axis,
             &format!("the runtime property {property}"),

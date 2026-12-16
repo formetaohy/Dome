@@ -26,10 +26,12 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
     fields: &[
         ComponentField::default("parent", FieldDefault::Text(""))
             .text()
-            .reference(ReferenceKind::AudioBus),
+            .reference(ReferenceKind::AudioBus)
+            .allow_empty(),
         ComponentField::default("send", FieldDefault::Text(""))
             .text()
-            .reference(ReferenceKind::AudioBus),
+            .reference(ReferenceKind::AudioBus)
+            .allow_empty(),
         ComponentField::required("gain_db").number(FieldRange::between(-60.0, 12.0)),
         ComponentField::required("mute").boolean(),
         ComponentField::required("send_db").number(FieldRange::between(-60.0, 0.0)),

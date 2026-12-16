@@ -145,10 +145,7 @@ mod tests {
         let near = SPEC.field("near").expect("the camera spec holds its near");
         assert!(
             crate::validate::check_field(
-                near.kind,
-                near.range,
-                near.domain,
-                near.references,
+                &near.metadata(),
                 &Value::Number(minimum),
                 None,
                 "the camera near",
@@ -157,10 +154,7 @@ mod tests {
         );
         assert!(
             crate::validate::check_field(
-                near.kind,
-                near.range,
-                near.domain,
-                near.references,
+                &near.metadata(),
                 &Value::Number(minimum * 0.5),
                 None,
                 "the camera near",

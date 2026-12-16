@@ -14,4 +14,5 @@ dome-animation = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 dome-image = { workspace = true }
+dome-material = { workspace = true }
 dome-math = { workspace = true }

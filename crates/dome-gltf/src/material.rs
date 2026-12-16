@@ -2,6 +2,7 @@ use crate::document::{
     Document, Extensions, NormalTextureInfo, TextureInfo, TextureTransform as Spec,
 };
 use crate::texture::Texture;
+use dome_material::TextureSlot as Slot;
 use dome_math::{Vec2, Vec3};
 
 const TEXTURE_TRANSFORM: &str = "KHR_texture_transform";
@@ -168,73 +169,43 @@ pub struct Material {
     pub alpha_mode: AlphaMode,
     pub alpha_cutoff: f32,
     pub double_sided: bool,
-    pub base_color_texture: Option<TextureSlot>,
+    pub textures: [Option<TextureSlot>; Slot::COUNT],
     pub metallic: f32,
     pub roughness: f32,
-    pub metallic_roughness_texture: Option<TextureSlot>,
-    pub normal_texture: Option<TextureSlot>,
     pub normal_scale: f32,
-    pub occlusion_texture: Option<TextureSlot>,
     pub occlusion_strength: f32,
     pub emissive: Vec3,
-    pub emissive_texture: Option<TextureSlot>,
     pub emissive_strength: f32,
     pub dielectric: f32,
     pub specular: f32,
     pub specular_color: Vec3,
-    pub specular_color_texture: Option<TextureSlot>,
-    pub specular_texture: Option<TextureSlot>,
     pub unlit: bool,
     pub clearcoat: f32,
     pub clearcoat_roughness: f32,
-    pub clearcoat_texture: Option<TextureSlot>,
-    pub clearcoat_roughness_texture: Option<TextureSlot>,
-    pub clearcoat_normal_texture: Option<TextureSlot>,
     pub clearcoat_normal_scale: f32,
     pub sheen_color: Vec3,
     pub sheen_roughness: f32,
-    pub sheen_color_texture: Option<TextureSlot>,
-    pub sheen_roughness_texture: Option<TextureSlot>,
     pub anisotropy: f32,
     pub anisotropy_rotation: f32,
-    pub anisotropy_texture: Option<TextureSlot>,
     pub ior: f32,
     pub transmission: f32,
-    pub transmission_texture: Option<TextureSlot>,
     pub thickness: f32,
-    pub thickness_texture: Option<TextureSlot>,
     pub attenuation_color: Vec3,
     pub attenuation_distance: f32,
     pub iridescence: f32,
-    pub iridescence_texture: Option<TextureSlot>,
     pub iridescence_ior: f32,
     pub iridescence_thickness_minimum: f32,
     pub iridescence_thickness_maximum: f32,
-    pub iridescence_thickness_texture: Option<TextureSlot>,
     pub dispersion: f32,
 }
 
 impl Material {
-    pub fn slots(&self) -> [Option<TextureSlot>; 17] {
-        [
-            self.base_color_texture,
-            self.metallic_roughness_texture,
-            self.normal_texture,
-            self.occlusion_texture,
-            self.emissive_texture,
-            self.specular_texture,
-            self.clearcoat_texture,
-            self.clearcoat_roughness_texture,
-            self.clearcoat_normal_texture,
-            self.sheen_color_texture,
-            self.sheen_roughness_texture,
-            self.anisotropy_texture,
-            self.transmission_texture,
-            self.thickness_texture,
-            self.iridescence_texture,
-            self.iridescence_thickness_texture,
-            self.specular_color_texture,
-        ]
+    pub fn texture(&self, slot: Slot) -> Option<TextureSlot> {
+        self.textures[slot.index()]
+    }
+
+    pub fn slots(&self) -> [Option<TextureSlot>; Slot::COUNT] {
+        self.textures
     }
 
     pub fn coordinates(&self) -> [bool; 2] {
@@ -248,7 +219,7 @@ impl Material {
 
 pub(crate) fn build(
     document: &Document,
-    textures: &[Texture],
+    sources: &[Texture],
     what: &str,
 ) -> Result<Vec<Material>, String> {
     document
@@ -274,13 +245,14 @@ pub(crate) fn build(
             if !alpha_cutoff.is_finite() || alpha_cutoff < 0.0 {
                 return Err(format!("{held} holds the alpha cutoff {alpha_cutoff}"));
             }
-            let base_color_texture = pbr
+            let mut slots = [None; Slot::COUNT];
+            slots[Slot::BaseColor.index()] = pbr
                 .and_then(|pbr| pbr.base_color_texture.as_ref())
-                .map(|info| slot(info, textures, &held))
+                .map(|info| slot(info, sources, &held))
                 .transpose()?;
-            let metallic_roughness_texture = pbr
+            slots[Slot::MetallicRoughness.index()] = pbr
                 .and_then(|pbr| pbr.metallic_roughness_texture.as_ref())
-                .map(|info| slot(info, textures, &held))
+                .map(|info| slot(info, sources, &held))
                 .transpose()?;
             let metallic = pbr.and_then(|pbr| pbr.metallic_factor).unwrap_or(1.0);
             let roughness = pbr.and_then(|pbr| pbr.roughness_factor).unwrap_or(1.0);
@@ -290,10 +262,10 @@ pub(crate) fn build(
             if !(0.0..=1.0).contains(&roughness) {
                 return Err(format!("{held} holds roughness {roughness}"));
             }
-            let normal_texture = material
+            slots[Slot::Normal.index()] = material
                 .normal_texture
                 .as_ref()
-                .map(|info| slot(&info.info, textures, &held))
+                .map(|info| slot(&info.info, sources, &held))
                 .transpose()?;
             let normal_scale = material
                 .normal_texture
@@ -303,10 +275,10 @@ pub(crate) fn build(
             if !normal_scale.is_finite() {
                 return Err(format!("{held} holds normal scale {normal_scale}"));
             }
-            let occlusion_texture = material
+            slots[Slot::Occlusion.index()] = material
                 .occlusion_texture
                 .as_ref()
-                .map(|info| slot(&info.info, textures, &held))
+                .map(|info| slot(&info.info, sources, &held))
                 .transpose()?;
             let occlusion_strength = material
                 .occlusion_texture
@@ -322,61 +294,45 @@ pub(crate) fn build(
             if !emissive.iter().all(|value| (0.0..=1.0).contains(value)) {
                 return Err(format!("{held} emits the light {emissive:?}"));
             }
-            let emissive_texture = material
+            slots[Slot::Emissive.index()] = material
                 .emissive_texture
                 .as_ref()
-                .map(|info| slot(info, textures, &held))
+                .map(|info| slot(info, sources, &held))
                 .transpose()?;
-            let held_ext = extensions(material, textures, &held)?;
+            let held_ext = extensions(material, &mut slots, sources, &held)?;
             Ok(Material {
                 base_color: Vec3::new(base_color[0], base_color[1], base_color[2]),
                 alpha: base_color[3],
                 alpha_mode,
                 alpha_cutoff,
                 double_sided: material.double_sided.unwrap_or(false),
-                base_color_texture,
+                textures: slots,
                 metallic,
                 roughness,
-                metallic_roughness_texture,
-                normal_texture,
                 normal_scale,
-                occlusion_texture,
                 occlusion_strength,
                 emissive: Vec3::new(emissive[0], emissive[1], emissive[2]),
-                emissive_texture,
                 emissive_strength: held_ext.strength,
                 dielectric: held_ext.dielectric,
                 specular: held_ext.specular,
                 specular_color: held_ext.specular_color,
-                specular_color_texture: held_ext.specular_color_texture,
-                specular_texture: held_ext.specular_texture,
                 unlit: held_ext.unlit,
                 clearcoat: held_ext.clearcoat,
                 clearcoat_roughness: held_ext.clearcoat_roughness,
-                clearcoat_texture: held_ext.clearcoat_texture,
-                clearcoat_roughness_texture: held_ext.clearcoat_roughness_texture,
-                clearcoat_normal_texture: held_ext.clearcoat_normal_texture,
                 clearcoat_normal_scale: held_ext.clearcoat_normal_scale,
                 sheen_color: held_ext.sheen_color,
                 sheen_roughness: held_ext.sheen_roughness,
-                sheen_color_texture: held_ext.sheen_color_texture,
-                sheen_roughness_texture: held_ext.sheen_roughness_texture,
                 anisotropy: held_ext.anisotropy,
                 anisotropy_rotation: held_ext.anisotropy_rotation,
-                anisotropy_texture: held_ext.anisotropy_texture,
                 ior: held_ext.ior,
                 transmission: held_ext.transmission,
-                transmission_texture: held_ext.transmission_texture,
                 thickness: held_ext.thickness,
-                thickness_texture: held_ext.thickness_texture,
                 attenuation_color: held_ext.attenuation_color,
                 attenuation_distance: held_ext.attenuation_distance,
                 iridescence: held_ext.iridescence,
-                iridescence_texture: held_ext.iridescence_texture,
                 iridescence_ior: held_ext.iridescence_ior,
                 iridescence_thickness_minimum: held_ext.iridescence_thickness_minimum,
                 iridescence_thickness_maximum: held_ext.iridescence_thickness_maximum,
-                iridescence_thickness_texture: held_ext.iridescence_thickness_texture,
                 dispersion: held_ext.dispersion,
             })
         })
@@ -388,7 +344,6 @@ struct Resolved {
     dielectric: f32,
     specular: f32,
     specular_color: Vec3,
-    specular_color_texture: Option<TextureSlot>,
     unlit: bool,
     clearcoat: f32,
     clearcoat_roughness: f32,
@@ -402,21 +357,10 @@ struct Resolved {
     thickness: f32,
     attenuation_color: Vec3,
     attenuation_distance: f32,
-    specular_texture: Option<TextureSlot>,
-    clearcoat_texture: Option<TextureSlot>,
-    clearcoat_roughness_texture: Option<TextureSlot>,
-    clearcoat_normal_texture: Option<TextureSlot>,
-    sheen_color_texture: Option<TextureSlot>,
-    sheen_roughness_texture: Option<TextureSlot>,
-    anisotropy_texture: Option<TextureSlot>,
-    transmission_texture: Option<TextureSlot>,
-    thickness_texture: Option<TextureSlot>,
     iridescence: f32,
     iridescence_ior: f32,
     iridescence_thickness_minimum: f32,
     iridescence_thickness_maximum: f32,
-    iridescence_texture: Option<TextureSlot>,
-    iridescence_thickness_texture: Option<TextureSlot>,
     dispersion: f32,
 }
 
@@ -427,7 +371,6 @@ impl Default for Resolved {
             dielectric: 0.04,
             specular: 1.0,
             specular_color: Vec3::ONE,
-            specular_color_texture: None,
             unlit: false,
             clearcoat: 0.0,
             clearcoat_roughness: 0.0,
@@ -436,26 +379,15 @@ impl Default for Resolved {
             sheen_roughness: 0.0,
             anisotropy: 0.0,
             anisotropy_rotation: 0.0,
-            specular_texture: None,
-            clearcoat_texture: None,
-            clearcoat_roughness_texture: None,
-            clearcoat_normal_texture: None,
-            sheen_color_texture: None,
-            sheen_roughness_texture: None,
-            anisotropy_texture: None,
             ior: 1.5,
             transmission: 0.0,
             thickness: 0.0,
             attenuation_color: Vec3::ONE,
             attenuation_distance: f32::INFINITY,
-            transmission_texture: None,
-            thickness_texture: None,
             iridescence: 0.0,
             iridescence_ior: 1.3,
             iridescence_thickness_minimum: 100.0,
             iridescence_thickness_maximum: 400.0,
-            iridescence_texture: None,
-            iridescence_thickness_texture: None,
             dispersion: 0.0,
         }
     }
@@ -470,7 +402,8 @@ fn unit(value: f32, what: &str, name: &str) -> Result<f32, String> {
 
 fn extensions(
     material: &crate::document::Material,
-    textures: &[Texture],
+    slots: &mut [Option<TextureSlot>; Slot::COUNT],
+    sources: &[Texture],
     what: &str,
 ) -> Result<Resolved, String> {
     let mut held = Resolved::default();
@@ -522,15 +455,15 @@ fn extensions(
             "dielectric",
         )?;
         held.dielectric = ratio * ratio * dielectric_factor;
-        held.specular_texture = specular
+        slots[Slot::Specular.index()] = specular
             .specular_texture
             .as_ref()
-            .map(|info| slot(info, textures, what))
+            .map(|info| slot(info, sources, what))
             .transpose()?;
-        held.specular_color_texture = specular
+        slots[Slot::SpecularColor.index()] = specular
             .specular_color_texture
             .as_ref()
-            .map(|info| slot(info, textures, what))
+            .map(|info| slot(info, sources, what))
             .transpose()?;
     }
     if let Some(clearcoat) = extensions
@@ -554,20 +487,20 @@ fn extensions(
                 held.clearcoat_normal_scale
             ));
         }
-        held.clearcoat_texture = clearcoat
+        slots[Slot::Clearcoat.index()] = clearcoat
             .clearcoat_texture
             .as_ref()
-            .map(|info| slot(info, textures, what))
+            .map(|info| slot(info, sources, what))
             .transpose()?;
-        held.clearcoat_roughness_texture = clearcoat
+        slots[Slot::ClearcoatRoughness.index()] = clearcoat
             .clearcoat_roughness_texture
             .as_ref()
-            .map(|info| slot(info, textures, what))
+            .map(|info| slot(info, sources, what))
             .transpose()?;
-        held.clearcoat_normal_texture = clearcoat
+        slots[Slot::ClearcoatNormal.index()] = clearcoat
             .clearcoat_normal_texture
             .as_ref()
-            .map(|info| slot(&info.info, textures, what))
+            .map(|info| slot(&info.info, sources, what))
             .transpose()?;
     }
     if let Some(sheen) = extensions
@@ -584,15 +517,15 @@ fn extensions(
             what,
             "sheen roughness",
         )?;
-        held.sheen_color_texture = sheen
+        slots[Slot::SheenColor.index()] = sheen
             .sheen_color_texture
             .as_ref()
-            .map(|info| slot(info, textures, what))
+            .map(|info| slot(info, sources, what))
             .transpose()?;
-        held.sheen_roughness_texture = sheen
+        slots[Slot::SheenRoughness.index()] = sheen
             .sheen_roughness_texture
             .as_ref()
-            .map(|info| slot(info, textures, what))
+            .map(|info| slot(info, sources, what))
             .transpose()?;
     }
     if let Some(anisotropy) = extensions
@@ -611,10 +544,10 @@ fn extensions(
                 held.anisotropy_rotation
             ));
         }
-        held.anisotropy_texture = anisotropy
+        slots[Slot::Anisotropy.index()] = anisotropy
             .anisotropy_texture
             .as_ref()
-            .map(|info| slot(info, textures, what))
+            .map(|info| slot(info, sources, what))
             .transpose()?;
     }
     if let Some(transmission) = extensions
@@ -626,10 +559,10 @@ fn extensions(
             what,
             "transmission",
         )?;
-        held.transmission_texture = transmission
+        slots[Slot::Transmission.index()] = transmission
             .transmission_texture
             .as_ref()
-            .map(|info| slot(info, textures, what))
+            .map(|info| slot(info, sources, what))
             .transpose()?;
     }
     if let Some(volume) = extensions
@@ -655,10 +588,10 @@ fn extensions(
             return Err(format!("{what} holds the attenuation color {color:?}"));
         }
         held.attenuation_color = Vec3::new(color[0], color[1], color[2]);
-        held.thickness_texture = volume
+        slots[Slot::Thickness.index()] = volume
             .thickness_texture
             .as_ref()
-            .map(|info| slot(info, textures, what))
+            .map(|info| slot(info, sources, what))
             .transpose()?;
     }
     if let Some(iridescence) = extensions
@@ -695,15 +628,15 @@ fn extensions(
                 return Err(format!("{what} holds the {name} {value}"));
             }
         }
-        held.iridescence_texture = iridescence
+        slots[Slot::Iridescence.index()] = iridescence
             .iridescence_texture
             .as_ref()
-            .map(|info| slot(info, textures, what))
+            .map(|info| slot(info, sources, what))
             .transpose()?;
-        held.iridescence_thickness_texture = iridescence
+        slots[Slot::IridescenceThickness.index()] = iridescence
             .iridescence_thickness_texture
             .as_ref()
-            .map(|info| slot(info, textures, what))
+            .map(|info| slot(info, sources, what))
             .transpose()?;
     }
     if let Some(dispersion) = extensions

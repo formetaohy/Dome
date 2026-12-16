@@ -59,7 +59,8 @@ pub(crate) static SPEC: ComponentSpec = ComponentSpec {
             .domain("collider_shape"),
         ComponentField::default("mesh", FieldDefault::Text(""))
             .text()
-            .reference(ReferenceKind::Mesh),
+            .reference(ReferenceKind::Mesh)
+            .allow_empty(),
         ComponentField::required("radius").number(FieldRange::positive()),
         ComponentField::required("half_extents").vector(FieldRange::positive(), VectorSize::Three),
         ComponentField::required("half_height").number(FieldRange::non_negative()),

@@ -442,6 +442,7 @@ dependencies = [
  "dome-audio",
  "dome-gltf",
  "dome-image",
+ "dome-material",
  "dome-math",
  "dome-physics",
  "dome-render",
@@ -474,15 +475,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dome-derive"
-version = "0.1.1"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "dome-ecs"
 version = "0.1.1"
 dependencies = [
@@ -495,6 +487,7 @@ version = "0.1.1"
 dependencies = [
  "dome-animation",
  "dome-image",
+ "dome-material",
  "dome-math",
  "serde",
  "serde_json",
@@ -520,6 +513,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dome-material"
+version = "0.1.1"
+dependencies = [
+ "dome-image",
+]
+
+[[package]]
 name = "dome-math"
 version = "0.1.1"
 
@@ -542,6 +542,7 @@ dependencies = [
  "dome-animation",
  "dome-ecs",
  "dome-gpu",
+ "dome-material",
  "dome-math",
  "half",
  "naga",
@@ -554,6 +555,7 @@ version = "0.1.1"
 dependencies = [
  "dome-animation",
  "dome-gltf",
+ "dome-material",
  "dome-math",
  "dome-render",
  "dome-toml",
@@ -565,7 +567,6 @@ version = "0.1.1"
 dependencies = [
  "dome-animation",
  "dome-audio",
- "dome-derive",
  "dome-ecs",
  "dome-gltf",
  "dome-math",

@@ -769,27 +769,12 @@ impl Staging {
             .emissive(asset.emissive)
             .emissive_strength(asset.emissive_strength);
         let modes = image_modes(entry);
-        for (at, (held, (_, color))) in asset.textures().into_iter().zip(modes).enumerate() {
+        for (slot, (held, (_, color))) in dome_material::TextureSlot::ALL
+            .into_iter()
+            .zip(asset.textures().into_iter().zip(modes))
+        {
             if let Some(image) = self.material_texture(library, renderer, held.as_ref(), color)? {
-                desc = match at {
-                    0 => desc.base_color_image(image),
-                    1 => desc.metallic_roughness_image(image),
-                    2 => desc.normal_image(image),
-                    3 => desc.occlusion_image(image),
-                    4 => desc.emissive_image(image),
-                    5 => desc.specular_image(image),
-                    6 => desc.clearcoat_image(image),
-                    7 => desc.clearcoat_roughness_image(image),
-                    8 => desc.clearcoat_normal_image(image),
-                    9 => desc.sheen_color_image(image),
-                    10 => desc.sheen_roughness_image(image),
-                    11 => desc.anisotropy_image(image),
-                    12 => desc.transmission_image(image),
-                    13 => desc.thickness_image(image),
-                    14 => desc.iridescence_image(image),
-                    15 => desc.iridescence_thickness_image(image),
-                    _ => desc.specular_color_image(image),
-                };
+                desc = desc.image(slot, image);
             }
         }
         Ok(desc)

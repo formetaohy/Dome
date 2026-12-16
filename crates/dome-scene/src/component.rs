@@ -115,6 +115,7 @@ pub struct RuntimeField {
     pub range: Option<FieldRange>,
     pub domain: Option<&'static str>,
     pub references: &'static [ReferenceKind],
+    pub allow_empty: bool,
 }
 
 impl RuntimeField {
@@ -126,6 +127,7 @@ impl RuntimeField {
             range: Some(range),
             domain: None,
             references: &[],
+            allow_empty: false,
         }
     }
 
@@ -137,6 +139,7 @@ impl RuntimeField {
             range: Some(range),
             domain: None,
             references: &[],
+            allow_empty: false,
         }
     }
 
@@ -148,6 +151,7 @@ impl RuntimeField {
             range: None,
             domain: None,
             references: &[],
+            allow_empty: false,
         }
     }
 
@@ -159,6 +163,7 @@ impl RuntimeField {
             range: None,
             domain: None,
             references: &[],
+            allow_empty: false,
         }
     }
 
@@ -175,6 +180,7 @@ impl RuntimeField {
             range: Some(range),
             domain: None,
             references: &[],
+            allow_empty: false,
         }
     }
 
@@ -186,6 +192,7 @@ impl RuntimeField {
             range: None,
             domain: None,
             references: &[],
+            allow_empty: false,
         }
     }
 
@@ -201,6 +208,7 @@ impl RuntimeField {
             range: None,
             domain: None,
             references: &[],
+            allow_empty: false,
         }
     }
 
@@ -274,6 +282,22 @@ impl RuntimeField {
         self
     }
 
+    pub const fn allow_empty(mut self) -> Self {
+        self.allow_empty = true;
+        self
+    }
+
+    pub fn metadata(&self) -> FieldMetadata<'static> {
+        FieldMetadata {
+            name: self.pattern,
+            kind: self.kind,
+            range: self.range,
+            domain: self.domain,
+            references: self.references,
+            allow_empty: self.allow_empty,
+        }
+    }
+
     pub fn matches(&self, field: &str) -> bool {
         match self.pattern.strip_suffix(".*") {
             Some(prefix) => field
@@ -327,6 +351,7 @@ pub struct ComponentField {
     pub kind: FieldType,
     pub range: Option<FieldRange>,
     pub references: &'static [ReferenceKind],
+    pub allow_empty: bool,
 }
 
 impl ComponentField {
@@ -338,6 +363,7 @@ impl ComponentField {
             kind: FieldType::Text,
             range: None,
             references: &[],
+            allow_empty: false,
         }
     }
 
@@ -356,6 +382,7 @@ impl ComponentField {
             kind,
             range: None,
             references: &[],
+            allow_empty: false,
         }
     }
 
@@ -421,6 +448,7 @@ impl ComponentField {
             kind: self.kind,
             range: self.range,
             references: self.references,
+            allow_empty: self.allow_empty,
         }
     }
 
@@ -429,9 +457,32 @@ impl ComponentField {
         self
     }
 
+    pub const fn allow_empty(mut self) -> Self {
+        self.allow_empty = true;
+        self
+    }
+
+    pub fn metadata(&self) -> FieldMetadata<'static> {
+        FieldMetadata {
+            name: self.name,
+            kind: self.kind,
+            range: self.range,
+            domain: self.domain,
+            references: self.references,
+            allow_empty: self.allow_empty,
+        }
+    }
+
     pub fn check_value(&self, value: &Toml, what: &str) -> Result<(), String> {
-        self.kind
-            .check_value(value, self.range, &format!("the {} of {what}", self.name))
+        let field_what = format!("the {} of {what}", self.name);
+        self.kind.check_value(value, self.range, &field_what)?;
+        if self.kind.same_kind(FieldType::Text) && !self.allow_empty {
+            let text = value.clone().string_value(&field_what)?;
+            if text.trim().is_empty() {
+                return Err(format!("{field_what} holds no text"));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -519,14 +570,7 @@ impl ComponentSpec {
     }
 
     pub fn field_metadata(&self, field: &ComponentField) -> FieldMetadata<'static> {
-        FieldMetadata {
-            name: field.name,
-            kind: field.kind,
-            range: field.range,
-            domain: field.domain,
-            references: field.references,
-            allow_empty: false,
-        }
+        field.metadata()
     }
 
     fn held(&self, field: &str, kind: FieldType) -> &'static ComponentField {
@@ -633,7 +677,14 @@ impl ComponentSpec {
                     .clone()
                     .string_value(&format!("the {} of {what}", field.name))?;
                 if id.is_empty() {
-                    continue;
+                    if field.allow_empty {
+                        continue;
+                    }
+                    return Err(format!(
+                        "the {} of {what} holds no {} id",
+                        field.name,
+                        kind.name(),
+                    ));
                 }
                 if !crate::valid_id(&id) {
                     return Err(format!(
@@ -680,24 +731,10 @@ impl ComponentSpec {
 
     pub fn observed_field(&self, name: &str) -> Option<FieldMetadata<'static>> {
         if let Some(held) = self.field(name) {
-            return Some(FieldMetadata {
-                name: held.name,
-                kind: held.kind,
-                range: held.range,
-                domain: held.domain,
-                references: held.references,
-                allow_empty: false,
-            });
+            return Some(held.metadata());
         }
         if let Some(held) = self.runtime_fields.iter().find(|held| held.pattern == name) {
-            return Some(FieldMetadata {
-                name: held.pattern,
-                kind: held.kind,
-                range: held.range,
-                domain: held.domain,
-                references: held.references,
-                allow_empty: false,
-            });
+            return Some(held.metadata());
         }
         self.observed_derived
             .iter()

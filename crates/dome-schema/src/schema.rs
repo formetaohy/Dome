@@ -352,7 +352,7 @@ impl Registry {
                             range: field.range,
                             domain: field.domain,
                             references: field.references,
-                            allow_empty: false,
+                            allow_empty: field.allow_empty,
                         }))
                     {
                         let key = match suffix {
@@ -2091,5 +2091,87 @@ mod tests {
         let skill = find("skin");
         let references = metadata_map(&skill, "observed_references");
         assert_eq!(list(field(&references, "skin")), ["skin"]);
+    }
+
+    #[test]
+    fn schema_declares_nullable_component_references() {
+        let registry = Registry::default();
+        let document = registry.schema();
+        let fields = document.object_fields("the schema").unwrap();
+        let components = field(&fields, "components")
+            .array_items("the components")
+            .unwrap()
+            .into_iter()
+            .map(|component| component.object_fields("a component").unwrap())
+            .collect::<Vec<_>>();
+        let expected: &[(&str, &[&str])] = &[
+            ("audio_bus", &["parent", "send"]),
+            ("audio_source", &["bus"]),
+            ("collider", &["mesh"]),
+            ("joint", &["other"]),
+        ];
+        for component in &components {
+            let name = field(component, "name").string_value("name").unwrap();
+            let allow_empty = field(component, "allow_empty")
+                .object_fields("allow empty")
+                .unwrap();
+            let held = allow_empty
+                .iter()
+                .map(|(key, _)| key.as_str())
+                .collect::<Vec<_>>();
+            let wanted = expected
+                .iter()
+                .find(|(component, _)| *component == name)
+                .map_or(&[][..], |(_, fields)| *fields);
+            assert_eq!(held, wanted, "{name} declares its nullable references");
+            for (_, value) in &allow_empty {
+                assert!(value.clone().boolean_value("allow empty").unwrap());
+            }
+        }
+        let find = |name: &str| {
+            components
+                .iter()
+                .find(|component| field(component, "name").string_value("name").unwrap() == name)
+                .unwrap_or_else(|| panic!("the schema lists {name}"))
+                .clone()
+        };
+        let observed = |name: &str| {
+            metadata_map(&find(name), "observed_allow_empty")
+                .iter()
+                .map(|(key, _)| key.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(observed("audio_bus"), ["parent", "send"]);
+        assert_eq!(observed("audio_source"), ["bus"]);
+        assert_eq!(observed("joint"), ["other"]);
+        assert!(observed("collider").is_empty());
+    }
+
+    #[test]
+    fn parsing_rejects_empty_non_nullable_component_references() {
+        use dome_scene::Schema;
+        let registry = Registry::default();
+        let toml = Toml::parse(
+            "sound = \"\"\ngain = 1.0\nlooping = false\nspatial = false\nmin_distance = 1.0\nmax_distance = 50.0\npitch = 1.0\nautoplay = true\n",
+            "the component",
+        )
+        .unwrap();
+        let Err(error) = registry.parse("audio_source", toml, "the component") else {
+            panic!("a required reference rejects the empty id");
+        };
+        assert!(error.contains("sound"), "{error}");
+        let toml = Toml::parse(
+            "gain_db = 0.0\nmute = false\nsend_db = 0.0\nparent = \"\"\nsend = \"\"\n",
+            "the component",
+        )
+        .unwrap();
+        let component = registry
+            .parse("audio_bus", toml, "the component")
+            .expect("a nullable reference accepts the empty id");
+        let observed = component.observed().object_fields("the audio bus").unwrap();
+        assert_eq!(
+            field(&observed, "parent").string_value("parent").unwrap(),
+            "",
+        );
     }
 }

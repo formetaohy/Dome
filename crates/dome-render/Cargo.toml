@@ -16,6 +16,7 @@ half = { workspace = true }
 dome-animation = { workspace = true }
 dome-ecs = { workspace = true }
 dome-gpu = { workspace = true }
+dome-material = { workspace = true }
 dome-math = { workspace = true }
 
 [build-dependencies]

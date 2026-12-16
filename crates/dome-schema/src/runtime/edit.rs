@@ -239,5 +239,15 @@ mod tests {
             read_runtime_property(&world, &registry, "hero", "probe.target"),
             Some(Value::Text(String::from("hero"))),
         );
+        let Err(error) = set_runtime_property(
+            &mut world,
+            &registry,
+            "hero",
+            "probe.target",
+            &Value::Text(String::new()),
+        ) else {
+            panic!("a non-nullable runtime reference rejects the empty id");
+        };
+        assert!(error.contains("target"), "{error}");
     }
 }

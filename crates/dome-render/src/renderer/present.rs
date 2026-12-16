@@ -1,7 +1,61 @@
 use super::*;
 use crate::statistics::Region;
 
-const MAX_IN_FLIGHT_FRAMES: usize = 8;
+pub(super) const MAX_IN_FLIGHT_FRAMES: usize = 8;
+pub(super) const FRAME_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+pub(super) struct InFlight<T> {
+    limit: usize,
+    frames: VecDeque<(u64, T)>,
+}
+
+impl<T> InFlight<T> {
+    pub(super) fn new(limit: usize) -> Self {
+        assert!(
+            limit > 0,
+            "an in flight queue bounds a positive frame count"
+        );
+        Self {
+            limit,
+            frames: VecDeque::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.frames.len()
+    }
+
+    pub(super) fn back(&self) -> Option<&(u64, T)> {
+        self.frames.back()
+    }
+
+    pub(super) fn front(&self) -> Option<&(u64, T)> {
+        self.frames.front()
+    }
+
+    pub(super) fn pop_front(&mut self) -> Option<(u64, T)> {
+        self.frames.pop_front()
+    }
+}
+
+impl<T: Clone> InFlight<T> {
+    fn issue(&mut self, frame: u64, index: T) -> Option<(T, std::time::Duration)> {
+        match self.frames.back_mut() {
+            Some(held) if held.0 == frame => held.1 = index,
+            _ => self.frames.push_back((frame, index)),
+        }
+        if self.frames.len() > self.limit {
+            let (_, oldest) = self
+                .frames
+                .front()
+                .expect("a bounded queue holds its oldest frame");
+            Some((oldest.clone(), FRAME_WAIT_TIMEOUT))
+        } else {
+            None
+        }
+    }
+}
 
 pub(super) struct Queued {
     pub(super) frame: u64,
@@ -142,7 +196,7 @@ impl Renderer {
             return;
         };
         self.queue
-            .wait(index.clone(), std::time::Duration::from_secs(5))
+            .wait(index.clone(), FRAME_WAIT_TIMEOUT)
             .unwrap_or_else(|failure| panic!("{failure}"));
     }
 
@@ -228,17 +282,9 @@ impl Renderer {
     }
 
     pub(super) fn issue(&mut self, index: SubmissionIndex) {
-        match self.frames.back_mut() {
-            Some(held) if held.0 == self.frame => held.1 = index,
-            _ => self.frames.push_back((self.frame, index)),
-        }
-        if self.frames.len() > MAX_IN_FLIGHT_FRAMES {
-            let (_, oldest) = self
-                .frames
-                .front()
-                .expect("a bounded queue holds its oldest frame");
+        if let Some((oldest, timeout)) = self.frames.issue(self.frame, index) {
             self.queue
-                .wait(oldest.clone(), std::time::Duration::from_secs(5))
+                .wait(oldest, timeout)
                 .unwrap_or_else(|failure| panic!("{failure}"));
         }
     }
@@ -273,6 +319,39 @@ mod tests {
             );
         }
         assert_eq!(spot_cone_gap(&[(0.5, 0.4)]), Some(0.0));
+    }
+
+    #[test]
+    fn in_flight_queue_waits_for_the_oldest_frame_past_the_limit() {
+        let mut queue = InFlight::new(MAX_IN_FLIGHT_FRAMES);
+        for frame in 0..MAX_IN_FLIGHT_FRAMES as u64 {
+            assert_eq!(queue.issue(frame, frame * 10), None);
+        }
+        assert_eq!(queue.len(), MAX_IN_FLIGHT_FRAMES);
+        assert_eq!(
+            queue.issue(MAX_IN_FLIGHT_FRAMES as u64, 80),
+            Some((0, std::time::Duration::from_secs(5))),
+        );
+        assert_eq!(queue.len(), MAX_IN_FLIGHT_FRAMES + 1);
+        assert_eq!(queue.front().map(|(frame, _)| *frame), Some(0));
+        assert_eq!(queue.pop_front().map(|(frame, _)| frame), Some(0),);
+        assert_eq!(
+            queue.issue(MAX_IN_FLIGHT_FRAMES as u64, 81),
+            None,
+            "the queue returns under its limit",
+        );
+
+        let mut single = InFlight::new(1);
+        assert_eq!(single.issue(7, 70), None);
+        assert_eq!(single.issue(7, 71), None);
+        assert_eq!(single.len(), 1);
+        assert_eq!(single.back().map(|(_, index)| *index), Some(71));
+        assert_eq!(single.issue(8, 80), Some((71, FRAME_WAIT_TIMEOUT)));
+    }
+
+    #[test]
+    fn frame_wait_timeout_stays_at_five_seconds() {
+        assert_eq!(FRAME_WAIT_TIMEOUT, std::time::Duration::from_secs(5));
     }
 
     #[test]

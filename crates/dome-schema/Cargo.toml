@@ -12,7 +12,6 @@ workspace = true
 [dependencies]
 dome-animation = { workspace = true }
 dome-audio = { workspace = true }
-dome-derive = { workspace = true }
 dome-ecs = { workspace = true }
 dome-gltf = { workspace = true }
 dome-math = { workspace = true }

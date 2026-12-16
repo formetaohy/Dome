@@ -1430,32 +1430,72 @@ mod tests {
         assert_eq!(material.specular_color.x, 1.2);
         assert_eq!(material.specular_color.y, 0.6);
         assert_eq!(material.specular_color.z, 0.3);
-        assert!(material.specular_color_texture.is_some());
-        assert!(material.specular_texture.is_some());
+        assert!(
+            material
+                .texture(dome_material::TextureSlot::SpecularColor)
+                .is_some()
+        );
+        assert!(
+            material
+                .texture(dome_material::TextureSlot::Specular)
+                .is_some()
+        );
         assert_eq!(material.clearcoat, 0.8);
         assert_eq!(material.clearcoat_roughness, 0.3);
-        assert!(material.clearcoat_texture.is_some());
-        assert!(material.clearcoat_normal_texture.is_some());
+        assert!(
+            material
+                .texture(dome_material::TextureSlot::Clearcoat)
+                .is_some()
+        );
+        assert!(
+            material
+                .texture(dome_material::TextureSlot::ClearcoatNormal)
+                .is_some()
+        );
         assert_eq!(material.clearcoat_normal_scale, 2.0);
         assert_eq!(material.sheen_color.y, 0.8);
         assert_eq!(material.sheen_roughness, 0.4);
-        assert!(material.sheen_color_texture.is_some());
+        assert!(
+            material
+                .texture(dome_material::TextureSlot::SheenColor)
+                .is_some()
+        );
         assert_eq!(material.anisotropy, 0.6);
         assert_eq!(material.anisotropy_rotation, 1.5);
-        assert!(material.anisotropy_texture.is_some());
+        assert!(
+            material
+                .texture(dome_material::TextureSlot::Anisotropy)
+                .is_some()
+        );
         assert_eq!(material.ior, 1.33);
         assert_eq!(material.transmission, 0.9);
-        assert!(material.transmission_texture.is_some());
+        assert!(
+            material
+                .texture(dome_material::TextureSlot::Transmission)
+                .is_some()
+        );
         assert_eq!(material.thickness, 0.25);
-        assert!(material.thickness_texture.is_some());
+        assert!(
+            material
+                .texture(dome_material::TextureSlot::Thickness)
+                .is_some()
+        );
         assert_eq!(material.attenuation_distance, 0.5);
         assert_eq!(material.attenuation_color.y, 0.5);
         assert_eq!(material.iridescence, 0.9);
-        assert!(material.iridescence_texture.is_some());
+        assert!(
+            material
+                .texture(dome_material::TextureSlot::Iridescence)
+                .is_some()
+        );
         assert_eq!(material.iridescence_ior, 1.6);
         assert_eq!(material.iridescence_thickness_minimum, 200.0);
         assert_eq!(material.iridescence_thickness_maximum, 800.0);
-        assert!(material.iridescence_thickness_texture.is_some());
+        assert!(
+            material
+                .texture(dome_material::TextureSlot::IridescenceThickness)
+                .is_some()
+        );
         assert_eq!(
             material
                 .slots()
@@ -1541,7 +1581,9 @@ mod tests {
         });
         let bytes = container(&document, &png);
         let model = Model::open(&bytes, Path::new("placed.glb"), &crate::blobs::Files).unwrap();
-        let slot = model.materials[0].base_color_texture.unwrap();
+        let slot = model.materials[0]
+            .texture(dome_material::TextureSlot::BaseColor)
+            .unwrap();
         assert_eq!(slot.coordinate, TextureCoordinate::Second);
         assert_eq!(
             (slot.transform.offset.x, slot.transform.offset.y),

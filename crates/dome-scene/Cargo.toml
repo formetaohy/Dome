@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 dome-animation = { workspace = true }
 dome-gltf = { workspace = true }
+dome-material = { workspace = true }
 dome-math = { workspace = true }
 dome-render = { workspace = true }
 dome-toml = { workspace = true }

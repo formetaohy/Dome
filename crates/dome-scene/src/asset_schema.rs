@@ -715,6 +715,7 @@ pub(crate) fn check_references(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn reference_fields(entry: &str) -> Vec<&'static str> {
     entry_of(entry)
         .fields
