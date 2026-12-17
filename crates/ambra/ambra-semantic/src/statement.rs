@@ -107,6 +107,12 @@ impl Checker<'_> {
         value: &Expr,
     ) -> Result<(), Diagnostic> {
         let ty = self.expr(target, None)?;
+        if self.place_access(target) == Some(Access::Read) {
+            return Err(self.error(
+                target.span,
+                format!("{} is read only", self.field_name(target)),
+            ));
+        }
         match &target.kind {
             ambra_syntax::ExprKind::SelfEntity => {
                 return Err(self.error(target.span, "self holds no place"));
@@ -234,7 +240,7 @@ impl Checker<'_> {
         }
     }
 
-    fn field_name(&self, target: &Expr) -> String {
+    pub(crate) fn field_name(&self, target: &Expr) -> String {
         match &target.kind {
             ambra_syntax::ExprKind::Field { base, name } => match self.symbol(base) {
                 Symbol::Local(slot) => match &self.locals[slot as usize] {

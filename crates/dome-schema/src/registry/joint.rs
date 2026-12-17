@@ -5,8 +5,8 @@ use crate::component::NodeComponents;
 use crate::component::{SceneComponent, component_access};
 use crate::install::NodeMap;
 use crate::joint::JointRef;
-use dome_ecs::{Entity, World};
-use dome_math::Vec3;
+use dome_ecs::{AuthoredTransform, Entity, LocalTransform, Parent, World};
+use dome_math::{Mat4, Transform, Vec3};
 use dome_physics::{BodyKind, Coordinate, Joint, JointKind};
 use dome_scene::NodeId;
 use dome_scene::Scene;
@@ -19,6 +19,7 @@ use dome_scene::{
 };
 use dome_scene::{Effect, Value};
 use dome_toml::Toml;
+use std::collections::BTreeSet;
 use std::f32::consts::PI;
 
 static RUNTIME_FIELDS: &[RuntimeField] = &[RuntimeField::writable_number(
@@ -192,8 +193,8 @@ impl SceneComponent for JointRef {
 
     fn install(
         &self,
-        scene: &Scene,
-        node: &str,
+        _scene: &Scene,
+        _node: &str,
         world: &mut World,
         entity: Entity,
         _assets: &dyn Assets,
@@ -201,20 +202,12 @@ impl SceneComponent for JointRef {
         let Some(other) = &self.other else {
             return;
         };
-        let first = scene
-            .node_index(node)
-            .expect("a joint installs on a node of its scene");
-        let second = scene
-            .node_index(other.as_str())
-            .expect("a joint names a node of its scene");
-        let first = scene.world_matrix(first);
-        let second = scene.world_matrix(second);
-        let first_rotation = first.rotation();
-        let second_rotation = second.rotation();
         let other = world
             .resource::<NodeMap>()
             .expect("a scene installs the nodes its components name")
             .entity(other.as_str());
+        let first_rotation = world_matrix(world, entity).rotation();
+        let second_rotation = world_matrix(world, other).rotation();
         let joint = match self.kind {
             JointKind::Fixed => Joint::fixed(
                 other,
@@ -481,6 +474,33 @@ impl SceneComponent for JointRef {
             self.other = Some(NodeId::new(format!("{prefix}{other}")));
         }
     }
+
+    fn remap_runtime(&mut self, prefix: &str, nodes: &BTreeSet<String>) {
+        if let Some(other) = &self.other
+            && nodes.contains(other.as_str())
+        {
+            self.other = Some(NodeId::new(format!("{prefix}{other}")));
+        }
+    }
+}
+
+fn world_matrix(world: &World, entity: Entity) -> Mat4 {
+    let mut chain = Vec::new();
+    let mut at = Some(entity);
+    while let Some(current) = at {
+        chain.push(current);
+        at = world.get::<Parent>(current).map(Parent::entity);
+    }
+    let mut matrix = Mat4::IDENTITY;
+    for current in chain.into_iter().rev() {
+        let transform = world
+            .get::<LocalTransform>(current)
+            .map(|held| held.0)
+            .or_else(|| world.get::<AuthoredTransform>(current).map(|held| held.0))
+            .unwrap_or(Transform::IDENTITY);
+        matrix = matrix * transform.matrix();
+    }
+    matrix
 }
 
 fn angle_field(fields: &mut ObjectFields, kind: JointKind, name: &str) -> Result<f32, String> {

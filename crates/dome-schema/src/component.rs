@@ -6,6 +6,7 @@ use dome_scene::{
 };
 use dome_toml::Toml;
 use std::any::Any;
+use std::collections::BTreeSet;
 
 pub type FieldReader<T> = fn(&T) -> Option<Value>;
 pub type FieldWriter<T> = fn(&mut T, Option<Axis>, &Value) -> Result<Effect, String>;
@@ -186,6 +187,8 @@ pub trait SceneComponent: Any + Clone + PartialEq + Send + Sync {
 
     fn remap(&mut self, _prefix: &str) {}
 
+    fn remap_runtime(&mut self, _prefix: &str, _nodes: &BTreeSet<String>) {}
+
     fn write_world(
         _world: &mut World,
         _entity: Entity,
@@ -338,6 +341,10 @@ impl<T: SceneComponent> Component for Erased<T> {
 
     fn remap(&mut self, prefix: &str) {
         SceneComponent::remap(&mut self.0, prefix)
+    }
+
+    fn remap_runtime(&mut self, prefix: &str, nodes: &BTreeSet<String>) {
+        SceneComponent::remap_runtime(&mut self.0, prefix, nodes)
     }
 }
 

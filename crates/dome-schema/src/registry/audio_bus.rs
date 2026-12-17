@@ -198,6 +198,19 @@ impl SceneComponent for AudioBusRef {
             .map(|send| AudioBusId::new(format!("{prefix}{send}")));
     }
 
+    fn remap_runtime(&mut self, prefix: &str, nodes: &std::collections::BTreeSet<String>) {
+        if let Some(parent) = &self.parent
+            && nodes.contains(parent.as_str())
+        {
+            self.parent = Some(AudioBusId::new(format!("{prefix}{parent}")));
+        }
+        if let Some(send) = &self.send
+            && nodes.contains(send.as_str())
+        {
+            self.send = Some(AudioBusId::new(format!("{prefix}{send}")));
+        }
+    }
+
     fn write_world(
         world: &mut World,
         entity: Entity,

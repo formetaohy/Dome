@@ -4,7 +4,7 @@ use crate::assets::Assets;
 use crate::graph_library::GraphLibrary;
 use crate::install::NodeMap;
 use crate::registry::Registry;
-use crate::runtime::RuntimeAssets;
+use crate::runtime::{RuntimeAssets, RuntimeNodes};
 use crate::snapshot::SnapshotAssets;
 use dome_animation::AnimationMachine;
 use dome_ecs::{
@@ -82,6 +82,7 @@ impl SceneSync {
             .declare_component_write::<MaterialOverride>()
             .write_resource::<NodeMap>()
             .write_resource::<RuntimeAssets>()
+            .write_resource::<crate::runtime::RuntimeNodes>()
             .write_resource::<AnimationLibrary>()
             .write_resource::<GraphLibrary>()
             .write_resource::<dome_render::SceneDamage>();
@@ -424,11 +425,19 @@ impl SceneSync {
                     .iter()
                     .map(|(id, entity)| (id.clone(), resolver.resolve(*entity)))
                     .collect();
+                let runtime_nodes = world
+                    .resource::<NodeMap>()
+                    .map(|held| held.runtime_entries().clone())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|(_, entity)| world.is_alive(*entity))
+                    .collect();
                 world.insert_resource(RuntimeAssets(runtime));
-                world.insert_resource(NodeMap::new(
+                world.insert_resource(NodeMap::with_runtime(
                     scene,
                     Arc::from(entities),
                     Arc::from(materials),
+                    runtime_nodes,
                 ));
             });
         }
@@ -509,6 +518,25 @@ impl SceneSync {
                         registry.remove(name, world, entity);
                     }
                 }
+            });
+        }
+        {
+            let scene = Arc::clone(scene);
+            let registry = Arc::clone(&registry);
+            let snapshot = Arc::clone(&snapshot_assets);
+            let access = Access::new()
+                .write_world()
+                .write_resource::<NodeMap>()
+                .write_resource::<RuntimeNodes>()
+                .write_resource::<RuntimeAssets>()
+                .merge(&registry.access());
+            commands.run(access, move |world, _| {
+                crate::runtime::migrate_runtime(
+                    world,
+                    &registry,
+                    &scene,
+                    snapshot.as_ref() as &dyn Assets,
+                );
             });
         }
         let state = Arc::clone(&self.state);
@@ -873,5 +901,234 @@ mod tests {
         schedule.run(&mut world);
         let hero = sync.id("hero").expect("the stamped node syncs");
         assert_eq!(world.get::<StampValue>(hero), Some(&StampValue(11)));
+    }
+
+    fn template_scene(
+        template_x: f32,
+        part_y: f32,
+        with_part: bool,
+        with_extra: bool,
+    ) -> Arc<Scene> {
+        let mut nodes = format!(
+            "[[nodes]]\nid = \"main\"\ncamera = {{ vertical_fov = 60.0, near = 0.1, far = 100.0 }}\n[[nodes]]\nid = \"template\"\ntransform = {{ translation = [{template_x}, 0.0, 0.0] }}\n"
+        );
+        if with_part {
+            nodes.push_str(&format!(
+                "[[nodes]]\nid = \"part\"\nparent = \"template\"\ntransform = {{ translation = [0.0, {part_y}, 0.0] }}\n"
+            ));
+        }
+        if with_extra {
+            nodes.push_str(
+                "[[nodes]]\nid = \"extra\"\nparent = \"template\"\ntransform = { translation = [3.0, 0.0, 0.0] }\n",
+            );
+        }
+        Arc::new(
+            Scene::parse(
+                &format!(
+                    "format = \"dome_scene\"\nimages = []\nmeshes = []\nmaterials = []\nsounds = []\nenvironments = []\nanimations = []\ngraphs = []\n{nodes}"
+                ),
+                ".",
+                "the template scene",
+                Arc::new(Registry::default()),
+            )
+            .expect("the template scene parses"),
+        )
+    }
+
+    #[test]
+    fn runtime_template_instances_join_the_node_map_and_migrate_across_scene_reloads() {
+        let registry = Arc::new(Registry::default());
+        let mut sync = SceneSync::new(Arc::clone(&registry));
+        let mut world = World::new();
+        sync.sync(
+            &template_scene(1.0, 1.0, true, false),
+            &mut world,
+            &EmptyAssets,
+            &Changed::none(),
+        );
+        let spawned = crate::runtime::instantiate_template(&mut world, &registry, "template", None)
+            .expect("the template instantiates");
+        let root = spawned.root;
+        let part = world
+            .resource::<crate::NodeMap>()
+            .expect("the scene maps its nodes")
+            .id("template_1_part")
+            .expect("the runtime child joins the node map");
+        assert_eq!(
+            world
+                .resource::<crate::NodeMap>()
+                .unwrap()
+                .id("template_1_template"),
+            Some(root)
+        );
+        assert_eq!(
+            world
+                .resource::<crate::RuntimeNodes>()
+                .unwrap()
+                .version("template_1_template"),
+            Some(1)
+        );
+        assert_eq!(
+            world
+                .get::<LocalTransform>(part)
+                .expect("the part holds its transform")
+                .0
+                .translation
+                .y,
+            1.0
+        );
+        sync.sync(
+            &template_scene(4.0, 1.0, true, true),
+            &mut world,
+            &EmptyAssets,
+            &Changed::none(),
+        );
+        let migrated = world
+            .resource::<crate::NodeMap>()
+            .unwrap()
+            .id("template_1_template")
+            .expect("the migrated root keeps its id");
+        assert_eq!(migrated, root);
+        assert_eq!(
+            world
+                .get::<LocalTransform>(root)
+                .expect("the migrated root holds its transform")
+                .0
+                .translation
+                .x,
+            4.0
+        );
+        assert_eq!(
+            world
+                .resource::<crate::NodeMap>()
+                .unwrap()
+                .id("template_1_part"),
+            Some(part)
+        );
+        let extra = world
+            .resource::<crate::NodeMap>()
+            .unwrap()
+            .id("template_1_extra")
+            .expect("the added child joins the node map");
+        assert_eq!(world.get::<Parent>(extra).unwrap().entity(), root);
+        assert_eq!(
+            world.get::<LocalTransform>(extra).unwrap().0.translation.x,
+            3.0
+        );
+        assert_eq!(
+            world
+                .resource::<crate::RuntimeNodes>()
+                .unwrap()
+                .version("template_1_template"),
+            Some(2)
+        );
+        sync.sync(
+            &template_scene(4.0, 1.0, false, true),
+            &mut world,
+            &EmptyAssets,
+            &Changed::none(),
+        );
+        assert!(!world.is_alive(part));
+        assert!(
+            world
+                .resource::<crate::NodeMap>()
+                .unwrap()
+                .id("template_1_part")
+                .is_none()
+        );
+        assert_eq!(
+            world
+                .resource::<crate::RuntimeNodes>()
+                .unwrap()
+                .version("template_1_template"),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn runtime_template_joints_resolve_their_runtime_other_node() {
+        let registry = Arc::new(Registry::default());
+        let mut sync = SceneSync::new(Arc::clone(&registry));
+        let mut world = World::new();
+        let text = "format = \"dome_scene\"\nimages = []\nmeshes = []\nmaterials = []\nsounds = []\nenvironments = []\nanimations = []\ngraphs = []\n[[nodes]]\nid = \"main\"\ncamera = { vertical_fov = 60.0, near = 0.1, far = 100.0 }\n[[nodes]]\nid = \"template\"\n[[nodes]]\nid = \"part\"\nparent = \"template\"\njoint = { other = \"anchor\", kind = \"hinge\", anchor = [0.0, 0.0, 0.0], other_anchor = [0.0, 0.0, 0.0], axis = [0.0, 1.0, 0.0], rest_length = 0.0, collide = false, limit = false, lower = 0.0, upper = 0.0, cone = 0.0, motor = false, motor_speed = 0.0, motor_force = 1.0 }\n[[nodes]]\nid = \"anchor\"\nparent = \"template\"\ntransform = { translation = [0.0, 1.0, 0.0] }\n";
+        let scene = Arc::new(
+            Scene::parse(text, ".", "the joint scene", Arc::new(Registry::default()))
+                .expect("the joint scene parses"),
+        );
+        sync.sync(&scene, &mut world, &EmptyAssets, &Changed::none());
+        let spawned = crate::runtime::instantiate_template(&mut world, &registry, "template", None)
+            .expect("the joint template instantiates");
+        let part = world
+            .resource::<crate::NodeMap>()
+            .unwrap()
+            .id("template_1_part")
+            .expect("the runtime joint node joins the node map");
+        let anchor = world
+            .resource::<crate::NodeMap>()
+            .unwrap()
+            .id("template_1_anchor")
+            .expect("the runtime joint target joins the node map");
+        let joint = world
+            .get::<dome_physics::Joint>(part)
+            .expect("the runtime node holds its joint");
+        assert_eq!(joint.other(), anchor);
+        assert_eq!(spawned.entities.len(), 3);
+    }
+
+    struct AnimationAssets;
+
+    impl Assets for AnimationAssets {
+        fn mesh(&self, id: &str) -> dome_render::Mesh {
+            panic!("the animation scene holds no mesh {id}")
+        }
+
+        fn material(&self, id: &str) -> dome_render::Material {
+            panic!("the animation scene holds no material {id}")
+        }
+
+        fn skin(&self, id: &str, node: &str) -> dome_scene::SkinData {
+            panic!("the animation scene holds no skin {id} for {node}")
+        }
+
+        fn animation(
+            &self,
+            id: &str,
+            _targets: &[dome_scene::NodeId],
+        ) -> Arc<dome_animation::Clip> {
+            let track = dome_animation::Track::new(
+                "node",
+                dome_animation::Property::Translation,
+                dome_animation::Interpolation::Linear,
+                vec![0.0, 1.0],
+                vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0],
+            )
+            .expect("the animation track holds its keys");
+            let _ = id;
+            Arc::new(dome_animation::Clip::new(vec![track]))
+        }
+    }
+
+    #[test]
+    fn runtime_template_nodes_install_animation_graphs() {
+        let registry = Arc::new(Registry::default());
+        let mut sync = SceneSync::new(Arc::clone(&registry));
+        let mut world = World::new();
+        let text = "format = \"dome_scene\"\nmodels = [{ id = \"m\", path = \"assets/m.glb\" }]\nimages = []\nmeshes = []\nmaterials = []\nsounds = []\nenvironments = []\nanimations = [{ id = \"clip\", model = \"m\", animation = 0, targets = [\"template\"] }]\ngraphs = [{ id = \"graph\", entry = \"idle\", states = [{ id = \"idle\", clip = \"clip\", speed = 1.0, looped = true }] }]\n[[nodes]]\nid = \"main\"\ncamera = { vertical_fov = 60.0, near = 0.1, far = 100.0 }\n[[nodes]]\nid = \"template\"\nanimation = { graph = \"graph\", playing = true, fade = 0.25 }\n";
+        let scene = Arc::new(
+            Scene::parse(
+                text,
+                ".",
+                "the animation scene",
+                Arc::new(Registry::default()),
+            )
+            .expect("the animation scene parses"),
+        );
+        sync.sync(&scene, &mut world, &AnimationAssets, &Changed::none());
+        let spawned = crate::runtime::instantiate_template(&mut world, &registry, "template", None)
+            .expect("the animated template instantiates");
+        let machine = world
+            .get::<dome_animation::AnimationMachine>(spawned.root)
+            .expect("the runtime node plays its animation graph");
+        assert_eq!(machine.graph().name(), "graph");
     }
 }

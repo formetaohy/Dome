@@ -246,7 +246,6 @@ impl<'a> Checker<'a> {
         }
         for item in &program.items {
             match item {
-                Item::Component(decl) => self.declare_component(decl)?,
                 Item::Struct(decl) => self.declare_struct_shape(decl)?,
                 Item::Enum(decl) => self.declare_enum(decl)?,
                 _ => {}
@@ -260,6 +259,11 @@ impl<'a> Checker<'a> {
         for item in &program.items {
             if let Item::Struct(decl) = item {
                 self.declare_struct_defaults(decl)?;
+            }
+        }
+        for item in &program.items {
+            if let Item::Component(decl) = item {
+                self.declare_component(decl)?;
             }
         }
         for item in &program.items {
@@ -564,14 +568,14 @@ impl<'a> Checker<'a> {
                     ),
                 ));
             }
-            let kind = self.scalar_kind(&field.ty, "a field")?;
+            let ty = self.value_type(&field.ty)?;
             let default = match &field.default {
-                Some(expr) => Some(self.constant(expr, &Type::Value(kind))?),
+                Some(expr) => Some(self.constant(expr, &ty)?),
                 None => None,
             };
             fields.push(CheckedField {
                 name: field.name.name.clone(),
-                kind,
+                ty,
                 default,
             });
         }
@@ -942,42 +946,6 @@ impl<'a> Checker<'a> {
                     }
                     if let Some(id) = self.enum_index.get(&ident.name) {
                         return Ok(Type::Enum(*id));
-                    }
-                    Err(self.error(
-                        ident.span,
-                        format!("the source holds no type {}", ident.name),
-                    ))
-                }
-            },
-        }
-    }
-
-    fn scalar_kind(&self, ty: &TypeExpr, what: &str) -> Result<Kind, Diagnostic> {
-        match &ty.kind {
-            TypeExprKind::Bool => Ok(Kind::Bool),
-            TypeExprKind::Int => Ok(Kind::Int),
-            TypeExprKind::Float => Ok(Kind::Float),
-            TypeExprKind::Text => Ok(Kind::Text),
-            TypeExprKind::Vector => Ok(Kind::Vector),
-            TypeExprKind::Entity => Ok(Kind::Entity),
-            TypeExprKind::List(_) => Err(self.error(ty.span, format!("{what} holds no list"))),
-            TypeExprKind::Optional(_) => {
-                Err(self.error(ty.span, format!("{what} holds no optional")))
-            }
-            TypeExprKind::Named(ident) => match self.component_index.get(&ident.name) {
-                Some(_) => Err(self.error(
-                    ident.span,
-                    format!("{what} holds no {} component", ident.name),
-                )),
-                None => {
-                    if self.struct_index.contains_key(&ident.name) {
-                        return Err(self
-                            .error(ident.span, format!("{what} holds no {} struct", ident.name)));
-                    }
-                    if self.enum_index.contains_key(&ident.name) {
-                        return Err(
-                            self.error(ident.span, format!("{what} holds no {} enum", ident.name))
-                        );
                     }
                     Err(self.error(
                         ident.span,

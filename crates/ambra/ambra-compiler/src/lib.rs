@@ -33,7 +33,7 @@ pub fn compile(program: &Program, checked: &Checked) -> Result<Module, Diagnosti
                 .iter()
                 .map(|field| Field {
                     name: field.name.clone(),
-                    kind: field.kind,
+                    ty: value_type(&field.ty),
                     default: field.default.clone(),
                 })
                 .collect(),

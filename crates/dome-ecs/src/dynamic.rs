@@ -28,6 +28,79 @@ impl Kind {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Type {
+    Scalar(Kind),
+    List(Box<Type>),
+    Optional(Box<Type>),
+    Struct {
+        name: Arc<str>,
+        fields: Vec<Type>,
+    },
+    Enum {
+        name: Arc<str>,
+        variants: Vec<Arc<str>>,
+    },
+}
+
+impl Type {
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Scalar(kind) => String::from(kind.name()),
+            Self::List(element) => format!("list<{}>", element.describe()),
+            Self::Optional(inner) => format!("{}?", inner.describe()),
+            Self::Struct { name, .. } => String::from(name.as_ref()),
+            Self::Enum { name, .. } => String::from(name.as_ref()),
+        }
+    }
+
+    fn feed_state(&self, state: &mut StateHasher) {
+        match self {
+            Self::Scalar(kind) => {
+                state.feed_u32(0);
+                state.feed_u32(match kind {
+                    Kind::Bool => 0,
+                    Kind::Int => 1,
+                    Kind::Float => 2,
+                    Kind::Text => 3,
+                    Kind::Vector => 4,
+                    Kind::Entity => 5,
+                });
+            }
+            Self::List(element) => {
+                state.feed_u32(1);
+                element.feed_state(state);
+            }
+            Self::Optional(inner) => {
+                state.feed_u32(2);
+                inner.feed_state(state);
+            }
+            Self::Struct { name, fields } => {
+                state.feed_u32(3);
+                state.feed_text(name);
+                state.feed_u64(fields.len() as u64);
+                for field in fields {
+                    field.feed_state(state);
+                }
+            }
+            Self::Enum { name, variants } => {
+                state.feed_u32(4);
+                state.feed_text(name);
+                state.feed_u64(variants.len() as u64);
+                for variant in variants {
+                    state.feed_text(variant);
+                }
+            }
+        }
+    }
+}
+
+impl From<Kind> for Type {
+    fn from(kind: Kind) -> Self {
+        Self::Scalar(kind)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Bool(bool),
@@ -36,44 +109,150 @@ pub enum Value {
     Text(Arc<str>),
     Vector(Vec3),
     Entity(Entity),
+    List(Vec<Value>),
+    Optional(Option<Box<Value>>),
+    Struct { name: Arc<str>, fields: Vec<Value> },
+    Enum { name: Arc<str>, variant: Arc<str> },
 }
 
 impl Value {
     fn feed_state(&self, state: &mut StateHasher) {
         match self {
-            Self::Bool(value) => state.feed_bool(*value),
-            Self::Int(value) => state.feed_u64(*value as u64),
-            Self::Float(value) => state.feed_f32(*value as f32),
-            Self::Text(value) => state.feed_text(value),
-            Self::Vector(value) => state.feed_vec3(*value),
-            Self::Entity(value) => state.feed_entity(*value),
+            Self::Bool(value) => {
+                state.feed_u32(0);
+                state.feed_bool(*value);
+            }
+            Self::Int(value) => {
+                state.feed_u32(1);
+                state.feed_u64(*value as u64);
+            }
+            Self::Float(value) => {
+                state.feed_u32(2);
+                state.feed_f32(*value as f32);
+            }
+            Self::Text(value) => {
+                state.feed_u32(3);
+                state.feed_text(value);
+            }
+            Self::Vector(value) => {
+                state.feed_u32(4);
+                state.feed_vec3(*value);
+            }
+            Self::Entity(value) => {
+                state.feed_u32(5);
+                state.feed_entity(*value);
+            }
+            Self::List(items) => {
+                state.feed_u32(6);
+                state.feed_u64(items.len() as u64);
+                for item in items {
+                    item.feed_state(state);
+                }
+            }
+            Self::Optional(None) => state.feed_u32(7),
+            Self::Optional(Some(item)) => {
+                state.feed_u32(8);
+                item.feed_state(state);
+            }
+            Self::Struct { name, fields } => {
+                state.feed_u32(9);
+                state.feed_text(name);
+                state.feed_u64(fields.len() as u64);
+                for field in fields {
+                    field.feed_state(state);
+                }
+            }
+            Self::Enum { name, variant } => {
+                state.feed_u32(10);
+                state.feed_text(name);
+                state.feed_text(variant);
+            }
         }
     }
 
-    pub fn kind(&self) -> Kind {
+    pub fn describe(&self) -> String {
         match self {
-            Self::Bool(_) => Kind::Bool,
-            Self::Int(_) => Kind::Int,
-            Self::Float(_) => Kind::Float,
-            Self::Text(_) => Kind::Text,
-            Self::Vector(_) => Kind::Vector,
-            Self::Entity(_) => Kind::Entity,
+            Self::Bool(held) => held.to_string(),
+            Self::Int(held) => held.to_string(),
+            Self::Float(held) => held.to_string(),
+            Self::Text(held) => held.to_string(),
+            Self::Vector(held) => format!("({}, {}, {})", held.x, held.y, held.z),
+            Self::Entity(held) => format!(
+                "entity {} of generation {}",
+                held.index(),
+                held.generation()
+            ),
+            Self::List(items) => items
+                .iter()
+                .map(Self::describe)
+                .collect::<Vec<_>>()
+                .join(", "),
+            Self::Optional(None) => String::from("none"),
+            Self::Optional(Some(item)) => item.describe(),
+            Self::Struct { name, fields } => format!(
+                "{name} {{ {} }}",
+                fields
+                    .iter()
+                    .map(Self::describe)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Self::Enum { name, variant } => format!("{name}.{variant}"),
         }
     }
 
-    pub fn holds(&self, kind: Kind) -> bool {
-        self.kind() == kind
+    pub fn holds(&self, ty: &Type) -> bool {
+        match (self, ty) {
+            (Self::Bool(_), Type::Scalar(Kind::Bool))
+            | (Self::Int(_), Type::Scalar(Kind::Int))
+            | (Self::Float(_), Type::Scalar(Kind::Float))
+            | (Self::Text(_), Type::Scalar(Kind::Text))
+            | (Self::Vector(_), Type::Scalar(Kind::Vector))
+            | (Self::Entity(_), Type::Scalar(Kind::Entity)) => true,
+            (Self::List(items), Type::List(element)) => {
+                items.iter().all(|item| item.holds(element))
+            }
+            (Self::Optional(None), Type::Optional(_)) => true,
+            (Self::Optional(Some(item)), Type::Optional(inner)) => item.holds(inner),
+            (
+                Self::Struct { name, fields },
+                Type::Struct {
+                    name: expected_name,
+                    fields: expected,
+                },
+            ) => {
+                name == expected_name
+                    && fields.len() == expected.len()
+                    && fields
+                        .iter()
+                        .zip(expected)
+                        .all(|(field, ty)| field.holds(ty))
+            }
+            (
+                Self::Enum { name, variant },
+                Type::Enum {
+                    name: expected_name,
+                    variants,
+                },
+            ) => {
+                name == expected_name
+                    && variants
+                        .iter()
+                        .any(|expected| expected.as_ref() == variant.as_ref())
+            }
+            _ => false,
+        }
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
     name: String,
-    fields: Vec<Kind>,
+    fields: Vec<Type>,
 }
 
 impl Layout {
-    pub fn new(name: impl Into<String>, fields: Vec<Kind>) -> Self {
+    pub fn new(name: impl Into<String>, fields: Vec<Type>) -> Self {
         let name = name.into();
         assert!(
             !name.is_empty(),
@@ -84,6 +263,10 @@ impl Layout {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn fields(&self) -> &[Type] {
+        &self.fields
     }
 }
 
@@ -214,18 +397,18 @@ impl DynamicColumn {
     }
 
     fn check(&self, field: u16, value: &Value) {
-        let kind = *self.layout.fields.get(field as usize).unwrap_or_else(|| {
+        let ty = self.layout.fields.get(field as usize).unwrap_or_else(|| {
             panic!(
                 "the {} component holds no field {field}",
                 self.layout.name(),
             )
         });
         assert!(
-            value.holds(kind),
-            "the {} component holds a {} at field {field} where {} belongs",
+            value.holds(ty),
+            "the {} component holds {} at field {field} where {} belongs",
             self.layout.name(),
-            value.kind().name(),
-            kind.name(),
+            value.describe(),
+            ty.describe(),
         );
     }
 }
@@ -323,6 +506,9 @@ impl Dynamic {
         for column in &self.columns {
             state.feed_text(&column.layout.name);
             state.feed_u64(column.layout.fields.len() as u64);
+            for field in &column.layout.fields {
+                field.feed_state(state);
+            }
             let mut entries = column
                 .entities
                 .iter()
@@ -345,6 +531,95 @@ impl Dynamic {
             "the world holds {} dynamic components and {} is walked",
             self.columns.len(),
             component,
-        )
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn structured_values_check_their_resolved_layout() {
+        let mode = Type::Enum {
+            name: Arc::from("Mode"),
+            variants: vec![Arc::from("Idle"), Arc::from("Moving")],
+        };
+        let pose = Type::Struct {
+            name: Arc::from("Pose"),
+            fields: vec![
+                Type::Scalar(Kind::Float),
+                Type::Optional(Box::new(Type::Scalar(Kind::Int))),
+            ],
+        };
+        let ty = Type::List(Box::new(pose));
+        let value = Value::List(vec![Value::Struct {
+            name: Arc::from("Pose"),
+            fields: vec![Value::Float(1.0), Value::Optional(None)],
+        }]);
+        assert!(value.holds(&ty));
+        assert!(
+            !Value::List(vec![Value::Struct {
+                name: Arc::from("Other"),
+                fields: vec![Value::Float(1.0), Value::Optional(None)],
+            }])
+            .holds(&ty)
+        );
+        assert!(
+            Value::Enum {
+                name: Arc::from("Mode"),
+                variant: Arc::from("Idle"),
+            }
+            .holds(&mode)
+        );
+        assert!(
+            !Value::Enum {
+                name: Arc::from("Mode"),
+                variant: Arc::from("Missing"),
+            }
+            .holds(&mode)
+        );
+        assert!(
+            Value::Optional(Some(Box::new(Value::Int(3))))
+                .holds(&Type::Optional(Box::new(Type::Scalar(Kind::Int))))
+        );
+        assert!(
+            !Value::Optional(Some(Box::new(Value::Int(3))))
+                .holds(&Type::Optional(Box::new(Type::Scalar(Kind::Float))))
+        );
+    }
+
+    #[test]
+    fn dynamic_columns_hold_structured_fields_and_reject_mismatches() {
+        let pose = Type::Struct {
+            name: Arc::from("Pose"),
+            fields: vec![Type::Scalar(Kind::Float)],
+        };
+        let layout = Layout::new("Actor", vec![Type::List(Box::new(pose.clone()))]);
+        let mut dynamic = Dynamic::with_layout(&[layout]);
+        let mut world = crate::World::new();
+        let entity = world.spawn();
+        dynamic.insert(
+            entity,
+            0,
+            &[Value::List(vec![Value::Struct {
+                name: Arc::from("Pose"),
+                fields: vec![Value::Float(2.0)],
+            }])],
+        );
+        assert_eq!(
+            dynamic.read_entity(entity, 0, 0),
+            Some(&Value::List(vec![Value::Struct {
+                name: Arc::from("Pose"),
+                fields: vec![Value::Float(2.0)],
+            }]))
+        );
+        let row = dynamic.row(0, entity).expect("the entity holds its row");
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                dynamic.write(row, 0, 0, Value::Int(1));
+            }))
+            .is_err()
+        );
     }
 }

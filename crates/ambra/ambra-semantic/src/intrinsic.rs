@@ -1,7 +1,7 @@
 use crate::Type;
 use crate::check::Checker;
 use crate::symbol::{ExprInfo, Intrinsic, Symbol};
-use ambra_bytecode::Kind;
+use ambra_bytecode::{Access, Kind};
 use ambra_syntax::{Diagnostic, Expr, ExprKind, Span};
 
 impl Checker<'_> {
@@ -63,6 +63,12 @@ impl Checker<'_> {
             Intrinsic::Push => {
                 self.intrinsic_count(intrinsic, arguments, 2, span)?;
                 let checked = self.expr(&arguments[0], None)?;
+                if self.place_access(&arguments[0]) == Some(Access::Read) {
+                    return Err(self.error(
+                        arguments[0].span,
+                        format!("{} is read only", self.field_name(&arguments[0])),
+                    ));
+                }
                 let Type::List(element) = &checked else {
                     return Err(self.error(
                         arguments[0].span,
@@ -249,7 +255,13 @@ impl Checker<'_> {
         let definition = self.components[component as usize]
             .fields
             .iter()
-            .map(|field| (field.name.clone(), field.kind, field.default.is_some()))
+            .map(|field| {
+                (
+                    field.name.clone(),
+                    field.ty.clone(),
+                    field.default.is_some(),
+                )
+            })
             .collect::<Vec<_>>();
         let mut seen = vec![false; definition.len()];
         for (field_name, value) in fields {
@@ -268,7 +280,7 @@ impl Checker<'_> {
                     format!("the field {} stands twice", field_name.name),
                 ));
             }
-            self.expect(value, &Type::Value(definition[index].1))?;
+            self.expect_assignable(value, &definition[index].1)?;
         }
         for (index, (field, _, defaulted)) in definition.iter().enumerate() {
             if !seen[index] && !defaulted {

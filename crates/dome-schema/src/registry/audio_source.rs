@@ -274,6 +274,14 @@ impl SceneComponent for AudioSourceRef {
             .map(|bus| AudioBusId::new(format!("{prefix}{bus}")));
     }
 
+    fn remap_runtime(&mut self, prefix: &str, nodes: &std::collections::BTreeSet<String>) {
+        if let Some(bus) = &self.bus
+            && nodes.contains(bus.as_str())
+        {
+            self.bus = Some(AudioBusId::new(format!("{prefix}{bus}")));
+        }
+    }
+
     fn refresh(
         &self,
         scene: &Scene,

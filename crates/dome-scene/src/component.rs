@@ -684,6 +684,8 @@ pub trait Component: Send + Sync {
     }
 
     fn remap(&mut self, prefix: &str);
+
+    fn remap_runtime(&mut self, _prefix: &str, _nodes: &std::collections::BTreeSet<String>) {}
 }
 
 pub trait Schema: Send + Sync {

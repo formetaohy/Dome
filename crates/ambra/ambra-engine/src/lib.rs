@@ -220,19 +220,110 @@ fn ingest_events(world: &mut World) {
 }
 
 fn observe_script(scripts: &Scripts) -> Toml {
-    let globals = scripts
-        .module()
+    let module = scripts.module();
+    let globals = module
         .globals
         .iter()
         .enumerate()
         .map(|(index, global)| {
             (
                 global.name.as_str(),
-                value_toml(&scripts.globals()[index], scripts.module()),
+                value_toml(&scripts.globals()[index], module),
             )
         })
         .collect::<Vec<_>>();
-    Toml::array(vec![Toml::object([("globals", Toml::object(globals))])])
+    let components = module
+        .components
+        .iter()
+        .map(|component| {
+            let fields = component
+                .fields
+                .iter()
+                .map(|field| {
+                    (
+                        field.name.as_str(),
+                        Toml::string(module.type_name(&field.ty)),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let defaults = component
+                .fields
+                .iter()
+                .filter_map(|field| {
+                    field.default.as_ref().map(|default| {
+                        (
+                            field.name.as_str(),
+                            value_toml(&Value::constant(default, module), module),
+                        )
+                    })
+                })
+                .collect::<Vec<_>>();
+            (
+                component.name.as_str(),
+                Toml::object([
+                    ("fields", Toml::object(fields)),
+                    ("defaults", Toml::object(defaults)),
+                ]),
+            )
+        })
+        .collect::<Vec<_>>();
+    let structs = module
+        .structs
+        .iter()
+        .map(|structure| {
+            let fields = structure
+                .fields
+                .iter()
+                .map(|field| {
+                    (
+                        field.name.as_str(),
+                        Toml::string(module.type_name(&field.ty)),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let defaults = structure
+                .fields
+                .iter()
+                .filter_map(|field| {
+                    field.default.as_ref().map(|default| {
+                        (
+                            field.name.as_str(),
+                            value_toml(&Value::constant(default, module), module),
+                        )
+                    })
+                })
+                .collect::<Vec<_>>();
+            (
+                structure.name.as_str(),
+                Toml::object([
+                    ("fields", Toml::object(fields)),
+                    ("defaults", Toml::object(defaults)),
+                ]),
+            )
+        })
+        .collect::<Vec<_>>();
+    let enums = module
+        .enums
+        .iter()
+        .map(|enumeration| {
+            (
+                enumeration.name.as_str(),
+                Toml::array(
+                    enumeration
+                        .variants
+                        .iter()
+                        .map(|variant| Toml::string(variant.as_str()))
+                        .collect(),
+                ),
+            )
+        })
+        .collect::<Vec<_>>();
+    Toml::array(vec![Toml::object([
+        ("globals", Toml::object(globals)),
+        ("components", Toml::object(components)),
+        ("structs", Toml::object(structs)),
+        ("enums", Toml::object(enums)),
+    ])])
 }
 
 fn value_toml(value: &Value, module: &Module) -> Toml {
@@ -695,6 +786,10 @@ pub fn schema(registry: &Arc<Registry>) -> SchemaFragment {
                 ("optional", Toml::string("T?")),
                 ("struct", Toml::string("struct Name { field: T, }")),
                 ("enum", Toml::string("enum Name { Variant, }")),
+                (
+                    "component",
+                    Toml::string("component Name { field: T = value, }"),
+                ),
             ]),
         ),
         ("keywords", Toml::array(keywords)),
@@ -706,14 +801,40 @@ pub fn schema(registry: &Arc<Registry>) -> SchemaFragment {
     ]);
     let script = dome_scene::described_object(
         "observe.script",
-        &[dome_scene::FieldMetadata {
-            name: "globals",
-            kind: FieldType::Map(&[FieldType::Any]),
-            range: None,
-            domain: None,
-            references: &[],
-            allow_empty: false,
-        }],
+        &[
+            dome_scene::FieldMetadata {
+                name: "globals",
+                kind: FieldType::Map(&[FieldType::Any]),
+                range: None,
+                domain: None,
+                references: &[],
+                allow_empty: false,
+            },
+            dome_scene::FieldMetadata {
+                name: "components",
+                kind: FieldType::Map(&[FieldType::Any]),
+                range: None,
+                domain: None,
+                references: &[],
+                allow_empty: false,
+            },
+            dome_scene::FieldMetadata {
+                name: "structs",
+                kind: FieldType::Map(&[FieldType::Any]),
+                range: None,
+                domain: None,
+                references: &[],
+                allow_empty: false,
+            },
+            dome_scene::FieldMetadata {
+                name: "enums",
+                kind: FieldType::Map(&[FieldType::Any]),
+                range: None,
+                domain: None,
+                references: &[],
+                allow_empty: false,
+            },
+        ],
         &["globals"],
         Toml::object(std::iter::empty::<(&str, Toml)>()),
     );
@@ -1783,6 +1904,12 @@ mod tests {
         let second_part = runtime
             .id("template_2_part")
             .expect("the second template child spawns");
+        let node_map = world
+            .resource::<NodeMap>()
+            .expect("the world maps its scene nodes");
+        assert_eq!(node_map.id("template_1_template"), Some(first));
+        assert_eq!(node_map.id("template_1_part"), Some(first_part));
+        assert_eq!(node_map.id("template_2_part"), Some(second_part));
         assert_eq!(
             world
                 .get::<LocalTransform>(first)
@@ -1956,6 +2083,49 @@ mod tests {
     }
 
     #[test]
+    fn reset_reclaims_runtime_nodes_and_their_node_map_entries() {
+        let (root, mut world, _slot) = runtime_project("reset-runtime");
+        let script_root = temp_scripts(
+            "reset-runtime-script",
+            "boot {\n    let template = find(\"template\");\n    instantiate(template);\n}\n\nschedule update {\n}\n",
+        );
+        let registry = Arc::new(Registry::default());
+        let hosts = hosts_with(&registry);
+        let module = ambra::compile_folder(&script_root, &hosts).expect("the reset script checks");
+        let mut scripts = Scripts::new(module, hosts);
+        scripts.boot(&mut world).expect("the reset script boots");
+        let spawned = world
+            .resource::<RuntimeNodes>()
+            .expect("the runtime nodes register")
+            .len();
+        assert_eq!(spawned, 2);
+        let first = world
+            .resource::<NodeMap>()
+            .unwrap()
+            .id("template_1_template")
+            .expect("the runtime root joins the node map");
+        let part = world
+            .resource::<NodeMap>()
+            .unwrap()
+            .id("template_1_part")
+            .expect("the runtime child joins the node map");
+        ambra::reset(&mut world);
+        assert!(!world.is_alive(first));
+        assert!(!world.is_alive(part));
+        assert!(
+            world
+                .resource::<RuntimeNodes>()
+                .expect("the runtime nodes stay registered")
+                .is_empty()
+        );
+        let node_map = world.resource::<NodeMap>().unwrap();
+        assert!(node_map.id("template_1_template").is_none());
+        assert!(node_map.id("template_1_part").is_none());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&script_root);
+    }
+
+    #[test]
     fn validation_reports_broken_script_files() {
         let root = temp_scripts("validate", "component Bad_Name {\n    speed: float,\n}\n");
         let error = validate(&root).expect_err("the broken script fails validation");
@@ -2061,7 +2231,7 @@ mod tests {
             .clone()
             .object_fields("type syntax")
             .expect("an object");
-        for expected in ["list", "optional", "struct", "enum"] {
+        for expected in ["list", "optional", "struct", "enum", "component"] {
             assert!(
                 syntax.iter().any(|(name, _)| name == expected),
                 "{expected}"
@@ -2114,6 +2284,99 @@ mod tests {
         let full = registry.schema_with([schema(&registry)]);
         dome_schema::validate_observation(&full, &observed)
             .expect("the typed observed globals validate");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn observed_structured_component_fields_describe_their_types() {
+        let root = temp_scripts(
+            "observe-components",
+            "struct Point {\n    x: float = 1.0,\n    y: float = 2.0,\n}\n\nenum Mode {\n    Idle,\n    Moving,\n}\n\ncomponent Actor {\n    point: Point = Point {},\n    mode: Mode = Mode.Idle,\n    target: int? = none,\n    rows: list<list<int>> = [[1]],\n}\n\nboot {\n    let actor = spawn();\n    add(actor, Actor {});\n}\n\nsystem tick(actor: write Actor) {\n    actor.point.x += 1.0;\n}\n\nschedule update {\n    tick,\n}\n",
+        );
+        let mut app = App::new();
+        install(&mut app, &root).expect("the component scripts install");
+        let observed = app.observe();
+        let scripts = observed
+            .clone()
+            .object_fields("the observation")
+            .expect("an observation object")
+            .into_iter()
+            .find(|(name, _)| name == "scripts")
+            .expect("the observation holds scripts")
+            .1
+            .array_items("scripts")
+            .expect("a script list");
+        let entry = scripts[0]
+            .clone()
+            .object_fields("a script")
+            .expect("a script object");
+        let components = entry
+            .iter()
+            .find(|(name, _)| name == "components")
+            .expect("the script describes its components")
+            .1
+            .clone()
+            .object_fields("components")
+            .expect("a component map");
+        let actor = components
+            .iter()
+            .find(|(name, _)| name == "Actor")
+            .expect("the script describes Actor")
+            .1
+            .clone()
+            .object_fields("Actor")
+            .expect("an actor component");
+        let fields = actor
+            .iter()
+            .find(|(name, _)| name == "fields")
+            .expect("the actor lists its field types")
+            .1
+            .clone()
+            .object_fields("fields")
+            .expect("a field map");
+        let ty = |name: &str| {
+            fields
+                .iter()
+                .find(|(field, _)| field == name)
+                .unwrap_or_else(|| panic!("Actor holds {name}"))
+                .1
+                .clone()
+                .string_value(name)
+                .expect("a type name")
+        };
+        assert_eq!(ty("point"), "Point");
+        assert_eq!(ty("mode"), "Mode");
+        assert_eq!(ty("target"), "int?");
+        assert_eq!(ty("rows"), "list<list<int>>");
+        let structs = entry
+            .iter()
+            .find(|(name, _)| name == "structs")
+            .expect("the script describes its structs")
+            .1
+            .clone()
+            .object_fields("structs")
+            .expect("a struct map");
+        let point = structs
+            .iter()
+            .find(|(name, _)| name == "Point")
+            .expect("the script describes Point")
+            .1
+            .clone()
+            .object_fields("Point")
+            .expect("a Point struct")
+            .into_iter()
+            .find(|(name, _)| name == "fields")
+            .expect("Point lists its field types")
+            .1
+            .clone()
+            .object_fields("fields")
+            .expect("a field map");
+        assert!(point.iter().any(|(name, value)| name == "x"
+            && value.clone().string_value("x").as_deref() == Ok("float")));
+        let registry = Arc::new(Registry::default());
+        let full = registry.schema_with([schema(&registry)]);
+        dome_schema::validate_observation(&full, &observed)
+            .expect("the observed structured component fields validate");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

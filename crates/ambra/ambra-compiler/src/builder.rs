@@ -1,5 +1,5 @@
 use ambra_bytecode::{Constant, Function, Instruction, Op, fielded, pair};
-use ambra_semantic::{Checked, StmtInfo, Symbol, Type};
+use ambra_semantic::{Checked, Intrinsic, StmtInfo, Symbol, Type};
 use ambra_syntax::{
     AssignOp, BinaryOp, Block, Diagnostic, Expr, ExprKind, Sources, Span, Statement, StatementKind,
 };
@@ -31,6 +31,34 @@ pub(crate) struct FunctionBuilder<'a> {
 struct Loop {
     breaks: Vec<usize>,
     continues: Vec<usize>,
+}
+
+enum RawStep<'a> {
+    Struct(u16),
+    Index(&'a Expr),
+    Unwrap,
+}
+
+pub(crate) enum PlaceStep {
+    Struct(u16),
+    Index(u8),
+    Unwrap,
+}
+
+pub(crate) struct ComponentPlace {
+    pub(crate) row: u8,
+    pub(crate) component: u16,
+    pub(crate) field: u16,
+    pub(crate) root: u8,
+    pub(crate) steps: Vec<PlaceStep>,
+}
+
+pub(crate) fn aliasable(ty: &Type) -> bool {
+    match ty {
+        Type::List(_) | Type::Struct(_) => true,
+        Type::Optional(inner) => aliasable(inner),
+        _ => false,
+    }
 }
 
 impl<'a> FunctionBuilder<'a> {
@@ -228,6 +256,24 @@ impl<'a> FunctionBuilder<'a> {
     fn set(&mut self, target: &Expr, op: AssignOp, value: &Expr) -> Result<(), Diagnostic> {
         let symbol = self.checked.info(target).symbol;
         let ty = self.checked.info(target).ty;
+        if let Some(place) = self.lower_component_place(target)? {
+            match op.binary() {
+                None => {
+                    let register = self.temp()?;
+                    self.expr_as(value, register, &ty)?;
+                    self.write_component_place(&place, register)?;
+                }
+                Some(binary) => {
+                    let current = self.read_component_place(&place)?;
+                    let right = self.temp()?;
+                    self.expr(value, right)?;
+                    let (instruction, swap) = operation(binary, ty, self.checked.info(value).ty);
+                    self.emit(instruction, current, operands(swap, current, right), 0);
+                    self.write_component_place(&place, current)?;
+                }
+            }
+            return Ok(());
+        }
         match (&target.kind, symbol) {
             (ExprKind::Name(_) | ExprKind::SelfEntity, Symbol::Local(slot)) => {
                 let Some(binary) = op.binary() else {
@@ -338,6 +384,186 @@ impl<'a> FunctionBuilder<'a> {
             _ => panic!("the compiler sets a place that holds no value"),
         }
         Ok(())
+    }
+
+    fn raw_place<'b>(
+        &self,
+        expr: &'b Expr,
+        steps: &mut Vec<RawStep<'b>>,
+    ) -> Option<(&'b Expr, u16, u16)> {
+        match &expr.kind {
+            ExprKind::Field { base, .. } => match self.checked.info(expr).symbol {
+                Symbol::Field { component, field } => Some((base, component, field)),
+                Symbol::StructField { field, .. } => {
+                    let root = self.raw_place(base, steps)?;
+                    steps.push(RawStep::Struct(field));
+                    Some(root)
+                }
+                _ => None,
+            },
+            ExprKind::Index { base, index } => {
+                let root = self.raw_place(base, steps)?;
+                steps.push(RawStep::Index(index));
+                Some(root)
+            }
+            ExprKind::Call { arguments, .. }
+                if matches!(
+                    self.checked.info(expr).symbol,
+                    Symbol::Intrinsic(Intrinsic::Unwrap)
+                ) && arguments.len() == 1 =>
+            {
+                let root = self.raw_place(&arguments[0], steps)?;
+                steps.push(RawStep::Unwrap);
+                Some(root)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn lower_component_place(
+        &mut self,
+        expr: &Expr,
+    ) -> Result<Option<ComponentPlace>, Diagnostic> {
+        let mut raw = Vec::new();
+        let Some((base, component, field)) = self.raw_place(expr, &mut raw) else {
+            return Ok(None);
+        };
+        let row = self.reference(base)?;
+        let root = self.temp()?;
+        self.emit(
+            Op::ReadField,
+            root,
+            u16::from(row),
+            fielded(component, field),
+        );
+        let mut steps = Vec::with_capacity(raw.len());
+        for step in raw {
+            match step {
+                RawStep::Struct(field) => steps.push(PlaceStep::Struct(field)),
+                RawStep::Index(index) => {
+                    let register = self.temp()?;
+                    self.expr(index, register)?;
+                    steps.push(PlaceStep::Index(register));
+                }
+                RawStep::Unwrap => steps.push(PlaceStep::Unwrap),
+            }
+        }
+        Ok(Some(ComponentPlace {
+            row,
+            component,
+            field,
+            root,
+            steps,
+        }))
+    }
+
+    pub(crate) fn read_component_place(
+        &mut self,
+        place: &ComponentPlace,
+    ) -> Result<u8, Diagnostic> {
+        let value = self.temp()?;
+        self.read_component_place_into(place, value)?;
+        Ok(value)
+    }
+
+    pub(crate) fn read_component_place_into(
+        &mut self,
+        place: &ComponentPlace,
+        dst: u8,
+    ) -> Result<(), Diagnostic> {
+        if place.steps.is_empty() {
+            if dst != place.root {
+                self.emit(Op::Move, dst, u16::from(place.root), 0);
+            }
+            return Ok(());
+        }
+        let mut current = place.root;
+        let last = place.steps.len() - 1;
+        for (at, step) in place.steps.iter().enumerate() {
+            let target = if at == last { dst } else { self.temp()? };
+            match step {
+                PlaceStep::Struct(field) => {
+                    self.emit(
+                        Op::ReadStructField,
+                        target,
+                        u16::from(current),
+                        u32::from(*field),
+                    );
+                }
+                PlaceStep::Index(register) => {
+                    self.emit(Op::ListGet, target, pair(current, *register), 0);
+                }
+                PlaceStep::Unwrap => {
+                    self.emit(Op::UnwrapOptional, target, u16::from(current), 0);
+                }
+            }
+            current = target;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn write_component_place(
+        &mut self,
+        place: &ComponentPlace,
+        value: u8,
+    ) -> Result<(), Diagnostic> {
+        if place.steps.is_empty() {
+            if place.root != value {
+                self.emit(Op::Move, place.root, u16::from(value), 0);
+            }
+        } else {
+            let mut current = place.root;
+            let last = place.steps.len() - 1;
+            for (at, step) in place.steps.iter().enumerate() {
+                match (at == last, step) {
+                    (true, PlaceStep::Struct(field)) => {
+                        self.emit(
+                            Op::WriteStructField,
+                            current,
+                            u16::from(value),
+                            u32::from(*field),
+                        );
+                    }
+                    (true, PlaceStep::Index(register)) => {
+                        self.emit(Op::ListSet, current, pair(*register, value), 0);
+                    }
+                    (true, PlaceStep::Unwrap) => {
+                        panic!("a component place writes through an unwrap");
+                    }
+                    (false, PlaceStep::Struct(field)) => {
+                        let next = self.temp()?;
+                        self.emit(
+                            Op::ReadStructField,
+                            next,
+                            u16::from(current),
+                            u32::from(*field),
+                        );
+                        current = next;
+                    }
+                    (false, PlaceStep::Index(register)) => {
+                        let next = self.temp()?;
+                        self.emit(Op::ListGet, next, pair(current, *register), 0);
+                        current = next;
+                    }
+                    (false, PlaceStep::Unwrap) => {
+                        let next = self.temp()?;
+                        self.emit(Op::UnwrapOptional, next, u16::from(current), 0);
+                        current = next;
+                    }
+                }
+            }
+        }
+        self.flush_component_place(place);
+        Ok(())
+    }
+
+    pub(crate) fn flush_component_place(&mut self, place: &ComponentPlace) {
+        self.emit(
+            Op::WriteField,
+            place.row,
+            u16::from(place.root),
+            fielded(place.component, place.field),
+        );
     }
 
     fn break_control(&mut self) {

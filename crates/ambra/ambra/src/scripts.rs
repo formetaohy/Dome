@@ -38,6 +38,7 @@ pub fn reset(world: &mut World) {
     if let Some(events) = world.resource_mut::<ScriptEvents>() {
         events.clear();
     }
+    world.run_reset_hooks();
 }
 
 impl Scripts {
@@ -67,7 +68,7 @@ impl Scripts {
                 let fields = component
                     .fields
                     .iter()
-                    .map(|field| field.kind)
+                    .map(|field| module.dynamic_type(&field.ty))
                     .collect::<Vec<_>>();
                 Layout::new(component.name.clone(), fields)
             })
@@ -160,10 +161,14 @@ impl Scripts {
                 .iter()
                 .map(|field| {
                     old_component.and_then(|index| {
+                        let target = fresh.module.dynamic_type(&field.ty);
                         self.module.components[index]
                             .fields
                             .iter()
-                            .position(|held| held.name == field.name && held.kind == field.kind)
+                            .position(|held| {
+                                held.name == field.name
+                                    && self.module.dynamic_type(&held.ty) == target
+                            })
                     })
                 })
                 .collect::<Vec<_>>();

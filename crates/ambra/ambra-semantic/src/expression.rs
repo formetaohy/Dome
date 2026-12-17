@@ -9,6 +9,30 @@ impl Checker<'_> {
         self.info(expr).symbol
     }
 
+    pub(crate) fn place_access(&self, expr: &Expr) -> Option<Access> {
+        match &expr.kind {
+            ExprKind::Field { base, .. } => match self.symbol(expr) {
+                Symbol::Field { .. } => match self.symbol(base) {
+                    Symbol::Local(slot) => match self.locals.get(slot as usize) {
+                        Some(Local::Component { access, .. }) => Some(*access),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                Symbol::StructField { .. } => self.place_access(base),
+                _ => None,
+            },
+            ExprKind::Index { base, .. } => self.place_access(base),
+            ExprKind::Call { arguments, .. }
+                if matches!(self.symbol(expr), Symbol::Intrinsic(Intrinsic::Unwrap))
+                    && arguments.len() == 1 =>
+            {
+                self.place_access(&arguments[0])
+            }
+            _ => None,
+        }
+    }
+
     fn info(&self, expr: &Expr) -> ExprInfo {
         self.infos.get(&expr.id).cloned().unwrap_or_else(|| {
             panic!(
@@ -163,9 +187,9 @@ impl Checker<'_> {
                             ),
                         )
                     })?;
-                let kind = self.components[component as usize].fields[field].kind;
+                let ty = self.components[component as usize].fields[field].ty.clone();
                 Ok((
-                    Type::Value(kind),
+                    ty,
                     Symbol::Field {
                         component,
                         field: field as u16,

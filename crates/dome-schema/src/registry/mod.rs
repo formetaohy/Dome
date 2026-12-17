@@ -219,7 +219,7 @@ impl Registry {
         template_id: &str,
     ) -> Result<(), String> {
         for (name, component) in node.components() {
-            if matches!(name, "joint" | "skin" | "animation") {
+            if name == "skin" {
                 return Err(format!(
                     "the runtime node {} holds the {name} component, which needs the scene it belongs to",
                     node.id,

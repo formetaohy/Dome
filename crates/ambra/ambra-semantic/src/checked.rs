@@ -30,7 +30,7 @@ pub struct CheckedEvent {
 #[derive(Clone, Debug)]
 pub struct CheckedField {
     pub name: String,
-    pub kind: Kind,
+    pub ty: Type,
     pub default: Option<Constant>,
 }
 

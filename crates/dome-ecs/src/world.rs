@@ -164,6 +164,7 @@ pub struct World {
     journal_slots: Vec<Option<(u64, u64)>>,
     journal_epoch: u64,
     journal_readers: Vec<usize>,
+    reset_hooks: Vec<fn(&mut World)>,
     written: Vec<Entity>,
 }
 
@@ -839,6 +840,19 @@ impl World {
         for (name, held) in resources {
             state.feed_text(name);
             (held.feed)(held.value.as_ref(), state);
+        }
+    }
+
+    pub fn add_reset_hook(&mut self, hook: fn(&mut World)) {
+        if !self.reset_hooks.contains(&hook) {
+            self.reset_hooks.push(hook);
+        }
+    }
+
+    pub fn run_reset_hooks(&mut self) {
+        let hooks = self.reset_hooks.clone();
+        for hook in hooks {
+            hook(self);
         }
     }
 

@@ -218,6 +218,21 @@ impl From<&dome_ecs::Value> for Value {
             dome_ecs::Value::Text(held) => Self::Text(held.clone()),
             dome_ecs::Value::Vector(held) => Self::Vector(*held),
             dome_ecs::Value::Entity(held) => Self::Entity(*held),
+            dome_ecs::Value::List(items) => Self::List(Rc::new(RefCell::new(
+                items.iter().map(Self::from).collect(),
+            ))),
+            dome_ecs::Value::Optional(None) => Self::Optional(None),
+            dome_ecs::Value::Optional(Some(item)) => {
+                Self::Optional(Some(Box::new(Self::from(item.as_ref()))))
+            }
+            dome_ecs::Value::Struct { name, fields } => Self::Struct {
+                name: Arc::clone(name),
+                fields: Rc::new(RefCell::new(fields.iter().map(Self::from).collect())),
+            },
+            dome_ecs::Value::Enum { name, variant } => Self::Enum {
+                domain: Arc::clone(name),
+                variant: Arc::clone(variant),
+            },
         }
     }
 }
@@ -231,6 +246,19 @@ impl From<&Value> for dome_ecs::Value {
             Value::Text(held) => Self::Text(held.clone()),
             Value::Vector(held) => Self::Vector(*held),
             Value::Entity(held) => Self::Entity(*held),
+            Value::List(items) => Self::List(items.borrow().iter().map(Self::from).collect()),
+            Value::Optional(None) => Self::Optional(None),
+            Value::Optional(Some(item)) => {
+                Self::Optional(Some(Box::new(Self::from(item.as_ref()))))
+            }
+            Value::Struct { name, fields } => Self::Struct {
+                name: Arc::clone(name),
+                fields: fields.borrow().iter().map(Self::from).collect(),
+            },
+            Value::Enum { domain, variant } => Self::Enum {
+                name: Arc::clone(domain),
+                variant: Arc::clone(variant),
+            },
             other => panic!("an ambra {} holds no component field", other.kind()),
         }
     }

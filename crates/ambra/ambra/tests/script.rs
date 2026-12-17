@@ -1659,6 +1659,393 @@ fn an_unwrap_trap_reports_the_optional_that_holds_nothing() {
     assert!(messages.borrow().is_empty());
 }
 
+const STRUCTURED_COMPONENT: &str = r#"
+struct Pose {
+    x: float = 1.0,
+    speed: float = 0.0,
+}
+
+enum Mode {
+    Idle,
+    Moving,
+}
+
+component Actor {
+    pose: Pose = Pose { x: 2.0, speed: 1.0 },
+    mode: Mode = Mode.Idle,
+    target: int? = none,
+    rows: list<list<int>> = [[1, 2], [3]],
+}
+
+fn append(rows: list<list<int>>) {
+    push(rows, [9, 10]);
+}
+
+boot {
+    let actor = spawn();
+    add(actor, Actor {});
+}
+
+system tick(actor: write Actor) {
+    actor.pose.x += 0.5;
+    actor.pose.speed = 3.0;
+    actor.mode = Mode.Moving;
+    actor.target = 7;
+    actor.rows[0][1] = 4;
+    push(actor.rows, [5, 6]);
+    append(actor.rows);
+}
+
+system report(actor: read Actor) {
+    let total = 0;
+    for row in actor.rows {
+        total += length(row);
+    }
+    log(text(actor.pose.x) + " " + text(actor.mode) + " " + text(unwrap(actor.target)) + " " + text(total));
+}
+
+schedule update {
+    tick,
+    report,
+}
+"#;
+
+fn struct_value(name: &str, fields: Vec<Value>) -> Value {
+    Value::Struct {
+        name: name.into(),
+        fields: Rc::new(RefCell::new(fields)),
+    }
+}
+
+fn list_value(items: Vec<Value>) -> Value {
+    Value::List(Rc::new(RefCell::new(items)))
+}
+
+#[test]
+fn component_fields_hold_structs_enums_optionals_and_nested_lists() {
+    let (hosts, messages) = hosts();
+    let module = compile("structured.ama", STRUCTURED_COMPONENT, &hosts)
+        .expect("the structured script checks");
+    let actor_component = module
+        .components
+        .iter()
+        .find(|component| component.name == "Actor")
+        .expect("the module describes Actor");
+    assert_eq!(
+        actor_component.fields[0].ty,
+        ambra_bytecode::ValueType::Struct(0)
+    );
+    assert_eq!(
+        actor_component.fields[1].ty,
+        ambra_bytecode::ValueType::Enum(0)
+    );
+    assert_eq!(
+        actor_component.fields[2].ty,
+        ambra_bytecode::ValueType::Optional(Box::new(ambra_bytecode::ValueType::Value(Kind::Int)))
+    );
+    assert_eq!(
+        actor_component.fields[3].ty,
+        ambra_bytecode::ValueType::List(Box::new(ambra_bytecode::ValueType::List(Box::new(
+            ambra_bytecode::ValueType::Value(Kind::Int)
+        ))))
+    );
+    let mut scripts = Scripts::new(module, hosts);
+    let mut world = World::new();
+    scripts
+        .boot(&mut world)
+        .expect("the structured script boots");
+    let entity = world
+        .dynamic()
+        .entities(component(&scripts, "Actor"))
+        .next()
+        .expect("the boot spawns an actor");
+    assert_eq!(
+        value(&world, &scripts, entity, "Actor", "pose"),
+        struct_value("Pose", vec![Value::Float(2.0), Value::Float(1.0)])
+    );
+    assert_eq!(
+        value(&world, &scripts, entity, "Actor", "mode"),
+        Value::Enum {
+            domain: "Mode".into(),
+            variant: "Idle".into(),
+        }
+    );
+    assert_eq!(
+        value(&world, &scripts, entity, "Actor", "target"),
+        Value::Optional(None)
+    );
+    assert_eq!(
+        value(&world, &scripts, entity, "Actor", "rows"),
+        list_value(vec![
+            list_value(vec![Value::Int(1), Value::Int(2)]),
+            list_value(vec![Value::Int(3)]),
+        ])
+    );
+    scripts
+        .update(&mut world)
+        .expect("the structured script updates");
+    assert_eq!(
+        value(&world, &scripts, entity, "Actor", "pose"),
+        struct_value("Pose", vec![Value::Float(2.5), Value::Float(3.0)])
+    );
+    assert_eq!(
+        value(&world, &scripts, entity, "Actor", "mode"),
+        Value::Enum {
+            domain: "Mode".into(),
+            variant: "Moving".into(),
+        }
+    );
+    assert_eq!(
+        value(&world, &scripts, entity, "Actor", "target"),
+        Value::Optional(Some(Box::new(Value::Int(7))))
+    );
+    assert_eq!(
+        value(&world, &scripts, entity, "Actor", "rows"),
+        list_value(vec![
+            list_value(vec![Value::Int(1), Value::Int(4)]),
+            list_value(vec![Value::Int(3)]),
+            list_value(vec![Value::Int(5), Value::Int(6)]),
+            list_value(vec![Value::Int(9), Value::Int(10)]),
+        ])
+    );
+    assert_eq!(messages.borrow().as_slice(), ["2.5 Mode.Moving 7 7"]);
+}
+
+#[test]
+fn a_fault_returns_structured_component_fields_its_run_wrote() {
+    let script = r#"
+struct Pose {
+    x: float = 1.0,
+}
+
+component Holder {
+    pose: Pose = Pose {},
+    rows: list<list<int>> = [[1]],
+}
+
+boot {
+    let holder = spawn();
+    add(holder, Holder {});
+}
+
+system touch(holder: write Holder) {
+    holder.pose.x += 2.0;
+    holder.rows[0][0] += 3;
+    push(holder.rows, [8]);
+    let zero = 0;
+    let bad = 1 / zero;
+}
+
+schedule update {
+    touch,
+}
+"#;
+    let (hosts, _) = hosts();
+    let module = compile("structured-fault.ama", script, &hosts).expect("the fault script checks");
+    let mut scripts = Scripts::new(module, hosts);
+    let mut world = World::new();
+    scripts.boot(&mut world).expect("the fault script boots");
+    let entity = world
+        .dynamic()
+        .entities(component(&scripts, "Holder"))
+        .next()
+        .expect("the boot spawns a holder");
+    let trap = scripts
+        .update(&mut world)
+        .expect_err("the structured system divides by zero");
+    assert_eq!(trap.message(), "the int divides by zero");
+    assert_eq!(
+        value(&world, &scripts, entity, "Holder", "pose"),
+        struct_value("Pose", vec![Value::Float(1.0)])
+    );
+    assert_eq!(
+        value(&world, &scripts, entity, "Holder", "rows"),
+        list_value(vec![list_value(vec![Value::Int(1)])])
+    );
+}
+
+#[test]
+fn a_reload_migrates_structured_component_fields_by_name_and_type() {
+    let old = r#"
+struct Pose {
+    x: float = 1.0,
+}
+
+enum Mode {
+    Idle,
+    Moving,
+}
+
+component Actor {
+    pose: Pose = Pose {},
+    mode: Mode = Mode.Idle,
+    target: int? = none,
+    rows: list<list<int>> = [[1]],
+}
+
+global ticks: int = 0;
+
+boot {
+    let actor = spawn();
+    add(actor, Actor { pose: Pose { x: 4.0 }, target: 9, rows: [[1, 2], [3]] });
+}
+
+system bump(actor: write Actor) {
+    actor.pose.x += 1.0;
+    ticks += 1;
+}
+
+schedule update {
+    bump,
+}
+"#;
+    let new = r#"
+struct Pose {
+    x: float = 1.0,
+}
+
+enum Mode {
+    Idle,
+    Moving,
+}
+
+component Actor {
+    bonus: float = 2.5,
+    rows: list<list<int>> = [[1]],
+    target: int? = none,
+    mode: Mode = Mode.Idle,
+    pose: Pose = Pose {},
+}
+
+global ticks: int = 0;
+
+system bump(actor: write Actor) {
+    actor.pose.x += 1.0;
+    actor.target = 11;
+    ticks += 1;
+}
+
+schedule update {
+    bump,
+}
+"#;
+    let (hosts, _) = hosts();
+    let module = compile("structured-reload.ama", old, &hosts).expect("the old script checks");
+    let mut scripts = Scripts::new(module, hosts);
+    let mut world = World::new();
+    scripts.boot(&mut world).expect("the old script boots");
+    let entity = world
+        .dynamic()
+        .entities(component(&scripts, "Actor"))
+        .next()
+        .expect("the boot spawns the actor");
+    let (hosts, _) = self::hosts();
+    let module = compile("structured-reload.ama", new, &hosts).expect("the new script checks");
+    scripts
+        .replace(Scripts::new(module, hosts), &mut world)
+        .expect("the new script migrates the structured fields");
+    assert_eq!(
+        value(&world, &scripts, entity, "Actor", "pose"),
+        struct_value("Pose", vec![Value::Float(4.0)])
+    );
+    assert_eq!(
+        value(&world, &scripts, entity, "Actor", "target"),
+        Value::Optional(Some(Box::new(Value::Int(9))))
+    );
+    assert_eq!(
+        value(&world, &scripts, entity, "Actor", "rows"),
+        list_value(vec![
+            list_value(vec![Value::Int(1), Value::Int(2)]),
+            list_value(vec![Value::Int(3)]),
+        ])
+    );
+    assert_eq!(
+        value(&world, &scripts, entity, "Actor", "mode"),
+        Value::Enum {
+            domain: "Mode".into(),
+            variant: "Idle".into(),
+        }
+    );
+    assert_eq!(
+        value(&world, &scripts, entity, "Actor", "bonus"),
+        Value::Float(2.5)
+    );
+    scripts
+        .update(&mut world)
+        .expect("the new structured system updates");
+    assert_eq!(
+        value(&world, &scripts, entity, "Actor", "pose"),
+        struct_value("Pose", vec![Value::Float(5.0)])
+    );
+    assert_eq!(
+        value(&world, &scripts, entity, "Actor", "target"),
+        Value::Optional(Some(Box::new(Value::Int(11))))
+    );
+}
+
+#[test]
+fn a_reload_that_changes_a_structured_field_type_needs_a_default() {
+    let old = r#"
+component Data {
+    value: int = 0,
+}
+
+boot {
+    let item = spawn();
+    add(item, Data { value: 5 });
+}
+
+schedule update {
+}
+"#;
+    let changed = r#"
+component Data {
+    value: float,
+}
+
+schedule update {
+}
+"#;
+    let (hosts, _) = self::hosts();
+    let module = compile("structured-change.ama", old, &hosts).expect("the old script checks");
+    let mut scripts = Scripts::new(module, hosts);
+    let mut world = World::new();
+    scripts.boot(&mut world).expect("the old script boots");
+    let entity = world
+        .dynamic()
+        .entities(component(&scripts, "Data"))
+        .next()
+        .expect("the boot spawns the data entity");
+    let (hosts, _) = self::hosts();
+    let module = compile("structured-change.ama", changed, &hosts).expect("the new script checks");
+    let trap = scripts
+        .replace(Scripts::new(module, hosts), &mut world)
+        .expect_err("a changed field type holds no default");
+    assert!(trap.message().contains("value"), "{}", trap.message());
+    assert_eq!(
+        value(&world, &scripts, entity, "Data", "value"),
+        Value::Int(5)
+    );
+    let defaulted = r#"
+component Data {
+    value: float = 1.5,
+}
+
+schedule update {
+}
+"#;
+    let (hosts, _) = self::hosts();
+    let module =
+        compile("structured-change.ama", defaulted, &hosts).expect("the defaulted script checks");
+    scripts
+        .replace(Scripts::new(module, hosts), &mut world)
+        .expect("the defaulted script migrates the changed field");
+    assert_eq!(
+        value(&world, &scripts, entity, "Data", "value"),
+        Value::Float(1.5)
+    );
+}
+
 #[test]
 fn type_declarations_reject_misshapen_values_and_types() {
     let (hosts, _) = hosts();
@@ -1716,9 +2103,24 @@ fn type_declarations_reject_misshapen_values_and_types() {
         "holds itself by value",
     );
     reject(
-        "component-list.ama",
-        "component Bad {\n    values: list<int>,\n}\n",
-        "holds no list",
+        "component-missing.ama",
+        "component Bad {\n    values: Missing,\n}\n",
+        "holds no type Missing",
+    );
+    reject(
+        "component-default.ama",
+        "component Bad {\n    values: list<int> = [\"a\"],\n}\n",
+        "constant",
+    );
+    reject(
+        "component-readonly.ama",
+        "struct Inner {\n    x: float = 0.0,\n}\n\ncomponent Holder {\n    inner: Inner = Inner {},\n}\n\nsystem touch(holder: read Holder) {\n    holder.inner.x = 1.0;\n}\n\nschedule update {\n    touch,\n}\n",
+        "read only",
+    );
+    reject(
+        "component-push-readonly.ama",
+        "component Holder {\n    rows: list<int> = [],\n}\n\nsystem touch(holder: read Holder) {\n    push(holder.rows, 1);\n}\n\nschedule update {\n    touch,\n}\n",
+        "read only",
     );
     reject(
         "bad-enum-name.ama",

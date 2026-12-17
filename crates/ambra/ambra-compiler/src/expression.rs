@@ -1,4 +1,4 @@
-use crate::builder::{FunctionBuilder, operation};
+use crate::builder::{ComponentPlace, FunctionBuilder, aliasable, operation};
 use ambra_bytecode::{Constant, Op, fielded, pair};
 use ambra_semantic::{Intrinsic, Symbol, Type};
 use ambra_syntax::{Diagnostic, Expr, ExprKind, UnaryOp};
@@ -155,6 +155,30 @@ impl FunctionBuilder<'_> {
         Ok(register)
     }
 
+    fn call_arguments(
+        &mut self,
+        arguments: &[Expr],
+        params: &[Type],
+        base: u8,
+    ) -> Result<Vec<ComponentPlace>, Diagnostic> {
+        let mut writes = Vec::new();
+        for (position, argument) in arguments.iter().enumerate() {
+            let target = base + position as u8;
+            let param = &params[position];
+            if aliasable(param)
+                && let Some(place) = self.lower_component_place(argument)?
+            {
+                self.read_component_place_into(&place, target)?;
+                let from = self.checked.info(argument).ty.clone();
+                self.coerce(target, &from, param);
+                writes.push(place);
+                continue;
+            }
+            self.expr_as(argument, target, param)?;
+        }
+        Ok(writes)
+    }
+
     fn call(&mut self, expr: &Expr, dst: u8) -> Result<(), Diagnostic> {
         let ExprKind::Call { arguments, .. } = &expr.kind else {
             panic!("the compiler calls an expression that calls nothing");
@@ -164,10 +188,11 @@ impl FunctionBuilder<'_> {
                 let arity = self.checked.functions[index as usize].arity as u16;
                 let params = self.checked.functions[index as usize].params.clone();
                 let base = self.reserve(arity)?;
-                for (position, argument) in arguments.iter().enumerate() {
-                    self.expr_as(argument, base + position as u8, &params[position])?;
-                }
+                let writes = self.call_arguments(arguments, &params, base)?;
                 self.emit(Op::Call, dst, u16::from(base), index as u32);
+                for place in writes {
+                    self.flush_component_place(&place);
+                }
             }
             Symbol::Host(index) => {
                 let arity = u8::try_from(arguments.len()).map_err(|_| {
@@ -175,10 +200,11 @@ impl FunctionBuilder<'_> {
                 })?;
                 let params = self.checked.host_params[index as usize].clone();
                 let base = self.reserve(arguments.len() as u16)?;
-                for (position, argument) in arguments.iter().enumerate() {
-                    self.expr_as(argument, base + position as u8, &params[position])?;
-                }
+                let writes = self.call_arguments(arguments, &params, base)?;
                 self.emit(Op::CallHost, dst, pair(base, arity), u32::from(index));
+                for place in writes {
+                    self.flush_component_place(&place);
+                }
             }
             Symbol::Intrinsic(intrinsic) => self.intrinsic(intrinsic, arguments, dst)?,
             _ => panic!("the compiler calls a symbol that calls nothing"),
@@ -214,13 +240,13 @@ impl FunctionBuilder<'_> {
                     .checked
                     .fields(component)
                     .iter()
-                    .map(|field| (field.name.clone(), field.default.clone()))
+                    .map(|field| (field.name.clone(), field.ty.clone(), field.default.clone()))
                     .collect::<Vec<_>>();
                 let base = self.reserve(definition.len() as u16)?;
-                for (position, (name, default)) in definition.iter().enumerate() {
+                for (position, (name, ty, default)) in definition.iter().enumerate() {
                     let target = base + position as u8;
                     match fields.iter().find(|(field, _)| field.name == *name) {
-                        Some((_, value)) => self.expr(value, target)?,
+                        Some((_, value)) => self.expr_as(value, target, ty)?,
                         None => {
                             let value = default
                                 .clone()
@@ -279,10 +305,18 @@ impl FunctionBuilder<'_> {
                 let Type::List(element) = self.checked.info(&arguments[0]).ty else {
                     panic!("the compiler pushes into a non-list");
                 };
-                let list = self.reference(&arguments[0])?;
-                let value = self.temp()?;
-                self.expr_as(&arguments[1], value, &element)?;
-                self.emit(Op::ListPush, list, u16::from(value), 0);
+                if let Some(place) = self.lower_component_place(&arguments[0])? {
+                    let list = self.read_component_place(&place)?;
+                    let value = self.temp()?;
+                    self.expr_as(&arguments[1], value, &element)?;
+                    self.emit(Op::ListPush, list, u16::from(value), 0);
+                    self.flush_component_place(&place);
+                } else {
+                    let list = self.reference(&arguments[0])?;
+                    let value = self.temp()?;
+                    self.expr_as(&arguments[1], value, &element)?;
+                    self.emit(Op::ListPush, list, u16::from(value), 0);
+                }
             }
             Intrinsic::Unwrap => {
                 let source = self.temp()?;
