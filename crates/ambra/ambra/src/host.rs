@@ -53,6 +53,15 @@ impl<'a> Call<'a> {
         edit(held);
         Ok(())
     }
+
+    pub fn update(
+        &mut self,
+        apply: impl FnOnce(&mut World) -> Result<(), Trap>,
+        undo: impl FnOnce(&mut World) + 'static,
+    ) -> Result<(), Trap> {
+        self.effects.edited(undo);
+        apply(self.world)
+    }
 }
 
 fn missing(entity: Entity) -> Trap {

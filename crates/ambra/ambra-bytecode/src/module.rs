@@ -33,9 +33,16 @@ pub struct Component {
     pub fields: Vec<Field>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlobalType {
+    Value(Kind),
+    List(Kind),
+}
+
 #[derive(Clone, Debug)]
 pub struct Global {
     pub name: String,
+    pub ty: GlobalType,
     pub value: Constant,
 }
 

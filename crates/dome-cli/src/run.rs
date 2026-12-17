@@ -25,10 +25,13 @@ pub fn run(items: impl IntoIterator<Item = String>) -> ExitCode {
 }
 
 fn schema_document() -> Toml {
-    Registry::default().schema_with([
+    let registry = std::sync::Arc::new(Registry::default());
+    let ambra = ambra_engine::schema(&registry);
+    registry.schema_with([
         dome_app::journal_schema(),
         dome_project::schema(),
         command_schema(),
+        ambra,
     ])
 }
 
@@ -193,6 +196,36 @@ mod tests {
             ["new", "schema", "build", "play", "headless", "validate"]
         );
         let enums = field(&fields, "enums").object_fields("the enums").unwrap();
+        let ambra = field(&fields, "ambra")
+            .object_fields("the ambra section")
+            .unwrap();
+        let hosts = field(&ambra, "hosts")
+            .array_items("the hosts")
+            .unwrap()
+            .into_iter()
+            .map(|host| {
+                let held = host.object_fields("a host").unwrap();
+                field(&held, "name").string_value("name").unwrap()
+            })
+            .collect::<Vec<_>>();
+        for name in ["get_number", "set_number", "key_down", "text_input"] {
+            assert!(hosts.iter().any(|held| held == name), "{name}");
+        }
+        assert_eq!(list(field(&ambra, "observe_fields")), ["scripts"]);
+        assert!(
+            list(field(&ambra, "runtime_writable"))
+                .iter()
+                .any(|path| path == "transform.translation")
+        );
+        assert!(
+            list(field(&ambra, "runtime_writable"))
+                .iter()
+                .any(|path| path == "point_light.intensity")
+        );
+        let keywords = list(field(&ambra, "keywords"));
+        assert!(keywords.iter().any(|keyword| keyword == "component"));
+        let intrinsics = list(field(&ambra, "intrinsics"));
+        assert!(intrinsics.iter().any(|intrinsic| intrinsic == "spawn"));
         for name in [
             "key",
             "mouse_button",

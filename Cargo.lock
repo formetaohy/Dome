@@ -88,6 +88,8 @@ dependencies = [
  "dome-scene",
  "dome-schema",
  "dome-time",
+ "dome-toml",
+ "dome-window",
 ]
 
 [[package]]

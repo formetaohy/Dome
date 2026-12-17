@@ -850,6 +850,10 @@ impl World {
         self.dynamic.restore(held, layout);
     }
 
+    pub fn replace_dynamic(&mut self, next: Dynamic) -> Dynamic {
+        std::mem::replace(&mut self.dynamic, next)
+    }
+
     pub fn dynamic(&self) -> &Dynamic {
         &self.dynamic
     }

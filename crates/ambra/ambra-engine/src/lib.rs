@@ -1,12 +1,16 @@
-use ambra::{Hosts, Scripts, Trap, Type, Value};
+use ambra::{Hosts, Intrinsic, Keyword, Scripts, Trap, Type, Value};
 use dome_app::{App, Exit, Time};
 use dome_asset::Change;
 use dome_ecs::{Entity, LocalTransform, Parent, World, children};
 use dome_math::{Quat, Vec3};
-use dome_schema::NodeMap;
+use dome_scene::{FieldType, RuntimeAccess, Schema, Value as SceneValue};
+use dome_schema::{NodeMap, Registry, SceneNode, SchemaFragment};
+use dome_toml::Toml;
+use dome_window::{FrameEdges, Input, button_code, key_code};
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Clone, Default)]
 pub struct Faults {
@@ -52,7 +56,8 @@ pub fn validate(root: &Path) -> Result<(), String> {
 }
 
 pub fn install(app: &mut App, root: &Path) -> Result<Faults, String> {
-    let scripts = Rc::new(RefCell::new(load(root)?));
+    let registry = app.registry();
+    let scripts = Rc::new(RefCell::new(load(root, hosts_with(&registry))?));
     let faults = Faults::default();
     let boot = Rc::clone(&scripts);
     let boot_faults = faults.clone();
@@ -77,19 +82,21 @@ pub fn install(app: &mut App, root: &Path) -> Result<Faults, String> {
     app.add_fixed(move |world: &mut World| {
         fixed_faults.report(&fixed_root, fixed.borrow_mut().fixed(world));
     });
+    let observed = Rc::clone(&scripts);
+    app.add_observe("scripts", move |_| observe_script(&observed.borrow()));
     let reload = Rc::clone(&scripts);
     let reload_faults = faults.clone();
     let folder = root.to_path_buf();
+    let reload_registry = Arc::clone(&registry);
     app.add_reload(move |world: &mut World, change: Change| {
         if !change.script {
             return;
         }
-        match Scripts::load(&folder, hosts()) {
-            Ok(mut fresh) => {
-                ambra::reset(world);
+        match Scripts::load(&folder, hosts_with(&reload_registry)) {
+            Ok(fresh) => {
                 reload_faults.clear_reported();
-                reload_faults.report(&folder, fresh.boot(world));
-                *reload.borrow_mut() = fresh;
+                let outcome = reload.borrow_mut().replace(fresh, world);
+                reload_faults.report(&folder, outcome);
             }
             Err(error) => eprintln!(
                 "the ambra scripts of {} keep the version they checked: {error}",
@@ -100,12 +107,435 @@ pub fn install(app: &mut App, root: &Path) -> Result<Faults, String> {
     Ok(faults)
 }
 
-fn load(root: &Path) -> Result<Scripts, String> {
-    Scripts::load(root, hosts())
+fn load(root: &Path, hosts: Hosts) -> Result<Scripts, String> {
+    Scripts::load(root, hosts)
         .map_err(|error| format!("the ambra scripts of {} check: {error}", root.display()))
 }
 
+fn observe_script(scripts: &Scripts) -> Toml {
+    let globals = scripts
+        .module()
+        .globals
+        .iter()
+        .enumerate()
+        .map(|(index, global)| (global.name.as_str(), value_toml(&scripts.globals()[index])))
+        .collect::<Vec<_>>();
+    Toml::array(vec![Toml::object([("globals", Toml::object(globals))])])
+}
+
+fn value_toml(value: &Value) -> Toml {
+    match value {
+        Value::Unit => Toml::string("()"),
+        Value::Bool(held) => Toml::boolean(*held),
+        Value::Int(held) => Toml::signed(*held),
+        Value::Float(held) if held.is_finite() => Toml::real(*held),
+        Value::Float(held) => Toml::string(held.to_string()),
+        Value::Vector(held) => Toml::array(vec![
+            Toml::from(held.x),
+            Toml::from(held.y),
+            Toml::from(held.z),
+        ]),
+        Value::Entity(held) => Toml::string(format!(
+            "entity {} of generation {}",
+            held.index(),
+            held.generation()
+        )),
+        Value::Component(row) => Toml::string(format!("the component row {row}")),
+        Value::Text(held) => Toml::string(held.as_ref()),
+        Value::List(items) => {
+            Toml::array(items.borrow().iter().map(value_toml).collect::<Vec<_>>())
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PropertyKind {
+    Number,
+    Whole,
+    Bool,
+    Text,
+    Vector,
+    Union(&'static [FieldType]),
+}
+
+impl PropertyKind {
+    fn accepts(self, wanted: FieldType) -> bool {
+        match (self, wanted) {
+            (Self::Number, FieldType::Number)
+            | (Self::Whole, FieldType::Whole)
+            | (Self::Bool, FieldType::Bool)
+            | (Self::Text, FieldType::Text) => true,
+            (Self::Vector, FieldType::Vector(_)) => true,
+            (Self::Union(kinds), wanted) => {
+                kinds.iter().any(|held| Self::of(*held).accepts(wanted))
+            }
+            _ => false,
+        }
+    }
+
+    fn of(kind: FieldType) -> Self {
+        match kind {
+            FieldType::Number => Self::Number,
+            FieldType::Whole => Self::Whole,
+            FieldType::Bool => Self::Bool,
+            FieldType::Text => Self::Text,
+            FieldType::Vector(_) => Self::Vector,
+            FieldType::Union(kinds) => Self::Union(kinds),
+            _ => Self::Union(&[]),
+        }
+    }
+
+    fn describe(self) -> &'static str {
+        match self {
+            Self::Number => "a float",
+            Self::Whole => "a whole number",
+            Self::Bool => "a bool",
+            Self::Text => "a string",
+            Self::Vector => "a vector",
+            Self::Union(_) => "a union value",
+        }
+    }
+}
+
+fn property_kind(registry: &Registry, path: &str) -> Option<PropertyKind> {
+    if let Some(rest) = path.strip_prefix("transform.") {
+        let (field, axis) = dome_scene::field::split(rest);
+        if !matches!(field, "translation" | "rotation" | "scale") {
+            return None;
+        }
+        return Some(if axis.is_some() {
+            PropertyKind::Number
+        } else {
+            PropertyKind::Vector
+        });
+    }
+    let (component, rest) = path.split_once('.')?;
+    let spec = registry.spec(component)?;
+    let (runtime, axis) = match spec.runtime_field(rest) {
+        Some(runtime) => (runtime, None),
+        None => {
+            let (field, axis) = dome_scene::field::split(rest);
+            (spec.runtime_field(field)?, axis)
+        }
+    };
+    if axis.is_some() {
+        return matches!(runtime.kind, FieldType::Vector(_)).then_some(PropertyKind::Number);
+    }
+    Some(PropertyKind::of(runtime.kind))
+}
+
+fn node_id(world: &World, entity: Entity) -> Result<String, Trap> {
+    world
+        .get::<SceneNode>(entity)
+        .map(|node| node.id.clone())
+        .ok_or_else(|| {
+            Trap::new(format!(
+                "the ambra script reaches the engine properties of the entity {} that holds no scene node",
+                entity.index(),
+            ))
+        })
+}
+
+fn read_property(
+    registry: &Registry,
+    world: &World,
+    entity: Entity,
+    path: &str,
+    wanted: FieldType,
+    function: &str,
+) -> Result<(String, SceneValue), Trap> {
+    let id = node_id(world, entity)?;
+    let kind = property_kind(registry, path).ok_or_else(|| {
+        Trap::new(format!(
+            "the ambra function {function} names the missing property {path} of the node {id}",
+        ))
+    })?;
+    if !kind.accepts(wanted) {
+        return Err(Trap::new(format!(
+            "the ambra function {function} reads {} from the property {path} of the node {id}, which holds {}",
+            PropertyKind::of(wanted).describe(),
+            kind.describe(),
+        )));
+    }
+    let value =
+        dome_schema::read_runtime_property(world, registry, &id, path).ok_or_else(|| {
+            Trap::new(format!(
+                "the ambra function {function} reads the missing property {path} of the node {id}",
+            ))
+        })?;
+    Ok((id, value))
+}
+
+fn value_mismatch(function: &str, path: &str, id: &str, wanted: &str, found: &str) -> Trap {
+    Trap::new(format!(
+        "the ambra function {function} reads {wanted} from the property {path} of the node {id}, which holds {found}",
+    ))
+}
+
+fn get_number(registry: &Registry, world: &World, entity: Entity, path: &str) -> Result<f64, Trap> {
+    let (id, value) = read_property(
+        registry,
+        world,
+        entity,
+        path,
+        FieldType::Number,
+        "get_number",
+    )?;
+    match value {
+        SceneValue::Number(held) => Ok(f64::from(held)),
+        other => Err(value_mismatch(
+            "get_number",
+            path,
+            &id,
+            "a float",
+            other.kind(),
+        )),
+    }
+}
+
+fn get_int(registry: &Registry, world: &World, entity: Entity, path: &str) -> Result<i64, Trap> {
+    let (id, value) = read_property(registry, world, entity, path, FieldType::Whole, "get_int")?;
+    match value {
+        SceneValue::Number(held) if held.is_finite() && held.fract() == 0.0 && held >= 0.0 => {
+            Ok(held as i64)
+        }
+        other => Err(value_mismatch(
+            "get_int",
+            path,
+            &id,
+            "a whole number",
+            other.kind(),
+        )),
+    }
+}
+
+fn get_bool(registry: &Registry, world: &World, entity: Entity, path: &str) -> Result<bool, Trap> {
+    let (id, value) = read_property(registry, world, entity, path, FieldType::Bool, "get_bool")?;
+    match value {
+        SceneValue::Bool(held) => Ok(held),
+        other => Err(value_mismatch(
+            "get_bool",
+            path,
+            &id,
+            "a bool",
+            other.kind(),
+        )),
+    }
+}
+
+fn get_text(
+    registry: &Registry,
+    world: &World,
+    entity: Entity,
+    path: &str,
+) -> Result<String, Trap> {
+    let (id, value) = read_property(registry, world, entity, path, FieldType::Text, "get_text")?;
+    match value {
+        SceneValue::Text(held) => Ok(held),
+        other => Err(value_mismatch(
+            "get_text",
+            path,
+            &id,
+            "a string",
+            other.kind(),
+        )),
+    }
+}
+
+fn get_vector(
+    registry: &Registry,
+    world: &World,
+    entity: Entity,
+    path: &str,
+) -> Result<Vec3, Trap> {
+    let (id, value) = read_property(
+        registry,
+        world,
+        entity,
+        path,
+        FieldType::Vector(dome_scene::VectorSize::Three),
+        "get_vector",
+    )?;
+    match value {
+        SceneValue::Vector(held) => Ok(held),
+        other => Err(value_mismatch(
+            "get_vector",
+            path,
+            &id,
+            "a vector",
+            other.kind(),
+        )),
+    }
+}
+
+fn set_property(
+    call: &mut ambra::Call<'_>,
+    registry: &Arc<Registry>,
+    entity: Entity,
+    path: &str,
+    value: SceneValue,
+) -> Result<(), Trap> {
+    let id = node_id(call.world(), entity)?;
+    let previous = dome_schema::read_runtime_property(call.world(), registry, &id, path)
+        .ok_or_else(|| {
+            Trap::new(format!(
+                "the ambra script sets the missing property {path} of the node {id}",
+            ))
+        })?;
+    let undo_registry = Arc::clone(registry);
+    let undo_path = String::from(path);
+    call.update(
+        move |world| {
+            let node = node_id(world, entity)?;
+            dome_schema::set_runtime_property(world, registry, &node, path, &value)
+                .map_err(Trap::new)
+        },
+        move |world| {
+            if let Some(id) = world.get::<SceneNode>(entity).map(|node| node.id.clone()) {
+                let _ = dome_schema::set_runtime_property(
+                    world,
+                    &undo_registry,
+                    &id,
+                    &undo_path,
+                    &previous,
+                );
+            }
+        },
+    )
+}
+
+fn check_settable(
+    registry: &Registry,
+    world: &World,
+    entity: Entity,
+    path: &str,
+    wanted: FieldType,
+    function: &str,
+) -> Result<(), Trap> {
+    let id = node_id(world, entity)?;
+    let kind = property_kind(registry, path).ok_or_else(|| {
+        Trap::new(format!(
+            "the ambra function {function} names the missing property {path} of the node {id}",
+        ))
+    })?;
+    if kind.accepts(wanted) {
+        Ok(())
+    } else {
+        Err(Trap::new(format!(
+            "the ambra function {function} writes {} into the property {path} of the node {id}, which holds {}",
+            PropertyKind::of(wanted).describe(),
+            kind.describe(),
+        )))
+    }
+}
+
+fn gather_edges(world: &World) -> Result<&FrameEdges, Trap> {
+    world
+        .resource::<FrameEdges>()
+        .ok_or_else(|| Trap::new("the ambra script reads input before the application holds it"))
+}
+
+fn gather_input(world: &World) -> Result<&Input, Trap> {
+    world
+        .resource::<Input>()
+        .ok_or_else(|| Trap::new("the ambra script reads input before the application holds it"))
+}
+
+fn gather_key(name: &str) -> Result<dome_window::KeyCode, Trap> {
+    key_code(name).ok_or_else(|| Trap::new(format!("the ambra script names no key {name}")))
+}
+
+fn gather_button(name: &str) -> Result<dome_window::MouseButton, Trap> {
+    button_code(name)
+        .ok_or_else(|| Trap::new(format!("the ambra script names no mouse button {name}")))
+}
+
+pub fn schema(registry: &Arc<Registry>) -> SchemaFragment {
+    let hosts = hosts_with(registry)
+        .signatures()
+        .into_iter()
+        .map(|signature| {
+            Toml::object([
+                ("name", Toml::string(signature.name)),
+                (
+                    "params",
+                    Toml::array(
+                        signature
+                            .params
+                            .iter()
+                            .map(|ty| Toml::string(type_name(ty)))
+                            .collect::<Vec<_>>(),
+                    ),
+                ),
+                ("result", Toml::string(type_name(&signature.result))),
+            ])
+        })
+        .collect::<Vec<_>>();
+    let keywords = Keyword::ALL
+        .iter()
+        .map(|keyword| Toml::string(keyword.name()))
+        .collect::<Vec<_>>();
+    let intrinsics = Intrinsic::ALL
+        .iter()
+        .map(|intrinsic| Toml::string(intrinsic.name()))
+        .collect::<Vec<_>>();
+    let mut writable = registry.runtime_paths(RuntimeAccess::Writable);
+    writable.extend(
+        [
+            "transform.translation",
+            "transform.rotation",
+            "transform.scale",
+        ]
+        .into_iter()
+        .map(String::from),
+    );
+    writable.sort();
+    writable.dedup();
+    let mut read_only = registry.runtime_paths(RuntimeAccess::ReadOnly);
+    read_only.sort();
+    read_only.dedup();
+    let strings = |values: &[String]| {
+        Toml::array(
+            values
+                .iter()
+                .map(|value| Toml::string(value.as_str()))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let value = Toml::object([
+        (
+            "types",
+            Toml::array(
+                ["bool", "int", "float", "string", "vec3", "entity", "list"]
+                    .into_iter()
+                    .map(Toml::string)
+                    .collect::<Vec<_>>(),
+            ),
+        ),
+        ("keywords", Toml::array(keywords)),
+        ("intrinsics", Toml::array(intrinsics)),
+        ("hosts", Toml::array(hosts)),
+        ("runtime_writable", strings(&writable)),
+        ("runtime_read_only", strings(&read_only)),
+        ("observe_fields", Toml::array(vec![Toml::string("scripts")])),
+    ]);
+    SchemaFragment::new("ambra", value, Vec::new())
+}
+
+fn type_name(ty: &Type) -> String {
+    match ty {
+        Type::Void => String::from("void"),
+        Type::Value(kind) => String::from(kind.name()),
+        Type::List(kind) => format!("list<{}>", kind.name()),
+        Type::Component(_) => panic!("a host function holds no component type"),
+    }
+}
+
 pub fn hosts() -> Hosts {
+    hosts_with(&Arc::new(Registry::default()))
+}
+
+pub fn hosts_with(registry: &Arc<Registry>) -> Hosts {
     let mut hosts = Hosts::new();
     hosts
         .function("log", &[Type::TEXT], Type::VOID, |arguments, _| {
@@ -113,20 +543,18 @@ pub fn hosts() -> Hosts {
             Ok(Value::Unit)
         })
         .function("delta", &[], Type::FLOAT, |_, call| {
-            Ok(Value::Float(seconds(call.world(), |time| time.delta())))
+            Ok(Value::Float(seconds(call.world(), |time| time.delta())?))
         })
         .function("elapsed", &[], Type::FLOAT, |_, call| {
             Ok(Value::Float(seconds(call.world(), |time| {
                 time.elapsed().as_secs_f32()
-            })))
+            })?))
         })
         .function("frame", &[], Type::INT, |_, call| {
-            Ok(Value::Int(
-                call.world()
-                    .resource::<Time>()
-                    .expect("the application keeps its time")
-                    .frame() as i64,
-            ))
+            let time = call.world().resource::<Time>().ok_or_else(|| {
+                Trap::new("the ambra script reads the frame before the application holds time")
+            })?;
+            Ok(Value::Int(time.frame() as i64))
         })
         .function("find", &[Type::TEXT], Type::ENTITY, |arguments, call| {
             let id = arguments[0].text();
@@ -227,7 +655,13 @@ pub fn hosts() -> Hosts {
             &[Type::ENTITY, Type::FLOAT],
             Type::VOID,
             |arguments, call| {
-                let rotation = Quat::from_rotation_y(arguments[1].float() as f32);
+                let angle = arguments[1].float();
+                if !angle.is_finite() {
+                    return Err(Trap::new(format!(
+                        "the ambra script rotates by {angle} degrees"
+                    )));
+                }
+                let rotation = Quat::from_rotation_y(angle as f32);
                 call.edit::<LocalTransform>(arguments[0].entity(), |held| {
                     held.0.rotation = rotation * held.0.rotation;
                 })
@@ -260,7 +694,334 @@ pub fn hosts() -> Hosts {
                 Ok(Value::from_list(held))
             },
         );
+    add_property_hosts(&mut hosts, registry);
+    add_input_hosts(&mut hosts);
     hosts
+}
+
+fn add_property_hosts(hosts: &mut Hosts, registry: &Arc<Registry>) {
+    let getter_registry = Arc::clone(registry);
+    hosts.function(
+        "get_number",
+        &[Type::ENTITY, Type::TEXT],
+        Type::FLOAT,
+        move |arguments, call| {
+            Ok(Value::Float(get_number(
+                &getter_registry,
+                call.world(),
+                arguments[0].entity(),
+                arguments[1].text(),
+            )?))
+        },
+    );
+    let getter_registry = Arc::clone(registry);
+    hosts.function(
+        "get_int",
+        &[Type::ENTITY, Type::TEXT],
+        Type::INT,
+        move |arguments, call| {
+            Ok(Value::Int(get_int(
+                &getter_registry,
+                call.world(),
+                arguments[0].entity(),
+                arguments[1].text(),
+            )?))
+        },
+    );
+    let getter_registry = Arc::clone(registry);
+    hosts.function(
+        "get_bool",
+        &[Type::ENTITY, Type::TEXT],
+        Type::BOOL,
+        move |arguments, call| {
+            Ok(Value::Bool(get_bool(
+                &getter_registry,
+                call.world(),
+                arguments[0].entity(),
+                arguments[1].text(),
+            )?))
+        },
+    );
+    let getter_registry = Arc::clone(registry);
+    hosts.function(
+        "get_text",
+        &[Type::ENTITY, Type::TEXT],
+        Type::TEXT,
+        move |arguments, call| {
+            let text = get_text(
+                &getter_registry,
+                call.world(),
+                arguments[0].entity(),
+                arguments[1].text(),
+            )?;
+            Ok(Value::Text(Arc::from(text.as_str())))
+        },
+    );
+    let getter_registry = Arc::clone(registry);
+    hosts.function(
+        "get_vector",
+        &[Type::ENTITY, Type::TEXT],
+        Type::VECTOR,
+        move |arguments, call| {
+            Ok(Value::Vector(get_vector(
+                &getter_registry,
+                call.world(),
+                arguments[0].entity(),
+                arguments[1].text(),
+            )?))
+        },
+    );
+    let checker_registry = Arc::clone(registry);
+    hosts.function(
+        "has_property",
+        &[Type::ENTITY, Type::TEXT],
+        Type::BOOL,
+        move |arguments, call| {
+            let entity = arguments[0].entity();
+            let path = arguments[1].text();
+            let id = node_id(call.world(), entity)?;
+            let held = property_kind(&checker_registry, path).is_some()
+                && dome_schema::read_runtime_property(call.world(), &checker_registry, &id, path)
+                    .is_some();
+            Ok(Value::Bool(held))
+        },
+    );
+    let setter_registry = Arc::clone(registry);
+    hosts.function(
+        "set_number",
+        &[Type::ENTITY, Type::TEXT, Type::FLOAT],
+        Type::VOID,
+        move |arguments, call| {
+            let entity = arguments[0].entity();
+            let path = arguments[1].text();
+            let raw = arguments[2].float();
+            let number = raw as f32;
+            if !raw.is_finite() || !number.is_finite() {
+                return Err(Trap::new(format!(
+                    "the ambra script sets the property {path} to {raw}, which spans no finite number",
+                )));
+            }
+            check_settable(
+                &setter_registry,
+                call.world(),
+                entity,
+                path,
+                FieldType::Number,
+                "set_number",
+            )?;
+            set_property(
+                call,
+                &setter_registry,
+                entity,
+                path,
+                SceneValue::Number(number),
+            )?;
+            Ok(Value::Unit)
+        },
+    );
+    let setter_registry = Arc::clone(registry);
+    hosts.function(
+        "set_int",
+        &[Type::ENTITY, Type::TEXT, Type::INT],
+        Type::VOID,
+        move |arguments, call| {
+            let entity = arguments[0].entity();
+            let path = arguments[1].text();
+            let raw = arguments[2].integer();
+            let number = raw as f32;
+            if !number.is_finite() || number as i64 != raw {
+                return Err(Trap::new(format!(
+                    "the ambra script sets the property {path} to {raw}, which spans no finite whole number",
+                )));
+            }
+            check_settable(
+                &setter_registry,
+                call.world(),
+                entity,
+                path,
+                FieldType::Whole,
+                "set_int",
+            )?;
+            set_property(
+                call,
+                &setter_registry,
+                entity,
+                path,
+                SceneValue::Number(number),
+            )?;
+            Ok(Value::Unit)
+        },
+    );
+    let setter_registry = Arc::clone(registry);
+    hosts.function(
+        "set_bool",
+        &[Type::ENTITY, Type::TEXT, Type::BOOL],
+        Type::VOID,
+        move |arguments, call| {
+            let entity = arguments[0].entity();
+            let path = arguments[1].text();
+            check_settable(
+                &setter_registry,
+                call.world(),
+                entity,
+                path,
+                FieldType::Bool,
+                "set_bool",
+            )?;
+            set_property(
+                call,
+                &setter_registry,
+                entity,
+                path,
+                SceneValue::Bool(arguments[2].boolean()),
+            )?;
+            Ok(Value::Unit)
+        },
+    );
+    let setter_registry = Arc::clone(registry);
+    hosts.function(
+        "set_text",
+        &[Type::ENTITY, Type::TEXT, Type::TEXT],
+        Type::VOID,
+        move |arguments, call| {
+            let entity = arguments[0].entity();
+            let path = arguments[1].text();
+            check_settable(
+                &setter_registry,
+                call.world(),
+                entity,
+                path,
+                FieldType::Text,
+                "set_text",
+            )?;
+            set_property(
+                call,
+                &setter_registry,
+                entity,
+                path,
+                SceneValue::Text(String::from(arguments[2].text())),
+            )?;
+            Ok(Value::Unit)
+        },
+    );
+    let setter_registry = Arc::clone(registry);
+    hosts.function(
+        "set_vector",
+        &[Type::ENTITY, Type::TEXT, Type::VECTOR],
+        Type::VOID,
+        move |arguments, call| {
+            let entity = arguments[0].entity();
+            let path = arguments[1].text();
+            let vector = arguments[2].vector();
+            if !finite(vector) {
+                return Err(Trap::new(format!(
+                    "the ambra script sets the property {path} to {vector:?}",
+                )));
+            }
+            check_settable(
+                &setter_registry,
+                call.world(),
+                entity,
+                path,
+                FieldType::Vector(dome_scene::VectorSize::Three),
+                "set_vector",
+            )?;
+            set_property(
+                call,
+                &setter_registry,
+                entity,
+                path,
+                SceneValue::Vector(vector),
+            )?;
+            Ok(Value::Unit)
+        },
+    );
+}
+
+fn add_input_hosts(hosts: &mut Hosts) {
+    hosts
+        .function("key_down", &[Type::TEXT], Type::BOOL, |arguments, call| {
+            let key = gather_key(arguments[0].text())?;
+            Ok(Value::Bool(gather_input(call.world())?.key_down(key)))
+        })
+        .function(
+            "key_pressed",
+            &[Type::TEXT],
+            Type::BOOL,
+            |arguments, call| {
+                let key = gather_key(arguments[0].text())?;
+                Ok(Value::Bool(
+                    gather_edges(call.world())?.keys_pressed.contains(&key),
+                ))
+            },
+        )
+        .function(
+            "key_released",
+            &[Type::TEXT],
+            Type::BOOL,
+            |arguments, call| {
+                let key = gather_key(arguments[0].text())?;
+                Ok(Value::Bool(
+                    gather_edges(call.world())?.keys_released.contains(&key),
+                ))
+            },
+        )
+        .function(
+            "button_down",
+            &[Type::TEXT],
+            Type::BOOL,
+            |arguments, call| {
+                let button = gather_button(arguments[0].text())?;
+                Ok(Value::Bool(gather_input(call.world())?.button_down(button)))
+            },
+        )
+        .function(
+            "button_pressed",
+            &[Type::TEXT],
+            Type::BOOL,
+            |arguments, call| {
+                let button = gather_button(arguments[0].text())?;
+                Ok(Value::Bool(
+                    gather_edges(call.world())?
+                        .buttons_pressed
+                        .contains(&button),
+                ))
+            },
+        )
+        .function(
+            "button_released",
+            &[Type::TEXT],
+            Type::BOOL,
+            |arguments, call| {
+                let button = gather_button(arguments[0].text())?;
+                Ok(Value::Bool(
+                    gather_edges(call.world())?
+                        .buttons_released
+                        .contains(&button),
+                ))
+            },
+        )
+        .function("cursor", &[], Type::VECTOR, |_, call| {
+            let cursor = gather_input(call.world())?
+                .cursor()
+                .ok_or_else(|| Trap::new("the ambra script reads the cursor outside the window"))?;
+            Ok(Value::Vector(Vec3::new(cursor[0], cursor[1], 0.0)))
+        })
+        .function("cursor_delta", &[], Type::VECTOR, |_, call| {
+            let delta = gather_edges(call.world())?.cursor_delta;
+            Ok(Value::Vector(Vec3::new(delta[0], delta[1], 0.0)))
+        })
+        .function("scroll", &[], Type::VECTOR, |_, call| {
+            let scroll = gather_edges(call.world())?.scroll;
+            Ok(Value::Vector(Vec3::new(scroll[0], scroll[1], 0.0)))
+        })
+        .function("text_input", &[], Type::TEXT, |_, call| {
+            let text = gather_edges(call.world())?.text.as_str();
+            Ok(Value::Text(Arc::from(text)))
+        })
+        .function("focused", &[], Type::BOOL, |_, call| {
+            Ok(Value::Bool(gather_input(call.world())?.focused()))
+        });
 }
 
 fn transform(world: &World, entity: Entity) -> Result<&LocalTransform, Trap> {
@@ -272,11 +1033,11 @@ fn transform(world: &World, entity: Entity) -> Result<&LocalTransform, Trap> {
     })
 }
 
-fn seconds(world: &World, span: impl FnOnce(&Time) -> f32) -> f64 {
+fn seconds(world: &World, span: impl FnOnce(&Time) -> f32) -> Result<f64, Trap> {
     let time = world
         .resource::<Time>()
-        .expect("the application keeps its time");
-    f64::from(span(time))
+        .ok_or_else(|| Trap::new("the ambra script reads time before the application holds it"))?;
+    Ok(f64::from(span(time)))
 }
 
 fn finite(vector: Vec3) -> bool {
@@ -327,6 +1088,20 @@ mod tests {
         (world, cube)
     }
 
+    fn light_world() -> (World, Entity, Arc<Registry>) {
+        let registry = Arc::new(Registry::default());
+        let text = "format = \"dome_prefab\"\nimages = []\nmeshes = []\nmaterials = []\n[[nodes]]\nid = \"lamp\"\ntransform = { translation = [0.0, 1.0, 0.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [1.0, 1.0, 1.0] }\npoint_light = { color = [1.0, 1.0, 1.0], intensity = 2.0, range = 8.0 }\n";
+        let schema: Arc<dyn Schema> = registry.clone();
+        let scene = Arc::new(
+            Scene::parse(text, ".", "the light scene", schema).expect("the light scene parses"),
+        );
+        let mut world = World::new();
+        let mut sync = SceneSync::new(Arc::clone(&registry));
+        sync.sync(&scene, &mut world, &NoAssets, &Changed::none());
+        let lamp = sync.id("lamp").expect("the lamp node syncs");
+        (world, lamp, registry)
+    }
+
     fn temp_scripts(name: &str, source: &str) -> std::path::PathBuf {
         let root =
             std::env::temp_dir().join(format!("dome-ambra-engine-{name}-{}", std::process::id()));
@@ -369,6 +1144,90 @@ mod tests {
     }
 
     #[test]
+    fn scripts_read_and_write_scene_properties_and_restore_on_fault() {
+        let root = temp_scripts(
+            "properties-run",
+            "boot {\n    let lamp = find(\"lamp\");\n    let values = get_number(lamp, \"point_light.intensity\");\n    set_number(lamp, \"point_light.intensity\", 5.0);\n    set_vector(lamp, \"point_light.color\", vec3(0.5, 0.25, 1.0));\n    log(text(values) + \" \" + text(get_number(lamp, \"point_light.intensity\")));\n}\n",
+        );
+        let (mut world, lamp, registry) = light_world();
+        let hosts = hosts_with(&registry);
+        let module = ambra::compile_folder(&root, &hosts).expect("the script checks");
+        let mut scripts = Scripts::new(module, hosts);
+        scripts.boot(&mut world).expect("the script boots");
+        assert_eq!(
+            get_number(&registry, &world, lamp, "point_light.intensity").unwrap(),
+            5.0
+        );
+        assert_eq!(
+            get_vector(&registry, &world, lamp, "point_light.color").unwrap(),
+            Vec3::new(0.5, 0.25, 1.0)
+        );
+        let fault = temp_scripts(
+            "properties-fault",
+            "boot {\n    let lamp = find(\"lamp\");\n    set_number(lamp, \"point_light.intensity\", 5.0);\n    let zero = 0;\n    let value = 1 / zero;\n}\n",
+        );
+        let (mut world, lamp, registry) = light_world();
+        let hosts = hosts_with(&registry);
+        let module = ambra::compile_folder(&fault, &hosts).expect("the fault script checks");
+        let mut failing = Scripts::new(module, hosts);
+        assert!(failing.boot(&mut world).is_err());
+        assert_eq!(
+            get_number(&registry, &world, lamp, "point_light.intensity").unwrap(),
+            2.0,
+            "a trapped boot restores the property it wrote"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&fault);
+    }
+
+    #[test]
+    fn scripts_read_engine_input_and_name_errors_fail() {
+        let root = temp_scripts(
+            "input",
+            "system poll() {\n    if key_pressed(\"KeyW\") && key_down(\"KeyW\") {\n        let at = cursor();\n        log(text(at.x) + \",\" + text(at.y) + \" \" + text_input());\n    }\n}\n\nschedule update {\n    poll,\n}\n",
+        );
+        let registry = Arc::new(Registry::default());
+        let hosts = hosts_with(&registry);
+        let module = ambra::compile_folder(&root, &hosts).expect("the input script checks");
+        let mut scripts = Scripts::new(module, hosts);
+        let mut world = World::new();
+        world.insert_resource(Time::new(
+            dome_time::Step::from_hz(60.0),
+            std::num::NonZeroU32::new(8).expect("a fixed budget"),
+        ));
+        world.insert_resource(Input::default());
+        world.insert_resource(FrameEdges::default());
+        let mut input = Input::default();
+        input.handle(dome_window::Event::Key {
+            code: Some(dome_window::KeyCode::KeyW),
+            pressed: true,
+            repeat: false,
+            synthetic: false,
+            text: Some(String::from("w")),
+        });
+        input.handle(dome_window::Event::CursorMoved { x: 3.0, y: 4.0 });
+        world.insert_resource(input);
+        world.insert_resource(FrameEdges {
+            keys_pressed: vec![dome_window::KeyCode::KeyW],
+            text: String::from("w"),
+            ..FrameEdges::default()
+        });
+        scripts.boot(&mut world).expect("the input script boots");
+        scripts.update(&mut world).expect("the input script polls");
+        let _ = std::fs::remove_dir_all(&root);
+        let fault = temp_scripts(
+            "input-fault",
+            "boot {\n    log(text(key_down(\"KeyMissing\")));\n}\n",
+        );
+        let hosts = hosts_with(&registry);
+        let module = ambra::compile_folder(&fault, &hosts).expect("the fault script checks");
+        let mut failing = Scripts::new(module, hosts);
+        let trap = failing.boot(&mut world).expect_err("an unknown key fails");
+        assert!(trap.message().contains("KeyMissing"), "{}", trap.message());
+        let _ = std::fs::remove_dir_all(&fault);
+    }
+
+    #[test]
     fn validation_reports_broken_script_files() {
         let root = temp_scripts("validate", "component Bad_Name {\n    speed: float,\n}\n");
         let error = validate(&root).expect_err("the broken script fails validation");
@@ -376,6 +1235,79 @@ mod tests {
             error.contains("PascalCase") || error.contains("snake_case"),
             "{error}"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn observed_scripts_report_their_globals_and_schema_lists_hosts() {
+        let root = temp_scripts(
+            "observe",
+            "global ticks: int = 2;\n\nsystem count() {\n    ticks += 1;\n}\n\nschedule update {\n    count,\n}\n",
+        );
+        let mut app = App::new();
+        install(&mut app, &root).expect("the scripts install");
+        let observed = app.observe();
+        let fields = observed
+            .object_fields("the observation")
+            .expect("an object");
+        let scripts = fields
+            .iter()
+            .find(|(name, _)| name == "scripts")
+            .expect("the observation holds scripts")
+            .1
+            .clone();
+        let entries = scripts.array_items("scripts").expect("scripts list");
+        assert_eq!(entries.len(), 1);
+        let globals = entries[0]
+            .clone()
+            .object_fields("a script")
+            .expect("a script object")
+            .into_iter()
+            .find(|(name, _)| name == "globals")
+            .expect("globals")
+            .1
+            .object_fields("globals")
+            .expect("a globals object");
+        assert_eq!(
+            globals
+                .iter()
+                .find(|(name, _)| name == "ticks")
+                .expect("ticks")
+                .1
+                .clone()
+                .u64_value("ticks")
+                .expect("a whole number"),
+            2
+        );
+        let registry = Arc::new(Registry::default());
+        let schema = schema(&registry);
+        assert_eq!(schema.name, "ambra");
+        let fields = schema
+            .value
+            .object_fields("the ambra schema")
+            .expect("an object");
+        let hosts = fields
+            .iter()
+            .find(|(name, _)| name == "hosts")
+            .expect("hosts")
+            .1
+            .clone()
+            .array_items("hosts")
+            .expect("a host list");
+        for expected in ["get_number", "set_vector", "key_down", "text_input"] {
+            assert!(
+                hosts.iter().any(|host| {
+                    host.clone().object_fields("a host").is_ok_and(|fields| {
+                        fields.iter().any(|(name, value)| {
+                            name == "name"
+                                && value.clone().string_value("name").ok().as_deref()
+                                    == Some(expected)
+                        })
+                    })
+                }),
+                "{expected}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

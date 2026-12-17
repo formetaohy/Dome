@@ -56,6 +56,17 @@ impl Vm {
         &self.globals
     }
 
+    pub fn set_globals(&mut self, globals: Vec<Value>) {
+        assert_eq!(
+            globals.len(),
+            self.globals.len(),
+            "the ambra machine restores {} globals where it holds {}",
+            globals.len(),
+            self.globals.len(),
+        );
+        self.globals = globals;
+    }
+
     pub fn savepoint(&mut self) -> Savepoint {
         assert!(
             self.journal.is_empty(),

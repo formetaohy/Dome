@@ -443,6 +443,16 @@ impl Vm {
                     let (left, right) = self.vectors(base, instruction);
                     self.stack[dst] = Value::Float(left.dot(right) as f64);
                 }
+                Op::VectorComponent => {
+                    let vector = self.stack[base + instruction.b as usize].vector();
+                    let value = match instruction.imm {
+                        0 => vector.x,
+                        1 => vector.y,
+                        2 => vector.z,
+                        other => panic!("a vector component holds the axis {other}"),
+                    };
+                    self.stack[dst] = Value::Float(f64::from(value));
+                }
             }
         }
     }

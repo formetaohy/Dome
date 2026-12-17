@@ -24,8 +24,14 @@ pub fn compile(program: &Program, checked: &Checked) -> Result<Module, Diagnosti
         });
     }
     for global in &checked.globals {
+        let ty = match global.ty {
+            ambra_semantic::Type::Value(kind) => ambra_bytecode::GlobalType::Value(kind),
+            ambra_semantic::Type::List(kind) => ambra_bytecode::GlobalType::List(kind),
+            other => panic!("the global {} holds no value type {other:?}", global.name),
+        };
         module.globals.push(Global {
             name: global.name.clone(),
+            ty,
             value: global.value.clone(),
         });
     }

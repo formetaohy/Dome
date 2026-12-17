@@ -83,6 +83,14 @@ impl Checker<'_> {
 
     fn field(&mut self, base: &Expr, name: &Ident) -> Result<(Type, Symbol), Diagnostic> {
         let ty = self.expr(base, None)?;
+        if ty == Type::VECTOR {
+            return match name.name.as_str() {
+                "x" => Ok((Type::FLOAT, Symbol::VectorComponent(0))),
+                "y" => Ok((Type::FLOAT, Symbol::VectorComponent(1))),
+                "z" => Ok((Type::FLOAT, Symbol::VectorComponent(2))),
+                _ => Err(self.error(name.span, format!("a vec3 holds no field {}", name.name))),
+            };
+        }
         let Type::Component(component) = ty else {
             return Err(self.error(
                 name.span,

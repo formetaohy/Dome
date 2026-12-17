@@ -87,6 +87,7 @@ pub enum Op {
     LengthVector,
     NormalizeVector,
     DotVector,
+    VectorComponent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

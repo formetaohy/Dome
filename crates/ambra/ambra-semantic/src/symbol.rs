@@ -9,6 +9,7 @@ pub enum Symbol {
     Host(u16),
     Intrinsic(Intrinsic),
     Field { component: u16, field: u16 },
+    VectorComponent(u8),
     Component(u16),
 }
 
@@ -37,6 +38,29 @@ pub enum Intrinsic {
 }
 
 impl Intrinsic {
+    pub const ALL: [Self; 20] = [
+        Self::Spawn,
+        Self::Despawn,
+        Self::Add,
+        Self::Remove,
+        Self::Has,
+        Self::Vector,
+        Self::Length,
+        Self::Push,
+        Self::Int,
+        Self::Float,
+        Self::Text,
+        Self::SquareRoot,
+        Self::Sine,
+        Self::Cosine,
+        Self::Floor,
+        Self::Absolute,
+        Self::Minimum,
+        Self::Maximum,
+        Self::Normalize,
+        Self::Dot,
+    ];
+
     pub fn named(name: &str) -> Option<Self> {
         Some(match name {
             "spawn" => Self::Spawn,

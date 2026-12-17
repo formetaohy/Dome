@@ -35,6 +35,18 @@ impl Toml {
         Self(Value::Integer(number::whole(value)))
     }
 
+    pub fn signed(value: i64) -> Self {
+        Self(Value::Integer(value))
+    }
+
+    pub fn real(value: f64) -> Self {
+        assert!(
+            value.is_finite(),
+            "a TOML float holds {value}, which spans no finite number",
+        );
+        Self(Value::Float(value))
+    }
+
     pub fn array(items: Vec<Toml>) -> Self {
         Self(Value::Array(items.into_iter().map(|item| item.0).collect()))
     }

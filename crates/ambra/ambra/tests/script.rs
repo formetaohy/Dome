@@ -1,6 +1,6 @@
-use ambra::{Hosts, Scripts, Type, Value, compile, compile_folder};
+use ambra::{Hosts, ScriptState, ScriptValue, Scripts, Type, Value, compile, compile_folder};
 use ambra_bytecode::Op;
-use dome_ecs::{Entity, World};
+use dome_ecs::{Entity, StateHasher, World};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -723,5 +723,260 @@ fn a_reset_reclaims_the_entities_its_scripts_spawned() {
         world.len(),
         2,
         "a boot after a reset spawns no stale entity"
+    );
+}
+
+const COUNTED: &str = r#"
+global ticks: int = 0;
+global history: list<int> = [];
+
+system count() {
+    ticks += 1;
+    push(history, ticks);
+}
+
+schedule update {
+    count,
+}
+"#;
+
+fn digest(world: &World) -> u64 {
+    let mut state = StateHasher::new();
+    world.feed_state(&mut state);
+    state.finish()
+}
+
+#[test]
+fn script_globals_reach_the_world_digest_and_state() {
+    let (hosts, _) = hosts();
+    let module = compile("counted.ama", COUNTED, &hosts).expect("the counted script checks");
+    let mut scripts = Scripts::new(module, hosts);
+    let mut world = World::new();
+    scripts.boot(&mut world).expect("the counted script boots");
+    let state = world
+        .resource::<ScriptState>()
+        .expect("a booted script publishes its state");
+    assert_eq!(
+        state.globals(),
+        [
+            (String::from("ticks"), ScriptValue::Int(0)),
+            (String::from("history"), ScriptValue::List(Vec::new()),),
+        ]
+    );
+    let before = digest(&world);
+    scripts
+        .update(&mut world)
+        .expect("the counted script updates");
+    let after = digest(&world);
+    assert_ne!(before, after, "script globals reach the world digest");
+    let state = world
+        .resource::<ScriptState>()
+        .expect("an updated script publishes its state");
+    assert_eq!(state.globals()[0].1, ScriptValue::Int(1));
+    assert_eq!(
+        state.globals()[1].1,
+        ScriptValue::List(vec![ScriptValue::Int(1)])
+    );
+}
+
+fn reload_scripts(name: &str, old: &str, new: &str) -> (World, Scripts, Entity) {
+    let (held, _) = hosts();
+    let module = compile(name, old, &held).expect("the old script checks");
+    let mut scripts = Scripts::new(module, held);
+    let mut world = World::new();
+    scripts.boot(&mut world).expect("the old script boots");
+    let entity = world
+        .dynamic()
+        .entities(component(&scripts, "Counter"))
+        .next()
+        .expect("the old boot spawns the counter");
+    let (held, _) = hosts();
+    let module = compile(name, new, &held).expect("the new script checks");
+    let fresh = Scripts::new(module, held);
+    scripts
+        .replace(fresh, &mut world)
+        .expect("the new script takes over the state it keeps");
+    (world, scripts, entity)
+}
+
+const RELOAD_OLD: &str = r#"
+component Counter {
+    value: int = 0,
+}
+
+global ticks: int = 0;
+
+boot {
+    let first = spawn();
+    add(first, Counter { value: 5 });
+}
+
+system bump(counter: write Counter) {
+    ticks += 1;
+    counter.value += 1;
+}
+
+schedule update {
+    bump,
+}
+"#;
+
+const RELOAD_NEW: &str = r#"
+component Counter {
+    bonus: float = 2.5,
+    value: int = 0,
+}
+
+global ticks: int = 0;
+global extra: int = 7;
+
+system bump(counter: write Counter) {
+    ticks += 1;
+    counter.value += 10;
+    counter.bonus += 1.0;
+}
+
+system note() {
+    extra += 1;
+}
+
+schedule update {
+    bump,
+    note,
+}
+"#;
+
+#[test]
+fn a_reload_keeps_matching_components_and_globals_by_name() {
+    let (mut world, mut scripts, entity) = reload_scripts("reload.ama", RELOAD_OLD, RELOAD_NEW);
+    assert!(world.is_alive(entity), "a reload keeps the spawned entity");
+    assert_eq!(world.len(), 1, "a reload reruns no boot");
+    assert_eq!(scripts.globals()[0], Value::Int(0));
+    assert_eq!(scripts.globals()[1], Value::Int(7));
+    assert_eq!(
+        value(&world, &scripts, entity, "Counter", "value"),
+        Value::Int(5)
+    );
+    assert_eq!(
+        value(&world, &scripts, entity, "Counter", "bonus"),
+        Value::Float(2.5)
+    );
+    scripts.update(&mut world).expect("the new script updates");
+    assert_eq!(
+        value(&world, &scripts, entity, "Counter", "value"),
+        Value::Int(15)
+    );
+    assert_eq!(
+        value(&world, &scripts, entity, "Counter", "bonus"),
+        Value::Float(3.5)
+    );
+    assert_eq!(scripts.globals()[0], Value::Int(1));
+    assert_eq!(scripts.globals()[1], Value::Int(8));
+}
+
+#[test]
+fn a_reload_keeps_globals_and_components_across_editing_systems() {
+    let (held, _) = hosts();
+    let module = compile("reload2.ama", RELOAD_OLD, &held).expect("the old script checks");
+    let mut scripts = Scripts::new(module, held);
+    let mut world = World::new();
+    scripts.boot(&mut world).expect("the old script boots");
+    scripts.update(&mut world).expect("the old script updates");
+    let entity = world
+        .dynamic()
+        .entities(component(&scripts, "Counter"))
+        .next()
+        .expect("the old boot spawns the counter");
+    let (held, _) = hosts();
+    let module = compile(
+        "reload2.ama",
+        &RELOAD_OLD.replace("value += 1", "value += 2"),
+        &held,
+    )
+    .expect("the edited script checks");
+    scripts
+        .replace(Scripts::new(module, held), &mut world)
+        .expect("the edited script takes over");
+    assert_eq!(scripts.globals()[0], Value::Int(1));
+    assert_eq!(
+        value(&world, &scripts, entity, "Counter", "value"),
+        Value::Int(6)
+    );
+    scripts
+        .update(&mut world)
+        .expect("the edited script updates");
+    assert_eq!(
+        value(&world, &scripts, entity, "Counter", "value"),
+        Value::Int(8)
+    );
+}
+
+#[test]
+fn a_reload_without_a_default_for_a_new_field_keeps_the_old_script() {
+    let (held, _) = hosts();
+    let module = compile("reuse.ama", RELOAD_OLD, &held).expect("the old script checks");
+    let mut scripts = Scripts::new(module, held);
+    let mut world = World::new();
+    scripts.boot(&mut world).expect("the old script boots");
+    let entity = world
+        .dynamic()
+        .entities(component(&scripts, "Counter"))
+        .next()
+        .expect("the old boot spawns the counter");
+    let broken = "component Counter {\n    value: int = 0,\n    missing: int,\n}\n\nglobal ticks: int = 0;\n\nsystem bump(counter: write Counter) {\n    ticks += 1;\n    counter.value += 1;\n}\n\nschedule update {\n    bump,\n}\n";
+    let (held, _) = hosts();
+    let module = compile("reuse.ama", broken, &held).expect("the new script checks");
+    let fresh = Scripts::new(module, held);
+    let trap = scripts
+        .replace(fresh, &mut world)
+        .expect_err("a new required field holds no default");
+    assert!(trap.message().contains("missing"), "{}", trap.message());
+    assert_eq!(
+        value(&world, &scripts, entity, "Counter", "value"),
+        Value::Int(5)
+    );
+    scripts
+        .update(&mut world)
+        .expect("the old script keeps running");
+    assert_eq!(
+        value(&world, &scripts, entity, "Counter", "value"),
+        Value::Int(6)
+    );
+    assert_eq!(
+        world.resource::<ScriptState>().unwrap().globals()[0].1,
+        ScriptValue::Int(1)
+    );
+}
+
+const VECTOR_FIELDS: &str = r#"
+fn sum() -> float {
+    let held = vec3(1.0, 2.0, 3.0);
+    return held.x + held.y * 2.0 + held.z;
+}
+
+boot {
+    log(text(sum()));
+}
+"#;
+
+#[test]
+fn a_script_reads_the_components_of_a_vec3() {
+    let (held, messages) = hosts();
+    let module = compile("vector.ama", VECTOR_FIELDS, &held).expect("the vector script checks");
+    let mut scripts = Scripts::new(module, held);
+    let mut world = World::new();
+    scripts.boot(&mut world).expect("the vector script boots");
+    assert_eq!(messages.borrow().as_slice(), ["8"]);
+    let (held, _) = hosts();
+    let error = compile(
+        "vector-set.ama",
+        "boot {\n    let held = vec3(1.0, 2.0, 3.0);\n    held.x = 2.0;\n}\n",
+        &held,
+    )
+    .expect_err("a vec3 field holds no place");
+    assert!(
+        error.message().contains("holds no place"),
+        "{}",
+        error.message()
     );
 }

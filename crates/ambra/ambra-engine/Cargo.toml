@@ -18,6 +18,8 @@ dome-math = { workspace = true }
 dome-schema = { workspace = true }
 dome-scene = { workspace = true }
 dome-time = { workspace = true }
+dome-toml = { workspace = true }
+dome-window = { workspace = true }
 
 [dev-dependencies]
 dome-animation = { workspace = true }

@@ -161,6 +161,7 @@ impl Default for ClearColor {
 
 type Startup = Box<dyn Fn(&mut World, &mut Renderer)>;
 type Observer = Box<dyn Fn(&mut World, Change)>;
+type ObserveSection = Box<dyn Fn(&World) -> dome_toml::Toml>;
 type PickObserver = Box<dyn Fn(&mut World, Pick)>;
 type PickEventObserver = Box<dyn Fn(&mut World, PickEvent)>;
 
@@ -177,6 +178,7 @@ pub struct App {
     update: Schedule,
     startup: Vec<Startup>,
     reloads: Vec<Observer>,
+    observe_sections: Vec<(&'static str, ObserveSection)>,
     pick_observers: Vec<PickObserver>,
     pick_event_observers: Vec<PickEventObserver>,
     pointers: PointerPicks,
@@ -989,6 +991,7 @@ impl App {
             update: Schedule::new(),
             startup: Vec::new(),
             reloads: Vec::new(),
+            observe_sections: Vec::new(),
             pick_observers: Vec::new(),
             pick_event_observers: Vec::new(),
             pointers: PointerPicks::default(),
@@ -1022,12 +1025,23 @@ impl App {
 
     pub fn observe(&self) -> dome_toml::Toml {
         let frames = self.world.resource::<Time>().map_or(0, Time::frame);
-        dome_schema::observe_document(
+        let document = dome_schema::observe_document(
             &self.world,
             &self.config.registry,
             frames,
             state_digest(&self.world),
-        )
+        );
+        let mut fields = document
+            .object_fields("the observation")
+            .expect("an observation document holds an object");
+        for (name, observe) in &self.observe_sections {
+            fields.push((String::from(*name), observe(&self.world)));
+        }
+        dome_toml::Toml::object(fields)
+    }
+
+    pub fn registry(&self) -> Arc<Registry> {
+        Arc::clone(&self.config.registry)
     }
 
     pub fn replayed(&self) -> usize {
@@ -1076,6 +1090,19 @@ impl App {
 
     pub fn add_reload(&mut self, reload: impl Fn(&mut World, Change) + 'static) -> &mut Self {
         self.reloads.push(Box::new(reload));
+        self
+    }
+
+    pub fn add_observe(
+        &mut self,
+        name: &'static str,
+        observe: impl Fn(&World) -> dome_toml::Toml + 'static,
+    ) -> &mut Self {
+        assert!(
+            !self.observe_sections.iter().any(|(held, _)| *held == name),
+            "the application observes the section {name} twice",
+        );
+        self.observe_sections.push((name, Box::new(observe)));
         self
     }
 
@@ -2128,6 +2155,36 @@ mod tests {
             .map(|item| item.f32_value("translation").unwrap())
             .collect::<Vec<_>>();
         assert_eq!(translation, vec![1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn observation_appends_registered_sections() {
+        let mut app = App::new();
+        app.add_observe("probe", |_| {
+            dome_toml::Toml::object([("value", dome_toml::Toml::whole(7))])
+        });
+        let text = app.observe().write();
+        let document = dome_toml::Toml::parse(&text, "the observation").expect("valid TOML");
+        let fields = document.object_fields("the observation").unwrap();
+        let probe = fields
+            .iter()
+            .find(|(name, _)| name == "probe")
+            .expect("the observation holds probe")
+            .1
+            .clone()
+            .object_fields("probe")
+            .expect("a probe object");
+        assert_eq!(
+            probe
+                .iter()
+                .find(|(name, _)| name == "value")
+                .expect("probe value")
+                .1
+                .clone()
+                .u64_value("value")
+                .expect("a whole number"),
+            7
+        );
     }
 
     fn simulated_app() -> App {

@@ -34,6 +34,38 @@ pub enum Keyword {
 }
 
 impl Keyword {
+    pub const ALL: [Self; 29] = [
+        Self::Component,
+        Self::System,
+        Self::Schedule,
+        Self::Update,
+        Self::Fixed,
+        Self::Boot,
+        Self::Global,
+        Self::Function,
+        Self::Let,
+        Self::If,
+        Self::Else,
+        Self::While,
+        Self::For,
+        Self::In,
+        Self::Return,
+        Self::Break,
+        Self::Continue,
+        Self::True,
+        Self::False,
+        Self::Read,
+        Self::Write,
+        Self::SelfEntity,
+        Self::Bool,
+        Self::Int,
+        Self::Float,
+        Self::String,
+        Self::Vector,
+        Self::Entity,
+        Self::List,
+    ];
+
     pub fn named(name: &str) -> Option<Self> {
         Some(match name {
             "component" => Self::Component,

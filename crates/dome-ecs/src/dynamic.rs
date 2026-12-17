@@ -249,6 +249,12 @@ impl Dynamic {
         std::mem::replace(self, Self { columns })
     }
 
+    pub fn with_layout(layout: &[Layout]) -> Self {
+        Self {
+            columns: layout.iter().cloned().map(DynamicColumn::new).collect(),
+        }
+    }
+
     pub fn restore(&mut self, held: Dynamic, layout: &[Layout]) {
         assert_eq!(
             self.columns.len(),

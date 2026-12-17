@@ -24,18 +24,23 @@ impl FunctionBuilder<'_> {
                 }
                 _ => panic!("the compiler reads a name that holds no value"),
             },
-            ExprKind::Field { base, .. } => {
-                let Symbol::Field { component, field } = self.checked.info(expr).symbol else {
-                    panic!("the compiler reads a field that holds no position");
-                };
-                let at = self.reference(base)?;
-                self.emit(
-                    Op::ReadField,
-                    dst,
-                    u16::from(at),
-                    ambra_bytecode::fielded(component, field),
-                );
-            }
+            ExprKind::Field { base, .. } => match self.checked.info(expr).symbol {
+                Symbol::Field { component, field } => {
+                    let at = self.reference(base)?;
+                    self.emit(
+                        Op::ReadField,
+                        dst,
+                        u16::from(at),
+                        ambra_bytecode::fielded(component, field),
+                    );
+                }
+                Symbol::VectorComponent(axis) => {
+                    let source = self.temp()?;
+                    self.expr(base, source)?;
+                    self.emit(Op::VectorComponent, dst, u16::from(source), u32::from(axis));
+                }
+                _ => panic!("the compiler reads a field that holds no position"),
+            },
             ExprKind::Index { base, index } => {
                 let list = self.reference(base)?;
                 let at = self.temp()?;

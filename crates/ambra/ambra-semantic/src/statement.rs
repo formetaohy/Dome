@@ -117,6 +117,9 @@ impl Checker<'_> {
                 }
             },
             ambra_syntax::ExprKind::Field { base, .. } => {
+                if matches!(self.symbol(target), Symbol::VectorComponent(_)) {
+                    return Err(self.error(target.span, "a vec3 field holds no place"));
+                }
                 if self.access_of(base)? == Access::Read {
                     return Err(self.error(
                         target.span,

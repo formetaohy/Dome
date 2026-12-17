@@ -190,15 +190,7 @@ impl Worker {
     }
 
     fn scripts(&self, desired: &mut BTreeMap<PathBuf, Kind>) {
-        let Ok(entries) = fs::read_dir(self.project.join(Folder::Script.name())) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if is_script(&path) {
-                desired.insert(path, Kind::Script);
-            }
-        }
+        collect_scripts(&self.project.join(Folder::Script.name()), 0, desired);
     }
 
     fn reexpand(&mut self) {
@@ -361,6 +353,24 @@ impl Worker {
             paths,
         });
         (self.wake)();
+    }
+}
+
+fn collect_scripts(folder: &Path, depth: usize, desired: &mut BTreeMap<PathBuf, Kind>) {
+    const MAX_DEPTH: usize = 32;
+    if depth > MAX_DEPTH {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_scripts(&path, depth + 1, desired);
+        } else if is_script(&path) {
+            desired.insert(path, Kind::Script);
+        }
     }
 }
 

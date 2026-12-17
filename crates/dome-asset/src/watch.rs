@@ -205,6 +205,10 @@ mod tests {
         fs::write(&scene_path, SCENE).expect("the scene writes");
         let script = root.join("scripts/main.ama");
         fs::write(&script, SCRIPT).expect("the script writes");
+        let nested_dir = root.join("scripts/nested");
+        fs::create_dir_all(&nested_dir).expect("a nested scripts folder opens");
+        let nested = nested_dir.join("deep.ama");
+        fs::write(&nested, SCRIPT).expect("a nested script writes");
         let scene = Scene::parse(
             SCENE,
             &root,
@@ -221,6 +225,11 @@ mod tests {
         fs::write(&fresh, SCRIPT).expect("a script appears");
         let report = settled(&mut watch).expect("the watch reports the script that appears");
         assert!(report.change.script, "{:?}", report.change);
+        fs::write(&nested, format!("{SCRIPT}fn deep() {{\n}}\n"))
+            .expect("the nested script changes");
+        let report = settled(&mut watch).expect("the watch reports the nested script");
+        assert!(report.change.script, "{:?}", report.change);
+        assert!(report.paths.contains(&nested), "{:?}", report.paths);
         let _ = fs::remove_dir_all(&root);
     }
 }
