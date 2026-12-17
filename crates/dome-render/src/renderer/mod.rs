@@ -1641,4 +1641,96 @@ mod tests {
         assert_eq!(renderer.failure_stats().count(SubmitPoint::Frame), 1);
         assert!(matches!(renderer.failure_state(), RenderState::Failed(_)));
     }
+
+    #[test]
+    fn first_frame_creates_only_needed_pipelines_while_unused_ones_prewarm() {
+        let root = std::env::temp_dir().join(format!(
+            "dome-render-pipeline-prewarm-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let request = GpuRequest {
+            pipeline_cache: Some(root.clone()),
+            ..Default::default()
+        };
+        let gpu = match Gpu::open(&request) {
+            Ok(gpu) => gpu,
+            Err(GpuUnavailable::NoAdapter(_) | GpuUnavailable::NoDevice(_)) => {
+                let _ = std::fs::remove_dir_all(&root);
+                return;
+            }
+            Err(error) => panic!("{error}"),
+        };
+        let device = gpu.device();
+        device.pause_pipeline_prewarm();
+        let mut renderer = Renderer::new(&gpu, TextureFormat::Rgba8Unorm)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        let idle = device.pipeline_cache_stats();
+        assert!(idle.registered > 0, "{idle:?}");
+        assert_eq!(idle.created, 0, "renderer setup compiles no pipeline");
+        assert_eq!(idle.prewarmed, 0, "paused warmup stays idle");
+        let mut world = World::new();
+        camera(&mut world, Vec3::new(0.0, 0.0, 1.5));
+        let output = target(device, 64, 32);
+        renderer
+            .render(
+                &mut world,
+                Target::Texture(&output),
+                [0.0, 0.0, 0.0, 1.0],
+                None,
+            )
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        let first = device.pipeline_cache_stats();
+        assert!(
+            first.created > 0,
+            "the first frame creates its pipelines on demand"
+        );
+        assert_eq!(first.prewarmed, 0, "paused warmup creates nothing");
+        assert!(
+            first.created < first.registered,
+            "the first frame skips pipelines the scene does not use: {first:?}"
+        );
+        if device.pipeline_cache_enabled() {
+            assert!(first.writes > 0, "on-demand pipelines persist to disk");
+        }
+        renderer
+            .wait()
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        device.resume_pipeline_prewarm();
+        device.wait_pipeline_prewarm();
+        let warmed = device.pipeline_cache_stats();
+        assert_eq!(warmed.created, first.created);
+        assert!(
+            warmed.prewarmed > 0,
+            "the background warms unused pipelines"
+        );
+        assert_eq!(
+            warmed.created + warmed.prewarmed,
+            warmed.registered,
+            "every registered pipeline resolves exactly once: {warmed:?}"
+        );
+        if device.pipeline_cache_enabled() {
+            let bytes = std::fs::read_dir(&root)
+                .expect("the pipeline cache directory opens")
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    entry
+                        .path()
+                        .extension()
+                        .is_some_and(|held| held == "pipeline")
+                })
+                .map(|entry| {
+                    entry
+                        .metadata()
+                        .expect("a cache entry holds metadata")
+                        .len()
+                })
+                .sum::<u64>();
+            assert!(bytes > 0, "warmed pipelines persist to disk");
+            assert!(bytes <= request.pipeline_cache_limit);
+        }
+        drop(renderer);
+        drop(gpu);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -32,7 +32,7 @@ pub use identity::ResourceId;
 pub use pipeline::{
     BlendState, ColorTarget, ComputePipeline, Culling, DepthState, GraphicsPipeline, PipelineState,
 };
-pub use pipeline_cache::{PIPELINE_CACHE_VERSION, PipelineCacheStats};
+pub use pipeline_cache::{PIPELINE_CACHE_LIMIT, PIPELINE_CACHE_VERSION, PipelineCacheStats};
 pub use query::{PassTime, PassTimestamps, Timestamps, Timing};
 pub use readback::{Readback, Readbacks};
 pub use resident::Resident;

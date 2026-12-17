@@ -3,7 +3,7 @@ use crate::commit::SubmissionId;
 use crate::event::{EventLog, GpuEvent, GpuEventCursor};
 use crate::failure::GpuFailure;
 use crate::pipeline_cache::{
-    PIPELINE_CACHE_VERSION, PipelineCacheStats, PipelineStore, default_root,
+    PIPELINE_CACHE_LIMIT, PIPELINE_CACHE_VERSION, PipelineCacheStats, PipelineStore, default_root,
 };
 use crate::surface::Surface;
 use std::collections::BTreeSet;
@@ -62,6 +62,7 @@ pub struct GpuRequest {
     pub power: PowerPreference,
     pub timestamps: bool,
     pub pipeline_cache: Option<PathBuf>,
+    pub pipeline_cache_limit: u64,
 }
 
 impl GpuRequest {
@@ -81,6 +82,7 @@ impl Default for GpuRequest {
             power: PowerPreference::HighPerformance,
             timestamps: false,
             pipeline_cache: None,
+            pipeline_cache_limit: PIPELINE_CACHE_LIMIT,
         }
     }
 }
@@ -337,9 +339,15 @@ impl Device {
                         adapter_info.device,
                     ),
                     PIPELINE_CACHE_VERSION,
+                    request.pipeline_cache_limit,
                 )
             }
-            _ => PipelineStore::new(None, String::new(), PIPELINE_CACHE_VERSION),
+            _ => PipelineStore::new(
+                None,
+                String::new(),
+                PIPELINE_CACHE_VERSION,
+                request.pipeline_cache_limit,
+            ),
         };
         let events = EventLog::default();
         let lost = events.clone();
@@ -427,6 +435,24 @@ impl Device {
 
     pub fn pipeline_cache_enabled(&self) -> bool {
         self.state.pipelines.enabled()
+    }
+
+    pub fn prewarm_pipelines(&self) {
+        self.state.pipelines.start_prewarm();
+    }
+
+    pub fn wait_pipeline_prewarm(&self) {
+        self.state.pipelines.wait_prewarm();
+    }
+
+    #[cfg(feature = "testing")]
+    pub fn pause_pipeline_prewarm(&self) {
+        self.state.pipelines.pause_prewarm();
+    }
+
+    #[cfg(feature = "testing")]
+    pub fn resume_pipeline_prewarm(&self) {
+        self.state.pipelines.resume_prewarm();
     }
 
     pub fn events(&self) -> GpuEventCursor {

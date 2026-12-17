@@ -308,7 +308,7 @@ impl Renderer {
         let mut palettes = Palettes::new();
         palettes.prepare(&device);
         let mip = MipGenerator::new(&device);
-        Ok(Self {
+        let renderer = Self {
             cull,
             depth_cull,
             capture_cull,
@@ -457,6 +457,8 @@ impl Renderer {
             post_pool: HashMap::new(),
             failure_stats: FailureStats::default(),
             failure_state: RenderState::Healthy,
-        })
+        };
+        renderer.device.prewarm_pipelines();
+        Ok(renderer)
     }
 }
