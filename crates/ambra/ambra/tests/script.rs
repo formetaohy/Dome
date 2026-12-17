@@ -1517,3 +1517,212 @@ fn event_handlers_require_a_host_signature() {
         error.message()
     );
 }
+
+const TYPES: &str = r#"
+struct Offset {
+    x: float = 1.0,
+    y: float = 2.0,
+}
+
+struct Pose {
+    label: string,
+    offset: Offset,
+    scores: list<list<int>>,
+    target: int?,
+}
+
+enum Mode {
+    Idle,
+    Moving,
+}
+
+global pose: Pose = Pose { label: "hero", offset: Offset {}, scores: [[1, 2], [3, 4]], target: 7 };
+global mode: Mode = Mode.Idle;
+global bonus: int? = none;
+
+fn score(matrix: list<list<int>>, mode: Mode) -> int {
+    let total = 0;
+    for row in matrix {
+        total += length(row);
+    }
+    if mode == Mode.Moving {
+        total += 10;
+    }
+    return total;
+}
+
+fn maybe(flag: bool) -> int? {
+    if flag {
+        return 5;
+    }
+    return none;
+}
+
+boot {
+    log(text(pose.label) + " " + text(pose.offset.y) + " " + text(score(pose.scores, mode)) + " " + text(unwrap(pose.target)));
+    pose.offset.x = 4.5;
+    pose.scores[0][1] = 9;
+    push(pose.scores[1], 5);
+    let opt: int? = 3;
+    if opt != none {
+        bonus = unwrap(opt) + 1;
+    }
+    let other: Mode = Mode.Moving;
+    log(text(other) + " " + text(score([[1]], other)));
+    log(text(score(pose.scores, Mode.Idle)) + " " + text(pose.offset.x));
+    let missing = maybe(false);
+    if missing == none {
+        log("missing");
+    }
+}
+"#;
+
+#[test]
+fn scripts_declare_structs_enums_optionals_and_nested_lists() {
+    let (hosts, messages) = hosts();
+    let module = compile("types.ama", TYPES, &hosts).expect("the typed script checks");
+    assert_eq!(module.structs[0].name, "Offset");
+    assert_eq!(module.structs[1].name, "Pose");
+    assert_eq!(module.enums[0].name, "Mode");
+    assert_eq!(module.enums[0].variants, ["Idle", "Moving"]);
+    let mut scripts = Scripts::new(module, hosts);
+    let mut world = World::new();
+    scripts.boot(&mut world).expect("the typed script boots");
+    assert_eq!(
+        messages.borrow().as_slice(),
+        ["hero 2 4 7", "Mode.Moving 11", "5 4.5", "missing"]
+    );
+    assert_eq!(
+        scripts.globals()[2],
+        Value::Optional(Some(Box::new(Value::Int(4))))
+    );
+    let state = world
+        .resource::<ScriptState>()
+        .expect("the typed script publishes its state");
+    assert!(matches!(
+        &state.globals()[0].1,
+        ScriptValue::Struct { name, .. } if name.as_ref() == "Pose"
+    ));
+    assert_eq!(
+        state.globals()[1].1,
+        ScriptValue::Enum {
+            domain: "Mode".into(),
+            variant: "Idle".into(),
+        }
+    );
+}
+
+#[test]
+fn a_fault_returns_the_struct_fields_its_run_wrote() {
+    let script = r#"
+struct Slot {
+    value: int = 0,
+}
+
+global slot: Slot = Slot { value: 1 };
+
+system modify() {
+    slot.value = 5;
+    let zero = 0;
+    log(text(1 / zero));
+}
+
+schedule update {
+    modify,
+}
+"#;
+    let (hosts, _) = hosts();
+    let module = compile("rollback-types.ama", script, &hosts).expect("the script checks");
+    let mut scripts = Scripts::new(module, hosts);
+    let mut world = World::new();
+    assert!(scripts.boot(&mut world).is_ok());
+    let trap = scripts
+        .update(&mut world)
+        .expect_err("the system divides by zero");
+    assert_eq!(trap.message(), "the int divides by zero");
+    let Value::Struct { name, fields } = &scripts.globals()[0] else {
+        panic!("the global holds its struct");
+    };
+    assert_eq!(name.as_ref(), "Slot");
+    assert_eq!(fields.borrow().as_slice(), [Value::Int(1)]);
+}
+
+#[test]
+fn an_unwrap_trap_reports_the_optional_that_holds_nothing() {
+    let script = "boot {\n    let value: int? = none;\n    log(text(unwrap(value)));\n}\n";
+    let (hosts, messages) = hosts();
+    let module = compile("unwrap.ama", script, &hosts).expect("the script checks");
+    let mut scripts = Scripts::new(module, hosts);
+    let mut world = World::new();
+    let trap = scripts.boot(&mut world).expect_err("the unwrap faults");
+    assert_eq!(trap.message(), "the optional holds no value");
+    assert!(messages.borrow().is_empty());
+}
+
+#[test]
+fn type_declarations_reject_misshapen_values_and_types() {
+    let (hosts, _) = hosts();
+    let reject = |name: &str, source: &str, wanted: &str| {
+        let error = compile(name, source, &hosts).expect_err("the script holds a type fault");
+        assert!(
+            error.message().contains(wanted),
+            "{name}: {}",
+            error.message()
+        );
+    };
+    reject(
+        "unknown-field.ama",
+        "struct Point {\n    x: int,\n}\n\nboot {\n    let point = Point { y: 1 };\n}\n",
+        "holds no field y",
+    );
+    reject(
+        "missing-field.ama",
+        "struct Point {\n    x: int,\n    y: int,\n}\n\nboot {\n    let point = Point { x: 1 };\n}\n",
+        "builds no field y",
+    );
+    reject(
+        "none-alone.ama",
+        "boot {\n    let value = none;\n}\n",
+        "none names its optional type",
+    );
+    reject(
+        "none-wrong.ama",
+        "boot {\n    let value: int = none;\n}\n",
+        "none stands where int belongs",
+    );
+    reject(
+        "bad-variant.ama",
+        "enum Mode {\n    Idle,\n}\n\nboot {\n    let mode: Mode = Mode.Missing;\n}\n",
+        "holds no variant Missing",
+    );
+    reject(
+        "bad-nested.ama",
+        "boot {\n    let rows: list<list<int>> = [[1], [\"a\"]];\n}\n",
+        "the list holds int and string",
+    );
+    reject(
+        "bad-optional.ama",
+        "boot {\n    let value: int? = \"a\";\n}\n",
+        "stands where an optional int belongs",
+    );
+    reject(
+        "bad-unwrap.ama",
+        "boot {\n    let value = unwrap(5);\n}\n",
+        "holds no optional value",
+    );
+    reject(
+        "recursive.ama",
+        "struct Loop {\n    next: Loop,\n}\n",
+        "holds itself by value",
+    );
+    reject(
+        "component-list.ama",
+        "component Bad {\n    values: list<int>,\n}\n",
+        "holds no list",
+    );
+    reject(
+        "bad-enum-name.ama",
+        "enum Mode {\n    idle,\n}\n",
+        "PascalCase",
+    );
+}

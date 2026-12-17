@@ -10,7 +10,7 @@ impl Checker<'_> {
     }
 
     fn info(&self, expr: &Expr) -> ExprInfo {
-        *self.infos.get(&expr.id).unwrap_or_else(|| {
+        self.infos.get(&expr.id).cloned().unwrap_or_else(|| {
             panic!(
                 "the checker holds the expression at source {}",
                 expr.span.start,
@@ -24,6 +24,7 @@ impl Checker<'_> {
             ExprKind::Float(_) => (Type::FLOAT, Symbol::None),
             ExprKind::Bool(_) => (Type::BOOL, Symbol::None),
             ExprKind::Text(_) => (Type::TEXT, Symbol::None),
+            ExprKind::NoneLiteral => self.none_value(expected, expr.span)?,
             ExprKind::Name(name) => self.name(name)?,
             ExprKind::SelfEntity => self.self_entity(expr.span)?,
             ExprKind::Field { base, name } => self.field(base, name)?,
@@ -32,29 +33,61 @@ impl Checker<'_> {
             ExprKind::Unary { op, operand } => self.unary(*op, operand)?,
             ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs)?,
             ExprKind::List(items) => self.list(items, expected, expr.span)?,
-            ExprKind::Construct { name, .. } => {
-                return Err(self.error(
-                    name.span,
-                    format!("the component {} is built by add", name.name),
-                ));
+            ExprKind::Construct { name, fields } => {
+                self.construct_value(name, fields, expr.span)?
             }
         };
-        self.infos.insert(expr.id, ExprInfo { ty, symbol });
+        self.infos.insert(
+            expr.id,
+            ExprInfo {
+                ty: ty.clone(),
+                symbol,
+            },
+        );
         Ok(ty)
+    }
+
+    pub(crate) fn expect_assignable(
+        &mut self,
+        expr: &Expr,
+        expected: &Type,
+    ) -> Result<Type, Diagnostic> {
+        let checked = self.expr(expr, Some(expected.clone()))?;
+        if !self.assignable(expected, &checked) {
+            return Err(self.mismatch(expr.span, expected, &checked));
+        }
+        Ok(checked)
+    }
+
+    fn none_value(&self, expected: Option<Type>, span: Span) -> Result<(Type, Symbol), Diagnostic> {
+        match expected {
+            Some(ty @ Type::Optional(_)) => Ok((ty, Symbol::None)),
+            Some(other) => Err(self.error(
+                span,
+                format!("none stands where {} belongs", self.describe(&other)),
+            )),
+            None => Err(self.error(span, "none names its optional type")),
+        }
     }
 
     fn name(&mut self, name: &Ident) -> Result<(Type, Symbol), Diagnostic> {
         if let Some(slot) = self.lookup(&name.name) {
             return Ok((self.local_type(slot), Symbol::Local(slot)));
         }
-        if let Some(global) = self.global_index.get(&name.name) {
-            return Ok((self.globals[*global as usize].ty, Symbol::Global(*global)));
+        if let Some(global) = self.global_index.get(&name.name).copied() {
+            return Ok((
+                self.globals[global as usize].ty.clone(),
+                Symbol::Global(global),
+            ));
         }
         if self.component_index.contains_key(&name.name) {
             return Err(self.error(
                 name.span,
                 format!("the component {} is no value", name.name),
             ));
+        }
+        if self.struct_index.contains_key(&name.name) || self.enum_index.contains_key(&name.name) {
+            return Err(self.error(name.span, format!("the type {} is no value", name.name)));
         }
         if self.function_index.contains_key(&name.name) {
             return Err(self.error(name.span, format!("the function {} is called", name.name)));
@@ -82,6 +115,30 @@ impl Checker<'_> {
     }
 
     fn field(&mut self, base: &Expr, name: &Ident) -> Result<(Type, Symbol), Diagnostic> {
+        if let ExprKind::Name(ident) = &base.kind
+            && self.lookup(&ident.name).is_none()
+            && !self.global_index.contains_key(&ident.name)
+            && let Some(enumeration) = self.enum_index.get(&ident.name).copied()
+        {
+            let held = &self.enums[enumeration as usize];
+            let variant = held
+                .variants
+                .iter()
+                .position(|held| held == &name.name)
+                .ok_or_else(|| {
+                    self.error(
+                        name.span,
+                        format!("the enum {} holds no variant {}", held.name, name.name),
+                    )
+                })?;
+            return Ok((
+                Type::Enum(enumeration),
+                Symbol::EnumVariant {
+                    enumeration,
+                    variant: variant as u16,
+                },
+            ));
+        }
         let ty = self.expr(base, None)?;
         if ty == Type::VECTOR {
             return match name.name.as_str() {
@@ -91,45 +148,70 @@ impl Checker<'_> {
                 _ => Err(self.error(name.span, format!("a vec3 holds no field {}", name.name))),
             };
         }
-        let Type::Component(component) = ty else {
-            return Err(self.error(
+        match ty {
+            Type::Component(component) => {
+                let field = self.components[component as usize]
+                    .fields
+                    .iter()
+                    .position(|held| held.name == name.name)
+                    .ok_or_else(|| {
+                        self.error(
+                            name.span,
+                            format!(
+                                "the component {} holds no field {}",
+                                self.components[component as usize].name, name.name,
+                            ),
+                        )
+                    })?;
+                let kind = self.components[component as usize].fields[field].kind;
+                Ok((
+                    Type::Value(kind),
+                    Symbol::Field {
+                        component,
+                        field: field as u16,
+                    },
+                ))
+            }
+            Type::Struct(structure) => {
+                let field = self.structs[structure as usize]
+                    .fields
+                    .iter()
+                    .position(|held| held.name == name.name)
+                    .ok_or_else(|| {
+                        self.error(
+                            name.span,
+                            format!(
+                                "the struct {} holds no field {}",
+                                self.structs[structure as usize].name, name.name,
+                            ),
+                        )
+                    })?;
+                let ty = self.structs[structure as usize].fields[field].ty.clone();
+                Ok((
+                    ty,
+                    Symbol::StructField {
+                        structure,
+                        field: field as u16,
+                    },
+                ))
+            }
+            other => Err(self.error(
                 name.span,
-                format!("{} holds no field {}", self.describe(ty), name.name),
-            ));
-        };
-        let field = self.components[component as usize]
-            .fields
-            .iter()
-            .position(|held| held.name == name.name)
-            .ok_or_else(|| {
-                self.error(
-                    name.span,
-                    format!(
-                        "the component {} holds no field {}",
-                        self.components[component as usize].name, name.name,
-                    ),
-                )
-            })?;
-        let kind = self.components[component as usize].fields[field].kind;
-        Ok((
-            Type::Value(kind),
-            Symbol::Field {
-                component,
-                field: field as u16,
-            },
-        ))
+                format!("{} holds no field {}", self.describe(&other), name.name),
+            )),
+        }
     }
 
     fn index(&mut self, base: &Expr, index: &Expr) -> Result<(Type, Symbol), Diagnostic> {
         let ty = self.expr(base, None)?;
-        let Type::List(kind) = ty else {
-            return Err(self.error(base.span, format!("{} holds no item", self.describe(ty))));
+        let Type::List(element) = ty else {
+            return Err(self.error(base.span, format!("{} holds no item", self.describe(&ty))));
         };
         let checked = self.expr(index, Some(Type::INT))?;
         if checked != Type::INT {
-            return Err(self.mismatch(index.span, Type::INT, checked));
+            return Err(self.mismatch(index.span, &Type::INT, &checked));
         }
-        Ok((Type::Value(kind), Symbol::None))
+        Ok((*element, Symbol::None))
     }
 
     fn list(
@@ -138,47 +220,106 @@ impl Checker<'_> {
         expected: Option<Type>,
         span: Span,
     ) -> Result<(Type, Symbol), Diagnostic> {
+        let mut expected = expected;
+        while let Some(Type::Optional(inner)) = expected {
+            expected = Some(*inner);
+        }
         let mut element = match expected {
-            Some(Type::List(kind)) => Some(kind),
+            Some(Type::List(element)) => Some(*element),
             _ => None,
         };
         if items.is_empty() {
-            let Some(kind) = element else {
+            let Some(element) = element else {
                 return Err(self.error(span, "an empty list names its element type"));
             };
-            return Ok((Type::List(kind), Symbol::None));
+            return Ok((Type::List(Box::new(element)), Symbol::None));
         }
         for item in items {
-            let checked = self.expr(item, element.map(Type::Value))?;
-            let Type::Value(kind) = checked else {
-                return Err(self.error(
-                    item.span,
-                    format!("a list holds no {}", self.describe(checked)),
-                ));
-            };
-            match element {
-                Some(element) if element != kind => {
-                    return Err(self.error(
-                        item.span,
-                        format!("the list holds {} and {}", element.name(), kind.name(),),
-                    ));
+            let checked = self.expr(item, element.clone())?;
+            match &element {
+                Some(expected) => {
+                    if !self.assignable(expected, &checked) {
+                        return match (expected, &checked) {
+                            (Type::Value(left), Type::Value(right)) => Err(self.error(
+                                item.span,
+                                format!("the list holds {} and {}", left.name(), right.name()),
+                            )),
+                            _ => Err(self.mismatch(item.span, expected, &checked)),
+                        };
+                    }
                 }
-                _ => element = Some(kind),
+                None => element = Some(checked),
             }
         }
         Ok((
-            Type::List(element.expect("a list holds an element")),
+            Type::List(Box::new(element.expect("a list holds an element"))),
             Symbol::None,
         ))
+    }
+
+    fn construct_value(
+        &mut self,
+        name: &Ident,
+        fields: &[(Ident, Expr)],
+        span: Span,
+    ) -> Result<(Type, Symbol), Diagnostic> {
+        if self.component_index.contains_key(&name.name) {
+            return Err(self.error(
+                name.span,
+                format!("the component {} is built by add", name.name),
+            ));
+        }
+        let Some(structure) = self.struct_index.get(&name.name).copied() else {
+            return Err(self.error(
+                name.span,
+                format!("the source holds no struct {}", name.name),
+            ));
+        };
+        let definition = self.structs[structure as usize]
+            .fields
+            .iter()
+            .map(|field| {
+                (
+                    field.name.clone(),
+                    field.ty.clone(),
+                    field.default.is_some(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut seen = vec![false; definition.len()];
+        for (field_name, value) in fields {
+            let Some(index) = definition.iter().position(|held| held.0 == field_name.name) else {
+                return Err(self.error(
+                    field_name.span,
+                    format!(
+                        "the struct {} holds no field {}",
+                        name.name, field_name.name
+                    ),
+                ));
+            };
+            if std::mem::replace(&mut seen[index], true) {
+                return Err(self.error(
+                    field_name.span,
+                    format!("the field {} stands twice", field_name.name),
+                ));
+            }
+            self.expect_assignable(value, &definition[index].1)?;
+        }
+        for (index, (field, _, defaulted)) in definition.iter().enumerate() {
+            if !seen[index] && !defaulted {
+                return Err(self.error(
+                    span,
+                    format!("the struct {} builds no field {field}", name.name),
+                ));
+            }
+        }
+        Ok((Type::Struct(structure), Symbol::Struct(structure)))
     }
 
     fn unary(&mut self, op: UnaryOp, operand: &Expr) -> Result<(Type, Symbol), Diagnostic> {
         match op {
             UnaryOp::Not => {
-                let checked = self.expr(operand, Some(Type::BOOL))?;
-                if checked != Type::BOOL {
-                    return Err(self.mismatch(operand.span, Type::BOOL, checked));
-                }
+                self.expect_assignable(operand, &Type::BOOL)?;
                 Ok((Type::BOOL, Symbol::None))
             }
             UnaryOp::Negate => {
@@ -189,7 +330,7 @@ impl Checker<'_> {
                     }
                     other => Err(self.error(
                         operand.span,
-                        format!("{} takes no minus", self.describe(other)),
+                        format!("{} takes no minus", self.describe(&other)),
                     )),
                 }
             }
@@ -202,31 +343,47 @@ impl Checker<'_> {
         lhs: &Expr,
         rhs: &Expr,
     ) -> Result<(Type, Symbol), Diagnostic> {
-        let left = self.expr(lhs, None)?;
-        let right = self.expr(rhs, Some(left))?;
-        let ty = self.binary_type(op, left, right, lhs.span)?;
+        let (left, right) = if matches!(lhs.kind, ExprKind::NoneLiteral)
+            && !matches!(rhs.kind, ExprKind::NoneLiteral)
+        {
+            let right = self.expr(rhs, None)?;
+            let left = self.expr(lhs, Some(right.clone()))?;
+            (left, right)
+        } else {
+            let left = self.expr(lhs, None)?;
+            let right = self.expr(rhs, Some(left.clone()))?;
+            (left, right)
+        };
+        let ty = self.binary_type(op, &left, &right, lhs.span)?;
         Ok((ty, Symbol::None))
+    }
+
+    fn supports_equality(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Value(_) | Type::Enum(_) => true,
+            Type::Optional(inner) => self.supports_equality(inner),
+            _ => false,
+        }
     }
 
     pub(crate) fn binary_type(
         &self,
         op: BinaryOp,
-        left: Type,
-        right: Type,
+        left: &Type,
+        right: &Type,
         span: Span,
     ) -> Result<Type, Diagnostic> {
         use Kind::{Bool, Entity, Float, Int, Text, Vector};
-        let value = Type::Value;
         let both = |kind: Kind| {
-            if left == value(kind) && right == value(kind) {
-                Ok(value(kind))
+            if left == &Type::Value(kind) && right == &Type::Value(kind) {
+                Ok(Type::Value(kind))
             } else {
                 Err(self.operands(op, left, right, span))
             }
         };
         match op {
             BinaryOp::And | BinaryOp::Or => {
-                if left == Type::BOOL && right == Type::BOOL {
+                if left == &Type::BOOL && right == &Type::BOOL {
                     Ok(Type::BOOL)
                 } else {
                     Err(self.operands(op, left, right, span))
@@ -237,7 +394,10 @@ impl Checker<'_> {
                     return Err(self.mismatch(span, left, right));
                 }
                 match left {
-                    Type::Value(Bool | Int | Float | Text | Vector | Entity) => Ok(Type::BOOL),
+                    Type::Value(Bool | Int | Float | Text | Vector | Entity) | Type::Enum(_) => {
+                        Ok(Type::BOOL)
+                    }
+                    Type::Optional(_) if self.supports_equality(left) => Ok(Type::BOOL),
                     other => Err(self.error(
                         span,
                         format!("{} compares equal to nothing", self.describe(other)),
@@ -252,29 +412,29 @@ impl Checker<'_> {
                 }
             }
             BinaryOp::Add => match (left, right) {
-                (Type::Value(Int), Type::Value(Int)) => Ok(value(Int)),
-                (Type::Value(Float), Type::Value(Float)) => Ok(value(Float)),
-                (Type::Value(Text), Type::Value(Text)) => Ok(value(Text)),
-                (Type::Value(Vector), Type::Value(Vector)) => Ok(value(Vector)),
+                (Type::Value(Int), Type::Value(Int)) => Ok(Type::Value(Int)),
+                (Type::Value(Float), Type::Value(Float)) => Ok(Type::Value(Float)),
+                (Type::Value(Text), Type::Value(Text)) => Ok(Type::Value(Text)),
+                (Type::Value(Vector), Type::Value(Vector)) => Ok(Type::Value(Vector)),
                 _ => Err(self.operands(op, left, right, span)),
             },
             BinaryOp::Subtract => match (left, right) {
-                (Type::Value(Int), Type::Value(Int)) => Ok(value(Int)),
-                (Type::Value(Float), Type::Value(Float)) => Ok(value(Float)),
-                (Type::Value(Vector), Type::Value(Vector)) => Ok(value(Vector)),
+                (Type::Value(Int), Type::Value(Int)) => Ok(Type::Value(Int)),
+                (Type::Value(Float), Type::Value(Float)) => Ok(Type::Value(Float)),
+                (Type::Value(Vector), Type::Value(Vector)) => Ok(Type::Value(Vector)),
                 _ => Err(self.operands(op, left, right, span)),
             },
             BinaryOp::Multiply => match (left, right) {
-                (Type::Value(Int), Type::Value(Int)) => Ok(value(Int)),
-                (Type::Value(Float), Type::Value(Float)) => Ok(value(Float)),
+                (Type::Value(Int), Type::Value(Int)) => Ok(Type::Value(Int)),
+                (Type::Value(Float), Type::Value(Float)) => Ok(Type::Value(Float)),
                 (Type::Value(Vector), Type::Value(Float))
-                | (Type::Value(Float), Type::Value(Vector)) => Ok(value(Vector)),
+                | (Type::Value(Float), Type::Value(Vector)) => Ok(Type::Value(Vector)),
                 _ => Err(self.operands(op, left, right, span)),
             },
             BinaryOp::Divide => match (left, right) {
-                (Type::Value(Int), Type::Value(Int)) => Ok(value(Int)),
-                (Type::Value(Float), Type::Value(Float)) => Ok(value(Float)),
-                (Type::Value(Vector), Type::Value(Float)) => Ok(value(Vector)),
+                (Type::Value(Int), Type::Value(Int)) => Ok(Type::Value(Int)),
+                (Type::Value(Float), Type::Value(Float)) => Ok(Type::Value(Float)),
+                (Type::Value(Vector), Type::Value(Float)) => Ok(Type::Value(Vector)),
                 _ => Err(self.operands(op, left, right, span)),
             },
             BinaryOp::Remainder => {
@@ -286,7 +446,7 @@ impl Checker<'_> {
         }
     }
 
-    fn operands(&self, op: BinaryOp, left: Type, right: Type, span: Span) -> Diagnostic {
+    fn operands(&self, op: BinaryOp, left: &Type, right: &Type, span: Span) -> Diagnostic {
         self.error(
             span,
             format!(
@@ -310,13 +470,10 @@ impl Checker<'_> {
         if let Some(index) = self.host_index.get(&callee.name).copied() {
             let host = &self.hosts[index as usize];
             let params = host.params.clone();
-            let result = host.result;
+            let result = host.result.clone();
             self.argument_count(callee, arguments, params.len())?;
             for (argument, param) in arguments.iter().zip(&params) {
-                let checked = self.expr(argument, Some(*param))?;
-                if checked != *param {
-                    return Err(self.mismatch(argument.span, *param, checked));
-                }
+                self.expect_assignable(argument, param)?;
             }
             return Ok((result, Symbol::Host(index)));
         }
@@ -324,21 +481,18 @@ impl Checker<'_> {
             let signature = &self.signatures[index as usize];
             let params = signature.params.clone();
             let access = signature.access.clone();
-            let result = signature.result;
+            let result = signature.result.clone();
             self.argument_count(callee, arguments, params.len())?;
             for (position, argument) in arguments.iter().enumerate() {
-                let param = params[position];
+                let param = &params[position];
                 match param {
                     Type::Component(component) => {
                         let required =
                             access[position].expect("a component parameter names its access");
-                        self.component_argument(argument, component, required)?;
+                        self.component_argument(argument, *component, required)?;
                     }
                     other => {
-                        let checked = self.expr(argument, Some(other))?;
-                        if checked != other {
-                            return Err(self.mismatch(argument.span, other, checked));
-                        }
+                        self.expect_assignable(argument, other)?;
                     }
                 }
             }
@@ -378,7 +532,7 @@ impl Checker<'_> {
     ) -> Result<(), Diagnostic> {
         let checked = self.expr(argument, Some(Type::Component(component)))?;
         if checked != Type::Component(component) {
-            return Err(self.mismatch(argument.span, Type::Component(component), checked));
+            return Err(self.mismatch(argument.span, &Type::Component(component), &checked));
         }
         let symbol = self.symbol(argument);
         let Symbol::Local(slot) = symbol else {

@@ -32,10 +32,13 @@ pub enum Keyword {
     Entity,
     List,
     Event,
+    Struct,
+    Enum,
+    None,
 }
 
 impl Keyword {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 33] = [
         Self::Component,
         Self::System,
         Self::Schedule,
@@ -66,6 +69,9 @@ impl Keyword {
         Self::Entity,
         Self::List,
         Self::Event,
+        Self::Struct,
+        Self::Enum,
+        Self::None,
     ];
 
     pub fn named(name: &str) -> Option<Self> {
@@ -100,6 +106,9 @@ impl Keyword {
             "entity" => Self::Entity,
             "list" => Self::List,
             "event" => Self::Event,
+            "struct" => Self::Struct,
+            "enum" => Self::Enum,
+            "none" => Self::None,
             _ => return None,
         })
     }
@@ -136,6 +145,9 @@ impl Keyword {
             Self::Entity => "entity",
             Self::List => "list",
             Self::Event => "event",
+            Self::Struct => "struct",
+            Self::Enum => "enum",
+            Self::None => "none",
         }
     }
 }
@@ -173,6 +185,7 @@ pub enum Punctuation {
     AndAnd,
     OrOr,
     Bang,
+    Question,
 }
 
 impl Punctuation {
@@ -209,6 +222,7 @@ impl Punctuation {
             Self::AndAnd => "&&",
             Self::OrOr => "||",
             Self::Bang => "!",
+            Self::Question => "?",
         }
     }
 
@@ -235,6 +249,7 @@ impl Punctuation {
             '&' => Self::AndAnd,
             '|' => Self::OrOr,
             '!' => Self::Bang,
+            '?' => Self::Question,
             _ => return None,
         })
     }

@@ -217,17 +217,25 @@ fn holds(ty: &Type, value: &Value) -> bool {
     match (ty, value) {
         (Type::Void, Value::Unit) => true,
         (Type::Value(kind), value) => value_kind(value) == Some(*kind),
-        (Type::List(kind), Value::List(items)) => items
-            .borrow()
-            .iter()
-            .all(|item| value_kind(item) == Some(*kind)),
+        (Type::List(element), Value::List(items)) => {
+            items.borrow().iter().all(|item| holds(element, item))
+        }
+        (Type::Optional(_), Value::Optional(None)) => true,
+        (Type::Optional(inner), Value::Optional(Some(value))) => holds(inner, value),
+        (Type::Struct(_), Value::Struct { .. }) => true,
+        (Type::Enum(_), Value::Enum { .. }) => true,
         _ => false,
     }
 }
 
 fn value_kind(value: &Value) -> Option<Kind> {
     Some(match value {
-        Value::Unit | Value::List(_) | Value::Component(_) => return None,
+        Value::Unit
+        | Value::List(_)
+        | Value::Struct { .. }
+        | Value::Enum { .. }
+        | Value::Optional(_)
+        | Value::Component(_) => return None,
         Value::Bool(_) => Kind::Bool,
         Value::Int(_) => Kind::Int,
         Value::Float(_) => Kind::Float,
@@ -241,7 +249,10 @@ fn describe(ty: &Type) -> String {
     match ty {
         Type::Void => String::from("no value"),
         Type::Value(kind) => String::from(kind.name()),
-        Type::List(kind) => format!("a list of {}", kind.name()),
+        Type::List(element) => format!("a list of {}", describe(element)),
+        Type::Optional(inner) => format!("an optional {}", describe(inner)),
+        Type::Struct(_) => String::from("a struct"),
+        Type::Enum(_) => String::from("an enum"),
         Type::Component(_) => String::from("a component"),
     }
 }

@@ -1,6 +1,6 @@
 use crate::ast::{
-    Block, ComponentDecl, EventHandlerDecl, FunctionDecl, GlobalDecl, Item, Program, ScheduleDecl,
-    Statement, StatementKind, SystemDecl,
+    Block, ComponentDecl, EnumDecl, EventHandlerDecl, FunctionDecl, GlobalDecl, Item, Program,
+    ScheduleDecl, Statement, StatementKind, StructDecl, SystemDecl,
 };
 use crate::span::{Diagnostic, Sources, Span};
 
@@ -101,6 +101,8 @@ impl Checker<'_> {
             }
             match item {
                 Item::Component(decl) => self.component(decl)?,
+                Item::Struct(decl) => self.structure(decl)?,
+                Item::Enum(decl) => self.enumeration(decl)?,
                 Item::Global(decl) => self.global(decl)?,
                 Item::Function(decl) => self.function(decl)?,
                 Item::System(decl) => self.system(decl)?,
@@ -145,6 +147,66 @@ impl Checker<'_> {
             return Err(self.error(
                 decl.span,
                 "the closing brace stands on a line below its fields",
+            ));
+        }
+        Ok(())
+    }
+
+    fn structure(&self, decl: &StructDecl) -> Result<(), Diagnostic> {
+        let header = self.sources.line_of(decl.span);
+        if self.sources.line_of(decl.name.span) != header
+            || self.sources.line_of(decl.brace) != header
+        {
+            return Err(self.error(decl.span, "the struct header stays on one line"));
+        }
+        self.open_brace(decl.brace, 0)?;
+        let open = self.sources.line_of(decl.brace);
+        self.close_brace(decl.span, 0)?;
+        let close = self.sources.end_line(decl.span);
+        let mut last = open;
+        for field in &decl.fields {
+            let line = self.sources.line_of(field.span);
+            if line <= last {
+                return Err(self.error(field.span, "a struct field stands on a line of its own"));
+            }
+            self.statement_start(field.span, 4, true)?;
+            self.single_line(field.span, "struct field")?;
+            last = self.sources.end_line(field.span);
+        }
+        if close <= last {
+            return Err(self.error(
+                decl.span,
+                "the closing brace stands on a line below its fields",
+            ));
+        }
+        Ok(())
+    }
+
+    fn enumeration(&self, decl: &EnumDecl) -> Result<(), Diagnostic> {
+        let header = self.sources.line_of(decl.span);
+        if self.sources.line_of(decl.name.span) != header
+            || self.sources.line_of(decl.brace) != header
+        {
+            return Err(self.error(decl.span, "the enum header stays on one line"));
+        }
+        self.open_brace(decl.brace, 0)?;
+        let open = self.sources.line_of(decl.brace);
+        self.close_brace(decl.span, 0)?;
+        let close = self.sources.end_line(decl.span);
+        let mut last = open;
+        for variant in &decl.variants {
+            let line = self.sources.line_of(variant.span);
+            if line <= last {
+                return Err(self.error(variant.span, "an enum variant stands on a line of its own"));
+            }
+            self.statement_start(variant.span, 4, true)?;
+            self.single_line(variant.span, "enum variant")?;
+            last = line;
+        }
+        if close <= last {
+            return Err(self.error(
+                decl.span,
+                "the closing brace stands on a line below its variants",
             ));
         }
         Ok(())

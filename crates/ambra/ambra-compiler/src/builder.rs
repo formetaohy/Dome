@@ -1,8 +1,17 @@
 use ambra_bytecode::{Constant, Function, Instruction, Op, fielded, pair};
-use ambra_semantic::{Checked, StmtInfo, Symbol};
+use ambra_semantic::{Checked, StmtInfo, Symbol, Type};
 use ambra_syntax::{
     AssignOp, BinaryOp, Block, Diagnostic, Expr, ExprKind, Sources, Span, Statement, StatementKind,
 };
+
+pub(crate) struct FunctionSpec<'a> {
+    pub(crate) name: String,
+    pub(crate) locals: u16,
+    pub(crate) result: Type,
+    pub(crate) system: bool,
+    pub(crate) span: Span,
+    pub(crate) body: &'a Block,
+}
 
 pub(crate) struct FunctionBuilder<'a> {
     pub(crate) checked: &'a Checked,
@@ -13,6 +22,7 @@ pub(crate) struct FunctionBuilder<'a> {
     sources: &'a Sources,
     name: String,
     span: Span,
+    result: Type,
     system: bool,
     loops: Vec<Loop>,
     ends: Vec<usize>,
@@ -28,24 +38,46 @@ impl<'a> FunctionBuilder<'a> {
         checked: &'a Checked,
         constants: &'a mut Vec<Constant>,
         sources: &'a Sources,
-        name: &str,
-        locals: u16,
-        system: bool,
-        span: Span,
+        spec: FunctionSpec<'_>,
     ) -> Self {
         Self {
             checked,
             constants,
             sources,
             code: Vec::new(),
-            next: locals,
-            registers: locals,
-            name: String::from(name),
-            span,
-            system,
+            next: spec.locals,
+            registers: spec.locals,
+            name: spec.name,
+            span: spec.span,
+            result: spec.result,
+            system: spec.system,
             loops: Vec::new(),
             ends: Vec::new(),
         }
+    }
+
+    pub(crate) fn coerce(&mut self, dst: u8, from: &Type, to: &Type) {
+        if from == to {
+            return;
+        }
+        if let Type::Optional(inner) = to {
+            self.coerce(dst, from, inner);
+            self.emit(Op::WrapOptional, dst, u16::from(dst), 0);
+            return;
+        }
+        panic!("the compiler coerces {from:?} into {to:?}");
+    }
+
+    pub(crate) fn expr_as(
+        &mut self,
+        expr: &Expr,
+        dst: u8,
+        expected: &Type,
+    ) -> Result<(), Diagnostic> {
+        self.expr(expr, dst)?;
+        let from = self.checked.info(expr).ty.clone();
+        self.coerce(dst, &from, expected);
+        Ok(())
     }
 
     pub(crate) fn body(mut self, block: &Block) -> Result<Function, Diagnostic> {
@@ -74,10 +106,10 @@ impl<'a> FunctionBuilder<'a> {
         let entry = self.next;
         match &statement.kind {
             StatementKind::Let { value, .. } => {
-                let StmtInfo::Let(slot) = self.checked.statement(statement) else {
+                let StmtInfo::Let { slot, ty } = self.checked.statement(statement) else {
                     panic!("the compiler declares a let without a slot");
                 };
-                self.expr(value, slot)?;
+                self.expr_as(value, slot, &ty)?;
             }
             StatementKind::Set { target, op, value } => self.set(target, *op, value)?,
             StatementKind::If {
@@ -125,7 +157,8 @@ impl<'a> FunctionBuilder<'a> {
             StatementKind::Return(value) => match value {
                 Some(value) => {
                     let register = self.temp()?;
-                    self.expr(value, register)?;
+                    let result = self.result.clone();
+                    self.expr_as(value, register, &result)?;
                     self.emit(Op::Return, 0, u16::from(register), 0);
                 }
                 None => {
@@ -158,7 +191,8 @@ impl<'a> FunctionBuilder<'a> {
             panic!("the compiler walks a for without its slots");
         };
         let entry = self.next;
-        self.expr(list, list_slot)?;
+        let list_type = self.checked.info(list).ty.clone();
+        self.expr_as(list, list_slot, &list_type)?;
         self.load(Constant::Int(0), index);
         let start = self.code.len();
         let length = self.temp()?;
@@ -197,7 +231,7 @@ impl<'a> FunctionBuilder<'a> {
         match (&target.kind, symbol) {
             (ExprKind::Name(_) | ExprKind::SelfEntity, Symbol::Local(slot)) => {
                 let Some(binary) = op.binary() else {
-                    self.expr(value, slot)?;
+                    self.expr_as(value, slot, &ty)?;
                     return Ok(());
                 };
                 let right = self.temp()?;
@@ -208,7 +242,7 @@ impl<'a> FunctionBuilder<'a> {
             (ExprKind::Name(_), Symbol::Global(global)) => {
                 let Some(binary) = op.binary() else {
                     let register = self.temp()?;
-                    self.expr(value, register)?;
+                    self.expr_as(value, register, &ty)?;
                     self.emit(Op::StoreGlobal, 0, u16::from(register), u32::from(global));
                     return Ok(());
                 };
@@ -224,7 +258,7 @@ impl<'a> FunctionBuilder<'a> {
                 let at = self.reference(base)?;
                 let Some(binary) = op.binary() else {
                     let register = self.temp()?;
-                    self.expr(value, register)?;
+                    self.expr_as(value, register, &ty)?;
                     self.emit(
                         Op::WriteField,
                         at,
@@ -251,13 +285,45 @@ impl<'a> FunctionBuilder<'a> {
                     fielded(component, field),
                 );
             }
+            (ExprKind::Field { base, .. }, Symbol::StructField { field, .. }) => {
+                let structure = self.reference(base)?;
+                let Some(binary) = op.binary() else {
+                    let register = self.temp()?;
+                    self.expr_as(value, register, &ty)?;
+                    self.emit(
+                        Op::WriteStructField,
+                        structure,
+                        u16::from(register),
+                        u32::from(field),
+                    );
+                    return Ok(());
+                };
+                let current = self.temp()?;
+                self.emit(
+                    Op::ReadStructField,
+                    current,
+                    u16::from(structure),
+                    u32::from(field),
+                );
+                let right = self.temp()?;
+                self.expr(value, right)?;
+                let (instruction, swap) =
+                    operation(binary, ty.clone(), self.checked.info(value).ty);
+                self.emit(instruction, current, operands(swap, current, right), 0);
+                self.emit(
+                    Op::WriteStructField,
+                    structure,
+                    u16::from(current),
+                    u32::from(field),
+                );
+            }
             (ExprKind::Index { base, index }, _) => {
                 let list = self.reference(base)?;
                 let at = self.temp()?;
                 self.expr(index, at)?;
                 let Some(binary) = op.binary() else {
                     let register = self.temp()?;
-                    self.expr(value, register)?;
+                    self.expr_as(value, register, &ty)?;
                     self.emit(Op::ListSet, list, pair(at, register), 0);
                     return Ok(());
                 };
@@ -394,6 +460,22 @@ pub(crate) fn operation(
         },
         BinaryOp::Equal | BinaryOp::NotEqual => {
             let equal = op == BinaryOp::Equal;
+            if matches!(left, ambra_semantic::Type::Enum(_)) {
+                let instruction = if equal {
+                    Op::EqualEnum
+                } else {
+                    Op::NotEqualEnum
+                };
+                return (instruction, false);
+            }
+            if matches!(left, ambra_semantic::Type::Optional(_)) {
+                let instruction = if equal {
+                    Op::EqualOptional
+                } else {
+                    Op::NotEqualOptional
+                };
+                return (instruction, false);
+            }
             let instruction = match kinds.0 {
                 Some(Kind::Bool) => {
                     if equal {

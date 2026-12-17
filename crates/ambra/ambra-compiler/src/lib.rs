@@ -1,11 +1,27 @@
 mod builder;
 mod expression;
 
-use crate::builder::FunctionBuilder;
-use ambra_bytecode::{Component, Constant, Field, Function, Global, Module, System};
-use ambra_semantic::{Checked, CheckedRun};
+use crate::builder::{FunctionBuilder, FunctionSpec};
+use ambra_bytecode::{
+    Component, Constant, Enum, Field, Function, Global, Module, Struct, StructField, System,
+    ValueType,
+};
+use ambra_semantic::{Checked, CheckedRun, Type};
 use ambra_syntax::{Diagnostic, Item, Program, SystemDecl};
 use std::collections::HashMap;
+
+fn value_type(ty: &Type) -> ValueType {
+    match ty {
+        Type::Value(kind) => ValueType::Value(*kind),
+        Type::List(element) => ValueType::List(Box::new(value_type(element))),
+        Type::Optional(inner) => ValueType::Optional(Box::new(value_type(inner))),
+        Type::Struct(id) => ValueType::Struct(*id),
+        Type::Enum(id) => ValueType::Enum(*id),
+        Type::Void | Type::Component(_) => {
+            panic!("a value type holds {ty:?}")
+        }
+    }
+}
 
 pub fn compile(program: &Program, checked: &Checked) -> Result<Module, Diagnostic> {
     let mut module = Module::new();
@@ -23,15 +39,30 @@ pub fn compile(program: &Program, checked: &Checked) -> Result<Module, Diagnosti
                 .collect(),
         });
     }
+    for structure in &checked.structs {
+        module.structs.push(Struct {
+            name: structure.name.clone(),
+            fields: structure
+                .fields
+                .iter()
+                .map(|field| StructField {
+                    name: field.name.clone(),
+                    ty: value_type(&field.ty),
+                    default: field.default.clone(),
+                })
+                .collect(),
+        });
+    }
+    for enumeration in &checked.enums {
+        module.enums.push(Enum {
+            name: enumeration.name.clone(),
+            variants: enumeration.variants.clone(),
+        });
+    }
     for global in &checked.globals {
-        let ty = match global.ty {
-            ambra_semantic::Type::Value(kind) => ambra_bytecode::GlobalType::Value(kind),
-            ambra_semantic::Type::List(kind) => ambra_bytecode::GlobalType::List(kind),
-            other => panic!("the global {} holds no value type {other:?}", global.name),
-        };
         module.globals.push(Global {
             name: global.name.clone(),
-            ty,
+            ty: value_type(&global.ty),
             value: global.value.clone(),
         });
     }
@@ -40,15 +71,21 @@ pub fn compile(program: &Program, checked: &Checked) -> Result<Module, Diagnosti
     for item in &program.items {
         match item {
             Item::Function(decl) => {
-                let locals = checked.functions[functions].locals;
+                let function = &checked.functions[functions];
+                let locals = function.locals;
+                let result = function.result.clone();
                 module.functions.push(build(
                     checked,
                     &mut constants,
                     &program.sources,
-                    &decl.name.name,
-                    locals,
-                    false,
-                    &decl.body,
+                    FunctionSpec {
+                        name: decl.name.name.clone(),
+                        locals,
+                        result,
+                        system: false,
+                        span: decl.body.span,
+                        body: &decl.body,
+                    },
                 )?);
                 functions += 1;
             }
@@ -63,10 +100,14 @@ pub fn compile(program: &Program, checked: &Checked) -> Result<Module, Diagnosti
                     checked,
                     &mut constants,
                     &program.sources,
-                    "boot",
-                    locals,
-                    false,
-                    &decl.body,
+                    FunctionSpec {
+                        name: String::from("boot"),
+                        locals,
+                        result: Type::VOID,
+                        system: false,
+                        span: decl.body.span,
+                        body: &decl.body,
+                    },
                 )?);
                 module.boot = Some(function);
             }
@@ -91,10 +132,14 @@ pub fn compile(program: &Program, checked: &Checked) -> Result<Module, Diagnosti
             checked,
             &mut constants,
             &program.sources,
-            &system.name,
-            system.locals,
-            true,
-            &decl.body,
+            FunctionSpec {
+                name: system.name.clone(),
+                locals: system.locals,
+                result: Type::VOID,
+                system: true,
+                span: decl.body.span,
+                body: &decl.body,
+            },
         )?);
         module.systems.push(System {
             name: system.name.clone(),
@@ -112,10 +157,14 @@ pub fn compile(program: &Program, checked: &Checked) -> Result<Module, Diagnosti
                 checked,
                 &mut constants,
                 &program.sources,
-                &event.name,
-                event.locals,
-                false,
-                &decl.body,
+                FunctionSpec {
+                    name: event.name.clone(),
+                    locals: event.locals,
+                    result: Type::VOID,
+                    system: false,
+                    span: decl.body.span,
+                    body: &decl.body,
+                },
             )?);
             module.events.push(ambra_bytecode::Event {
                 name: event.name.clone(),
@@ -134,10 +183,8 @@ fn build(
     checked: &Checked,
     constants: &mut Vec<Constant>,
     sources: &ambra_syntax::Sources,
-    name: &str,
-    locals: u16,
-    system: bool,
-    body: &ambra_syntax::Block,
+    spec: FunctionSpec<'_>,
 ) -> Result<Function, Diagnostic> {
-    FunctionBuilder::new(checked, constants, sources, name, locals, system, body.span).body(body)
+    let body = spec.body;
+    FunctionBuilder::new(checked, constants, sources, spec).body(body)
 }

@@ -1,6 +1,7 @@
 use crate::Type;
 use crate::check::Checker;
 use crate::symbol::{ExprInfo, Intrinsic, Symbol};
+use ambra_bytecode::Kind;
 use ambra_syntax::{Diagnostic, Expr, ExprKind, Span};
 
 impl Checker<'_> {
@@ -17,40 +18,40 @@ impl Checker<'_> {
             }
             Intrinsic::Despawn => {
                 self.intrinsic_count(intrinsic, arguments, 1, span)?;
-                self.expect(&arguments[0], Type::ENTITY)?;
+                self.expect(&arguments[0], &Type::ENTITY)?;
                 Type::VOID
             }
             Intrinsic::Add => {
                 self.intrinsic_count(intrinsic, arguments, 2, span)?;
-                self.expect(&arguments[0], Type::ENTITY)?;
+                self.expect(&arguments[0], &Type::ENTITY)?;
                 self.construct(&arguments[1])?;
                 Type::VOID
             }
             Intrinsic::Remove => {
                 self.intrinsic_count(intrinsic, arguments, 2, span)?;
-                self.expect(&arguments[0], Type::ENTITY)?;
+                self.expect(&arguments[0], &Type::ENTITY)?;
                 self.component_name(&arguments[1])?;
                 Type::VOID
             }
             Intrinsic::Has => {
                 self.intrinsic_count(intrinsic, arguments, 2, span)?;
-                self.expect(&arguments[0], Type::ENTITY)?;
+                self.expect(&arguments[0], &Type::ENTITY)?;
                 self.component_name(&arguments[1])?;
                 Type::BOOL
             }
             Intrinsic::Vector => {
                 self.intrinsic_count(intrinsic, arguments, 3, span)?;
                 for argument in arguments {
-                    self.expect(argument, Type::FLOAT)?;
+                    self.expect(argument, &Type::FLOAT)?;
                 }
                 Type::VECTOR
             }
             Intrinsic::Length => {
                 self.intrinsic_count(intrinsic, arguments, 1, span)?;
                 let checked = self.expr(&arguments[0], None)?;
-                match checked {
-                    Type::List(_) | Type::TEXT => Type::INT,
-                    Type::VECTOR => Type::FLOAT,
+                match &checked {
+                    Type::List(_) | Type::Value(Kind::Text) => Type::INT,
+                    Type::Value(Kind::Vector) => Type::FLOAT,
                     other => {
                         return Err(self.error(
                             arguments[0].span,
@@ -62,23 +63,34 @@ impl Checker<'_> {
             Intrinsic::Push => {
                 self.intrinsic_count(intrinsic, arguments, 2, span)?;
                 let checked = self.expr(&arguments[0], None)?;
-                let Type::List(kind) = checked else {
+                let Type::List(element) = &checked else {
                     return Err(self.error(
                         arguments[0].span,
-                        format!("{} holds no items", self.describe(checked)),
+                        format!("{} holds no items", self.describe(&checked)),
                     ));
                 };
-                self.expect(&arguments[1], Type::Value(kind))?;
+                self.expect(&arguments[1], element)?;
                 Type::VOID
+            }
+            Intrinsic::Unwrap => {
+                self.intrinsic_count(intrinsic, arguments, 1, span)?;
+                let checked = self.expr(&arguments[0], None)?;
+                let Type::Optional(inner) = &checked else {
+                    return Err(self.error(
+                        arguments[0].span,
+                        format!("{} holds no optional value", self.describe(&checked)),
+                    ));
+                };
+                (**inner).clone()
             }
             Intrinsic::Int => {
                 self.intrinsic_count(intrinsic, arguments, 1, span)?;
-                self.expect(&arguments[0], Type::FLOAT)?;
+                self.expect(&arguments[0], &Type::FLOAT)?;
                 Type::INT
             }
             Intrinsic::Float => {
                 self.intrinsic_count(intrinsic, arguments, 1, span)?;
-                self.expect(&arguments[0], Type::INT)?;
+                self.expect(&arguments[0], &Type::INT)?;
                 Type::FLOAT
             }
             Intrinsic::Text => {
@@ -87,7 +99,7 @@ impl Checker<'_> {
                 if !checked.is_value() {
                     return Err(self.error(
                         arguments[0].span,
-                        format!("{} writes no text", self.describe(checked)),
+                        format!("{} writes no text", self.describe(&checked)),
                     ));
                 }
                 Type::TEXT
@@ -98,25 +110,25 @@ impl Checker<'_> {
             | Intrinsic::Floor
             | Intrinsic::Absolute => {
                 self.intrinsic_count(intrinsic, arguments, 1, span)?;
-                self.expect(&arguments[0], Type::FLOAT)?;
+                self.expect(&arguments[0], &Type::FLOAT)?;
                 Type::FLOAT
             }
             Intrinsic::Minimum | Intrinsic::Maximum => {
                 self.intrinsic_count(intrinsic, arguments, 2, span)?;
                 for argument in arguments {
-                    self.expect(argument, Type::FLOAT)?;
+                    self.expect(argument, &Type::FLOAT)?;
                 }
                 Type::FLOAT
             }
             Intrinsic::Normalize => {
                 self.intrinsic_count(intrinsic, arguments, 1, span)?;
-                self.expect(&arguments[0], Type::VECTOR)?;
+                self.expect(&arguments[0], &Type::VECTOR)?;
                 Type::VECTOR
             }
             Intrinsic::Dot => {
                 self.intrinsic_count(intrinsic, arguments, 2, span)?;
                 for argument in arguments {
-                    self.expect(argument, Type::VECTOR)?;
+                    self.expect(argument, &Type::VECTOR)?;
                 }
                 Type::FLOAT
             }
@@ -155,14 +167,15 @@ impl Checker<'_> {
                 for (at, (argument, kind)) in
                     event_arguments.iter().zip(&signature.params).enumerate()
                 {
-                    let checked = self.expr(argument, Some(Type::Value(*kind)))?;
-                    if checked != Type::Value(*kind) {
+                    let expected = Type::Value(*kind);
+                    let checked = self.expr(argument, Some(expected.clone()))?;
+                    if checked != expected {
                         return Err(self.error(
                             argument.span,
                             format!(
                                 "the event {} passes {} as argument {at} where {} belongs",
                                 callee.name,
-                                self.describe(checked),
+                                self.describe(&checked),
                                 kind.name(),
                             ),
                         ));
@@ -201,12 +214,8 @@ impl Checker<'_> {
             ),
         ))
     }
-    fn expect(&mut self, expr: &Expr, ty: Type) -> Result<(), Diagnostic> {
-        let checked = self.expr(expr, Some(ty))?;
-        if checked != ty {
-            return Err(self.mismatch(expr.span, ty, checked));
-        }
-        Ok(())
+    fn expect(&mut self, expr: &Expr, ty: &Type) -> Result<(), Diagnostic> {
+        self.expect_assignable(expr, ty).map(|_| ())
     }
 
     fn component_name(&mut self, expr: &Expr) -> Result<u16, Diagnostic> {
@@ -259,7 +268,7 @@ impl Checker<'_> {
                     format!("the field {} stands twice", field_name.name),
                 ));
             }
-            self.expect(value, Type::Value(definition[index].1))?;
+            self.expect(value, &Type::Value(definition[index].1))?;
         }
         for (index, (field, _, defaulted)) in definition.iter().enumerate() {
             if !seen[index] && !defaulted {

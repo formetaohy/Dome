@@ -1,3 +1,4 @@
+use ambra_bytecode::Module;
 use ambra_vm::Value;
 use dome_ecs::{Entity, State, StateHasher};
 use dome_math::Vec3;
@@ -13,6 +14,15 @@ pub enum ScriptValue {
     Entity(Entity),
     Text(Arc<str>),
     List(Vec<ScriptValue>),
+    Optional(Option<Box<ScriptValue>>),
+    Struct {
+        name: Arc<str>,
+        fields: Vec<(String, ScriptValue)>,
+    },
+    Enum {
+        domain: Arc<str>,
+        variant: Arc<str>,
+    },
 }
 
 impl State for ScriptValue {
@@ -50,12 +60,31 @@ impl State for ScriptValue {
                     item.feed_state(state);
                 }
             }
+            Self::Optional(None) => state.feed_u32(8),
+            Self::Optional(Some(item)) => {
+                state.feed_u32(9);
+                item.feed_state(state);
+            }
+            Self::Struct { name, fields } => {
+                state.feed_u32(10);
+                state.feed_text(name);
+                state.feed_u64(fields.len() as u64);
+                for (field, item) in fields {
+                    state.feed_text(field);
+                    item.feed_state(state);
+                }
+            }
+            Self::Enum { domain, variant } => {
+                state.feed_u32(11);
+                state.feed_text(domain);
+                state.feed_text(variant);
+            }
         }
     }
 }
 
-impl From<&Value> for ScriptValue {
-    fn from(value: &Value) -> Self {
+impl ScriptValue {
+    pub fn from_value(value: &Value, module: &Module) -> Self {
         match value {
             Value::Unit => Self::Unit,
             Value::Bool(held) => Self::Bool(*held),
@@ -68,9 +97,46 @@ impl From<&Value> for ScriptValue {
                 items
                     .borrow()
                     .iter()
-                    .map(Self::from)
+                    .map(|item| Self::from_value(item, module))
                     .collect::<Vec<ScriptValue>>(),
             ),
+            Value::Optional(None) => Self::Optional(None),
+            Value::Optional(Some(value)) => {
+                Self::Optional(Some(Box::new(Self::from_value(value, module))))
+            }
+            Value::Struct { name, fields } => {
+                let names = module
+                    .structs
+                    .iter()
+                    .find(|held| held.name == name.as_ref())
+                    .map(|held| {
+                        held.fields
+                            .iter()
+                            .map(|field| field.name.clone())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let fields = fields
+                    .borrow()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| {
+                        let field = names
+                            .get(index)
+                            .cloned()
+                            .unwrap_or_else(|| format!("field_{index}"));
+                        (field, Self::from_value(item, module))
+                    })
+                    .collect::<Vec<_>>();
+                Self::Struct {
+                    name: Arc::clone(name),
+                    fields,
+                }
+            }
+            Value::Enum { domain, variant } => Self::Enum {
+                domain: Arc::clone(domain),
+                variant: Arc::clone(variant),
+            },
             Value::Component(_) => panic!("a script global holds no component row"),
         }
     }

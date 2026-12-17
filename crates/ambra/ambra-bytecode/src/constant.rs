@@ -9,4 +9,13 @@ pub enum Constant {
     Text(Arc<str>),
     Vector(Vec3),
     List(Vec<Constant>),
+    Optional(Option<Box<Constant>>),
+    Struct {
+        definition: u16,
+        fields: Vec<Constant>,
+    },
+    Enum {
+        definition: u16,
+        variant: u16,
+    },
 }

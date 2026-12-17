@@ -129,6 +129,7 @@ pub enum FieldType {
     Map(&'static [FieldType]),
     Union(&'static [FieldType]),
     Value,
+    Any,
 }
 
 impl FieldType {
@@ -146,6 +147,7 @@ impl FieldType {
             Self::Map(_) => "map",
             Self::Union(_) => "union",
             Self::Value => "value",
+            Self::Any => "any",
         }
     }
 
@@ -284,8 +286,32 @@ impl FieldType {
                 crate::value::Value::parse(value.clone(), what)?;
                 Ok(())
             }
+            Self::Any => check_any(value, what),
         }
     }
+}
+
+fn check_any(value: &Toml, what: &str) -> Result<(), String> {
+    if value.is_number() {
+        value.clone().f32_value(what)?;
+        return Ok(());
+    }
+    if value.is_boolean() || value.is_string() {
+        return Ok(());
+    }
+    if value.is_array() {
+        for item in value.clone().array_items(what)? {
+            check_any(&item, what)?;
+        }
+        return Ok(());
+    }
+    if value.is_table() {
+        for (_, item) in value.clone().object_fields(what)? {
+            check_any(&item, what)?;
+        }
+        return Ok(());
+    }
+    Err(format!("{what} holds {}", value.kind()))
 }
 
 fn read_number(value: &Toml, range: Option<FieldRange>, what: &str) -> Result<f32, String> {

@@ -1,6 +1,6 @@
 pub use ambra::Limits;
 use ambra::{
-    EventValue, Hosts, Intrinsic, Keyword, Kind, ScriptEvents, Scripts, Trap, Type, Value,
+    EventValue, Hosts, Intrinsic, Keyword, Kind, Module, ScriptEvents, Scripts, Trap, Type, Value,
 };
 use dome_app::{App, Exit, GameEvent, GameEvents, Pick, Time, pointer_source_name};
 use dome_asset::Change;
@@ -225,12 +225,17 @@ fn observe_script(scripts: &Scripts) -> Toml {
         .globals
         .iter()
         .enumerate()
-        .map(|(index, global)| (global.name.as_str(), value_toml(&scripts.globals()[index])))
+        .map(|(index, global)| {
+            (
+                global.name.as_str(),
+                value_toml(&scripts.globals()[index], scripts.module()),
+            )
+        })
         .collect::<Vec<_>>();
     Toml::array(vec![Toml::object([("globals", Toml::object(globals))])])
 }
 
-fn value_toml(value: &Value) -> Toml {
+fn value_toml(value: &Value, module: &Module) -> Toml {
     match value {
         Value::Unit => Toml::string("()"),
         Value::Bool(held) => Toml::boolean(*held),
@@ -249,9 +254,39 @@ fn value_toml(value: &Value) -> Toml {
         )),
         Value::Component(row) => Toml::string(format!("the component row {row}")),
         Value::Text(held) => Toml::string(held.as_ref()),
-        Value::List(items) => {
-            Toml::array(items.borrow().iter().map(value_toml).collect::<Vec<_>>())
+        Value::List(items) => Toml::array(
+            items
+                .borrow()
+                .iter()
+                .map(|item| value_toml(item, module))
+                .collect::<Vec<_>>(),
+        ),
+        Value::Optional(None) => Toml::string("none"),
+        Value::Optional(Some(held)) => Toml::object([("some", value_toml(held, module))]),
+        Value::Struct { name, fields } => {
+            let names = module
+                .structs
+                .iter()
+                .find(|held| held.name == name.as_ref())
+                .map(|held| {
+                    held.fields
+                        .iter()
+                        .map(|field| field.name.as_str())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let fields = fields
+                .borrow()
+                .iter()
+                .enumerate()
+                .map(|(index, value)| {
+                    let field = names.get(index).copied().unwrap_or("field");
+                    (field, value_toml(value, module))
+                })
+                .collect::<Vec<_>>();
+            Toml::object(fields)
         }
+        Value::Enum { domain, variant } => Toml::string(format!("{domain}.{variant}")),
     }
 }
 
@@ -644,11 +679,23 @@ pub fn schema(registry: &Arc<Registry>) -> SchemaFragment {
         (
             "types",
             Toml::array(
-                ["bool", "int", "float", "string", "vec3", "entity", "list"]
-                    .into_iter()
-                    .map(Toml::string)
-                    .collect::<Vec<_>>(),
+                [
+                    "bool", "int", "float", "string", "vec3", "entity", "list", "optional",
+                    "struct", "enum",
+                ]
+                .into_iter()
+                .map(Toml::string)
+                .collect::<Vec<_>>(),
             ),
+        ),
+        (
+            "type_syntax",
+            Toml::object([
+                ("list", Toml::string("list<T>")),
+                ("optional", Toml::string("T?")),
+                ("struct", Toml::string("struct Name { field: T, }")),
+                ("enum", Toml::string("enum Name { Variant, }")),
+            ]),
         ),
         ("keywords", Toml::array(keywords)),
         ("intrinsics", Toml::array(intrinsics)),
@@ -661,7 +708,7 @@ pub fn schema(registry: &Arc<Registry>) -> SchemaFragment {
         "observe.script",
         &[dome_scene::FieldMetadata {
             name: "globals",
-            kind: FieldType::Object,
+            kind: FieldType::Map(&[FieldType::Any]),
             range: None,
             domain: None,
             references: &[],
@@ -682,7 +729,11 @@ fn type_name(ty: &Type) -> String {
     match ty {
         Type::Void => String::from("void"),
         Type::Value(kind) => String::from(kind.name()),
-        Type::List(kind) => format!("list<{}>", kind.name()),
+        Type::List(element) => format!("list<{}>", type_name(element)),
+        Type::Optional(inner) => format!("{}?", type_name(inner)),
+        Type::Struct(_) | Type::Enum(_) => {
+            panic!("a host function holds no declared type")
+        }
         Type::Component(_) => panic!("a host function holds no component type"),
     }
 }
@@ -833,7 +884,7 @@ pub fn hosts_with(registry: &Arc<Registry>) -> Hosts {
         .function(
             "parent",
             &[Type::ENTITY],
-            Type::list(ambra::Kind::Entity),
+            Type::list(Type::ENTITY),
             |arguments, call| {
                 let parent = call.world().get::<Parent>(arguments[0].entity());
                 Ok(Value::from_list(
@@ -847,7 +898,7 @@ pub fn hosts_with(registry: &Arc<Registry>) -> Hosts {
         .function(
             "children",
             &[Type::ENTITY],
-            Type::list(ambra::Kind::Entity),
+            Type::list(Type::ENTITY),
             |arguments, call| {
                 let held = children(call.world(), arguments[0].entity())
                     .iter()
@@ -1634,6 +1685,7 @@ mod tests {
         let schema = schema(&registry);
         let fields = schema
             .value
+            .clone()
             .object_fields("the ambra schema")
             .expect("an object");
         let events = fields
@@ -1924,6 +1976,7 @@ mod tests {
         install(&mut app, &root).expect("the scripts install");
         let observed = app.observe();
         let fields = observed
+            .clone()
             .object_fields("the observation")
             .expect("an object");
         let scripts = fields
@@ -1960,6 +2013,7 @@ mod tests {
         assert_eq!(schema.name, "ambra");
         let fields = schema
             .value
+            .clone()
             .object_fields("the ambra schema")
             .expect("an object");
         let hosts = fields
@@ -1984,6 +2038,82 @@ mod tests {
                 "{expected}"
             );
         }
+        let kinds = fields
+            .iter()
+            .find(|(name, _)| name == "types")
+            .expect("types")
+            .1
+            .clone()
+            .array_items("types")
+            .expect("a type list");
+        for expected in ["list", "optional", "struct", "enum"] {
+            assert!(
+                kinds
+                    .iter()
+                    .any(|kind| { kind.clone().string_value("type").as_deref() == Ok(expected) })
+            );
+        }
+        let syntax = fields
+            .iter()
+            .find(|(name, _)| name == "type_syntax")
+            .expect("type syntax")
+            .1
+            .clone()
+            .object_fields("type syntax")
+            .expect("an object");
+        for expected in ["list", "optional", "struct", "enum"] {
+            assert!(
+                syntax.iter().any(|(name, _)| name == expected),
+                "{expected}"
+            );
+        }
+        let keywords = fields
+            .iter()
+            .find(|(name, _)| name == "keywords")
+            .expect("keywords")
+            .1
+            .clone()
+            .array_items("keywords")
+            .expect("a keyword list");
+        for expected in ["struct", "enum", "none"] {
+            assert!(
+                keywords.iter().any(|word| {
+                    word.clone().string_value("keyword").as_deref() == Ok(expected)
+                })
+            );
+        }
+        let intrinsics = fields
+            .iter()
+            .find(|(name, _)| name == "intrinsics")
+            .expect("intrinsics")
+            .1
+            .clone()
+            .array_items("intrinsics")
+            .expect("an intrinsic list");
+        assert!(
+            intrinsics
+                .iter()
+                .any(|word| { word.clone().string_value("intrinsic").as_deref() == Ok("unwrap") })
+        );
+        let full = registry.schema_with([schema]);
+        dome_schema::validate_observation(&full, &observed)
+            .expect("the observed scripts validate against the combined schema");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn observed_typed_script_globals_validate_against_the_schema() {
+        let root = temp_scripts(
+            "observe-types",
+            "struct Point {\n    x: float = 1.0,\n    y: float = 2.0,\n}\n\nenum Mode {\n    Idle,\n    Moving,\n}\n\nglobal point: Point = Point {};\nglobal mode: Mode = Mode.Idle;\nglobal target: int? = none;\nglobal history: list<list<int>> = [[1]];\n\nsystem tick() {\n    target = 3;\n}\n\nschedule update {\n    tick,\n}\n",
+        );
+        let mut app = App::new();
+        install(&mut app, &root).expect("the typed scripts install");
+        let observed = app.observe();
+        let registry = Arc::new(Registry::default());
+        let full = registry.schema_with([schema(&registry)]);
+        dome_schema::validate_observation(&full, &observed)
+            .expect("the typed observed globals validate");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

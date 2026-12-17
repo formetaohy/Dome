@@ -67,6 +67,7 @@ pub use object::{
     check_object_fields, check_reference_id, check_structured, enum_values, parse_enum_field,
     parse_optional_enum_field, parse_reference_field, structured_fields,
 };
+pub use prefab::SceneCache;
 pub use reference::{
     AnimationId, AudioBusId, EnvironmentId, GraphId, ImageId, MaterialId, MeshId, ModelId, NodeId,
     SkinId, SoundId, valid_id,

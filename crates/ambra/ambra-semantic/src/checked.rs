@@ -41,6 +41,25 @@ pub struct CheckedComponent {
 }
 
 #[derive(Clone, Debug)]
+pub struct CheckedStructField {
+    pub name: String,
+    pub ty: Type,
+    pub default: Option<Constant>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CheckedStruct {
+    pub name: String,
+    pub fields: Vec<CheckedStructField>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CheckedEnum {
+    pub name: String,
+    pub variants: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
 pub struct CheckedGlobal {
     pub name: String,
     pub ty: Type,
@@ -52,6 +71,7 @@ pub struct CheckedFunction {
     pub name: String,
     pub arity: u8,
     pub locals: u16,
+    pub params: Vec<Type>,
     pub result: Type,
 }
 
@@ -77,6 +97,8 @@ pub struct CheckedBoot {
 #[derive(Default)]
 pub struct Checked {
     pub components: Vec<CheckedComponent>,
+    pub structs: Vec<CheckedStruct>,
+    pub enums: Vec<CheckedEnum>,
     pub globals: Vec<CheckedGlobal>,
     pub functions: Vec<CheckedFunction>,
     pub systems: Vec<CheckedSystem>,
@@ -84,13 +106,14 @@ pub struct Checked {
     pub runs: Vec<CheckedRun>,
     pub boot: Option<CheckedBoot>,
     pub hosts: usize,
+    pub host_params: Vec<Vec<Type>>,
     pub(crate) infos: HashMap<ExprId, ExprInfo>,
     pub(crate) statements: HashMap<StmtId, StmtInfo>,
 }
 
 impl Checked {
     pub fn info(&self, expr: &Expr) -> ExprInfo {
-        *self.infos.get(&expr.id).unwrap_or_else(|| {
+        self.infos.get(&expr.id).cloned().unwrap_or_else(|| {
             panic!(
                 "the checked program holds the expression at {}",
                 expr.span.start
@@ -99,12 +122,15 @@ impl Checked {
     }
 
     pub fn statement(&self, statement: &Statement) -> StmtInfo {
-        *self.statements.get(&statement.id).unwrap_or_else(|| {
-            panic!(
-                "the checked program holds the statement at {}",
-                statement.span.start,
-            )
-        })
+        self.statements
+            .get(&statement.id)
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "the checked program holds the statement at {}",
+                    statement.span.start,
+                )
+            })
     }
 
     pub fn fields(&self, component: u16) -> &[CheckedField] {

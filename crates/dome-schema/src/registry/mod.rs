@@ -798,7 +798,7 @@ nodes = [
                 Toml::array((0..sample_count(length)).map(|_| value.clone()).collect())
             }
             dome_scene::FieldType::Objects(_) => Toml::array(Vec::new()),
-            dome_scene::FieldType::Value => Toml::from(1.0),
+            dome_scene::FieldType::Value | dome_scene::FieldType::Any => Toml::from(1.0),
             other => panic!(
                 "the {} component holds no sample for a {} field",
                 spec.name,

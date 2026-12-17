@@ -256,7 +256,7 @@ pub fn check_field_typed(
         }
         (FieldType::Object, FieldValue::Object) => Ok(()),
         (FieldType::Objects(length), FieldValue::Objects(items)) => length.check(*items, what),
-        (FieldType::Value, FieldValue::Value(_)) => Ok(()),
+        (FieldType::Value, FieldValue::Value(_)) | (FieldType::Any, _) => Ok(()),
         (kind, value) => Err(format!(
             "{what} holds a {} where a {} stands",
             value.kind(),

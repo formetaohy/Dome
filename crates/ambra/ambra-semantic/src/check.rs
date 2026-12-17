@@ -1,13 +1,15 @@
 use crate::Type;
 use crate::checked::{
-    Checked, CheckedBoot, CheckedComponent, CheckedEvent, CheckedField, CheckedFunction,
-    CheckedGlobal, CheckedRun, CheckedSystem, EventSignature, HostSignature,
+    Checked, CheckedBoot, CheckedComponent, CheckedEnum, CheckedEvent, CheckedField,
+    CheckedFunction, CheckedGlobal, CheckedRun, CheckedStruct, CheckedStructField, CheckedSystem,
+    EventSignature, HostSignature,
 };
 use crate::symbol::{ExprInfo, Intrinsic, StmtInfo};
 use ambra_bytecode::{Access, ComponentParam, Kind, Phase};
 use ambra_syntax::{
-    ComponentDecl, Diagnostic, EventHandlerDecl, ExprId, FunctionDecl, GlobalDecl, Item, ParamDecl,
-    Program, ScheduleDecl, Sources, Span, StmtId, SystemDecl, TypeExpr, TypeExprKind,
+    ComponentDecl, Diagnostic, EnumDecl, EventHandlerDecl, ExprId, FunctionDecl, GlobalDecl, Item,
+    ParamDecl, Program, ScheduleDecl, Sources, Span, StmtId, StructDecl, SystemDecl, TypeExpr,
+    TypeExprKind,
 };
 use std::collections::HashMap;
 
@@ -59,7 +61,7 @@ pub(crate) fn access_of(access: ambra_syntax::Access) -> Access {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum Local {
     Value(Type),
     Component { component: u16, access: Access },
@@ -98,6 +100,10 @@ pub(crate) struct Checker<'a> {
     pub(crate) hosts: &'a [HostSignature],
     pub(crate) components: Vec<CheckedComponent>,
     pub(crate) component_index: HashMap<String, u16>,
+    pub(crate) structs: Vec<CheckedStruct>,
+    pub(crate) struct_index: HashMap<String, u16>,
+    pub(crate) enums: Vec<CheckedEnum>,
+    pub(crate) enum_index: HashMap<String, u16>,
     pub(crate) globals: Vec<CheckedGlobal>,
     pub(crate) global_index: HashMap<String, u16>,
     pub(crate) functions: Vec<CheckedFunction>,
@@ -145,6 +151,10 @@ impl<'a> Checker<'a> {
             hosts,
             components: Vec::new(),
             component_index: HashMap::new(),
+            structs: Vec::new(),
+            struct_index: HashMap::new(),
+            enums: Vec::new(),
+            enum_index: HashMap::new(),
             globals: Vec::new(),
             global_index: HashMap::new(),
             functions: Vec::new(),
@@ -173,8 +183,11 @@ impl<'a> Checker<'a> {
     }
 
     fn finish(self) -> Checked {
+        let host_params = self.hosts.iter().map(|host| host.params.clone()).collect();
         Checked {
             components: self.components,
+            structs: self.structs,
+            enums: self.enums,
             globals: self.globals,
             functions: self.functions,
             systems: self.systems,
@@ -182,6 +195,7 @@ impl<'a> Checker<'a> {
             runs: self.runs,
             boot: self.boot,
             hosts: self.hosts.len(),
+            host_params,
             infos: self.infos,
             statements: self.statements,
         }
@@ -191,18 +205,21 @@ impl<'a> Checker<'a> {
         self.sources.diagnostic(span, message)
     }
 
-    pub(crate) fn describe(&self, ty: Type) -> String {
+    pub(crate) fn describe(&self, ty: &Type) -> String {
         match ty {
             Type::Void => String::from("no value"),
             Type::Value(kind) => String::from(kind.name()),
-            Type::List(kind) => format!("a list of {}", kind.name()),
+            Type::List(element) => format!("a list of {}", self.describe(element)),
+            Type::Optional(inner) => format!("an optional {}", self.describe(inner)),
+            Type::Struct(id) => format!("the {} struct", self.structs[*id as usize].name),
+            Type::Enum(id) => format!("the {} enum", self.enums[*id as usize].name),
             Type::Component(id) => {
-                format!("the {} component", self.components[id as usize].name)
+                format!("the {} component", self.components[*id as usize].name)
             }
         }
     }
 
-    pub(crate) fn mismatch(&self, span: Span, expected: Type, found: Type) -> Diagnostic {
+    pub(crate) fn mismatch(&self, span: Span, expected: &Type, found: &Type) -> Diagnostic {
         self.error(
             span,
             format!(
@@ -213,12 +230,43 @@ impl<'a> Checker<'a> {
         )
     }
 
+    pub(crate) fn assignable(&self, expected: &Type, found: &Type) -> bool {
+        if expected == found {
+            return true;
+        }
+        match expected {
+            Type::Optional(inner) => self.assignable(inner, found),
+            _ => false,
+        }
+    }
+
     fn declare(&mut self, program: &Program) -> Result<(), Diagnostic> {
         for item in &program.items {
             self.declare_name(item)?;
         }
         for item in &program.items {
-            self.declare_item(item)?;
+            match item {
+                Item::Component(decl) => self.declare_component(decl)?,
+                Item::Struct(decl) => self.declare_struct_shape(decl)?,
+                Item::Enum(decl) => self.declare_enum(decl)?,
+                _ => {}
+            }
+        }
+        for item in &program.items {
+            if let Item::Struct(decl) = item {
+                self.check_struct_cycle(decl)?;
+            }
+        }
+        for item in &program.items {
+            if let Item::Struct(decl) = item {
+                self.declare_struct_defaults(decl)?;
+            }
+        }
+        for item in &program.items {
+            match item {
+                Item::Component(_) | Item::Struct(_) | Item::Enum(_) => {}
+                _ => self.declare_item(item)?,
+            }
         }
         self.order()
     }
@@ -301,6 +349,28 @@ impl<'a> Checker<'a> {
                 let id = self.component_index.len() as u16;
                 self.component_index.insert(name, id);
             }
+            Item::Struct(decl) => {
+                self.declare_type_name(decl.name.span, &name, "struct")?;
+                if !pascal_case(&name) {
+                    return Err(self.error(
+                        decl.name.span,
+                        format!("the struct {name} holds no PascalCase name"),
+                    ));
+                }
+                let id = self.struct_index.len() as u16;
+                self.struct_index.insert(name, id);
+            }
+            Item::Enum(decl) => {
+                self.declare_type_name(decl.name.span, &name, "enum")?;
+                if !pascal_case(&name) {
+                    return Err(self.error(
+                        decl.name.span,
+                        format!("the enum {name} holds no PascalCase name"),
+                    ));
+                }
+                let id = self.enum_index.len() as u16;
+                self.enum_index.insert(name, id);
+            }
             Item::Global(decl) => {
                 self.declare_value_name(decl.name.span, &name, "global")?;
                 let id = self.global_index.len() as u16;
@@ -324,6 +394,10 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
+    fn declare_type_name(&self, _span: Span, _name: &str, _what: &str) -> Result<(), Diagnostic> {
+        Ok(())
+    }
+
     fn declare_value_name(&self, span: Span, name: &str, what: &str) -> Result<(), Diagnostic> {
         if self.host_index.contains_key(name) {
             return Err(self.error(
@@ -340,6 +414,7 @@ impl<'a> Checker<'a> {
     fn declare_item(&mut self, item: &Item) -> Result<(), Diagnostic> {
         match item {
             Item::Component(decl) => self.declare_component(decl),
+            Item::Struct(_) | Item::Enum(_) => Ok(()),
             Item::Global(decl) => self.declare_global(decl),
             Item::Function(decl) => self.declare_function(decl),
             Item::System(decl) => self.declare_system(decl),
@@ -405,15 +480,16 @@ impl<'a> Checker<'a> {
                 return Err(self.error(param.ty.span, "an event parameter names no access"));
             }
             let ty = self.value_type(&param.ty)?;
-            let Type::Value(kind) = ty else {
+            let Type::Value(kind) = &ty else {
                 return Err(self.error(
                     param.ty.span,
                     format!(
                         "an event parameter holds one scalar, not {}",
-                        self.describe(ty)
+                        self.describe(&ty)
                     ),
                 ));
             };
+            let kind = *kind;
             params.push(kind);
             locals.push(Local::Value(ty));
             names.push(Some(param.name.name.clone()));
@@ -490,7 +566,7 @@ impl<'a> Checker<'a> {
             }
             let kind = self.scalar_kind(&field.ty, "a field")?;
             let default = match &field.default {
-                Some(expr) => Some(self.constant(expr, Type::Value(kind))?),
+                Some(expr) => Some(self.constant(expr, &Type::Value(kind))?),
                 None => None,
             };
             fields.push(CheckedField {
@@ -509,10 +585,139 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
+    fn declare_struct_shape(&mut self, decl: &StructDecl) -> Result<(), Diagnostic> {
+        let name = decl.name.name.clone();
+        let mut fields: Vec<CheckedStructField> = Vec::new();
+        for field in &decl.fields {
+            if !snake_case(&field.name.name) {
+                return Err(self.error(
+                    field.name.span,
+                    format!("the field {} holds no snake_case name", field.name.name),
+                ));
+            }
+            if fields.iter().any(|held| held.name == field.name.name) {
+                return Err(self.error(
+                    field.name.span,
+                    format!(
+                        "the struct {name} holds the field {} twice",
+                        field.name.name
+                    ),
+                ));
+            }
+            let ty = self.value_type(&field.ty)?;
+            fields.push(CheckedStructField {
+                name: field.name.name.clone(),
+                ty,
+                default: None,
+            });
+        }
+        let id = self.structs.len() as u16;
+        assert_eq!(
+            self.struct_index.get(&name),
+            Some(&id),
+            "a struct holds the identifier its name declared",
+        );
+        self.structs.push(CheckedStruct { name, fields });
+        Ok(())
+    }
+
+    fn declare_enum(&mut self, decl: &EnumDecl) -> Result<(), Diagnostic> {
+        let name = decl.name.name.clone();
+        if decl.variants.is_empty() {
+            return Err(self.error(decl.name.span, format!("the enum {name} holds no variant")));
+        }
+        let mut variants: Vec<String> = Vec::new();
+        for variant in &decl.variants {
+            if !pascal_case(&variant.name) {
+                return Err(self.error(
+                    variant.span,
+                    format!("the variant {} holds no PascalCase name", variant.name),
+                ));
+            }
+            if variants.contains(&variant.name) {
+                return Err(self.error(
+                    variant.span,
+                    format!("the enum {name} holds the variant {} twice", variant.name),
+                ));
+            }
+            variants.push(variant.name.clone());
+        }
+        let id = self.enums.len() as u16;
+        assert_eq!(
+            self.enum_index.get(&name),
+            Some(&id),
+            "an enum holds the identifier its name declared",
+        );
+        self.enums.push(CheckedEnum { name, variants });
+        Ok(())
+    }
+
+    fn check_struct_cycle(&self, decl: &StructDecl) -> Result<(), Diagnostic> {
+        let id = *self
+            .struct_index
+            .get(&decl.name.name)
+            .expect("a struct declaration holds its identifier");
+        for field in &decl.fields {
+            let ty = &self.structs[id as usize].fields[decl
+                .fields
+                .iter()
+                .position(|held| held.name.name == field.name.name)
+                .expect("a struct field keeps its order")]
+            .ty;
+            let mut seen = vec![false; self.structs.len()];
+            if self.struct_reaches(ty, id, &mut seen) {
+                return Err(self.error(
+                    field.ty.span,
+                    format!(
+                        "the struct {} holds itself by value through the field {}",
+                        decl.name.name, field.name.name,
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn struct_reaches(&self, ty: &Type, target: u16, seen: &mut Vec<bool>) -> bool {
+        match ty {
+            Type::Struct(id) => {
+                if *id == target {
+                    return true;
+                }
+                if seen[*id as usize] {
+                    return false;
+                }
+                seen[*id as usize] = true;
+                self.structs[*id as usize]
+                    .fields
+                    .iter()
+                    .any(|field| self.struct_reaches(&field.ty, target, seen))
+            }
+            Type::List(_) | Type::Optional(_) => false,
+            _ => false,
+        }
+    }
+
+    fn declare_struct_defaults(&mut self, decl: &StructDecl) -> Result<(), Diagnostic> {
+        let id = *self
+            .struct_index
+            .get(&decl.name.name)
+            .expect("a struct declaration holds its identifier") as usize;
+        for (position, field) in decl.fields.iter().enumerate() {
+            let Some(expr) = &field.default else {
+                continue;
+            };
+            let ty = self.structs[id].fields[position].ty.clone();
+            let default = self.constant(expr, &ty)?;
+            self.structs[id].fields[position].default = Some(default);
+        }
+        Ok(())
+    }
+
     fn declare_global(&mut self, decl: &GlobalDecl) -> Result<(), Diagnostic> {
         let name = decl.name.name.clone();
         let ty = self.value_type(&decl.ty)?;
-        let value = self.constant(&decl.value, ty)?;
+        let value = self.constant(&decl.value, &ty)?;
         let id = self.globals.len() as u16;
         assert_eq!(
             self.global_index.get(&name),
@@ -550,13 +755,14 @@ impl<'a> Checker<'a> {
         self.signatures.push(Signature {
             params: params.clone(),
             access,
-            result,
+            result: result.clone(),
         });
         self.functions.push(CheckedFunction {
             name,
             arity: params.len() as u8,
             locals: 0,
-            result,
+            params,
+            result: result.clone(),
         });
         self.function_setups.push(Setup {
             locals,
@@ -665,18 +871,19 @@ impl<'a> Checker<'a> {
                 ));
             }
             let ty = self.param(param)?;
-            types.push(ty);
-            locals.push(match ty {
+            let local = match &ty {
                 Type::Component(component) => Local::Component {
-                    component,
+                    component: *component,
                     access: access_of(
                         param
                             .access
                             .expect("a component parameter names its access"),
                     ),
                 },
-                other => Local::Value(other),
-            });
+                _ => Local::Value(ty.clone()),
+            };
+            types.push(ty);
+            locals.push(local);
             names.push(Some(param.name.name.clone()));
         }
         Ok(Declared {
@@ -698,10 +905,12 @@ impl<'a> Checker<'a> {
                     }
                     Ok(Type::Component(*component))
                 }
-                None => Err(self.error(
-                    ident.span,
-                    format!("the source holds no type {}", ident.name),
-                )),
+                None => {
+                    if param.access.is_some() {
+                        return Err(self.error(param.ty.span, "an access names a component"));
+                    }
+                    self.value_type(&param.ty)
+                }
             },
             _ => {
                 if param.access.is_some() {
@@ -720,16 +929,25 @@ impl<'a> Checker<'a> {
             TypeExprKind::Text => Ok(Type::TEXT),
             TypeExprKind::Vector => Ok(Type::VECTOR),
             TypeExprKind::Entity => Ok(Type::ENTITY),
-            TypeExprKind::List(element) => Ok(Type::List(self.scalar_kind(element, "a list")?)),
+            TypeExprKind::List(element) => Ok(Type::List(Box::new(self.value_type(element)?))),
+            TypeExprKind::Optional(inner) => Ok(Type::Optional(Box::new(self.value_type(inner)?))),
             TypeExprKind::Named(ident) => match self.component_index.get(&ident.name) {
                 Some(_) => Err(self.error(
                     ident.span,
                     format!("the component {} is no value", ident.name),
                 )),
-                None => Err(self.error(
-                    ident.span,
-                    format!("the source holds no type {}", ident.name),
-                )),
+                None => {
+                    if let Some(id) = self.struct_index.get(&ident.name) {
+                        return Ok(Type::Struct(*id));
+                    }
+                    if let Some(id) = self.enum_index.get(&ident.name) {
+                        return Ok(Type::Enum(*id));
+                    }
+                    Err(self.error(
+                        ident.span,
+                        format!("the source holds no type {}", ident.name),
+                    ))
+                }
             },
         }
     }
@@ -743,15 +961,29 @@ impl<'a> Checker<'a> {
             TypeExprKind::Vector => Ok(Kind::Vector),
             TypeExprKind::Entity => Ok(Kind::Entity),
             TypeExprKind::List(_) => Err(self.error(ty.span, format!("{what} holds no list"))),
+            TypeExprKind::Optional(_) => {
+                Err(self.error(ty.span, format!("{what} holds no optional")))
+            }
             TypeExprKind::Named(ident) => match self.component_index.get(&ident.name) {
                 Some(_) => Err(self.error(
                     ident.span,
                     format!("{what} holds no {} component", ident.name),
                 )),
-                None => Err(self.error(
-                    ident.span,
-                    format!("the source holds no type {}", ident.name),
-                )),
+                None => {
+                    if self.struct_index.contains_key(&ident.name) {
+                        return Err(self
+                            .error(ident.span, format!("{what} holds no {} struct", ident.name)));
+                    }
+                    if self.enum_index.contains_key(&ident.name) {
+                        return Err(
+                            self.error(ident.span, format!("{what} holds no {} enum", ident.name))
+                        );
+                    }
+                    Err(self.error(
+                        ident.span,
+                        format!("the source holds no type {}", ident.name),
+                    ))
+                }
             },
         }
     }
@@ -775,7 +1007,7 @@ impl<'a> Checker<'a> {
                             format!(
                                 "the function {} returns {} on no path",
                                 decl.name.name,
-                                self.describe(self.functions[functions].result),
+                                self.describe(&self.functions[functions].result),
                             ),
                         ));
                     }
@@ -874,9 +1106,9 @@ impl<'a> Checker<'a> {
     }
 
     pub(crate) fn local_type(&self, slot: u8) -> Type {
-        match self.locals[slot as usize] {
-            Local::Value(ty) => ty,
-            Local::Component { component, .. } => Type::Component(component),
+        match &self.locals[slot as usize] {
+            Local::Value(ty) => ty.clone(),
+            Local::Component { component, .. } => Type::Component(*component),
         }
     }
 }

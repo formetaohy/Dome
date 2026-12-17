@@ -41,6 +41,8 @@ pub struct Program {
 #[derive(Clone, Debug)]
 pub enum Item {
     Component(ComponentDecl),
+    Struct(StructDecl),
+    Enum(EnumDecl),
     Global(GlobalDecl),
     Function(FunctionDecl),
     System(SystemDecl),
@@ -53,6 +55,8 @@ impl Item {
     pub fn span(&self) -> Span {
         match self {
             Self::Component(decl) => decl.name.span,
+            Self::Struct(decl) => decl.name.span,
+            Self::Enum(decl) => decl.name.span,
             Self::Global(decl) => decl.name.span,
             Self::Function(decl) => decl.name.span,
             Self::System(decl) => decl.name.span,
@@ -65,6 +69,8 @@ impl Item {
     pub fn full_span(&self) -> Span {
         match self {
             Self::Component(decl) => decl.span,
+            Self::Struct(decl) => decl.span,
+            Self::Enum(decl) => decl.span,
             Self::Global(decl) => decl.span,
             Self::Function(decl) => decl.span,
             Self::System(decl) => decl.span,
@@ -77,6 +83,8 @@ impl Item {
     pub fn name(&self) -> Option<&str> {
         Some(match self {
             Self::Component(decl) => &decl.name.name,
+            Self::Struct(decl) => &decl.name.name,
+            Self::Enum(decl) => &decl.name.name,
             Self::Global(decl) => &decl.name.name,
             Self::Function(decl) => &decl.name.name,
             Self::System(decl) => &decl.name.name,
@@ -84,6 +92,22 @@ impl Item {
             Self::Boot(_) => "boot",
         })
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct StructDecl {
+    pub span: Span,
+    pub brace: Span,
+    pub name: Ident,
+    pub fields: Vec<FieldDecl>,
+}
+
+#[derive(Clone, Debug)]
+pub struct EnumDecl {
+    pub span: Span,
+    pub brace: Span,
+    pub name: Ident,
+    pub variants: Vec<Ident>,
 }
 
 #[derive(Clone, Debug)]
@@ -193,6 +217,7 @@ pub enum TypeExprKind {
     Vector,
     Entity,
     List(Box<TypeExpr>),
+    Optional(Box<TypeExpr>),
     Named(Ident),
 }
 
@@ -292,6 +317,7 @@ pub enum ExprKind {
         name: Ident,
         fields: Vec<(Ident, Expr)>,
     },
+    NoneLiteral,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

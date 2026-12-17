@@ -1,7 +1,8 @@
 ﻿use crate::ast::{
-    Access, AssignOp, BinaryOp, Block, BootDecl, ComponentDecl, EventHandlerDecl, Expr, ExprKind,
-    FieldDecl, FunctionDecl, GlobalDecl, Ident, Item, Numbering, ParamDecl, Phase, Program,
-    ScheduleDecl, Statement, StatementKind, SystemDecl, TypeExpr, TypeExprKind, UnaryOp,
+    Access, AssignOp, BinaryOp, Block, BootDecl, ComponentDecl, EnumDecl, EventHandlerDecl, Expr,
+    ExprKind, FieldDecl, FunctionDecl, GlobalDecl, Ident, Item, Numbering, ParamDecl, Phase,
+    Program, ScheduleDecl, Statement, StatementKind, StructDecl, SystemDecl, TypeExpr,
+    TypeExprKind, UnaryOp,
 };
 use crate::span::{Diagnostic, Sources, Span};
 use crate::token::{Keyword, Punctuation, Token, TokenKind};
@@ -62,6 +63,8 @@ impl<'a> Parser<'a> {
     fn item(&mut self) -> Result<Item, Diagnostic> {
         match self.peek_keyword() {
             Some(Keyword::Component) => self.component().map(Item::Component),
+            Some(Keyword::Struct) => self.structure().map(Item::Struct),
+            Some(Keyword::Enum) => self.enumeration().map(Item::Enum),
             Some(Keyword::Global) => self.global().map(Item::Global),
             Some(Keyword::Function) => self.function().map(Item::Function),
             Some(Keyword::System) => self.system().map(Item::System),
@@ -69,7 +72,7 @@ impl<'a> Parser<'a> {
             Some(Keyword::Boot) => self.boot().map(Item::Boot),
             Some(Keyword::Event) => self.event_handler().map(Item::Event),
             _ => Err(self.error_here(
-                "a declaration starts with component, global, fn, event, system, schedule or boot",
+                "a declaration starts with component, struct, enum, global, fn, event, system, schedule or boot",
             )),
         }
     }
@@ -93,6 +96,50 @@ impl<'a> Parser<'a> {
             brace,
             name,
             fields,
+        })
+    }
+
+    fn structure(&mut self) -> Result<StructDecl, Diagnostic> {
+        let start = self.expect_keyword(Keyword::Struct)?;
+        let name = self.expect_name()?;
+        let brace = self.expect(Punctuation::LeftBrace)?;
+        let mut fields = Vec::new();
+        while self.peek_punctuation() != Some(Punctuation::RightBrace) {
+            fields.push(self.field()?);
+            if self.peek_punctuation() == Some(Punctuation::Comma) {
+                self.at += 1;
+            } else {
+                break;
+            }
+        }
+        let end = self.expect(Punctuation::RightBrace)?;
+        Ok(StructDecl {
+            span: self.span_pair(start, end),
+            brace,
+            name,
+            fields,
+        })
+    }
+
+    fn enumeration(&mut self) -> Result<EnumDecl, Diagnostic> {
+        let start = self.expect_keyword(Keyword::Enum)?;
+        let name = self.expect_name()?;
+        let brace = self.expect(Punctuation::LeftBrace)?;
+        let mut variants = Vec::new();
+        while self.peek_punctuation() != Some(Punctuation::RightBrace) {
+            variants.push(self.expect_name()?);
+            if self.peek_punctuation() == Some(Punctuation::Comma) {
+                self.at += 1;
+            } else {
+                break;
+            }
+        }
+        let end = self.expect(Punctuation::RightBrace)?;
+        Ok(EnumDecl {
+            span: self.span_pair(start, end),
+            brace,
+            name,
+            variants,
         })
     }
 
@@ -271,29 +318,65 @@ impl<'a> Parser<'a> {
     fn type_expr(&mut self) -> Result<TypeExpr, Diagnostic> {
         let token = self.peek().clone();
         let span = token.span;
-        let kind = match token.kind {
-            TokenKind::Keyword(Keyword::Bool) => TypeExprKind::Bool,
-            TokenKind::Keyword(Keyword::Int) => TypeExprKind::Int,
-            TokenKind::Keyword(Keyword::Float) => TypeExprKind::Float,
-            TokenKind::Keyword(Keyword::String) => TypeExprKind::Text,
-            TokenKind::Keyword(Keyword::Vector) => TypeExprKind::Vector,
-            TokenKind::Keyword(Keyword::Entity) => TypeExprKind::Entity,
+        let mut held = match token.kind {
+            TokenKind::Keyword(Keyword::Bool) => {
+                self.at += 1;
+                TypeExpr {
+                    span,
+                    kind: TypeExprKind::Bool,
+                }
+            }
+            TokenKind::Keyword(Keyword::Int) => {
+                self.at += 1;
+                TypeExpr {
+                    span,
+                    kind: TypeExprKind::Int,
+                }
+            }
+            TokenKind::Keyword(Keyword::Float) => {
+                self.at += 1;
+                TypeExpr {
+                    span,
+                    kind: TypeExprKind::Float,
+                }
+            }
+            TokenKind::Keyword(Keyword::String) => {
+                self.at += 1;
+                TypeExpr {
+                    span,
+                    kind: TypeExprKind::Text,
+                }
+            }
+            TokenKind::Keyword(Keyword::Vector) => {
+                self.at += 1;
+                TypeExpr {
+                    span,
+                    kind: TypeExprKind::Vector,
+                }
+            }
+            TokenKind::Keyword(Keyword::Entity) => {
+                self.at += 1;
+                TypeExpr {
+                    span,
+                    kind: TypeExprKind::Entity,
+                }
+            }
             TokenKind::Keyword(Keyword::List) => {
                 self.at += 1;
                 self.expect(Punctuation::Less)?;
                 let element = self.type_expr()?;
                 self.expect(Punctuation::Greater)?;
-                return Ok(TypeExpr {
+                TypeExpr {
                     span: self.span_until(span),
                     kind: TypeExprKind::List(Box::new(element)),
-                });
+                }
             }
             TokenKind::Identifier(name) => {
                 self.at += 1;
-                return Ok(TypeExpr {
+                TypeExpr {
                     span,
                     kind: TypeExprKind::Named(Ident { span, name }),
-                });
+                }
             }
             _ => {
                 return Err(self.error_here(format!(
@@ -302,8 +385,15 @@ impl<'a> Parser<'a> {
                 )));
             }
         };
-        self.at += 1;
-        Ok(TypeExpr { span, kind })
+        while self.peek_punctuation() == Some(Punctuation::Question) {
+            let end = self.advance();
+            let span = self.span_pair(held.span, end);
+            held = TypeExpr {
+                span,
+                kind: TypeExprKind::Optional(Box::new(held)),
+            };
+        }
+        Ok(held)
     }
 
     fn block(&mut self) -> Result<Block, Diagnostic> {
@@ -640,6 +730,10 @@ impl<'a> Parser<'a> {
             TokenKind::Keyword(Keyword::SelfEntity) => {
                 self.at += 1;
                 Ok(self.expr(span, ExprKind::SelfEntity))
+            }
+            TokenKind::Keyword(Keyword::None) => {
+                self.at += 1;
+                Ok(self.expr(span, ExprKind::NoneLiteral))
             }
             TokenKind::Keyword(keyword @ (Keyword::Int | Keyword::Float | Keyword::Vector))
                 if self.look_punctuation() == Some(Punctuation::LeftParen) =>

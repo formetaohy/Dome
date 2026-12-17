@@ -200,6 +200,19 @@ fn runtime_objects(registry: &Registry) -> Vec<Toml> {
     );
     let mut node_entries = node.object_fields("the observe node").unwrap();
     node_entries.push((String::from("component_fields"), strings(&components)));
+    node_entries.push((
+        String::from("bindings"),
+        Toml::object([
+            (
+                "transform",
+                Toml::array(vec![Toml::string("observe.transform")]),
+            ),
+            (
+                "world_transform",
+                Toml::array(vec![Toml::string("observe.world_transform")]),
+            ),
+        ]),
+    ));
     let node = Toml::object(node_entries);
     let transform_fields = [
         field(
@@ -375,6 +388,27 @@ fn observe_schema(extension: &[ObserveField]) -> Toml {
             }
         }
     }
+    let mut bindings = vec![
+        ("nodes", Toml::array(vec![Toml::string("observe.node")])),
+        (
+            "materials",
+            Toml::array(vec![Toml::string("observe.material")]),
+        ),
+    ];
+    for field in extension {
+        if !field.objects.is_empty() {
+            bindings.push((
+                field.name,
+                Toml::array(
+                    field
+                        .objects
+                        .iter()
+                        .map(|object| Toml::string(*object))
+                        .collect(),
+                ),
+            ));
+        }
+    }
     let mut entries = vec![
         ("format", Toml::string(runtime_observe::FORMAT)),
         (
@@ -395,6 +429,7 @@ fn observe_schema(extension: &[ObserveField]) -> Toml {
             "objects",
             Toml::array(objects.into_iter().map(Toml::string).collect()),
         ),
+        ("bindings", Toml::object(bindings)),
     ];
     entries.extend(field_maps(fields));
     Toml::object(entries)
@@ -407,107 +442,121 @@ impl Registry {
 
     pub fn schema_with(&self, fragments: impl IntoIterator<Item = SchemaFragment>) -> Toml {
         let fragments = fragments.into_iter().collect::<Vec<_>>();
-        let mut components =
-            self.registrations()
-                .iter()
-                .map(|registration| {
-                    let spec = registration.spec;
-                    let runtime = spec
-                        .runtime_fields
-                        .iter()
-                        .map(|field| field.pattern)
-                        .collect::<Vec<_>>();
-                    let writable = spec.runtime_names(RuntimeAccess::Writable);
-                    let read_only = spec.runtime_names(RuntimeAccess::ReadOnly);
-                    let field_names = spec.field_names();
-                    let required_fields = spec.required_fields();
-                    let defaults = Toml::object(spec.fields.iter().filter_map(|field| {
+        let mut components = self
+            .registrations()
+            .iter()
+            .map(|registration| {
+                let spec = registration.spec;
+                let runtime = spec
+                    .runtime_fields
+                    .iter()
+                    .map(|field| field.pattern)
+                    .collect::<Vec<_>>();
+                let writable = spec.runtime_names(RuntimeAccess::Writable);
+                let read_only = spec.runtime_names(RuntimeAccess::ReadOnly);
+                let field_names = spec.field_names();
+                let required_fields = spec.required_fields();
+                let defaults =
+                    Toml::object(spec.fields.iter().filter_map(|field| {
                         field.default.map(|default| (field.name, default.toml()))
                     }));
-                    let mut fields = vec![
-                        ("name", Toml::string(spec.name)),
-                        ("required", Toml::boolean(spec.required)),
-                        ("reach", Toml::string(spec.reach.name())),
-                        ("fields", strings(&field_names)),
-                        ("required_fields", strings(&required_fields)),
-                        ("defaults", defaults),
-                        (
-                            "objects",
-                            strings(
-                                &spec
-                                    .objects
-                                    .iter()
-                                    .map(|binding| binding.name)
-                                    .collect::<Vec<_>>(),
-                            ),
+                let mut fields = vec![
+                    ("name", Toml::string(spec.name)),
+                    ("required", Toml::boolean(spec.required)),
+                    ("reach", Toml::string(spec.reach.name())),
+                    ("fields", strings(&field_names)),
+                    ("required_fields", strings(&required_fields)),
+                    ("defaults", defaults),
+                    (
+                        "objects",
+                        strings(
+                            &spec
+                                .objects
+                                .iter()
+                                .map(|binding| binding.name)
+                                .collect::<Vec<_>>(),
                         ),
-                    ];
-                    fields.extend(field_maps(
-                        spec.fields.iter().map(|field| spec.field_metadata(field)),
-                    ));
-                    fields.extend([
-                        ("runtime_fields", strings(&runtime)),
-                        ("runtime_writable_fields", strings(&writable)),
-                        ("runtime_readonly_fields", strings(&read_only)),
-                    ]);
-                    for (suffix, value) in
-                        field_maps(spec.runtime_fields.iter().map(|field| FieldMetadata {
-                            name: field.pattern,
-                            kind: field.kind,
-                            range: field.range,
-                            domain: field.domain,
-                            references: field.references,
-                            allow_empty: field.allow_empty,
-                        }))
-                    {
-                        let key = match suffix {
-                            "types" => "runtime_types",
-                            "ranges" => "runtime_ranges",
-                            "dimensions" => "runtime_dimensions",
-                            "lengths" => "runtime_lengths",
-                            "maps" => "runtime_maps",
-                            "unions" => "runtime_unions",
-                            "enums" => "runtime_enums",
-                            "allow_empty" => "runtime_allow_empty",
-                            "references" => "runtime_references",
-                            other => unreachable!("the field schema holds the map {other}"),
-                        };
-                        fields.push((key, value));
-                    }
-                    fields.push(("observed_fields", strings(spec.observed_fields)));
-                    let observed = spec
-                        .observed_fields
-                        .iter()
-                        .map(|name| {
-                            spec.observed_field(name).unwrap_or_else(|| {
-                                panic!(
-                                    "the {} component describes no observed field {name}",
-                                    spec.name,
-                                )
-                            })
+                    ),
+                ];
+                fields.extend(field_maps(
+                    spec.fields.iter().map(|field| spec.field_metadata(field)),
+                ));
+                fields.extend([
+                    ("runtime_fields", strings(&runtime)),
+                    ("runtime_writable_fields", strings(&writable)),
+                    ("runtime_readonly_fields", strings(&read_only)),
+                ]);
+                for (suffix, value) in
+                    field_maps(spec.runtime_fields.iter().map(|field| FieldMetadata {
+                        name: field.pattern,
+                        kind: field.kind,
+                        range: field.range,
+                        domain: field.domain,
+                        references: field.references,
+                        allow_empty: field.allow_empty,
+                    }))
+                {
+                    let key = match suffix {
+                        "types" => "runtime_types",
+                        "ranges" => "runtime_ranges",
+                        "dimensions" => "runtime_dimensions",
+                        "lengths" => "runtime_lengths",
+                        "maps" => "runtime_maps",
+                        "unions" => "runtime_unions",
+                        "enums" => "runtime_enums",
+                        "allow_empty" => "runtime_allow_empty",
+                        "references" => "runtime_references",
+                        other => unreachable!("the field schema holds the map {other}"),
+                    };
+                    fields.push((key, value));
+                }
+                fields.push(("observed_fields", strings(spec.observed_fields)));
+                let observed = spec
+                    .observed_fields
+                    .iter()
+                    .map(|name| {
+                        spec.observed_field(name).unwrap_or_else(|| {
+                            panic!(
+                                "the {} component describes no observed field {name}",
+                                spec.name,
+                            )
                         })
-                        .collect::<Vec<_>>();
-                    for (suffix, value) in field_maps(observed) {
-                        let key = match suffix {
-                            "types" => "observed_types",
-                            "ranges" => "observed_ranges",
-                            "dimensions" => "observed_dimensions",
-                            "lengths" => "observed_lengths",
-                            "maps" => "observed_maps",
-                            "unions" => "observed_unions",
-                            "enums" => "observed_enums",
-                            "allow_empty" => "observed_allow_empty",
-                            "references" => "observed_references",
-                            other => unreachable!("the field schema holds the map {other}"),
-                        };
-                        fields.push((key, value));
-                    }
-                    if !spec.observed_conditions.is_empty() {
-                        fields.push(("observed_conditions", observed_conditions(spec)));
-                    }
-                    (spec.name, Toml::object(fields))
-                })
-                .collect::<Vec<_>>();
+                    })
+                    .collect::<Vec<_>>();
+                for (suffix, value) in field_maps(observed) {
+                    let key = match suffix {
+                        "types" => "observed_types",
+                        "ranges" => "observed_ranges",
+                        "dimensions" => "observed_dimensions",
+                        "lengths" => "observed_lengths",
+                        "maps" => "observed_maps",
+                        "unions" => "observed_unions",
+                        "enums" => "observed_enums",
+                        "allow_empty" => "observed_allow_empty",
+                        "references" => "observed_references",
+                        other => unreachable!("the field schema holds the map {other}"),
+                    };
+                    fields.push((key, value));
+                }
+                let observed_bindings = spec
+                    .objects
+                    .iter()
+                    .filter(|binding| {
+                        spec.observed_fields.contains(&binding.field)
+                            || spec
+                                .observed_derived
+                                .iter()
+                                .any(|field| field.name == binding.field)
+                    })
+                    .map(|binding| (binding.field, Toml::array(vec![Toml::string(binding.name)])))
+                    .collect::<Vec<_>>();
+                fields.push(("observed_bindings", Toml::object(observed_bindings)));
+                if !spec.observed_conditions.is_empty() {
+                    fields.push(("observed_conditions", observed_conditions(spec)));
+                }
+                (spec.name, Toml::object(fields))
+            })
+            .collect::<Vec<_>>();
         components.sort_by_key(|(name, _)| *name);
         let mut objects = dome_scene::object_schema()
             .array_items("the objects")

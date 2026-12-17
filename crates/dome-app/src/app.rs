@@ -458,11 +458,17 @@ impl LiveScene {
             self.abandoned = false;
             self.change.absorb(change);
             self.changed_asset |= change.asset;
-            self.dirty.extend(report.paths);
+            let changed_paths = report.paths;
+            self.dirty.extend(changed_paths.iter().cloned());
             if change.scene || change.prefab || change.model {
                 let held = Arc::clone(registry);
                 let schema: Arc<dyn dome_scene::Schema> = held;
-                self.loader.request(&self.path, self.root.clone(), schema);
+                self.loader.request_with_changes(
+                    &self.path,
+                    self.root.clone(),
+                    schema,
+                    &changed_paths,
+                );
                 self.scene_pending = true;
             }
         }

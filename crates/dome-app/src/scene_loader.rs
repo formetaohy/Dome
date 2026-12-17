@@ -1,4 +1,4 @@
-use dome_scene::{Cancel, Scene, Schema};
+use dome_scene::{Cancel, Scene, SceneCache, Schema};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,6 +12,7 @@ struct Job {
     root: PathBuf,
     schema: Arc<dyn Schema>,
     cancel: Cancel,
+    changes: Vec<PathBuf>,
 }
 
 pub struct SceneLoader {
@@ -32,13 +33,15 @@ impl SceneLoader {
         let worker = thread::Builder::new()
             .name(String::from("dome scene"))
             .spawn(move || {
+                let mut cache = SceneCache::new();
                 while let Ok(job) = requests.recv() {
                     if job.generation != worker_latest.load(Ordering::SeqCst)
                         || job.cancel.is_cancelled()
                     {
                         continue;
                     }
-                    let result = Scene::load_with(&job.path, job.root, job.schema, &job.cancel);
+                    let result =
+                        cache.load(&job.path, job.root, job.schema, &job.cancel, &job.changes);
                     if job.generation != worker_latest.load(Ordering::SeqCst)
                         || job.cancel.is_cancelled()
                     {
@@ -60,11 +63,12 @@ impl SceneLoader {
         }
     }
 
-    pub fn request(
+    pub fn request_with_changes(
         &mut self,
         path: impl AsRef<Path>,
         root: impl Into<PathBuf>,
         schema: Arc<dyn Schema>,
+        changes: &[PathBuf],
     ) -> u64 {
         if let Some(cancel) = self.cancel.take() {
             cancel.cancel();
@@ -83,6 +87,7 @@ impl SceneLoader {
                 root: root.into(),
                 schema,
                 cancel,
+                changes: changes.to_vec(),
             })
             .expect("the scene loader accepts one request");
         generation
@@ -196,8 +201,8 @@ mod tests {
         let first = write_scene(&dir, "first.toml", "old");
         let second = write_scene(&dir, "second.toml", "new");
         let mut loader = SceneLoader::new();
-        loader.request(&first, &dir, schema());
-        loader.request(&second, &dir, schema());
+        loader.request_with_changes(&first, &dir, schema(), &[]);
+        loader.request_with_changes(&second, &dir, schema(), &[]);
         let result = loader
             .wait(Duration::from_secs(5))
             .expect("the second scene parses in time")
@@ -212,12 +217,12 @@ mod tests {
         let dir = temp_dir("cancel");
         let path = write_scene(&dir, "scene.toml", "old");
         let mut loader = SceneLoader::new();
-        loader.request(&path, &dir, schema());
+        loader.request_with_changes(&path, &dir, schema(), &[]);
         loader.cancel();
         thread::sleep(Duration::from_millis(50));
         assert!(loader.poll().is_none());
         let fresh = write_scene(&dir, "fresh.toml", "fresh");
-        loader.request(&fresh, &dir, schema());
+        loader.request_with_changes(&fresh, &dir, schema(), &[]);
         let result = loader
             .wait(Duration::from_secs(5))
             .expect("the fresh scene parses in time")
@@ -231,12 +236,12 @@ mod tests {
         let dir = temp_dir("predecessor");
         let path = write_scene(&dir, "scene.toml", "old");
         let mut loader = SceneLoader::new();
-        loader.request(&path, &dir, schema());
+        loader.request_with_changes(&path, &dir, schema(), &[]);
         let first = loader
             .cancel
             .clone()
             .expect("a request holds its cancel token");
-        loader.request(&path, &dir, schema());
+        loader.request_with_changes(&path, &dir, schema(), &[]);
         assert!(first.is_cancelled());
         let fresh = loader
             .cancel
@@ -253,7 +258,7 @@ mod tests {
         let dir = temp_dir("error");
         let missing = dir.join("missing.toml");
         let mut loader = SceneLoader::new();
-        loader.request(&missing, &dir, schema());
+        loader.request_with_changes(&missing, &dir, schema(), &[]);
         let error = loader
             .wait(Duration::from_secs(5))
             .expect("the missing scene reports in time")

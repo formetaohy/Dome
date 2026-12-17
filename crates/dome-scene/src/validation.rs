@@ -144,11 +144,35 @@ fn node_rule(scene: &Scene, node: &Node, what: &str) -> Result<(), String> {
             "the override {}\\.{} of node {}",
             entry.node, entry.path, node.id
         );
-        crate::check_structured(scene, &override_access, entry, &override_what)?;
         if entry.node.is_empty() || entry.path.is_empty() || entry.path == "parent" {
             return Err(format!(
                 "{what} holds the override {}\\.{} of {}",
                 entry.node, entry.path, node.id,
+            ));
+        }
+        crate::check_field_typed(
+            override_access.field("node"),
+            &crate::FieldValue::Text(entry.node.clone()),
+            &[],
+            &override_what,
+        )?;
+        crate::check_field_typed(
+            override_access.field("path"),
+            &crate::FieldValue::Text(entry.path.clone()),
+            &[],
+            &override_what,
+        )?;
+        crate::check_field_typed(
+            override_access.field("value"),
+            &crate::FieldValue::Value(entry.value.clone()),
+            &[],
+            &override_what,
+        )?;
+        let target = format!("{}_{}", node.id, entry.node);
+        if scene.node_index(&target).is_none() {
+            return Err(format!(
+                "{what} holds the override {}\\.{} of node {}, which names the node {}, which the scene does not hold",
+                entry.node, entry.path, node.id, target,
             ));
         }
     }

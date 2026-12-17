@@ -40,14 +40,15 @@ pub struct Vm {
 
 impl Vm {
     pub fn new(module: &Module) -> Self {
+        let globals = module
+            .globals
+            .iter()
+            .map(|global| Value::constant(&global.value, module))
+            .collect();
         Self {
             stack: Vec::new(),
             frames: Vec::new(),
-            globals: module
-                .globals
-                .iter()
-                .map(|global| Value::constant(&global.value))
-                .collect(),
+            globals,
             journal: Journal::new(),
         }
     }

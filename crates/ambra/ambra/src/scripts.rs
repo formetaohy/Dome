@@ -5,7 +5,7 @@ use crate::host::Hosts;
 use crate::query::Matches;
 use crate::runner::Runner;
 use crate::state::{ScriptState, ScriptValue};
-use ambra_bytecode::{GlobalType, Kind, Module, Phase};
+use ambra_bytecode::{Kind, Module, Phase, ValueType};
 use ambra_vm::{Budget, Limits, RunOutcome, Savepoint, Trap, Value, Vm};
 use dome_ecs::{Dynamic, Layout, World};
 use std::path::Path;
@@ -108,7 +108,7 @@ impl Scripts {
                 .map(|(index, global)| {
                     (
                         global.name.clone(),
-                        ScriptValue::from(&self.vm.globals()[index]),
+                        ScriptValue::from_value(&self.vm.globals()[index], &self.module),
                     )
                 })
                 .collect(),
@@ -181,7 +181,7 @@ impl Scripts {
                             component.name, field.name,
                         ))
                     })?;
-                    let value = Value::constant(default);
+                    let value = Value::constant(default, &fresh.module);
                     Ok(Some(dome_ecs::Value::from(&value)))
                 })
                 .collect::<Result<Vec<_>, Trap>>()?;
@@ -219,7 +219,7 @@ impl Scripts {
                 continue;
             };
             let held = &self.vm.globals()[old_index];
-            if holds_global(global.ty, held) {
+            if holds_global(&fresh.module, &global.ty, held) {
                 globals[index] = held.clone();
             }
         }
@@ -442,11 +442,34 @@ fn check_arguments(
     Ok(())
 }
 
-fn holds_global(ty: GlobalType, value: &Value) -> bool {
+fn holds_global(module: &Module, ty: &ValueType, value: &Value) -> bool {
     match (ty, value) {
-        (GlobalType::Value(kind), value) => holds_kind(kind, value),
-        (GlobalType::List(kind), Value::List(items)) => {
-            items.borrow().iter().all(|item| holds_kind(kind, item))
+        (ValueType::Value(kind), value) => holds_kind(*kind, value),
+        (ValueType::List(element), Value::List(items)) => items
+            .borrow()
+            .iter()
+            .all(|item| holds_global(module, element, item)),
+        (ValueType::Optional(_), Value::Optional(None)) => true,
+        (ValueType::Optional(inner), Value::Optional(Some(value))) => {
+            holds_global(module, inner, value)
+        }
+        (ValueType::Struct(definition), Value::Struct { name, fields }) => module
+            .structs
+            .get(*definition as usize)
+            .is_some_and(|held| {
+                held.name == name.as_ref()
+                    && held.fields.len() == fields.borrow().len()
+                    && held
+                        .fields
+                        .iter()
+                        .zip(fields.borrow().iter())
+                        .all(|(field, value)| holds_global(module, &field.ty, value))
+            }),
+        (ValueType::Enum(definition), Value::Enum { domain, variant }) => {
+            module.enums.get(*definition as usize).is_some_and(|held| {
+                held.name == domain.as_ref()
+                    && held.variants.iter().any(|name| name == variant.as_ref())
+            })
         }
         _ => false,
     }

@@ -1,10 +1,13 @@
 use ambra_bytecode::Kind;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
     Void,
     Value(Kind),
-    List(Kind),
+    List(Box<Type>),
+    Optional(Box<Type>),
+    Struct(u16),
+    Enum(u16),
     Component(u16),
 }
 
@@ -17,18 +20,25 @@ impl Type {
     pub const VECTOR: Self = Self::Value(Kind::Vector);
     pub const ENTITY: Self = Self::Value(Kind::Entity);
 
-    pub const fn list(kind: Kind) -> Self {
-        Self::List(kind)
+    pub fn list(element: Self) -> Self {
+        Self::List(Box::new(element))
     }
 
-    pub fn kind(self) -> Option<Kind> {
+    pub fn optional(inner: Self) -> Self {
+        Self::Optional(Box::new(inner))
+    }
+
+    pub fn kind(&self) -> Option<Kind> {
         match self {
-            Self::Value(kind) => Some(kind),
+            Self::Value(kind) => Some(*kind),
             _ => None,
         }
     }
 
-    pub fn is_value(self) -> bool {
-        matches!(self, Self::Value(_) | Self::List(_))
+    pub fn is_value(&self) -> bool {
+        matches!(
+            self,
+            Self::Value(_) | Self::List(_) | Self::Optional(_) | Self::Struct(_) | Self::Enum(_)
+        )
     }
 }

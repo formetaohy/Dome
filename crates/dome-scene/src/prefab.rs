@@ -14,18 +14,23 @@ use crate::sound::SoundEntry;
 use crate::value::Value;
 use dome_gltf::Cancel;
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub(crate) const FORMAT: &str = "dome_prefab";
 
+struct Template {
+    scene: Scene,
+    dependencies: BTreeSet<PathBuf>,
+}
+
 pub(crate) struct Loader {
     root: PathBuf,
     schema: Arc<dyn Schema>,
     stack: Vec<PathBuf>,
-    cache: HashMap<PathBuf, Scene>,
+    cache: HashMap<PathBuf, Template>,
     models: HashMap<PathBuf, Arc<dome_gltf::Model>>,
     cancel: Cancel,
 }
@@ -42,10 +47,15 @@ impl Loader {
         }
     }
 
-    pub(crate) fn document(&mut self, text: &str, what: &str) -> Result<Scene, String> {
+    fn parse_document(&mut self, text: &str, what: &str) -> Result<Scene, String> {
         self.cancel.check(what)?;
-        let mut scene =
+        let scene =
             crate::parse::document(text, self.root.clone(), what, Arc::clone(&self.schema))?;
+        self.cancel.check(what)?;
+        Ok(scene)
+    }
+
+    fn expand_document(&mut self, mut scene: Scene, what: &str) -> Result<Scene, String> {
         self.cancel.check(what)?;
         self.expand(&mut scene, what)?;
         let nodes = self
@@ -56,6 +66,29 @@ impl Loader {
         self.cancel.check(what)?;
         scene.validate(what)?;
         Ok(scene)
+    }
+
+    pub(crate) fn document(&mut self, text: &str, what: &str) -> Result<Scene, String> {
+        let scene = self.parse_document(text, what)?;
+        self.expand_document(scene, what)
+    }
+
+    fn invalidate_templates(&mut self, changed: &BTreeSet<PathBuf>) {
+        self.cache.retain(|key, template| {
+            !changed.contains(key)
+                && !template
+                    .dependencies
+                    .iter()
+                    .any(|dependency| changed.contains(dependency))
+        });
+    }
+
+    fn clear_templates(&mut self) {
+        self.cache.clear();
+    }
+
+    fn clear_models(&mut self) {
+        self.models.clear();
     }
 
     fn pose_meshes(&mut self, scene: &mut Scene, what: &str) -> Result<(), String> {
@@ -121,7 +154,7 @@ impl Loader {
             ));
         }
         if let Some(cached) = self.cache.get(&key) {
-            return Ok(cached.clone());
+            return Ok(cached.scene.clone());
         }
         let text = fs::read_to_string(&file)
             .map_err(|error| format!("the prefab {} reads no text: {error}", key.display()))?;
@@ -136,7 +169,14 @@ impl Loader {
                 key.display(),
             ));
         }
-        self.cache.insert(key, scene.clone());
+        let dependencies = scene.prefabs().clone();
+        self.cache.insert(
+            key,
+            Template {
+                scene: scene.clone(),
+                dependencies,
+            },
+        );
         Ok(scene)
     }
 
@@ -672,4 +712,355 @@ fn claim<A: Entry>(
     scene
         .claim::<A>(kind, &owner, entry)
         .map_err(|error| format!("the prefab {} {error}", key.display()))
+}
+
+struct CachedScene {
+    path: PathBuf,
+    raw: Scene,
+}
+
+pub struct SceneCache {
+    loader: Option<Loader>,
+    source: Option<CachedScene>,
+}
+
+impl SceneCache {
+    pub fn new() -> Self {
+        Self {
+            loader: None,
+            source: None,
+        }
+    }
+
+    pub fn load(
+        &mut self,
+        path: impl AsRef<Path>,
+        root: impl Into<PathBuf>,
+        schema: Arc<dyn Schema>,
+        cancel: &Cancel,
+        changes: &[PathBuf],
+    ) -> Result<Scene, String> {
+        let path = path.as_ref();
+        let root = root.into();
+        let what = format!("the scene {}", path.display());
+        cancel.check(&what)?;
+        let reusable = !changes.is_empty()
+            && self
+                .source
+                .as_ref()
+                .is_some_and(|source| source.path == path)
+            && self
+                .loader
+                .as_ref()
+                .is_some_and(|loader| loader.root == root && Arc::ptr_eq(&loader.schema, &schema));
+        if !reusable {
+            let text = fs::read_to_string(path)
+                .map_err(|error| format!("the scene {} reads no text: {error}", path.display()))?;
+            let mut loader = Loader::with_cancel(root, schema, cancel.clone());
+            let raw = loader.parse_document(&text, &what)?;
+            let scene = loader.expand_document(raw.clone(), &what)?;
+            self.loader = Some(loader);
+            self.source = Some(CachedScene {
+                path: path.to_path_buf(),
+                raw,
+            });
+            return Ok(scene);
+        }
+        let loader = self
+            .loader
+            .as_mut()
+            .expect("a reusable cache holds its loader");
+        loader.cancel = cancel.clone();
+        let absolute_root = std::path::absolute(&root).unwrap_or_else(|_| root.clone());
+        let absolute_scene = absolute_path(path, &absolute_root);
+        let mut scene_changed = false;
+        let mut other_changed = false;
+        let mut prefabs = BTreeSet::new();
+        for changed in changes {
+            let absolute = absolute_path(changed, &absolute_root);
+            if absolute == absolute_scene {
+                scene_changed = true;
+                continue;
+            }
+            let Ok(relative) = absolute.strip_prefix(&absolute_root) else {
+                other_changed = true;
+                continue;
+            };
+            if relative.components().next().and_then(|part| match part {
+                std::path::Component::Normal(name) => name.to_str(),
+                _ => None,
+            }) == Some(crate::folder::Folder::Prefab.name())
+            {
+                prefabs.insert(relative.to_path_buf());
+            } else {
+                other_changed = true;
+            }
+        }
+        if other_changed {
+            loader.clear_templates();
+            loader.clear_models();
+        } else if !prefabs.is_empty() {
+            loader.invalidate_templates(&prefabs);
+        }
+        let raw = if scene_changed {
+            let text = fs::read_to_string(path)
+                .map_err(|error| format!("the scene {} reads no text: {error}", path.display()))?;
+            loader.parse_document(&text, &what)?
+        } else {
+            self.source
+                .as_ref()
+                .expect("a reusable cache holds its source")
+                .raw
+                .clone()
+        };
+        let scene = loader.expand_document(raw.clone(), &what)?;
+        if scene_changed {
+            self.source = Some(CachedScene {
+                path: path.to_path_buf(),
+                raw,
+            });
+        }
+        Ok(scene)
+    }
+}
+
+impl Default for SceneCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn absolute_path(path: &Path, root: &Path) -> PathBuf {
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    };
+    std::path::absolute(&joined).unwrap_or(joined)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::component::{ComponentSpec, Schema};
+    use dome_math::Vec3;
+
+    struct EmptySchema;
+
+    impl Schema for EmptySchema {
+        fn specs(&self) -> &[&'static ComponentSpec] {
+            &[]
+        }
+
+        fn spec(&self, _name: &str) -> Option<&'static ComponentSpec> {
+            None
+        }
+
+        fn parse(
+            &self,
+            name: &str,
+            _value: dome_toml::Toml,
+            _what: &str,
+        ) -> Result<Box<dyn crate::component::Component>, String> {
+            Err(format!("the schema holds no component {name}"))
+        }
+
+        fn create(
+            &self,
+            _scene: &Scene,
+            name: &str,
+        ) -> Result<Box<dyn crate::component::Component>, String> {
+            Err(format!("the schema holds no component {name}"))
+        }
+    }
+
+    fn schema() -> Arc<dyn Schema> {
+        Arc::new(EmptySchema)
+    }
+
+    fn root(name: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("dome-scene-cache-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("prefabs")).unwrap();
+        fs::create_dir_all(root.join("scenes")).unwrap();
+        root
+    }
+
+    const HEADER: &str = "format = \"dome_scene\"\nmodels = []\nimages = []\nmeshes = []\nmaterials = []\nsounds = []\nenvironments = []\nanimations = []\ngraphs = []\n";
+
+    fn prefab(nodes: &str) -> String {
+        format!("format = \"dome_prefab\"\nimages = []\nmeshes = []\nmaterials = []\n{nodes}")
+    }
+
+    fn translation(scene: &Scene, id: &str) -> Vec3 {
+        scene
+            .nodes()
+            .iter()
+            .find(|node| node.id == id)
+            .unwrap_or_else(|| panic!("the scene holds {id}"))
+            .transform()
+            .translation
+    }
+
+    #[test]
+    fn scene_cache_reloads_only_the_prefabs_the_changes_name() {
+        let root = root("prefabs");
+        let scene_path = root.join("scenes/main.scene.toml");
+        let a_path = root.join("prefabs/a.toml");
+        let b_path = root.join("prefabs/b.toml");
+        fs::write(
+            &a_path,
+            prefab("[[nodes]]\nid = \"body\"\ntransform = { translation = [1.0, 0.0, 0.0] }\n"),
+        )
+        .unwrap();
+        fs::write(
+            &b_path,
+            prefab("[[nodes]]\nid = \"wing\"\ntransform = { translation = [2.0, 0.0, 0.0] }\n"),
+        )
+        .unwrap();
+        fs::write(
+            &scene_path,
+            format!(
+                "{HEADER}[[nodes]]\nid = \"a\"\nprefab = \"prefabs/a.toml\"\n[[nodes]]\nid = \"b\"\nprefab = \"prefabs/b.toml\"\n"
+            ),
+        )
+        .unwrap();
+        let cancel = Cancel::default();
+        let schema = schema();
+        let mut cache = SceneCache::new();
+        let scene = cache
+            .load(&scene_path, &root, Arc::clone(&schema), &cancel, &[])
+            .expect("the scene loads");
+        assert_eq!(translation(&scene, "a_body"), Vec3::new(1.0, 0.0, 0.0));
+        assert_eq!(translation(&scene, "b_wing"), Vec3::new(2.0, 0.0, 0.0));
+        fs::write(
+            &a_path,
+            prefab("[[nodes]]\nid = \"body\"\ntransform = { translation = [3.0, 0.0, 0.0] }\n"),
+        )
+        .unwrap();
+        fs::remove_file(&b_path).unwrap();
+        let scene = cache
+            .load(
+                &scene_path,
+                &root,
+                Arc::clone(&schema),
+                &cancel,
+                std::slice::from_ref(&a_path),
+            )
+            .expect("the unchanged prefab keeps its cached template");
+        assert_eq!(translation(&scene, "a_body"), Vec3::new(3.0, 0.0, 0.0));
+        assert_eq!(translation(&scene, "b_wing"), Vec3::new(2.0, 0.0, 0.0));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scene_cache_reexpands_outer_prefabs_when_a_nested_prefab_changes() {
+        let root = root("nested");
+        let scene_path = root.join("scenes/main.scene.toml");
+        let inner_path = root.join("prefabs/inner.toml");
+        let outer_path = root.join("prefabs/outer.toml");
+        fs::write(
+            &inner_path,
+            prefab(
+                "[[nodes]]\nid = \"root\"\ntransform = { translation = [1.0, 0.0, 0.0] }\n[[nodes]]\nid = \"arm\"\nparent = \"root\"\ntransform = { translation = [0.0, 1.0, 0.0] }\n",
+            ),
+        )
+        .unwrap();
+        fs::write(
+            &outer_path,
+            prefab(
+                "[[nodes]]\nid = \"holder\"\nprefab = \"prefabs/inner.toml\"\noverrides = [{ node = \"root\", path = \"transform.translation\", value = [5.0, 0.0, 0.0] }]\n",
+            ),
+        )
+        .unwrap();
+        fs::write(
+            &scene_path,
+            format!("{HEADER}[[nodes]]\nid = \"outer\"\nprefab = \"prefabs/outer.toml\"\n"),
+        )
+        .unwrap();
+        let cancel = Cancel::default();
+        let schema = schema();
+        let mut cache = SceneCache::new();
+        let scene = cache
+            .load(&scene_path, &root, Arc::clone(&schema), &cancel, &[])
+            .expect("the nested scene loads");
+        assert_eq!(
+            translation(&scene, "outer_holder_root"),
+            Vec3::new(5.0, 0.0, 0.0)
+        );
+        assert_eq!(
+            translation(&scene, "outer_holder_arm"),
+            Vec3::new(0.0, 1.0, 0.0)
+        );
+        fs::write(
+            &inner_path,
+            prefab(
+                "[[nodes]]\nid = \"root\"\ntransform = { translation = [2.0, 0.0, 0.0] }\n[[nodes]]\nid = \"arm\"\nparent = \"root\"\ntransform = { translation = [0.0, 4.0, 0.0] }\n",
+            ),
+        )
+        .unwrap();
+        let scene = cache
+            .load(
+                &scene_path,
+                &root,
+                Arc::clone(&schema),
+                &cancel,
+                std::slice::from_ref(&inner_path),
+            )
+            .expect("the dependent outer prefab re-expands");
+        assert_eq!(
+            translation(&scene, "outer_holder_root"),
+            Vec3::new(5.0, 0.0, 0.0)
+        );
+        assert_eq!(
+            translation(&scene, "outer_holder_arm"),
+            Vec3::new(0.0, 4.0, 0.0)
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scene_cache_reparses_an_edited_scene_and_keeps_its_templates() {
+        let root = root("scene");
+        let scene_path = root.join("scenes/main.scene.toml");
+        let prefab_path = root.join("prefabs/unit.toml");
+        fs::write(
+            &prefab_path,
+            prefab("[[nodes]]\nid = \"part\"\ntransform = { translation = [2.0, 0.0, 0.0] }\n"),
+        )
+        .unwrap();
+        fs::write(
+            &scene_path,
+            format!("{HEADER}[[nodes]]\nid = \"unit\"\nprefab = \"prefabs/unit.toml\"\n"),
+        )
+        .unwrap();
+        let cancel = Cancel::default();
+        let schema = schema();
+        let mut cache = SceneCache::new();
+        let scene = cache
+            .load(&scene_path, &root, Arc::clone(&schema), &cancel, &[])
+            .expect("the scene loads");
+        assert_eq!(translation(&scene, "unit_part"), Vec3::new(2.0, 0.0, 0.0));
+        fs::write(
+            &scene_path,
+            format!(
+                "{HEADER}[[nodes]]\nid = \"unit\"\nprefab = \"prefabs/unit.toml\"\n[[nodes]]\nid = \"marker\"\ntransform = {{ translation = [4.0, 0.0, 0.0] }}\n"
+            ),
+        )
+        .unwrap();
+        fs::remove_file(&prefab_path).unwrap();
+        let scene = cache
+            .load(
+                &scene_path,
+                &root,
+                Arc::clone(&schema),
+                &cancel,
+                std::slice::from_ref(&scene_path),
+            )
+            .expect("the edited scene keeps the cached prefab");
+        assert_eq!(translation(&scene, "unit_part"), Vec3::new(2.0, 0.0, 0.0));
+        assert_eq!(translation(&scene, "marker"), Vec3::new(4.0, 0.0, 0.0));
+        let _ = fs::remove_dir_all(&root);
+    }
 }

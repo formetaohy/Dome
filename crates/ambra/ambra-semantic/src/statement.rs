@@ -22,20 +22,25 @@ impl Checker<'_> {
                     Some(ty) => Some(self.value_type(ty)?),
                     None => None,
                 };
-                let checked = self.expr(value, expected)?;
+                let checked = self.expr(value, expected.clone())?;
                 if !checked.is_value() {
                     return Err(self.error(
                         value.span,
-                        format!("{} holds no value", self.describe(checked)),
+                        format!("{} holds no value", self.describe(&checked)),
                     ));
                 }
-                if let Some(expected) = expected
-                    && expected != checked
-                {
-                    return Err(self.mismatch(value.span, expected, checked));
-                }
-                let slot = self.declare_local(&name.name, name.span, Local::Value(checked))?;
-                self.statements.insert(statement.id, StmtInfo::Let(slot));
+                let held = match expected {
+                    Some(expected) => {
+                        if !self.assignable(&expected, &checked) {
+                            return Err(self.mismatch(value.span, &expected, &checked));
+                        }
+                        expected
+                    }
+                    None => checked,
+                };
+                let slot = self.declare_local(&name.name, name.span, Local::Value(held.clone()))?;
+                self.statements
+                    .insert(statement.id, StmtInfo::Let { slot, ty: held });
             }
             StatementKind::Set { target, op, value } => {
                 self.set(statement, target, *op, value)?;
@@ -59,18 +64,19 @@ impl Checker<'_> {
             }
             StatementKind::For { name, list, body } => {
                 let ty = self.expr(list, None)?;
-                let Type::List(kind) = ty else {
+                let Type::List(element) = &ty else {
                     return Err(self.error(
                         list.span,
-                        format!("a for walks a list, not {}", self.describe(ty)),
+                        format!("a for walks a list, not {}", self.describe(&ty)),
                     ));
                 };
+                let binder_type = (**element).clone();
                 let list_slot = self.hidden(Local::Value(ty), list.span)?;
                 let index_slot = self.hidden(Local::Value(Type::INT), list.span)?;
                 self.loops += 1;
                 self.scopes.push(HashMap::new());
                 let binder =
-                    self.declare_local(&name.name, name.span, Local::Value(Type::Value(kind)))?;
+                    self.declare_local(&name.name, name.span, Local::Value(binder_type))?;
                 self.block(body)?;
                 self.scopes.pop();
                 self.loops -= 1;
@@ -116,41 +122,47 @@ impl Checker<'_> {
                     return Err(self.error(target.span, "the name holds no place"));
                 }
             },
-            ambra_syntax::ExprKind::Field { base, .. } => {
-                if matches!(self.symbol(target), Symbol::VectorComponent(_)) {
+            ambra_syntax::ExprKind::Field { base, .. } => match self.symbol(target) {
+                Symbol::VectorComponent(_) => {
                     return Err(self.error(target.span, "a vec3 field holds no place"));
                 }
-                if self.access_of(base)? == Access::Read {
-                    return Err(self.error(
-                        target.span,
-                        format!("{} is read only", self.field_name(target)),
-                    ));
+                Symbol::Field { .. } => {
+                    if self.access_of(base)? == Access::Read {
+                        return Err(self.error(
+                            target.span,
+                            format!("{} is read only", self.field_name(target)),
+                        ));
+                    }
                 }
-            }
+                Symbol::StructField { .. } => {}
+                _ => {
+                    return Err(self.error(target.span, "the value holds no place to set"));
+                }
+            },
             ambra_syntax::ExprKind::Index { .. } => {}
             _ => {
                 return Err(self.error(target.span, "the value holds no place to set"));
             }
         }
-        let checked = self.expr(value, Some(ty))?;
+        let checked = self.expr(value, Some(ty.clone()))?;
         match op {
             AssignOp::Set => {
-                if checked != ty {
-                    return Err(self.mismatch(value.span, ty, checked));
+                if !self.assignable(&ty, &checked) {
+                    return Err(self.mismatch(value.span, &ty, &checked));
                 }
             }
             _ => {
                 let binary = op
                     .binary()
                     .expect("a compound assignment holds its operator");
-                let result = self.binary_type(binary, ty, checked, value.span)?;
+                let result = self.binary_type(binary, &ty, &checked, value.span)?;
                 if result != ty {
                     return Err(self.error(
                         statement.span,
                         format!(
                             "{} is set into {}",
-                            self.describe(result),
-                            self.describe(ty),
+                            self.describe(&result),
+                            self.describe(&ty),
                         ),
                     ));
                 }
@@ -167,23 +179,24 @@ impl Checker<'_> {
         if self.body != Body::Function {
             return Err(self.error(span, "a system returns to the engine"));
         }
+        let result = self.result.clone();
         match value {
             Some(value) => {
-                if self.result == Type::VOID {
+                if result == Type::VOID {
                     return Err(self.error(span, "the function returns no value"));
                 }
-                let checked = self.expr(value, Some(self.result))?;
-                if checked != self.result {
-                    return Err(self.mismatch(value.span, self.result, checked));
+                let checked = self.expr(value, Some(result.clone()))?;
+                if !self.assignable(&result, &checked) {
+                    return Err(self.mismatch(value.span, &result, &checked));
                 }
             }
             None => {
-                if self.result != Type::VOID {
+                if result != Type::VOID {
                     return Err(self.error(
                         span,
                         format!(
                             "the function returns {} and no value stands here",
-                            self.describe(self.result),
+                            self.describe(&result),
                         ),
                     ));
                 }
@@ -205,7 +218,7 @@ impl Checker<'_> {
     pub(crate) fn expect_bool(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         let checked = self.expr(expr, Some(Type::BOOL))?;
         if checked != Type::BOOL {
-            return Err(self.mismatch(expr.span, Type::BOOL, checked));
+            return Err(self.mismatch(expr.span, &Type::BOOL, &checked));
         }
         Ok(())
     }
@@ -224,13 +237,17 @@ impl Checker<'_> {
     fn field_name(&self, target: &Expr) -> String {
         match &target.kind {
             ambra_syntax::ExprKind::Field { base, name } => match self.symbol(base) {
-                Symbol::Local(slot) => match self.locals[slot as usize] {
+                Symbol::Local(slot) => match &self.locals[slot as usize] {
                     Local::Component { component, .. } => format!(
                         "the {}.{} field",
-                        self.components[component as usize].name, name.name,
+                        self.components[*component as usize].name, name.name,
                     ),
                     Local::Value(_) => String::from(name.name.as_str()),
                 },
+                Symbol::StructField { structure, .. } => format!(
+                    "the {}.{} field",
+                    self.structs[structure as usize].name, name.name,
+                ),
                 _ => String::from(name.name.as_str()),
             },
             _ => String::from("the place"),

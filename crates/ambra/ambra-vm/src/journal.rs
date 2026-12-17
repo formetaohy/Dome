@@ -9,6 +9,11 @@ enum Edit {
         index: usize,
         previous: Value,
     },
+    StructField {
+        structure: Rc<RefCell<Vec<Value>>>,
+        index: usize,
+        previous: Value,
+    },
 }
 
 #[derive(Default)]
@@ -42,6 +47,19 @@ impl Journal {
         });
     }
 
+    pub(crate) fn record_struct_field(
+        &mut self,
+        structure: &Rc<RefCell<Vec<Value>>>,
+        index: usize,
+        previous: Value,
+    ) {
+        self.edits.push(Edit::StructField {
+            structure: Rc::clone(structure),
+            index,
+            previous,
+        });
+    }
+
     pub(crate) fn rewind(&mut self) {
         for edit in self.edits.drain(..).rev() {
             match edit {
@@ -63,6 +81,18 @@ impl Journal {
                         "a rewound replace writes the item it recorded",
                     );
                     items[index] = previous;
+                }
+                Edit::StructField {
+                    structure,
+                    index,
+                    previous,
+                } => {
+                    let mut fields = structure.borrow_mut();
+                    assert!(
+                        index < fields.len(),
+                        "a rewound struct field writes the field it recorded",
+                    );
+                    fields[index] = previous;
                 }
             }
         }

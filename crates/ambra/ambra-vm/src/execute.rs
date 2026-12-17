@@ -37,7 +37,8 @@ impl Vm {
             let dst = base + instruction.a as usize;
             match instruction.op {
                 Op::LoadConstant => {
-                    self.stack[dst] = Value::constant(&module.constants[instruction.imm as usize]);
+                    self.stack[dst] =
+                        Value::constant(&module.constants[instruction.imm as usize], module);
                 }
                 Op::LoadGlobal => {
                     self.stack[dst] = self.globals[instruction.imm as usize].clone();
@@ -317,6 +318,90 @@ impl Vm {
                         items.push(self.stack[index].clone());
                     }
                     self.stack[dst] = Value::List(Rc::new(RefCell::new(items)));
+                }
+                Op::MakeStruct => {
+                    let definition = &module.structs[instruction.imm as usize];
+                    let count = definition.fields.len();
+                    let at = base + instruction.b as usize;
+                    let mut fields = Vec::with_capacity(count);
+                    for index in at..at + count {
+                        fields.push(self.stack[index].clone());
+                    }
+                    self.stack[dst] = Value::Struct {
+                        name: Arc::from(definition.name.as_str()),
+                        fields: Rc::new(RefCell::new(fields)),
+                    };
+                }
+                Op::MakeEnum => {
+                    let definition = &module.enums[instruction.component() as usize];
+                    self.stack[dst] = Value::Enum {
+                        domain: Arc::from(definition.name.as_str()),
+                        variant: Arc::from(
+                            definition.variants[instruction.field() as usize].as_str(),
+                        ),
+                    };
+                }
+                Op::WrapOptional => {
+                    let value = self.stack[base + instruction.b as usize].clone();
+                    self.stack[dst] = Value::Optional(Some(Box::new(value)));
+                }
+                Op::UnwrapOptional => {
+                    let held = self.stack[base + instruction.b as usize].clone();
+                    match held {
+                        Value::Optional(Some(value)) => self.stack[dst] = *value,
+                        Value::Optional(None) => {
+                            return Err(fault(module, frame, "the optional holds no value"));
+                        }
+                        other => {
+                            panic!("an ambra {} stands where an optional belongs", other.kind())
+                        }
+                    }
+                }
+                Op::ReadStructField => {
+                    let structure = self.stack[base + instruction.b as usize].structure();
+                    let value = structure
+                        .borrow()
+                        .get(instruction.imm as usize)
+                        .cloned()
+                        .expect("a checked struct field stands inside its struct");
+                    self.stack[dst] = value;
+                }
+                Op::WriteStructField => {
+                    let structure = self.stack[base + instruction.a as usize].structure();
+                    let value = self.stack[base + instruction.b as usize].clone();
+                    let previous = {
+                        let mut fields = structure.borrow_mut();
+                        std::mem::replace(&mut fields[instruction.imm as usize], value)
+                    };
+                    self.journal.record_struct_field(
+                        &structure,
+                        instruction.imm as usize,
+                        previous,
+                    );
+                }
+                Op::EqualOptional | Op::NotEqualOptional => {
+                    let equal = {
+                        let left = &self.stack[base + instruction.low() as usize];
+                        let right = &self.stack[base + instruction.high() as usize];
+                        left == right
+                    };
+                    self.stack[dst] = Value::Bool(if instruction.op == Op::EqualOptional {
+                        equal
+                    } else {
+                        !equal
+                    });
+                }
+                Op::EqualEnum | Op::NotEqualEnum => {
+                    let equal = {
+                        let left = &self.stack[base + instruction.low() as usize];
+                        let right = &self.stack[base + instruction.high() as usize];
+                        left == right
+                    };
+                    self.stack[dst] = Value::Bool(if instruction.op == Op::EqualEnum {
+                        equal
+                    } else {
+                        !equal
+                    });
                 }
                 Op::MakeVector => {
                     let at = base + instruction.b as usize;

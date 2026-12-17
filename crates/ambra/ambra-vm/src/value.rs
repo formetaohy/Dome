@@ -1,4 +1,4 @@
-use ambra_bytecode::Constant;
+use ambra_bytecode::{Constant, Module};
 use dome_ecs::Entity;
 use dome_math::Vec3;
 use std::cell::RefCell;
@@ -15,11 +15,20 @@ pub enum Value {
     Entity(Entity),
     Text(Arc<str>),
     List(Rc<RefCell<Vec<Value>>>),
+    Struct {
+        name: Arc<str>,
+        fields: Rc<RefCell<Vec<Value>>>,
+    },
+    Enum {
+        domain: Arc<str>,
+        variant: Arc<str>,
+    },
+    Optional(Option<Box<Value>>),
     Component(u32),
 }
 
 impl Value {
-    pub fn constant(value: &Constant) -> Self {
+    pub fn constant(value: &Constant, module: &Module) -> Self {
         match value {
             Constant::Bool(held) => Self::Bool(*held),
             Constant::Int(held) => Self::Int(*held),
@@ -27,8 +36,34 @@ impl Value {
             Constant::Text(held) => Self::Text(held.clone()),
             Constant::Vector(held) => Self::Vector(*held),
             Constant::List(items) => Self::List(Rc::new(RefCell::new(
-                items.iter().map(Self::constant).collect(),
+                items
+                    .iter()
+                    .map(|item| Self::constant(item, module))
+                    .collect(),
             ))),
+            Constant::Optional(Some(item)) => {
+                Self::Optional(Some(Box::new(Self::constant(item, module))))
+            }
+            Constant::Optional(None) => Self::Optional(None),
+            Constant::Struct { definition, fields } => Self::Struct {
+                name: Arc::from(module.structs[*definition as usize].name.as_str()),
+                fields: Rc::new(RefCell::new(
+                    fields
+                        .iter()
+                        .map(|field| Self::constant(field, module))
+                        .collect(),
+                )),
+            },
+            Constant::Enum {
+                definition,
+                variant,
+            } => {
+                let held = &module.enums[*definition as usize];
+                Self::Enum {
+                    domain: Arc::from(held.name.as_str()),
+                    variant: Arc::from(held.variants[*variant as usize].as_str()),
+                }
+            }
         }
     }
 
@@ -46,6 +81,9 @@ impl Value {
             Self::Entity(_) => "entity",
             Self::Text(_) => "string",
             Self::List(_) => "list",
+            Self::Struct { .. } => "struct",
+            Self::Enum { .. } => "enum",
+            Self::Optional(_) => "optional",
             Self::Component(_) => "component",
         }
     }
@@ -99,6 +137,20 @@ impl Value {
         }
     }
 
+    pub fn structure(&self) -> Rc<RefCell<Vec<Value>>> {
+        match self {
+            Self::Struct { fields, .. } => Rc::clone(fields),
+            other => other.misuse("a struct"),
+        }
+    }
+
+    pub fn optional_value(&self) -> &Option<Box<Value>> {
+        match self {
+            Self::Optional(held) => held,
+            other => other.misuse("an optional"),
+        }
+    }
+
     pub fn component(&self) -> u32 {
         match self {
             Self::Component(held) => *held,
@@ -133,6 +185,21 @@ impl Value {
                 text.push(']');
                 text
             }
+            Self::Struct { name, fields } => {
+                let mut text = format!("{name} {{");
+                for (at, field) in fields.borrow().iter().enumerate() {
+                    if at > 0 {
+                        text.push(',');
+                    }
+                    text.push(' ');
+                    text.push_str(&field.describe());
+                }
+                text.push_str(" }");
+                text
+            }
+            Self::Enum { domain, variant } => format!("{domain}.{variant}"),
+            Self::Optional(None) => String::from("none"),
+            Self::Optional(Some(value)) => value.describe(),
             Self::Component(row) => format!("the component row {row}"),
         }
     }

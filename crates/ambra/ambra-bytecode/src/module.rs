@@ -33,16 +33,40 @@ pub struct Component {
     pub fields: Vec<Field>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GlobalType {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ValueType {
     Value(Kind),
-    List(Kind),
+    List(Box<ValueType>),
+    Optional(Box<ValueType>),
+    Struct(u16),
+    Enum(u16),
+}
+
+pub type GlobalType = ValueType;
+
+#[derive(Clone, Debug)]
+pub struct StructField {
+    pub name: String,
+    pub ty: ValueType,
+    pub default: Option<Constant>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Struct {
+    pub name: String,
+    pub fields: Vec<StructField>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Enum {
+    pub name: String,
+    pub variants: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Global {
     pub name: String,
-    pub ty: GlobalType,
+    pub ty: ValueType,
     pub value: Constant,
 }
 
@@ -72,6 +96,8 @@ pub struct Event {
 #[derive(Clone, Debug, Default)]
 pub struct Module {
     pub components: Vec<Component>,
+    pub structs: Vec<Struct>,
+    pub enums: Vec<Enum>,
     pub globals: Vec<Global>,
     pub constants: Vec<Constant>,
     pub functions: Vec<Function>,

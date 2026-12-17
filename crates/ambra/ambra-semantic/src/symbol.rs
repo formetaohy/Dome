@@ -9,6 +9,9 @@ pub enum Symbol {
     Host(u16),
     Intrinsic(Intrinsic),
     Field { component: u16, field: u16 },
+    StructField { structure: u16, field: u16 },
+    EnumVariant { enumeration: u16, variant: u16 },
+    Struct(u16),
     VectorComponent(u8),
     Component(u16),
 }
@@ -23,6 +26,7 @@ pub enum Intrinsic {
     Vector,
     Length,
     Push,
+    Unwrap,
     Int,
     Float,
     Text,
@@ -39,7 +43,7 @@ pub enum Intrinsic {
 }
 
 impl Intrinsic {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Spawn,
         Self::Despawn,
         Self::Add,
@@ -48,6 +52,7 @@ impl Intrinsic {
         Self::Vector,
         Self::Length,
         Self::Push,
+        Self::Unwrap,
         Self::Int,
         Self::Float,
         Self::Text,
@@ -73,6 +78,7 @@ impl Intrinsic {
             "vec3" => Self::Vector,
             "length" => Self::Length,
             "push" => Self::Push,
+            "unwrap" => Self::Unwrap,
             "int" => Self::Int,
             "float" => Self::Float,
             "text" => Self::Text,
@@ -100,6 +106,7 @@ impl Intrinsic {
             Self::Vector => "vec3",
             Self::Length => "length",
             Self::Push => "push",
+            Self::Unwrap => "unwrap",
             Self::Int => "int",
             Self::Float => "float",
             Self::Text => "text",
@@ -117,14 +124,14 @@ impl Intrinsic {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ExprInfo {
     pub ty: Type,
     pub symbol: Symbol,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum StmtInfo {
-    Let(u8),
+    Let { slot: u8, ty: Type },
     For { binder: u8, list: u8, index: u8 },
 }

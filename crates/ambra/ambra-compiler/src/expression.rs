@@ -13,6 +13,7 @@ impl FunctionBuilder<'_> {
             ExprKind::Text(value) => {
                 self.load(Constant::Text(std::sync::Arc::from(value.as_str())), dst)
             }
+            ExprKind::NoneLiteral => self.load(Constant::Optional(None), dst),
             ExprKind::Name(_) | ExprKind::SelfEntity => match self.checked.info(expr).symbol {
                 Symbol::Local(slot) => {
                     if dst != slot {
@@ -34,6 +35,21 @@ impl FunctionBuilder<'_> {
                         ambra_bytecode::fielded(component, field),
                     );
                 }
+                Symbol::StructField { field, .. } => {
+                    let structure = self.reference(base)?;
+                    self.emit(
+                        Op::ReadStructField,
+                        dst,
+                        u16::from(structure),
+                        u32::from(field),
+                    );
+                }
+                Symbol::EnumVariant {
+                    enumeration,
+                    variant,
+                } => {
+                    self.emit(Op::MakeEnum, dst, 0, fielded(enumeration, variant));
+                }
                 Symbol::VectorComponent(axis) => {
                     let source = self.temp()?;
                     self.expr(base, source)?;
@@ -50,7 +66,8 @@ impl FunctionBuilder<'_> {
             ExprKind::Unary { op, operand } => {
                 let source = self.temp()?;
                 self.expr(operand, source)?;
-                let instruction = match (op, self.checked.info(operand).ty) {
+                let operand_type = self.checked.info(operand).ty;
+                let instruction = match (op, &operand_type) {
                     (UnaryOp::Not, _) => Op::Not,
                     (UnaryOp::Negate, Type::Value(kind)) => match kind {
                         ambra_bytecode::Kind::Int => Op::NegateInt,
@@ -90,15 +107,39 @@ impl FunctionBuilder<'_> {
                 }
             }
             ExprKind::List(items) => {
+                let Type::List(element) = self.checked.info(expr).ty else {
+                    panic!("the compiler lists items of a non-list type");
+                };
                 let base = self.reserve(items.len() as u16)?;
                 for (position, item) in items.iter().enumerate() {
-                    self.expr(item, base + position as u8)?;
+                    self.expr_as(item, base + position as u8, &element)?;
                 }
                 self.emit(Op::MakeList, dst, u16::from(base), items.len() as u32);
             }
             ExprKind::Call { .. } => self.call(expr, dst)?,
-            ExprKind::Construct { .. } => {
-                panic!("the compiler builds a component outside of add")
+            ExprKind::Construct { fields, .. } => {
+                let Symbol::Struct(structure) = self.checked.info(expr).symbol else {
+                    panic!("the compiler builds a component outside of add")
+                };
+                let definition = self.checked.structs[structure as usize].fields.clone();
+                let base = self.reserve(definition.len() as u16)?;
+                for (position, field) in definition.iter().enumerate() {
+                    let target = base + position as u8;
+                    match fields
+                        .iter()
+                        .find(|(field_name, _)| field_name.name == field.name)
+                    {
+                        Some((_, value)) => self.expr_as(value, target, &field.ty)?,
+                        None => {
+                            let value = field
+                                .default
+                                .clone()
+                                .expect("the checker fills a field that stands omitted");
+                            self.load(value, target);
+                        }
+                    }
+                }
+                self.emit(Op::MakeStruct, dst, u16::from(base), u32::from(structure));
             }
         }
         self.next = entry;
@@ -121,9 +162,10 @@ impl FunctionBuilder<'_> {
         match self.checked.info(expr).symbol {
             Symbol::Function(index) => {
                 let arity = self.checked.functions[index as usize].arity as u16;
+                let params = self.checked.functions[index as usize].params.clone();
                 let base = self.reserve(arity)?;
                 for (position, argument) in arguments.iter().enumerate() {
-                    self.expr(argument, base + position as u8)?;
+                    self.expr_as(argument, base + position as u8, &params[position])?;
                 }
                 self.emit(Op::Call, dst, u16::from(base), index as u32);
             }
@@ -131,9 +173,10 @@ impl FunctionBuilder<'_> {
                 let arity = u8::try_from(arguments.len()).map_err(|_| {
                     self.error("a call passes more arguments than the machine holds")
                 })?;
+                let params = self.checked.host_params[index as usize].clone();
                 let base = self.reserve(arguments.len() as u16)?;
                 for (position, argument) in arguments.iter().enumerate() {
-                    self.expr(argument, base + position as u8)?;
+                    self.expr_as(argument, base + position as u8, &params[position])?;
                 }
                 self.emit(Op::CallHost, dst, pair(base, arity), u32::from(index));
             }
@@ -233,10 +276,18 @@ impl FunctionBuilder<'_> {
                 self.emit(instruction, dst, u16::from(source), 0);
             }
             Intrinsic::Push => {
+                let Type::List(element) = self.checked.info(&arguments[0]).ty else {
+                    panic!("the compiler pushes into a non-list");
+                };
                 let list = self.reference(&arguments[0])?;
                 let value = self.temp()?;
-                self.expr(&arguments[1], value)?;
+                self.expr_as(&arguments[1], value, &element)?;
                 self.emit(Op::ListPush, list, u16::from(value), 0);
+            }
+            Intrinsic::Unwrap => {
+                let source = self.temp()?;
+                self.expr(&arguments[0], source)?;
+                self.emit(Op::UnwrapOptional, dst, u16::from(source), 0);
             }
             Intrinsic::Int => {
                 let source = self.temp()?;
