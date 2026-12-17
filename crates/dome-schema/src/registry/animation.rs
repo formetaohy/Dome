@@ -115,13 +115,22 @@ impl SceneComponent for AnimationRef {
         entity: Entity,
         _assets: &dyn Assets,
     ) {
-        let graph = world
-            .resource::<GraphLibrary>()
-            .expect("a scene installs the animation graphs its players read")
-            .source(self.graph.as_str());
+        let (graph, origin) = {
+            let library = world
+                .resource::<GraphLibrary>()
+                .expect("a scene installs the animation graphs its players read");
+            (
+                library.source(self.graph.as_str()),
+                String::from(
+                    library
+                        .origin(self.graph.as_str())
+                        .expect("an animation graph keeps the id it names"),
+                ),
+            )
+        };
         let mut machine = match world
             .get::<AnimationMachine>(entity)
-            .filter(|held| held.graph().name() == self.graph.as_str())
+            .filter(|held| held.graph().name() == origin)
         {
             Some(held) => {
                 let mut held = held.clone();
@@ -226,13 +235,22 @@ impl SceneComponent for AnimationRef {
         entity: Entity,
         assets: &dyn Assets,
     ) {
-        let graph = world
-            .resource::<GraphLibrary>()
-            .expect("a scene installs the animation graphs its players read")
-            .source(self.graph.as_str());
+        let (graph, origin) = {
+            let library = world
+                .resource::<GraphLibrary>()
+                .expect("a scene installs the animation graphs its players read");
+            (
+                library.source(self.graph.as_str()),
+                String::from(
+                    library
+                        .origin(self.graph.as_str())
+                        .expect("an animation graph keeps the id it names"),
+                ),
+            )
+        };
         match world
             .get::<AnimationMachine>(entity)
-            .filter(|held| held.graph().name() == self.graph.as_str())
+            .filter(|held| held.graph().name() == origin)
         {
             Some(held) => {
                 let mut machine = held.clone();
@@ -244,6 +262,10 @@ impl SceneComponent for AnimationRef {
     }
 
     fn remap(&mut self, prefix: &str) {
+        self.graph = GraphId::new(format!("{prefix}{}", self.graph.as_str()));
+    }
+
+    fn remap_runtime(&mut self, prefix: &str, _nodes: &std::collections::BTreeSet<String>) {
         self.graph = GraphId::new(format!("{prefix}{}", self.graph.as_str()));
     }
 

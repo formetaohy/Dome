@@ -1,44 +1,61 @@
-use crate::image::Images;
+use crate::image::{ImageInfo, Images};
 use crate::limit::DecodeLimit;
 use crate::reduce::Group;
 use crate::space::Spaces;
 use image_webp::WebPDecoder;
-use std::io::Cursor;
+use std::io::{BufReader, Read, Seek};
 
 const RESIDENT_BYTES: u64 = 4;
 
-pub(crate) fn probe(
-    bytes: &[u8],
-    what: &str,
-    limit: DecodeLimit,
-) -> Result<crate::image::ImageInfo, String> {
-    let decoder = WebPDecoder::new(Cursor::new(bytes))
-        .map_err(|error| format!("{what} decodes no WebP image: {error}"))?;
-    let (width, height) = decoder.dimensions();
-    limit.span(width, height, what)?;
-    let plane: u64 = if decoder.has_alpha() { 4 } else { 3 };
-    limit.plane(width, height, plane, what)?;
-    Ok(crate::image::ImageInfo {
-        width,
-        height,
-        levels: 1,
-        format: None,
-    })
+struct Opened<R> {
+    decoder: WebPDecoder<BufReader<R>>,
+    width: u32,
+    height: u32,
+    plane: u64,
 }
 
-pub(crate) fn decode(
-    bytes: &[u8],
-    what: &str,
-    limit: DecodeLimit,
-    spaces: Spaces,
-) -> Result<Images, String> {
-    let mut decoder = WebPDecoder::new(Cursor::new(bytes))
+fn open<R: Read + Seek>(reader: R, what: &str, limit: DecodeLimit) -> Result<Opened<R>, String> {
+    let mut decoder = WebPDecoder::new(BufReader::new(reader))
         .map_err(|error| format!("{what} decodes no WebP image: {error}"))?;
     decoder.set_memory_limit(limit.bytes() as usize);
     let (width, height) = decoder.dimensions();
     limit.span(width, height, what)?;
     let plane: u64 = if decoder.has_alpha() { 4 } else { 3 };
     limit.plane(width, height, plane, what)?;
+    Ok(Opened {
+        decoder,
+        width,
+        height,
+        plane,
+    })
+}
+
+pub(crate) fn probe_reader<R: Read + Seek>(
+    reader: R,
+    what: &str,
+    limit: DecodeLimit,
+) -> Result<ImageInfo, String> {
+    let opened = open(reader, what, limit)?;
+    Ok(ImageInfo {
+        width: opened.width,
+        height: opened.height,
+        levels: 1,
+        format: None,
+    })
+}
+
+pub(crate) fn decode_reader<R: Read + Seek>(
+    reader: R,
+    what: &str,
+    limit: DecodeLimit,
+    spaces: Spaces,
+) -> Result<Images, String> {
+    let Opened {
+        mut decoder,
+        width,
+        height,
+        plane,
+    } = open(reader, what, limit)?;
     let size = decoder
         .output_buffer_size()
         .ok_or_else(|| format!("{what} holds a WebP image of unspanable size"))?;

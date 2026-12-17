@@ -63,6 +63,7 @@ pub fn diff(previous: &Scene, scene: &Scene) -> Changed {
     );
     nodes(previous, scene, &mut changed);
     changed.views = previous.views() != scene.views();
+    changed.catalog = previous.catalog != scene.catalog;
     if previous.root != scene.root || previous.prefab != scene.prefab {
         for kind in ReferenceKind::ALL {
             for id in scene.asset_ids(kind) {

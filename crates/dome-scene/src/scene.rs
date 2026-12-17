@@ -15,7 +15,7 @@ use crate::sound::SoundEntry;
 use crate::table::Table;
 use dome_gltf::Cancel;
 use dome_math::{Mat4, Transform};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,6 +31,8 @@ pub struct Scene {
     pub(crate) prefab: bool,
     pub(crate) owners: Arc<Owners>,
     pub(crate) prefabs: Arc<BTreeSet<PathBuf>>,
+    pub(crate) catalog: Arc<BTreeMap<PathBuf, Arc<Scene>>>,
+    pub(crate) catalog_assets: Arc<BTreeSet<(ReferenceKind, String)>>,
     pub(crate) images: Arc<Table<ImageEntry>>,
     pub(crate) sounds: Arc<Table<SoundEntry>>,
     pub(crate) environments: Arc<Table<EnvironmentEntry>>,
@@ -52,6 +54,7 @@ impl fmt::Debug for Scene {
             .field("prefab", &self.prefab)
             .field("owners", &self.owners)
             .field("prefabs", &self.prefabs)
+            .field("catalog", &self.catalog)
             .field("images", &self.images)
             .field("sounds", &self.sounds)
             .field("environments", &self.environments)
@@ -73,6 +76,8 @@ impl PartialEq for Scene {
             && self.prefab == other.prefab
             && shared(&self.owners, &other.owners)
             && shared(&self.prefabs, &other.prefabs)
+            && self.catalog == other.catalog
+            && self.catalog_assets == other.catalog_assets
             && shared(&self.images, &other.images)
             && shared(&self.sounds, &other.sounds)
             && shared(&self.environments, &other.environments)
@@ -96,6 +101,8 @@ impl Scene {
             prefab: false,
             owners: Arc::new(Owners::new()),
             prefabs: Arc::new(BTreeSet::new()),
+            catalog: Arc::new(BTreeMap::new()),
+            catalog_assets: Arc::new(BTreeSet::new()),
             images: Arc::new(Table::new()),
             sounds: Arc::new(Table::new()),
             environments: Arc::new(Table::new()),
@@ -180,6 +187,14 @@ impl Scene {
 
     pub fn prefabs(&self) -> &BTreeSet<PathBuf> {
         &self.prefabs
+    }
+
+    pub fn prefab_scene(&self, path: &Path) -> Option<Arc<Scene>> {
+        self.catalog.get(path).cloned()
+    }
+
+    pub fn is_catalog_asset(&self, kind: ReferenceKind, id: &str) -> bool {
+        self.catalog_assets.contains(&(kind, String::from(id)))
     }
 
     pub fn is_prefab(&self) -> bool {

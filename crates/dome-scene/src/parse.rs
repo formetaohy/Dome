@@ -75,6 +75,8 @@ pub(crate) fn document(
         prefab,
         owners: Arc::new(crate::owner::Owners::new()),
         prefabs: Arc::new(std::collections::BTreeSet::new()),
+        catalog: Arc::new(std::collections::BTreeMap::new()),
+        catalog_assets: Arc::new(std::collections::BTreeSet::new()),
         models: Arc::new(Table::checked(models, what, "model")?),
         images: Arc::new(Table::checked(images, what, "image")?),
         sounds: Arc::new(Table::checked(sounds, what, "sound")?),

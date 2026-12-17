@@ -43,6 +43,7 @@ pub struct Budget {
     remaining: usize,
     deadline: Option<(Instant, Duration)>,
     stride: u32,
+    exhausted: Option<Exhausted>,
 }
 
 impl Budget {
@@ -57,20 +58,33 @@ impl Budget {
             remaining: limits.instructions,
             deadline,
             stride: 0,
+            exhausted: None,
         }
+    }
+
+    pub fn used(&self) -> usize {
+        self.limits.instructions.saturating_sub(self.remaining)
+    }
+
+    pub fn exhausted(&self) -> bool {
+        self.exhausted.is_some()
     }
 
     pub(crate) fn spend(&mut self) -> Result<(), Exhausted> {
         if self.remaining == 0 {
-            return Err(Exhausted::Instructions {
+            let held = Exhausted::Instructions {
                 limit: self.limits.instructions,
-            });
+            };
+            self.exhausted = Some(held);
+            return Err(held);
         }
         self.remaining -= 1;
         if let Some((deadline, timeout)) = self.deadline {
             if self.stride == 0 {
                 if Instant::now() >= deadline {
-                    return Err(Exhausted::Timeout { timeout });
+                    let held = Exhausted::Timeout { timeout };
+                    self.exhausted = Some(held);
+                    return Err(held);
                 }
                 self.stride = CLOCK_STRIDE;
             } else {

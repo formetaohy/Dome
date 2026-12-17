@@ -23,6 +23,8 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 
 const ITEM_LIMIT: usize = 64;
+const TEXTURE_CHUNK_ROWS: u32 = 64;
+const TEXTURE_UPLOAD_LIMIT: usize = 8;
 
 struct ReadyMaterial {
     desc: MaterialDesc,
@@ -42,6 +44,7 @@ struct PendingEnvironment {
 }
 
 struct TextureUpload {
+    charged: Charged,
     texture: Texture,
     order: Vec<u32>,
     order_at: usize,
@@ -69,7 +72,7 @@ pub(super) struct Staging {
     queued_animations: VecDeque<Charged>,
     queued_sounds: VecDeque<Charged>,
     queued_environments: VecDeque<Charged>,
-    upload: Option<TextureUpload>,
+    uploads: VecDeque<TextureUpload>,
     uploading: Vec<Mesh>,
     pending: Vec<PendingEnvironment>,
     ledger: Ledger,
@@ -110,7 +113,7 @@ impl Staging {
             queued_animations: VecDeque::new(),
             queued_sounds: VecDeque::new(),
             queued_environments: VecDeque::new(),
-            upload: None,
+            uploads: VecDeque::new(),
             uploading: Vec::new(),
             pending: Vec::new(),
             ledger: Ledger::default(),
@@ -236,7 +239,7 @@ impl Staging {
     pub(super) fn finished(&self, renderer: &Renderer) -> bool {
         self.done
             && self.queued_textures.is_empty()
-            && self.upload.is_none()
+            && self.uploads.is_empty()
             && self.queued_materials.is_empty()
             && self.queued_meshes.is_empty()
             && self.queued_skins.is_empty()
@@ -512,7 +515,7 @@ impl Staging {
         if self.progress_environment(renderer, budget) {
             return Ok(true);
         }
-        let drained = self.queued_textures.is_empty() && self.upload.is_none();
+        let drained = self.queued_textures.is_empty() && self.uploads.is_empty();
         let item = if drained {
             let textures = &self.textures;
             let ledger = &self.ledger;
@@ -629,133 +632,133 @@ impl Staging {
         true
     }
 
-    fn progress_texture(
-        &mut self,
-        renderer: &mut Renderer,
-        budget: u64,
-    ) -> Result<bool, RenderFailure> {
-        if self.upload.is_none() {
-            let Some(charged) = self.queued_textures.front() else {
-                return Ok(false);
+    fn start_texture_uploads(&mut self, renderer: &Renderer) {
+        while self.uploads.len() < TEXTURE_UPLOAD_LIMIT {
+            let Some(charged) = self.queued_textures.pop_front() else {
+                break;
             };
-            let upload = match &charged.item {
+            let (label, width, height, mip_levels, format, usages, order) = match &charged.item {
                 Item::Preview(item) => {
                     let mut usages = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
                     if item.generate_mips {
                         usages |= TextureUsages::RENDER_ATTACHMENT;
                     }
-                    TextureUpload {
-                        texture: renderer.texture(
-                            &item.key.0,
-                            item.width,
-                            item.height,
-                            item.mip_levels,
-                            item.format,
-                            usages,
-                        ),
-                        order: item.priority_order(),
-                        order_at: 0,
-                        row: 0,
-                    }
+                    (
+                        item.key.0.clone(),
+                        item.width,
+                        item.height,
+                        item.mip_levels,
+                        item.format,
+                        usages,
+                        item.priority_order(),
+                    )
                 }
                 Item::Texture(item) => {
                     let mut usages = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
                     if item.generate_mips {
                         usages |= TextureUsages::RENDER_ATTACHMENT;
                     }
-                    TextureUpload {
-                        texture: renderer.texture(
-                            &item.key.0,
-                            item.width,
-                            item.height,
-                            item.mip_levels,
-                            item.format,
-                            usages,
-                        ),
-                        order: item.priority_order(),
-                        order_at: 0,
-                        row: 0,
+                    (
+                        item.key.0.clone(),
+                        item.width,
+                        item.height,
+                        item.mip_levels,
+                        item.format,
+                        usages,
+                        item.priority_order(),
+                    )
+                }
+                _ => unreachable!("the texture queue of a batch holds textures"),
+            };
+            let texture = renderer.texture(&label, width, height, mip_levels, format, usages);
+            self.uploads.push_back(TextureUpload {
+                charged,
+                texture,
+                order,
+                order_at: 0,
+                row: 0,
+            });
+        }
+    }
+
+    fn progress_texture(
+        &mut self,
+        renderer: &mut Renderer,
+        budget: u64,
+    ) -> Result<bool, RenderFailure> {
+        self.start_texture_uploads(renderer);
+        loop {
+            let count = self.uploads.len();
+            if count == 0 {
+                break;
+            }
+            let mut wrote = false;
+            for _ in 0..count {
+                let mut upload = self
+                    .uploads
+                    .pop_front()
+                    .expect("a nonempty upload queue holds its upload");
+                let generate_mips = match &upload.charged.item {
+                    Item::Preview(item) => item.generate_mips,
+                    Item::Texture(item) => item.generate_mips,
+                    _ => unreachable!("the texture queue of a batch holds textures"),
+                };
+                if upload.order_at < upload.order.len() {
+                    let level = upload.order[upload.order_at];
+                    let held_rows = upload.texture.level_row_count(level);
+                    let row_bytes = upload.texture.level_row_bytes(level);
+                    let remaining = budget.saturating_sub(self.spent);
+                    let rows = (remaining / row_bytes.max(1))
+                        .max(1)
+                        .min(u64::from(held_rows - upload.row))
+                        .min(u64::from(TEXTURE_CHUNK_ROWS)) as u32;
+                    let start = (u64::from(upload.row) * row_bytes) as usize;
+                    let end = start + (u64::from(rows) * row_bytes) as usize;
+                    let data = match &upload.charged.item {
+                        Item::Preview(item) => item.level(level),
+                        Item::Texture(item) => item.level(level),
+                        _ => unreachable!("the texture queue of a batch holds textures"),
+                    };
+                    renderer.write_texture_rows(
+                        &upload.texture,
+                        level,
+                        upload.row,
+                        rows,
+                        &data[start..end],
+                    );
+                    self.spent = self.spent.saturating_add(u64::from(rows) * row_bytes);
+                    upload.row += rows;
+                    if upload.row == held_rows {
+                        upload.order_at += 1;
+                        upload.row = 0;
                     }
-                }
-                _ => unreachable!("the texture queue of a batch holds textures"),
-            };
-            self.upload = Some(upload);
-        }
-        let mut done = false;
-        let generate_mips = {
-            let Some(charged) = self.queued_textures.front() else {
-                unreachable!("an upload in flight holds its texture item")
-            };
-            match &charged.item {
-                Item::Preview(item) => item.generate_mips,
-                Item::Texture(item) => item.generate_mips,
-                _ => unreachable!("the texture queue of a batch holds textures"),
-            }
-        };
-        {
-            let upload = self
-                .upload
-                .as_mut()
-                .expect("an uploading texture holds its upload");
-            let Some(charged) = self.queued_textures.front() else {
-                unreachable!("an upload in flight holds its texture item")
-            };
-            let level = |at: u32| match &charged.item {
-                Item::Preview(item) => item.level(at),
-                Item::Texture(item) => item.level(at),
-                _ => unreachable!("the texture queue of a batch holds textures"),
-            };
-            loop {
-                if upload.order_at >= upload.order.len() {
-                    done = true;
-                    break;
-                }
-                let held_level = upload.order[upload.order_at];
-                let held_rows = upload.texture.level_row_count(held_level);
-                let row = upload.texture.level_row_bytes(held_level);
-                let rows = (budget.saturating_sub(self.spent) / row)
-                    .max(1)
-                    .min(u64::from(held_rows - upload.row)) as u32;
-                let start = (u64::from(upload.row) * row) as usize;
-                let end = start + (u64::from(rows) * row) as usize;
-                renderer.write_texture_rows(
-                    &upload.texture,
-                    held_level,
-                    upload.row,
-                    rows,
-                    &level(held_level)[start..end],
-                );
-                self.spent = self.spent.saturating_add(u64::from(rows) * row);
-                upload.row += rows;
-                if upload.row == held_rows {
-                    upload.order_at += 1;
-                    upload.row = 0;
+                    wrote = true;
                 }
                 if upload.order_at >= upload.order.len() {
-                    done = true;
-                    break;
+                    self.finish_texture(renderer, upload, generate_mips)?;
+                    return Ok(true);
                 }
-                if self.spent >= budget {
-                    break;
-                }
+                self.uploads.push_back(upload);
+            }
+            if !wrote || self.spent >= budget {
+                break;
             }
         }
-        if !done {
-            return Ok(false);
+        Ok(false)
+    }
+
+    fn finish_texture(
+        &mut self,
+        renderer: &mut Renderer,
+        upload: TextureUpload,
+        generate_mips: bool,
+    ) -> Result<(), RenderFailure> {
+        let texture = upload.texture;
+        if generate_mips {
+            renderer.generate_mips(&texture)?;
         }
-        let upload = self
-            .upload
-            .take()
-            .expect("a completed texture holds its upload");
-        let charged = self
-            .queued_textures
-            .pop_front()
-            .expect("a completed texture holds its item");
-        match charged.take() {
+        match upload.charged.take() {
             Item::Preview(item) => {
-                if generate_mips {
-                    renderer.generate_mips(&upload.texture)?;
-                }
                 self.ledger.insert(
                     Asset::Image,
                     item.key.0.clone(),
@@ -769,12 +772,9 @@ impl Staging {
                 );
                 self.preview_footprints.insert(item.key.clone(), footprint);
                 self.previews.insert(item.key.clone());
-                self.textures.insert(item.key, upload.texture);
+                self.textures.insert(item.key, texture);
             }
             Item::Texture(item) => {
-                if generate_mips {
-                    renderer.generate_mips(&upload.texture)?;
-                }
                 self.ledger.insert(
                     Asset::Image,
                     item.key.0.clone(),
@@ -783,12 +783,12 @@ impl Staging {
                 self.previews.remove(&item.key);
                 self.preview_footprints.remove(&item.key);
                 self.texture_sources.insert(item.key.clone(), item.clone());
-                self.textures.insert(item.key, upload.texture);
+                self.textures.insert(item.key, texture);
             }
             _ => unreachable!("the texture queue of a batch holds textures"),
         }
         self.items += 1;
-        Ok(true)
+        Ok(())
     }
 
     fn submit_environment(&mut self, renderer: &mut Renderer, item: PreparedEnvironment) {
@@ -1040,8 +1040,12 @@ impl Staging {
     pub(super) fn salvage(mut self) -> Salvaged {
         let mut salvaged = Salvaged::default();
         let mut texture_keys = HashSet::new();
-        let _ = self.upload.take();
-        for charged in self.queued_textures.drain(..) {
+        for charged in self
+            .uploads
+            .drain(..)
+            .map(|upload| upload.charged)
+            .chain(self.queued_textures.drain(..))
+        {
             let Item::Texture(item) = charged.take() else {
                 continue;
             };

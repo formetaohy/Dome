@@ -46,6 +46,16 @@ impl Scene {
         for node in nodes {
             feed_node(state, node);
         }
+        state.feed_u64(self.catalog.len() as u64);
+        for (path, scene) in self.catalog.iter() {
+            feed_path(state, path);
+            scene.feed_state(state);
+        }
+        state.feed_u64(self.catalog_assets.len() as u64);
+        for (kind, id) in self.catalog_assets.iter() {
+            state.feed_text(kind.name());
+            state.feed_text(id);
+        }
     }
 }
 

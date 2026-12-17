@@ -2,6 +2,7 @@ use crate::compile::ScriptError;
 use crate::effects::Effects;
 use crate::event::ScriptEvents;
 use crate::host::Hosts;
+use crate::parallel::{self, ParallelPlan};
 use crate::query::Matches;
 use crate::runner::Runner;
 use crate::state::{ScriptState, ScriptValue};
@@ -24,6 +25,7 @@ pub struct Scripts {
     matches: Matches,
     effects: Effects,
     limits: Limits,
+    plan: ParallelPlan,
 }
 
 pub fn reset(world: &mut World) {
@@ -60,6 +62,7 @@ impl Scripts {
     }
 
     pub fn with_limits(module: Module, hosts: Hosts, limits: Limits) -> Self {
+        let plan = ParallelPlan::new(&module);
         let vm = Vm::new(&module);
         let layout = module
             .components
@@ -81,6 +84,7 @@ impl Scripts {
             matches: Matches::new(),
             effects: Effects::new(),
             limits,
+            plan,
         }
     }
 
@@ -334,60 +338,186 @@ impl Scripts {
 
     fn phase(&mut self, world: &mut World, phase: Phase) -> Result<(), Trap> {
         let mut fault = None;
-        for index in 0..self.module.systems.len() {
-            if self.module.systems[index].phase != phase {
+        let order = self
+            .module
+            .systems
+            .iter()
+            .enumerate()
+            .filter(|(_, system)| system.phase == phase)
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        let mut at = 0;
+        while at < order.len() {
+            let system = order[at];
+            if !self.plan.parallel(system) {
+                if let Err(trap) = self.run_serial_system(world, system, phase) {
+                    fault.get_or_insert(trap);
+                }
+                at += 1;
                 continue;
             }
-            let function = self.module.systems[index].function;
-            let width = self.module.systems[index].components.len();
-            self.matches
-                .collect(world, &self.module.systems[index].components);
-            let savepoint = self.vm.savepoint();
-            let outcome = {
-                let mut budget = Budget::new(self.limits);
-                let mut runner = Runner {
-                    world,
-                    hosts: &mut self.hosts,
-                    effects: &mut self.effects,
-                    phase,
-                };
-                if width == 0 {
-                    self.vm
-                        .run_with(&self.module, function, None, &[], &mut runner, &mut budget)
-                        .map(|_| ())
-                } else {
-                    let mut outcome = Ok(());
-                    for at in 0..self.matches.len() {
-                        let entity = self.matches.entity(at);
-                        let rows = self.matches.rows(at);
-                        match self.vm.run_with(
-                            &self.module,
-                            function,
-                            Some(entity),
-                            rows,
-                            &mut runner,
-                            &mut budget,
-                        ) {
-                            Ok(RunOutcome::Stopped) => break,
-                            Ok(RunOutcome::Completed) => {}
-                            Err(trap) => {
-                                outcome = Err(trap);
-                                break;
-                            }
-                        }
-                    }
-                    outcome
+            let mut batch = vec![system];
+            let mut next = at + 1;
+            while next < order.len() {
+                let candidate = order[next];
+                if !self.plan.parallel(candidate) {
+                    break;
                 }
-            };
-            if let Err(trap) = self.settle(world, savepoint, outcome) {
+                let conflict = batch.iter().any(|&held| {
+                    parallel::conflicts(
+                        &self.module.systems[held].components,
+                        &self.module.systems[candidate].components,
+                    )
+                });
+                if conflict {
+                    break;
+                }
+                batch.push(candidate);
+                next += 1;
+            }
+            if let Some(trap) = self.run_parallel_batch(world, &batch, phase) {
                 fault.get_or_insert(trap);
             }
+            at = next;
         }
         self.publish(world);
         match fault {
             Some(trap) => Err(trap),
             None => Ok(()),
         }
+    }
+
+    fn run_serial_system(
+        &mut self,
+        world: &mut World,
+        index: usize,
+        phase: Phase,
+    ) -> Result<(), Trap> {
+        let function = self.module.systems[index].function;
+        let width = self.module.systems[index].components.len();
+        self.matches
+            .collect(world, &self.module.systems[index].components);
+        let savepoint = self.vm.savepoint();
+        let outcome = {
+            let mut budget = Budget::new(self.limits);
+            let mut runner = Runner {
+                world,
+                hosts: &mut self.hosts,
+                effects: &mut self.effects,
+                phase,
+            };
+            if width == 0 {
+                self.vm
+                    .run_with(&self.module, function, None, &[], &mut runner, &mut budget)
+                    .map(|_| ())
+            } else {
+                let mut outcome = Ok(());
+                for at in 0..self.matches.len() {
+                    let entity = self.matches.entity(at);
+                    let rows = self.matches.rows(at);
+                    match self.vm.run_with(
+                        &self.module,
+                        function,
+                        Some(entity),
+                        rows,
+                        &mut runner,
+                        &mut budget,
+                    ) {
+                        Ok(RunOutcome::Stopped) => break,
+                        Ok(RunOutcome::Completed) => {}
+                        Err(trap) => {
+                            outcome = Err(trap);
+                            break;
+                        }
+                    }
+                }
+                outcome
+            }
+        };
+        self.settle(world, savepoint, outcome)
+    }
+
+    fn run_parallel_batch(
+        &mut self,
+        world: &mut World,
+        batch: &[usize],
+        phase: Phase,
+    ) -> Option<Trap> {
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |held| held.get())
+            .max(1);
+        let mut jobs = Vec::with_capacity(batch.len());
+        for &index in batch {
+            let system = &self.module.systems[index];
+            let mut matches = Matches::new();
+            matches.collect(world, &system.components);
+            let mut inputs = Vec::with_capacity(matches.len());
+            for at in 0..matches.len() {
+                inputs.push(parallel::snapshot(
+                    world,
+                    &self.module,
+                    &system.components,
+                    matches.entity(at),
+                    matches.rows(at),
+                ));
+            }
+            jobs.push(inputs);
+        }
+        let mut tasks = Vec::new();
+        let mut owners = Vec::new();
+        for (job, mut inputs) in jobs.into_iter().enumerate() {
+            if inputs.is_empty() {
+                continue;
+            }
+            let shards = threads.min(inputs.len());
+            let chunk = inputs.len().div_ceil(shards);
+            let function = self.module.systems[batch[job]].function;
+            while !inputs.is_empty() {
+                let take = inputs.len().min(chunk);
+                tasks.push(parallel::Task {
+                    function,
+                    inputs: inputs.drain(..take).collect(),
+                });
+                owners.push(job);
+            }
+        }
+        let results = parallel::run_tasks(&self.module, &tasks, self.limits);
+        let mut per_job = (0..batch.len())
+            .map(|_| Vec::new())
+            .collect::<Vec<Vec<parallel::EntityRun>>>();
+        for (runs, job) in results.into_iter().zip(owners) {
+            per_job[job].extend(runs);
+        }
+        let mut fault = None;
+        for (job, &index) in batch.iter().enumerate() {
+            let runs = std::mem::take(&mut per_job[job]);
+            let mut used = 0usize;
+            let mut budget_failed = false;
+            let mut trap = None;
+            for run in &runs {
+                used = used.saturating_add(run.used);
+                budget_failed |= run.budget;
+                if trap.is_none() {
+                    trap = run.trap.clone();
+                }
+            }
+            if budget_failed || used > self.limits.instructions {
+                if let Err(error) = self.run_serial_system(world, index, phase) {
+                    fault.get_or_insert(error);
+                }
+                continue;
+            }
+            if let Some(error) = trap {
+                fault.get_or_insert(error);
+                continue;
+            }
+            for run in runs {
+                for (row, component, field, value) in run.writes {
+                    world.dynamic_mut().write(row, component, field, value);
+                }
+            }
+        }
+        fault
     }
 
     fn settle(

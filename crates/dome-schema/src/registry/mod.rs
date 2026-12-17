@@ -219,12 +219,6 @@ impl Registry {
         template_id: &str,
     ) -> Result<(), String> {
         for (name, component) in node.components() {
-            if name == "skin" {
-                return Err(format!(
-                    "the runtime node {} holds the {name} component, which needs the scene it belongs to",
-                    node.id,
-                ));
-            }
             if self.registration(name).is_none() {
                 return Err(format!(
                     "the node {} holds the component {name}, which the registry does not hold",

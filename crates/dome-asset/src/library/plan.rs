@@ -23,7 +23,10 @@ use dome_audio::Source;
 use dome_image::{ColorSpace, DecodeLimit, Spaces};
 use dome_render::CookedMesh;
 use dome_scene::EnvironmentSource;
+use dome_scene::ImageSource;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs::File;
+use std::io::{BufReader, Read};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, mpsc};
@@ -542,29 +545,104 @@ fn decode_preview_work(
         .image(id)
         .expect("a scanned image keeps the entry its scene holds");
     let what = format!("the image {id}");
-    let bytes = match image_bytes(entry, session.scene, models, sources) {
-        Ok(bytes) => bytes,
-        Err(message) => {
-            return TaskResult::Fault(Box::new(fault(
-                "image",
-                id,
-                message,
-                Asset::Image,
-                image.fingerprint,
-            )));
+    let stream_path = match &entry.source {
+        ImageSource::Path(path) => {
+            let file = session.scene.asset(path);
+            let mut head = [0u8; 12];
+            let mut handle = match File::open(&file) {
+                Ok(handle) => handle,
+                Err(error) => {
+                    return TaskResult::Fault(Box::new(fault(
+                        "image",
+                        id,
+                        format!(
+                            "the asset source {} reads no bytes: {error}",
+                            file.display(),
+                        ),
+                        Asset::Image,
+                        image.fingerprint,
+                    )));
+                }
+            };
+            let mut filled = 0usize;
+            while filled < head.len() {
+                match handle.read(&mut head[filled..]) {
+                    Ok(0) => break,
+                    Ok(read) => filled += read,
+                    Err(error) => {
+                        return TaskResult::Fault(Box::new(fault(
+                            "image",
+                            id,
+                            format!(
+                                "the asset source {} reads no bytes: {error}",
+                                file.display(),
+                            ),
+                            Asset::Image,
+                            image.fingerprint,
+                        )));
+                    }
+                }
+            }
+            dome_image::Images::streams(&head[..filled]).then_some(file)
         }
+        ImageSource::Model { .. } => None,
     };
-    let info = match dome_image::Images::probe(&bytes, &what, session.limit, image.spaces) {
-        Ok(info) => info,
-        Err(message) => {
-            return TaskResult::Fault(Box::new(fault(
-                "image",
-                id,
-                message,
-                Asset::Image,
-                image.fingerprint,
-            )));
-        }
+    let (info, bytes) = if let Some(file) = &stream_path {
+        let handle = match File::open(file) {
+            Ok(handle) => handle,
+            Err(error) => {
+                return TaskResult::Fault(Box::new(fault(
+                    "image",
+                    id,
+                    format!(
+                        "the asset source {} reads no bytes: {error}",
+                        file.display(),
+                    ),
+                    Asset::Image,
+                    image.fingerprint,
+                )));
+            }
+        };
+        let mut reader = BufReader::with_capacity(64 << 10, handle);
+        let info = match dome_image::Images::probe_reader(&mut reader, &what, session.limit) {
+            Ok(info) => info,
+            Err(message) => {
+                return TaskResult::Fault(Box::new(fault(
+                    "image",
+                    id,
+                    message,
+                    Asset::Image,
+                    image.fingerprint,
+                )));
+            }
+        };
+        (info, None)
+    } else {
+        let bytes = match image_bytes(entry, session.scene, models, sources) {
+            Ok(bytes) => bytes,
+            Err(message) => {
+                return TaskResult::Fault(Box::new(fault(
+                    "image",
+                    id,
+                    message,
+                    Asset::Image,
+                    image.fingerprint,
+                )));
+            }
+        };
+        let info = match dome_image::Images::probe(&bytes, &what, session.limit, image.spaces) {
+            Ok(info) => info,
+            Err(message) => {
+                return TaskResult::Fault(Box::new(fault(
+                    "image",
+                    id,
+                    message,
+                    Asset::Image,
+                    image.fingerprint,
+                )));
+            }
+        };
+        (info, Some(bytes))
     };
     let mipmapped = entry.sampler.mipmapped();
     if let Some(format) = info.format
@@ -597,8 +675,9 @@ fn decode_preview_work(
                 } else {
                     (level, 1, 1)
                 };
+                let bytes = bytes.as_ref().expect("a compressed image keeps its bytes");
                 let mut images = match dome_image::Images::ktx2_levels(
-                    &bytes,
+                    bytes,
                     &what,
                     session.limit,
                     image.spaces,
@@ -646,24 +725,61 @@ fn decode_preview_work(
                 let level = preview_level(full_width, full_height, full_chain);
                 let (width, height) = level_dimensions(full_width, full_height, level);
                 let extent = width.max(height);
-                let mut images = match dome_image::Images::decode(
-                    &bytes,
-                    &what,
-                    DecodeLimit::of(extent),
-                    image.spaces,
-                ) {
-                    Ok(images) => images,
-                    Err(message) => {
-                        return TaskResult::Fault(Box::new(fault(
-                            "image",
-                            id,
-                            message,
-                            Asset::Image,
-                            image.fingerprint,
-                        )));
+                let decoded = if let Some(file) = &stream_path {
+                    let handle = match File::open(file) {
+                        Ok(handle) => handle,
+                        Err(error) => {
+                            return TaskResult::Fault(Box::new(fault(
+                                "image",
+                                id,
+                                format!(
+                                    "the asset source {} reads no bytes: {error}",
+                                    file.display(),
+                                ),
+                                Asset::Image,
+                                image.fingerprint,
+                            )));
+                        }
+                    };
+                    let mut reader = BufReader::with_capacity(64 << 10, handle);
+                    match dome_image::Images::decode_reader(
+                        &mut reader,
+                        &what,
+                        DecodeLimit::of(extent),
+                        image.spaces,
+                    ) {
+                        Ok(mut images) => images.take(color),
+                        Err(message) => {
+                            return TaskResult::Fault(Box::new(fault(
+                                "image",
+                                id,
+                                message,
+                                Asset::Image,
+                                image.fingerprint,
+                            )));
+                        }
                     }
+                } else {
+                    let bytes = bytes.as_ref().expect("a raster image keeps its bytes");
+                    let mut images = match dome_image::Images::decode(
+                        bytes,
+                        &what,
+                        DecodeLimit::of(extent),
+                        image.spaces,
+                    ) {
+                        Ok(images) => images,
+                        Err(message) => {
+                            return TaskResult::Fault(Box::new(fault(
+                                "image",
+                                id,
+                                message,
+                                Asset::Image,
+                                image.fingerprint,
+                            )));
+                        }
+                    };
+                    images.take(color)
                 };
-                let decoded = images.take(color);
                 if (decoded.width(), decoded.height()) != (width, height) {
                     return TaskResult::Fault(Box::new(fault(
                         "image",
@@ -2282,8 +2398,8 @@ camera = { vertical_fov = 60.0, near = 0.1, far = 1000.0 }
         let (mut incremental, work, _, _) = scan_incremental(&changed_job, &affected);
         assert_eq!(
             work.len(),
-            2,
-            "the dirty model rebuilds its image and animation only"
+            3,
+            "the dirty model rebuilds its image and both animation entries"
         );
         assert!(incremental.changed_models.contains("m"));
         incremental.changed_models.remove("m");

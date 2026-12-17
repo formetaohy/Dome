@@ -1,7 +1,7 @@
 use crate::animation_library::AnimationLibrary;
 use dome_animation::{AnimationGraph, ConditionDesc, ParameterDesc, StateDesc, TransitionDesc};
 use dome_scene::Changed;
-use dome_scene::GraphEntry;
+use dome_scene::GraphAsset;
 use dome_scene::ReferenceKind;
 use dome_scene::Scene;
 use std::collections::{HashMap, HashSet};
@@ -10,6 +10,8 @@ use std::sync::Arc;
 #[derive(Clone, Default)]
 pub struct GraphLibrary {
     graphs: HashMap<String, Arc<AnimationGraph>>,
+    names: HashMap<String, String>,
+    main: HashSet<String>,
 }
 
 impl GraphLibrary {
@@ -36,24 +38,73 @@ impl GraphLibrary {
         rebuilt: &HashSet<String>,
         stale: impl Fn(&str) -> bool,
     ) {
-        let held = scene
+        let wanted = scene
             .graphs()
             .iter()
-            .map(|entry| entry.id.as_str())
+            .filter(|entry| !scene.is_catalog_asset(ReferenceKind::Graph, &entry.id))
+            .map(|entry| entry.id.clone())
             .collect::<HashSet<_>>();
-        self.graphs.retain(|id, _| held.contains(id.as_str()));
+        let removed = self.main.difference(&wanted).cloned().collect::<Vec<_>>();
+        for id in removed {
+            self.graphs.remove(&id);
+            self.names.remove(&id);
+        }
         for entry in scene.graphs() {
+            if scene.is_catalog_asset(ReferenceKind::Graph, &entry.id) {
+                continue;
+            }
             let references = entry
                 .asset
                 .states()
                 .iter()
                 .any(|state| rebuilt.contains(state.clip().as_str()));
-            if self.graphs.contains_key(&entry.id) && !stale(&entry.id) && !references {
+            if self.main.contains(&entry.id)
+                && self.graphs.contains_key(&entry.id)
+                && !stale(&entry.id)
+                && !references
+            {
                 continue;
             }
-            self.graphs
-                .insert(entry.id.clone(), Arc::new(graph(entry, animations)));
+            let held = graph(entry.id.as_str(), &entry.asset, animations)
+                .unwrap_or_else(|| panic!("the graph {} holds its clips", entry.id));
+            self.graphs.insert(entry.id.clone(), Arc::new(held));
+            self.names.insert(entry.id.clone(), entry.id.clone());
         }
+        self.main = wanted;
+    }
+
+    pub(crate) fn register_instance(
+        &mut self,
+        scene: &Scene,
+        prefix: &str,
+        animations: &AnimationLibrary,
+    ) -> Vec<String> {
+        let mut registered = Vec::new();
+        for entry in scene.graphs() {
+            if scene.is_catalog_asset(ReferenceKind::Graph, &entry.id) {
+                continue;
+            }
+            let asset = entry.asset.rebased(prefix);
+            let Some(held) = graph(entry.id.as_str(), &asset, animations) else {
+                continue;
+            };
+            let id = format!("{prefix}{}", entry.id);
+            self.graphs.insert(id.clone(), Arc::new(held));
+            self.names.insert(id.clone(), entry.id.clone());
+            registered.push(id);
+        }
+        registered
+    }
+
+    pub(crate) fn remove_instance(&mut self, ids: &[String]) {
+        for id in ids {
+            self.graphs.remove(id);
+            self.names.remove(id);
+        }
+    }
+
+    pub fn origin(&self, id: &str) -> Option<&str> {
+        self.names.get(id).map(String::as_str)
     }
 
     pub fn get(&self, id: &str) -> Option<Arc<AnimationGraph>> {
@@ -67,8 +118,7 @@ impl GraphLibrary {
     }
 }
 
-fn graph(entry: &GraphEntry, animations: &AnimationLibrary) -> AnimationGraph {
-    let asset = &entry.asset;
+fn graph(name: &str, asset: &GraphAsset, animations: &AnimationLibrary) -> Option<AnimationGraph> {
     let parameters = asset
         .parameters()
         .iter()
@@ -80,13 +130,17 @@ fn graph(entry: &GraphEntry, animations: &AnimationLibrary) -> AnimationGraph {
     let states = asset
         .states()
         .iter()
-        .map(|held| StateDesc {
-            id: String::from(held.id()),
-            source: animations.source(held.clip().as_str()),
-            speed: held.speed(),
-            looped: held.looped(),
+        .map(|held| {
+            animations
+                .get(held.clip().as_str())
+                .map(|source| StateDesc {
+                    id: String::from(held.id()),
+                    source,
+                    speed: held.speed(),
+                    looped: held.looped(),
+                })
         })
-        .collect();
+        .collect::<Option<Vec<_>>>()?;
     let transitions = asset
         .transitions()
         .iter()
@@ -111,7 +165,13 @@ fn graph(entry: &GraphEntry, animations: &AnimationLibrary) -> AnimationGraph {
         .iter()
         .position(|held| held.id() == asset.entry())
         .expect("a validated graph enters a state it holds");
-    AnimationGraph::new(entry.id.as_str(), parameters, states, transitions, position)
+    Some(AnimationGraph::new(
+        name,
+        parameters,
+        states,
+        transitions,
+        position,
+    ))
 }
 
 impl dome_ecs::State for GraphLibrary {
@@ -195,6 +255,7 @@ mod tests {
     fn library(graph: Arc<AnimationGraph>) -> GraphLibrary {
         GraphLibrary {
             graphs: HashMap::from([(String::from("graph"), graph)]),
+            ..GraphLibrary::default()
         }
     }
 

@@ -524,17 +524,23 @@ impl SceneSync {
             let scene = Arc::clone(scene);
             let registry = Arc::clone(&registry);
             let snapshot = Arc::clone(&snapshot_assets);
+            let previous_scene = applied.clone();
+            let delta = changed.clone();
             let access = Access::new()
                 .write_world()
                 .write_resource::<NodeMap>()
                 .write_resource::<RuntimeNodes>()
                 .write_resource::<RuntimeAssets>()
+                .write_resource::<AnimationLibrary>()
+                .write_resource::<GraphLibrary>()
                 .merge(&registry.access());
             commands.run(access, move |world, _| {
                 crate::runtime::migrate_runtime(
                     world,
                     &registry,
                     &scene,
+                    previous_scene.as_deref(),
+                    &delta,
                     snapshot.as_ref() as &dyn Assets,
                 );
             });
@@ -1106,6 +1112,243 @@ mod tests {
             let _ = id;
             Arc::new(dome_animation::Clip::new(vec![track]))
         }
+    }
+
+    fn glb(json: &str, bin: &[u8]) -> Vec<u8> {
+        let mut body = json.as_bytes().to_vec();
+        while !body.len().is_multiple_of(4) {
+            body.push(b' ');
+        }
+        let mut payload = bin.to_vec();
+        while !payload.len().is_multiple_of(4) {
+            payload.push(0);
+        }
+        let total = 12 + 8 + body.len() + 8 + payload.len();
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(&0x4654_6C67u32.to_le_bytes());
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&(total as u32).to_le_bytes());
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x004E_4942u32.to_le_bytes());
+        out.extend_from_slice(&payload);
+        out
+    }
+
+    const RIG_MODEL: &str = r#"{
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [
+            {"name": "root", "children": [1], "skin": 0},
+            {"name": "bone"}
+        ],
+        "skins": [{"joints": [0, 1]}],
+        "buffers": [{"byteLength": 32}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 8},
+            {"buffer": 0, "byteOffset": 8, "byteLength": 24}
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR"},
+            {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3"}
+        ],
+        "animations": [{
+            "channels": [{"sampler": 0, "target": {"node": 1, "path": "translation"}}],
+            "samplers": [{"input": 0, "output": 1}]
+        }]
+    }"#;
+
+    fn prefab_text(extra: &str) -> String {
+        format!(
+            "format = \"dome_prefab\"\nmodels = [{{ id = \"m\", path = \"assets/rig.gltf\" }}]\nimages = []\nmeshes = []\nmaterials = []\nsounds = []\nenvironments = []\nanimations = []\ngraphs = [{{ id = \"sway\", entry = \"idle\", states = [{{ id = \"idle\", clip = \"rig_animation_0\", speed = 1.0, looped = true }}], transitions = [] }}]\n\n[[nodes]]\nid = \"rig\"\nmodel = \"m\"\n\n[[nodes]]\nid = \"carrier\"\nparent = \"rig\"\n{extra}skin = {{ skin = \"rig_skin_0\" }}\nanimation = {{ graph = \"sway\", playing = true, fade = 0.25 }}\n",
+        )
+    }
+
+    fn catalog_project(name: &str, extra: &str) -> (std::path::PathBuf, Arc<Scene>) {
+        let root =
+            std::env::temp_dir().join(format!("dome-runtime-prefab-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::create_dir_all(root.join("scenes")).unwrap();
+        std::fs::create_dir_all(root.join("prefabs")).unwrap();
+        let mut bin = Vec::new();
+        for value in [0.0f32, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] {
+            bin.extend_from_slice(&value.to_le_bytes());
+        }
+        std::fs::write(root.join("assets/rig.gltf"), glb(RIG_MODEL, &bin)).unwrap();
+        std::fs::write(root.join("prefabs/unit.prefab.toml"), prefab_text(extra)).unwrap();
+        let scene_path = root.join("scenes/main.scene.toml");
+        std::fs::write(
+            &scene_path,
+            "format = \"dome_scene\"\nmodels = []\nimages = []\nmeshes = []\nmaterials = []\nsounds = []\nenvironments = []\nanimations = []\ngraphs = []\n\n[[nodes]]\nid = \"main\"\ncamera = { vertical_fov = 60.0, near = 0.1, far = 100.0 }\n",
+        )
+        .unwrap();
+        let scene =
+            Arc::new(Scene::load(&scene_path, &root, Arc::new(Registry::default())).unwrap());
+        (root, scene)
+    }
+
+    struct RigAssets;
+
+    impl Assets for RigAssets {
+        fn mesh(&self, id: &str) -> dome_render::Mesh {
+            panic!("the rig holds no mesh {id}")
+        }
+
+        fn material(&self, id: &str) -> dome_render::Material {
+            panic!("the rig holds no material {id}")
+        }
+
+        fn skin(&self, id: &str, _node: &str) -> dome_scene::SkinData {
+            assert_eq!(id, "rig_skin_0");
+            dome_scene::SkinData::new([
+                (
+                    dome_scene::NodeId::new("rig_root"),
+                    dome_math::Mat4::IDENTITY,
+                ),
+                (
+                    dome_scene::NodeId::new("rig_bone"),
+                    dome_math::Mat4::IDENTITY,
+                ),
+            ])
+        }
+
+        fn animation(
+            &self,
+            id: &str,
+            _targets: &[dome_scene::NodeId],
+        ) -> Arc<dome_animation::Clip> {
+            assert_eq!(id, "rig_animation_0");
+            let track = dome_animation::Track::new(
+                "rig_bone",
+                dome_animation::Property::Translation,
+                dome_animation::Interpolation::Linear,
+                vec![0.0, 1.0],
+                vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0],
+            )
+            .unwrap();
+            Arc::new(dome_animation::Clip::new(vec![track]))
+        }
+    }
+
+    #[test]
+    fn runtime_prefab_assets_and_skins_migrate_across_prefab_reloads() {
+        let (root, scene) = catalog_project("skin", "");
+        assert!(
+            scene
+                .prefab_scene(std::path::Path::new("prefabs/unit.prefab.toml"))
+                .is_some()
+        );
+        assert!(scene.is_catalog_asset(ReferenceKind::Skin, "rig_skin_0"));
+        assert!(scene.is_catalog_asset(ReferenceKind::Animation, "rig_animation_0"));
+        assert!(scene.is_catalog_asset(ReferenceKind::Graph, "sway"));
+        assert!(
+            scene
+                .prefab_declarations()
+                .get(std::path::Path::new("prefabs/unit.prefab.toml"))
+                .is_some_and(|assets| assets
+                    .iter()
+                    .any(|(kind, id)| *kind == ReferenceKind::Skin && id == "rig_skin_0"))
+        );
+        let registry = Arc::new(Registry::default());
+        let mut sync = SceneSync::new(Arc::clone(&registry));
+        let mut world = World::new();
+        sync.sync(&scene, &mut world, &RigAssets, &Changed::none());
+        let spawned = crate::runtime::instantiate_prefab(
+            &mut world,
+            &registry,
+            "prefabs/unit.prefab.toml",
+            None,
+        )
+        .expect("the prefab instantiates with its own assets");
+        let runtime = world.resource::<crate::RuntimeNodes>().unwrap().clone();
+        let carrier = runtime.id("unit_prefab_1_carrier").unwrap();
+        let joint_root = runtime.id("unit_prefab_1_rig_root").unwrap();
+        let joint_bone = runtime.id("unit_prefab_1_rig_bone").unwrap();
+        let skin = world
+            .get::<dome_render::Skin>(carrier)
+            .expect("the carrier holds its skin");
+        assert_eq!(skin.joints().len(), 2);
+        assert_eq!(skin.joints()[0].entity(), joint_root);
+        assert_eq!(skin.joints()[1].entity(), joint_bone);
+        let machine = world
+            .get::<dome_animation::AnimationMachine>(carrier)
+            .expect("the carrier plays its graph");
+        assert_eq!(machine.graph().name(), "sway");
+        assert_eq!(
+            machine.graph().states()[0].source().targets(),
+            &[joint_bone]
+        );
+        assert_eq!(spawned.root, runtime.id("unit_prefab_1").unwrap());
+        assert_eq!(runtime.version("unit_prefab_1"), Some(1));
+
+        let prefab_path = root.join("prefabs/unit.prefab.toml");
+        std::fs::write(
+            &prefab_path,
+            prefab_text("transform = { translation = [4.0, 0.0, 0.0] }\n"),
+        )
+        .unwrap();
+        let scene_path = root.join("scenes/main.scene.toml");
+        let updated =
+            Arc::new(Scene::load(&scene_path, &root, Arc::new(Registry::default())).unwrap());
+        sync.sync(&updated, &mut world, &RigAssets, &Changed::none());
+        let migrated = world
+            .resource::<crate::NodeMap>()
+            .unwrap()
+            .id("unit_prefab_1_carrier")
+            .unwrap();
+        assert_eq!(migrated, carrier);
+        assert_eq!(
+            world
+                .get::<dome_ecs::LocalTransform>(carrier)
+                .unwrap()
+                .0
+                .translation
+                .x,
+            4.0
+        );
+        assert_eq!(
+            world
+                .resource::<crate::RuntimeNodes>()
+                .unwrap()
+                .version("unit_prefab_1"),
+            Some(2)
+        );
+
+        std::fs::write(
+            &prefab_path,
+            "format = \"dome_prefab\"\nmodels = []\nimages = []\nmeshes = []\nmaterials = []\nsounds = []\nenvironments = []\nanimations = []\ngraphs = []\n\n[[nodes]]\nid = \"rig\"\n",
+        )
+        .unwrap();
+        let updated =
+            Arc::new(Scene::load(&scene_path, &root, Arc::new(Registry::default())).unwrap());
+        sync.sync(&updated, &mut world, &RigAssets, &Changed::none());
+        assert!(!world.is_alive(carrier));
+        assert!(
+            world
+                .resource::<crate::NodeMap>()
+                .unwrap()
+                .id("unit_prefab_1_carrier")
+                .is_none()
+        );
+        assert!(
+            world
+                .resource::<crate::GraphLibrary>()
+                .unwrap()
+                .get("unit_prefab_1_sway")
+                .is_none()
+        );
+        assert!(
+            world
+                .resource::<crate::AnimationLibrary>()
+                .unwrap()
+                .get("unit_prefab_1_rig_animation_0")
+                .is_none()
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

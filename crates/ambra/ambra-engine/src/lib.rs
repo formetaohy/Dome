@@ -8,8 +8,8 @@ use dome_ecs::{Entity, LocalTransform, Parent, World, children};
 use dome_math::{Quat, Vec3};
 use dome_scene::{FieldType, RuntimeAccess, Schema, Value as SceneValue};
 use dome_schema::{
-    NodeMap, ObserveField, Registry, RuntimeNodes, SceneNode, SchemaFragment,
-    instantiate_prefab as spawn_prefab, instantiate_template as spawn_template,
+    AnimationLibrary, GraphLibrary, NodeMap, ObserveField, Registry, RuntimeNodes, SceneNode,
+    SchemaFragment, instantiate_prefab as spawn_prefab, instantiate_template as spawn_template,
 };
 use dome_toml::Toml;
 use dome_window::{FrameEdges, Input, button_code, key_code};
@@ -1053,6 +1053,9 @@ fn instantiate_nodes(
         .resource::<RuntimeNodes>()
         .cloned()
         .unwrap_or_default();
+    let previous_nodes = call.world().resource::<NodeMap>().cloned();
+    let previous_animations = call.world().resource::<AnimationLibrary>().cloned();
+    let previous_graphs = call.world().resource::<GraphLibrary>().cloned();
     let log = Rc::new(RefCell::new(Vec::<Entity>::new()));
     let root = Rc::new(RefCell::new(None::<Entity>));
     let apply_log = Rc::clone(&log);
@@ -1081,6 +1084,30 @@ fn instantiate_nodes(
                 world.despawn(entity);
             }
             world.insert_resource(previous);
+            match previous_nodes {
+                Some(held) => {
+                    world.insert_resource(held);
+                }
+                None => {
+                    world.remove_resource::<NodeMap>();
+                }
+            }
+            match previous_animations {
+                Some(held) => {
+                    world.insert_resource(held);
+                }
+                None => {
+                    world.remove_resource::<AnimationLibrary>();
+                }
+            }
+            match previous_graphs {
+                Some(held) => {
+                    world.insert_resource(held);
+                }
+                None => {
+                    world.remove_resource::<GraphLibrary>();
+                }
+            }
         },
     )?;
     root.borrow()

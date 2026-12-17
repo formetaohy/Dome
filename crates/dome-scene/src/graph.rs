@@ -112,7 +112,7 @@ impl GraphAsset {
         self.states.iter().find(|held| held.id == id)
     }
 
-    pub(crate) fn rebased(&self, prefix: &str) -> Self {
+    pub fn rebased(&self, prefix: &str) -> Self {
         let mut held = self.clone();
         for state in &mut held.states {
             state.clip = AnimationId::new(format!("{prefix}{}", state.clip.as_str()));

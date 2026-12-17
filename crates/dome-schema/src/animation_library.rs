@@ -10,6 +10,7 @@ use std::sync::Arc;
 #[derive(Clone, Debug, Default)]
 pub struct AnimationLibrary {
     sources: HashMap<String, Arc<ClipSource>>,
+    main: HashSet<String>,
 }
 
 impl AnimationLibrary {
@@ -36,15 +37,25 @@ impl AnimationLibrary {
         nodes: &NodeMap,
         stale: impl Fn(&str) -> bool,
     ) -> HashSet<String> {
-        let held = scene
+        let wanted = scene
             .animations()
             .iter()
-            .map(|entry| entry.id.as_str())
+            .filter(|entry| !scene.is_catalog_asset(ReferenceKind::Animation, &entry.id))
+            .map(|entry| entry.id.clone())
             .collect::<HashSet<_>>();
-        self.sources.retain(|id, _| held.contains(id.as_str()));
+        let removed = self.main.difference(&wanted).cloned().collect::<Vec<_>>();
+        for id in removed {
+            self.sources.remove(&id);
+        }
         let mut rebuilt = HashSet::new();
         for entry in scene.animations() {
-            if self.sources.contains_key(&entry.id) && !stale(&entry.id) {
+            if scene.is_catalog_asset(ReferenceKind::Animation, &entry.id) {
+                continue;
+            }
+            if self.main.contains(&entry.id)
+                && self.sources.contains_key(&entry.id)
+                && !stale(&entry.id)
+            {
                 continue;
             }
             let clip = assets.animation(entry.id.as_str(), entry.asset.targets());
@@ -60,7 +71,51 @@ impl AnimationLibrary {
             );
             rebuilt.insert(entry.id.clone());
         }
+        self.main = wanted;
         rebuilt
+    }
+
+    pub(crate) fn register_instance(
+        &mut self,
+        scene: &Scene,
+        prefix: &str,
+        assets: &dyn Assets,
+        nodes: &NodeMap,
+    ) -> Vec<String> {
+        let mut registered = Vec::new();
+        for entry in scene.animations() {
+            if scene.is_catalog_asset(ReferenceKind::Animation, &entry.id) {
+                continue;
+            }
+            let mut targets = Vec::with_capacity(entry.asset.targets().len());
+            let mut complete = true;
+            for target in entry.asset.targets() {
+                match nodes.id(&format!("{prefix}{}", target.as_str())) {
+                    Some(entity) => targets.push(entity),
+                    None => {
+                        complete = false;
+                        break;
+                    }
+                }
+            }
+            if !complete {
+                continue;
+            }
+            let id = format!("{prefix}{}", entry.id);
+            let clip = assets.animation(entry.id.as_str(), entry.asset.targets());
+            self.sources.insert(
+                id.clone(),
+                Arc::new(ClipSource::new(entry.id.as_str(), clip, Arc::from(targets))),
+            );
+            registered.push(id);
+        }
+        registered
+    }
+
+    pub(crate) fn remove_instance(&mut self, ids: &[String]) {
+        for id in ids {
+            self.sources.remove(id);
+        }
     }
 
     pub fn source(&self, id: &str) -> Arc<ClipSource> {
@@ -124,12 +179,14 @@ mod tests {
                 String::from("a"),
                 source(vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
             )]),
+            ..AnimationLibrary::default()
         };
         let second = AnimationLibrary {
             sources: HashMap::from([(
                 String::from("a"),
                 source(vec![0.0, 0.0, 0.0, 2.0, 0.0, 0.0]),
             )]),
+            ..AnimationLibrary::default()
         };
         assert_ne!(digest(&first), digest(&second));
         let mut target_shifted = World::new();
@@ -151,12 +208,19 @@ mod tests {
         ));
         let shifted = AnimationLibrary {
             sources: HashMap::from([(String::from("a"), moved)]),
+            ..AnimationLibrary::default()
         };
         assert_ne!(digest(&first), digest(&shifted));
         let names = HashMap::from([(
             String::from("b"),
             source(vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
         )]);
-        assert_ne!(digest(&first), digest(&AnimationLibrary { sources: names }));
+        assert_ne!(
+            digest(&first),
+            digest(&AnimationLibrary {
+                sources: names,
+                ..AnimationLibrary::default()
+            })
+        );
     }
 }

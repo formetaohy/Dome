@@ -83,4 +83,8 @@ impl Scene {
     pub(crate) fn add_prefab(&mut self, path: &Path) {
         Arc::make_mut(&mut self.prefabs).insert(path.to_path_buf());
     }
+
+    pub(crate) fn declare(&mut self, source: &Path, kind: ReferenceKind, id: &str) {
+        Arc::make_mut(&mut self.owners).declare(source, kind, id);
+    }
 }

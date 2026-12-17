@@ -13,7 +13,6 @@ pub(crate) struct Pass {
 pub(crate) struct Layout {
     pub(crate) passes: Vec<Pass>,
     pub(crate) bpp: usize,
-    pub(crate) raw_bytes: u64,
 }
 
 const ADAM7: [(u32, u32, u32, u32); 7] = [
@@ -61,22 +60,7 @@ pub(crate) fn layout(header: &Header, what: &str) -> Result<Layout, String> {
     } else {
         vec![pass(0, 0, 1, 1)?]
     };
-    let mut raw_bytes: u64 = 0;
-    for pass in &passes {
-        let span = (pass.height as u64).checked_mul(pass.row_bytes as u64 + 1);
-        let span = span.and_then(|span| raw_bytes.checked_add(span));
-        let Some(span) = span else {
-            return Err(format!(
-                "{what} holds more scanline bytes than a picture can span"
-            ));
-        };
-        raw_bytes = span;
-    }
-    Ok(Layout {
-        passes,
-        bpp,
-        raw_bytes,
-    })
+    Ok(Layout { passes, bpp })
 }
 
 fn extent(size: u32, start: u32, step: u32) -> usize {

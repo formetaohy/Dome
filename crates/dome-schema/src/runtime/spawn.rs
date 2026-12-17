@@ -1,10 +1,14 @@
+use crate::animation_library::AnimationLibrary;
 use crate::assets::Assets;
+use crate::component::NodeComponents;
+use crate::graph_library::GraphLibrary;
 use crate::install::NodeMap;
+use crate::node::{AnimationRef, SkinRef};
 use crate::registry::Registry;
 use crate::snapshot::SnapshotAssets;
 use dome_ecs::{AuthoredTransform, Entity, LocalTransform, State, StateHasher, World, set_parent};
 use dome_math::Transform;
-use dome_scene::{Folder, Node, ReferenceKind, Scene, Schema};
+use dome_scene::{Changed, Folder, Node, ReferenceKind, Scene};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -42,6 +46,7 @@ impl RuntimeSource {
 #[derive(Clone, Debug, PartialEq)]
 struct RuntimeInstance {
     source: RuntimeSource,
+    source_revision: u64,
     version: u64,
     stem: String,
     parent: Option<Entity>,
@@ -49,6 +54,8 @@ struct RuntimeInstance {
     root: String,
     nodes: Vec<String>,
     snapshot: Vec<Node>,
+    animations: Vec<String>,
+    graphs: Vec<String>,
 }
 
 impl RuntimeInstance {
@@ -109,7 +116,7 @@ impl RuntimeNodes {
         self.instances.insert(instance.stem.clone(), instance)
     }
 
-    fn prune(&mut self, world: &World) {
+    fn prune(&mut self, world: &World) -> Vec<RuntimeInstance> {
         self.entries.retain(|_, entity| world.is_alive(*entity));
         let dead = self
             .instances
@@ -123,9 +130,13 @@ impl RuntimeNodes {
                 (!self.entries.contains_key(&root)).then(|| stem.clone())
             })
             .collect::<Vec<_>>();
+        let mut removed = Vec::new();
         for stem in dead {
-            self.instances.remove(&stem);
+            if let Some(instance) = self.instances.remove(&stem) {
+                removed.push(instance);
+            }
         }
+        removed
     }
 }
 
@@ -141,6 +152,7 @@ impl State for RuntimeNodes {
         for (stem, instance) in &self.instances {
             state.feed_text(stem);
             instance.source.feed_state(state);
+            state.feed_u64(instance.source_revision);
             state.feed_u64(instance.version);
             state.feed_text(&instance.stem);
             match instance.parent {
@@ -169,6 +181,14 @@ impl State for RuntimeNodes {
                 state.feed_f32(node.transform().translation.y);
                 state.feed_f32(node.transform().translation.z);
             }
+            state.feed_u64(instance.animations.len() as u64);
+            for id in &instance.animations {
+                state.feed_text(id);
+            }
+            state.feed_u64(instance.graphs.len() as u64);
+            for id in &instance.graphs {
+                state.feed_text(id);
+            }
         }
     }
 }
@@ -184,6 +204,7 @@ struct SpawnSpec {
     base: String,
     parent: Option<Entity>,
     source: RuntimeSource,
+    source_revision: u64,
 }
 
 pub fn instantiate_template(
@@ -200,6 +221,7 @@ pub fn instantiate_template(
         .scene()
         .clone();
     let nodes = subtree(&scene, template)?;
+    let source_revision = scene.revision();
     spawn_nodes(
         world,
         registry,
@@ -211,6 +233,7 @@ pub fn instantiate_template(
             base: template.to_string(),
             parent,
             source: RuntimeSource::Template(String::from(template)),
+            source_revision,
         },
     )
 }
@@ -232,8 +255,9 @@ pub fn instantiate_prefab(
     if !Folder::Prefab.holds(relative) {
         return Err(format!("the prefab {path} leaves the prefabs folder"));
     }
-    let schema: Arc<dyn Schema> = registry.clone();
-    let prefab = Scene::load(scene.prefab(relative), scene.root(), schema)?;
+    let prefab = scene
+        .prefab_scene(relative)
+        .ok_or_else(|| format!("the scene holds no prefab {path}"))?;
     if !prefab.is_prefab() {
         return Err(format!("the prefab {path} holds the scene format"));
     }
@@ -275,6 +299,7 @@ pub fn instantiate_prefab(
             }
         })
         .collect::<String>();
+    let source_revision = prefab.revision();
     spawn_nodes(
         world,
         registry,
@@ -286,6 +311,7 @@ pub fn instantiate_prefab(
             base,
             parent,
             source: RuntimeSource::Prefab(String::from(path)),
+            source_revision,
         },
     )
 }
@@ -328,9 +354,15 @@ fn subtree(scene: &Scene, id: &str) -> Result<Vec<Node>, String> {
 }
 
 fn cleanup_runtime(world: &mut World) {
-    if let Some(mut runtime) = world.resource::<RuntimeNodes>().cloned() {
-        runtime.prune(world);
+    let removed = if let Some(mut runtime) = world.resource::<RuntimeNodes>().cloned() {
+        let removed = runtime.prune(world);
         world.insert_resource(runtime);
+        removed
+    } else {
+        Vec::new()
+    };
+    for instance in removed {
+        clear_bindings(world, &instance.animations, &instance.graphs);
     }
     if let Some(mut nodes) = world.resource::<NodeMap>().cloned() {
         let dead = nodes
@@ -346,6 +378,93 @@ fn cleanup_runtime(world: &mut World) {
             world.insert_resource(nodes);
         }
     }
+}
+
+fn clear_bindings(world: &mut World, animations: &[String], graphs: &[String]) {
+    if let Some(mut library) = world.remove_resource::<AnimationLibrary>() {
+        library.remove_instance(animations);
+        world.insert_resource(library);
+    }
+    if let Some(mut library) = world.remove_resource::<GraphLibrary>() {
+        library.remove_instance(graphs);
+        world.insert_resource(library);
+    }
+}
+
+fn register_bindings(
+    world: &mut World,
+    scene: &Scene,
+    prefix: &str,
+    assets: &dyn Assets,
+    nodes: &NodeMap,
+) -> (Vec<String>, Vec<String>) {
+    let mut animations = world
+        .remove_resource::<AnimationLibrary>()
+        .unwrap_or_default();
+    let mut graphs = world.remove_resource::<GraphLibrary>().unwrap_or_default();
+    let animation_ids = animations.register_instance(scene, prefix, assets, nodes);
+    let graph_ids = graphs.register_instance(scene, prefix, &animations);
+    world.insert_resource(animations);
+    world.insert_resource(graphs);
+    (animation_ids, graph_ids)
+}
+
+fn validate_runtime_nodes(scene: &Scene, nodes: &[Node]) -> Result<(), String> {
+    let originals = nodes
+        .iter()
+        .map(|node| node.id.as_str())
+        .collect::<BTreeSet<_>>();
+    for node in nodes {
+        if let Some(skin) = node.component::<SkinRef>() {
+            let entry = scene.skin(skin.skin.as_str()).ok_or_else(|| {
+                format!(
+                    "the runtime node {} names the skin {}, which the scene does not hold",
+                    node.id,
+                    skin.skin.as_str(),
+                )
+            })?;
+            for joint in entry.asset.joints() {
+                if !originals.contains(joint.as_str()) {
+                    return Err(format!(
+                        "the skin {} of the runtime node {} names the joint {}, which the instance does not hold",
+                        skin.skin.as_str(),
+                        node.id,
+                        joint.as_str(),
+                    ));
+                }
+            }
+        }
+        if let Some(animation) = node.component::<AnimationRef>() {
+            let graph = scene.graph(animation.graph.as_str()).ok_or_else(|| {
+                format!(
+                    "the runtime node {} names the graph {}, which the scene does not hold",
+                    node.id,
+                    animation.graph.as_str(),
+                )
+            })?;
+            for state in graph.asset.states() {
+                let clip = scene.animation(state.clip().as_str()).ok_or_else(|| {
+                    format!(
+                        "the graph {} of the runtime node {} names the clip {}, which the scene does not hold",
+                        animation.graph.as_str(),
+                        node.id,
+                        state.clip().as_str(),
+                    )
+                })?;
+                for target in clip.asset.targets() {
+                    if !originals.contains(target.as_str()) {
+                        return Err(format!(
+                            "the clip {} of the graph {} targets the node {}, which the instance does not hold",
+                            state.clip().as_str(),
+                            animation.graph.as_str(),
+                            target.as_str(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn spawn_nodes(
@@ -373,6 +492,7 @@ fn spawn_nodes(
     for node in &spec.nodes {
         registry.validate_node(template_scene, node, &node.id)?;
     }
+    validate_runtime_nodes(template_scene, &spec.nodes)?;
     let (_, stem) = runtime.allocate(&spec.base);
     let prefix = format!("{stem}_");
     let container_id = spec.container.then(|| stem.clone());
@@ -455,6 +575,7 @@ fn spawn_nodes(
             set_parent(world, entity, parent);
         }
     }
+    let (animations, graphs) = register_bindings(world, template_scene, &prefix, assets, &node_map);
     world.insert_resource(node_map);
     for (node, _, template_id) in &nodes {
         let entity = mapping[&node.id];
@@ -470,6 +591,7 @@ fn spawn_nodes(
     });
     let instance = RuntimeInstance {
         source: spec.source,
+        source_revision: spec.source_revision,
         version: 1,
         stem,
         parent: spec.parent,
@@ -477,6 +599,8 @@ fn spawn_nodes(
         root: root_id.clone(),
         nodes: node_ids,
         snapshot,
+        animations,
+        graphs,
     };
     runtime.insert_instance(instance);
     world.insert_resource(runtime);
@@ -490,6 +614,8 @@ pub(crate) fn migrate_runtime(
     world: &mut World,
     registry: &Arc<Registry>,
     scene: &Arc<Scene>,
+    previous: Option<&Scene>,
+    changed: &Changed,
     assets: &dyn Assets,
 ) {
     cleanup_runtime(world);
@@ -501,32 +627,67 @@ pub(crate) fn migrate_runtime(
         let Some(instance) = runtime.instances.get(&stem).cloned() else {
             continue;
         };
-        let RuntimeSource::Template(template_id) = &instance.source else {
-            continue;
-        };
-        let new_nodes = match subtree(scene, template_id) {
-            Ok(nodes) => nodes,
-            Err(_) => {
-                remove_instance(world, registry, &mut runtime, &instance);
-                continue;
+        let (template_scene, new_nodes, source_revision, delta, revised) = match &instance.source {
+            RuntimeSource::Template(template_id) => {
+                let new_nodes = match subtree(scene, template_id) {
+                    Ok(nodes) => nodes,
+                    Err(_) => {
+                        remove_instance(world, registry, &mut runtime, &instance);
+                        continue;
+                    }
+                };
+                let revision = scene.revision();
+                let delta = changed.clone();
+                if new_nodes == instance.snapshot && !delta.any() {
+                    if instance.source_revision != revision {
+                        let mut held = instance.clone();
+                        held.source_revision = revision;
+                        runtime.insert_instance(held);
+                    }
+                    continue;
+                }
+                (Arc::clone(scene), new_nodes, revision, delta, false)
+            }
+            RuntimeSource::Prefab(path) => {
+                let Some(prefab) = scene.prefab_scene(Path::new(path)) else {
+                    remove_instance(world, registry, &mut runtime, &instance);
+                    continue;
+                };
+                let new_nodes = prefab.nodes().iter().cloned().collect::<Vec<_>>();
+                let revision = prefab.revision();
+                let mut delta = changed.clone();
+                if let Some(old) = previous.and_then(|held| held.prefab_scene(Path::new(path))) {
+                    delta.extend(&old.diff(prefab.as_ref()));
+                }
+                if new_nodes == instance.snapshot
+                    && revision == instance.source_revision
+                    && !delta.any()
+                {
+                    continue;
+                }
+                (
+                    prefab,
+                    new_nodes,
+                    revision,
+                    delta,
+                    revision != instance.source_revision,
+                )
             }
         };
-        if new_nodes == instance.snapshot {
-            continue;
-        }
-        let mut updated = instance.clone();
-        if migrate_instance(
-            world,
+        let context = Migrate {
             registry,
-            scene,
+            scene: &template_scene,
             assets,
-            &mut runtime,
-            &mut updated,
-            &new_nodes,
-        )
-        .is_ok()
+            changed: &delta,
+        };
+        let mut updated = instance.clone();
+        if let Ok(mutated) =
+            migrate_instance(world, &context, &mut runtime, &mut updated, &new_nodes)
         {
-            updated.version = instance.version.wrapping_add(1);
+            if mutated || revised || new_nodes != instance.snapshot {
+                updated.version = instance.version.wrapping_add(1);
+            }
+            updated.source_revision = source_revision;
             updated.nodes = new_nodes.iter().map(|node| node.id.clone()).collect();
             updated.snapshot = new_nodes;
             runtime.insert_instance(updated);
@@ -542,6 +703,7 @@ fn remove_instance(
     runtime: &mut RuntimeNodes,
     instance: &RuntimeInstance,
 ) {
+    clear_bindings(world, &instance.animations, &instance.graphs);
     let mut ids = Vec::new();
     if let Some(container) = &instance.container {
         ids.push(container.clone());
@@ -572,18 +734,28 @@ fn remove_instance(
     runtime.instances.remove(&instance.stem);
 }
 
+struct Migrate<'a> {
+    registry: &'a Arc<Registry>,
+    scene: &'a Arc<Scene>,
+    assets: &'a dyn Assets,
+    changed: &'a Changed,
+}
+
 fn migrate_instance(
     world: &mut World,
-    registry: &Arc<Registry>,
-    scene: &Arc<Scene>,
-    assets: &dyn Assets,
+    context: &Migrate<'_>,
     runtime: &mut RuntimeNodes,
     instance: &mut RuntimeInstance,
     new_nodes: &[Node],
-) -> Result<(), String> {
+) -> Result<bool, String> {
+    let registry = context.registry;
+    let scene = context.scene;
+    let assets = context.assets;
+    let changed = context.changed;
     for node in new_nodes {
         registry.validate_node(scene, node, &node.id)?;
     }
+    validate_runtime_nodes(scene, new_nodes)?;
     let prefix = instance.prefix();
     let originals = new_nodes
         .iter()
@@ -607,6 +779,7 @@ fn migrate_instance(
         .resource::<NodeMap>()
         .cloned()
         .ok_or_else(|| String::from("the world holds no scene to migrate into"))?;
+    let mut mutated = false;
     let container = if let Some(id) = &instance.container {
         if let Some(entity) = runtime
             .entries
@@ -622,6 +795,7 @@ fn migrate_instance(
             world.insert(entity, LocalTransform(Transform::IDENTITY));
             runtime.entries.insert(id.clone(), entity);
             node_map.insert_runtime(id.clone(), entity);
+            mutated = true;
             Some(entity)
         }
     } else {
@@ -649,6 +823,7 @@ fn migrate_instance(
                 world.insert(entity, LocalTransform(node.transform()));
                 runtime.entries.insert(node.id.clone(), entity);
                 created.insert(node.id.clone());
+                mutated = true;
                 entity
             }
         };
@@ -665,6 +840,12 @@ fn migrate_instance(
         if old.is_none_or(|old| old.transform() != current.transform()) {
             world.insert(entity, AuthoredTransform(current.transform()));
             world.insert(entity, LocalTransform(current.transform()));
+            if old.is_some() {
+                mutated = true;
+            }
+        }
+        if old.is_some_and(|old| old.parent != current.parent) {
+            mutated = true;
         }
     }
     if let Some((container, parent)) = container.zip(instance.parent) {
@@ -680,6 +861,15 @@ fn migrate_instance(
             set_parent(world, entity, parent);
         }
     }
+    if new_nodes != instance.snapshot
+        || changed.holds(ReferenceKind::Animation)
+        || changed.holds(ReferenceKind::Graph)
+    {
+        clear_bindings(world, &instance.animations, &instance.graphs);
+        let (animations, graphs) = register_bindings(world, scene, &prefix, assets, &node_map);
+        instance.animations = animations;
+        instance.graphs = graphs;
+    }
     world.insert_resource(node_map);
     for (_, _, template_id) in &nodes {
         let runtime_id = format!("{prefix}{template_id}");
@@ -693,9 +883,6 @@ fn migrate_instance(
             .find(|held| held.id == *template_id)
             .ok_or_else(|| format!("the template node {template_id} stands nowhere"))?;
         let fresh = created.contains(&runtime_id);
-        if !fresh && old == Some(current) {
-            continue;
-        }
         for registration in registry.registrations() {
             let name = registration.spec.name;
             match current.component_by_name(name) {
@@ -703,7 +890,8 @@ fn migrate_instance(
                     let unchanged = old
                         .and_then(|old| old.component_by_name(name))
                         .is_some_and(|old| old.equals(component));
-                    if !unchanged {
+                    let stale = (registration.runtime)(component).stale(changed);
+                    if fresh || !unchanged || stale {
                         (registration.runtime)(component).replace(
                             scene,
                             template_id,
@@ -711,11 +899,13 @@ fn migrate_instance(
                             entity,
                             assets,
                         );
+                        mutated = true;
                     }
                 }
                 None => {
                     if old.is_some_and(|old| old.has_component(name)) {
                         registry.remove(name, world, entity);
+                        mutated = true;
                     }
                 }
             }
@@ -731,6 +921,7 @@ fn migrate_instance(
         if kept.contains(&runtime_id) {
             continue;
         }
+        mutated = true;
         if let Some(entity) = runtime.entries.remove(&runtime_id)
             && world.is_alive(entity)
         {
@@ -759,5 +950,5 @@ fn migrate_instance(
             .id
             .clone()
     };
-    Ok(())
+    Ok(mutated)
 }

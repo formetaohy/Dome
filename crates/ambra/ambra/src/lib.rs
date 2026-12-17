@@ -2,6 +2,7 @@ mod compile;
 mod effects;
 mod event;
 mod host;
+mod parallel;
 mod query;
 mod runner;
 mod scripts;

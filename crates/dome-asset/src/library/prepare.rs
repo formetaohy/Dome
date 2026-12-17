@@ -278,8 +278,15 @@ pub(super) fn decode_image(
     let what = format!("the image {}", entry.id);
     match &entry.source {
         ImageSource::Path(path) => {
-            let (_, bytes) = sources.read(&scene.asset(path))?;
-            Images::decode(&bytes, &what, limit, spaces)
+            let file = scene.asset(path);
+            let reader = std::fs::File::open(&file).map_err(|error| {
+                format!(
+                    "the asset source {} reads no bytes: {error}",
+                    file.display()
+                )
+            })?;
+            let mut reader = std::io::BufReader::with_capacity(64 << 10, reader);
+            Images::decode_reader(&mut reader, &what, limit, spaces)
         }
         ImageSource::Model { model, image } => {
             models.image(model.as_str(), *image, &what, sources, limit, spaces)

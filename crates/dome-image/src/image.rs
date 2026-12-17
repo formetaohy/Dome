@@ -1,6 +1,7 @@
 use crate::limit::DecodeLimit;
 use crate::pixel::PixelFormat;
 use crate::space::{ColorSpace, Spaces};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
 pub(crate) const PNG_MAGIC: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
@@ -112,11 +113,83 @@ impl Images {
             return crate::jpeg::probe(bytes, what, limit);
         }
         if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-            return crate::webp::probe(bytes, what, limit);
+            return crate::webp::probe_reader(Cursor::new(bytes), what, limit);
         }
         Err(format!(
             "{what} holds neither a PNG, a JPEG, a WebP nor a KTX2 image"
         ))
+    }
+
+    pub fn streams(prefix: &[u8]) -> bool {
+        prefix.starts_with(&PNG_MAGIC)
+            || (prefix.len() >= 12 && &prefix[..4] == b"RIFF" && &prefix[8..12] == b"WEBP")
+    }
+
+    pub fn probe_reader<R: Read + Seek>(
+        reader: &mut R,
+        what: &str,
+        limit: DecodeLimit,
+    ) -> Result<ImageInfo, String> {
+        let mut head = [0u8; 12];
+        let mut read = 0usize;
+        while read < head.len() {
+            let held = reader
+                .read(&mut head[read..])
+                .map_err(|error| format!("{what} reads no header: {error}"))?;
+            if held == 0 {
+                break;
+            }
+            read += held;
+        }
+        let head = &head[..read];
+        reader
+            .seek(SeekFrom::Start(0))
+            .map_err(|error| format!("{what} seeks no header: {error}"))?;
+        if head.starts_with(&PNG_MAGIC) {
+            return crate::png::probe_reader(reader, what, limit);
+        }
+        if head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+            return crate::webp::probe_reader(reader, what, limit);
+        }
+        let mut bytes = Vec::new();
+        reader
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("{what} reads no bytes: {error}"))?;
+        Images::probe(&bytes, what, limit, Spaces::SRGB)
+    }
+
+    pub fn decode_reader<R: Read + Seek>(
+        reader: &mut R,
+        what: &str,
+        limit: DecodeLimit,
+        spaces: Spaces,
+    ) -> Result<Images, String> {
+        let mut head = [0u8; 12];
+        let mut read = 0usize;
+        while read < head.len() {
+            let held = reader
+                .read(&mut head[read..])
+                .map_err(|error| format!("{what} reads no header: {error}"))?;
+            if held == 0 {
+                break;
+            }
+            read += held;
+        }
+        let head = &head[..read];
+        reader
+            .seek(SeekFrom::Start(0))
+            .map_err(|error| format!("{what} seeks no header: {error}"))?;
+        if head.starts_with(&PNG_MAGIC) {
+            return crate::png::read_reader(reader, what, limit, spaces);
+        }
+        if head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+            return crate::webp::decode_reader(reader, what, limit, spaces);
+        }
+        let mut bytes = Vec::new();
+        reader
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("{what} reads no bytes: {error}"))?;
+        Images::decode(&bytes, what, limit, spaces)
     }
 
     pub fn ktx2_levels(
@@ -145,7 +218,7 @@ impl Images {
             return crate::jpeg::decode(bytes, what, limit, spaces);
         }
         if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-            return crate::webp::decode(bytes, what, limit, spaces);
+            return crate::webp::decode_reader(Cursor::new(bytes), what, limit, spaces);
         }
         Err(format!(
             "{what} holds neither a PNG, a JPEG, a WebP nor a KTX2 image"
@@ -389,5 +462,58 @@ mod tests {
         chunk(&mut png, b"IDAT", &[0xFFu8; 16]);
         chunk(&mut png, b"IEND", &[]);
         assert!(decode(&png).is_err());
+    }
+
+    struct Drip<R> {
+        inner: R,
+        step: usize,
+    }
+
+    impl<R: Read> Read for Drip<R> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let take = out.len().min(self.step);
+            self.inner.read(&mut out[..take])
+        }
+    }
+
+    impl<R: Seek> Seek for Drip<R> {
+        fn seek(&mut self, position: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(position)
+        }
+    }
+
+    #[test]
+    fn streaming_decoders_match_whole_byte_decodes_png_and_webp() {
+        for (bytes, expected) in [
+            (
+                small_png(),
+                vec![
+                    255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+                ],
+            ),
+            (
+                small_webp(),
+                vec![
+                    255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 255, 255, 255, 255,
+                ],
+            ),
+        ] {
+            let mut reader = Drip {
+                inner: Cursor::new(&bytes),
+                step: 3,
+            };
+            let info =
+                Images::probe_reader(&mut reader, "the streaming picture", DecodeLimit::of(4096))
+                    .expect("the streaming header probes");
+            assert_eq!((info.width, info.height), (2, 2));
+            let mut images = Images::decode_reader(
+                &mut reader,
+                "the streaming picture",
+                DecodeLimit::of(4096),
+                Spaces::SRGB,
+            )
+            .expect("the streaming picture decodes");
+            assert_eq!(images.take(ColorSpace::Srgb).rgba(), expected);
+        }
     }
 }

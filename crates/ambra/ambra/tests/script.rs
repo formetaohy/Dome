@@ -2128,3 +2128,163 @@ fn type_declarations_reject_misshapen_values_and_types() {
         "PascalCase",
     );
 }
+
+#[test]
+fn pure_systems_batch_by_component_conflicts_and_shard_entities_deterministically() {
+    let script = r#"
+component Left {
+    value: int = 0,
+}
+
+component Right {
+    value: int = 0,
+}
+
+component Seen {
+    value: int = 0,
+}
+
+system advance(left: write Left) {
+    left.value += 1;
+}
+
+system mirror(right: write Right) {
+    right.value += 2;
+}
+
+system count(left: read Left, seen: write Seen) {
+    if left.value > 0 {
+        seen.value = left.value;
+    }
+}
+
+schedule update {
+    advance,
+    mirror,
+    count,
+}
+"#;
+    let (hosts, _) = hosts();
+    let module = compile("parallel.ama", script, &hosts).expect("the parallel script checks");
+    let mut scripts = Scripts::with_limits(module, hosts, ambra::Limits::instructions(1_000_000));
+    let mut world = World::new();
+    scripts.boot(&mut world).expect("the parallel script boots");
+    let left = component(&scripts, "Left");
+    let right = component(&scripts, "Right");
+    let seen = component(&scripts, "Seen");
+    let mut entities = Vec::new();
+    for _ in 0..64 {
+        let entity = world.spawn();
+        world
+            .dynamic_mut()
+            .insert(entity, left, &[dome_ecs::Value::Int(0)]);
+        world
+            .dynamic_mut()
+            .insert(entity, right, &[dome_ecs::Value::Int(0)]);
+        world
+            .dynamic_mut()
+            .insert(entity, seen, &[dome_ecs::Value::Int(0)]);
+        entities.push(entity);
+    }
+    scripts
+        .update(&mut world)
+        .expect("the parallel systems run");
+    for entity in &entities {
+        let left_value = world.dynamic().read_entity(*entity, left, 0).unwrap();
+        let right_value = world.dynamic().read_entity(*entity, right, 0).unwrap();
+        let seen_value = world.dynamic().read_entity(*entity, seen, 0).unwrap();
+        assert_eq!(Value::from(left_value), Value::Int(1));
+        assert_eq!(Value::from(right_value), Value::Int(2));
+        assert_eq!(
+            Value::from(seen_value),
+            Value::Int(1),
+            "the conflicting read sees the batch write before it"
+        );
+    }
+    scripts
+        .update(&mut world)
+        .expect("the parallel systems run again");
+    for entity in &entities {
+        assert_eq!(
+            Value::from(world.dynamic().read_entity(*entity, left, 0).unwrap()),
+            Value::Int(2)
+        );
+        assert_eq!(
+            Value::from(world.dynamic().read_entity(*entity, seen, 0).unwrap()),
+            Value::Int(2)
+        );
+    }
+}
+
+#[test]
+fn shared_system_budgets_trap_and_roll_back_parallel_entities() {
+    let script = r#"
+component Counter {
+    value: int = 0,
+}
+
+system bump(counter: write Counter) {
+    counter.value += 1;
+}
+
+schedule update {
+    bump,
+}
+"#;
+    let (hosts, _) = hosts();
+    let module = compile("parallel-budget.ama", script, &hosts).expect("the budget script checks");
+    let mut scripts = Scripts::with_limits(module, hosts, ambra::Limits::instructions(30));
+    let mut world = World::new();
+    scripts.boot(&mut world).expect("the budget script boots");
+    let counter = component(&scripts, "Counter");
+    let mut entities = Vec::new();
+    for _ in 0..16 {
+        let entity = world.spawn();
+        world
+            .dynamic_mut()
+            .insert(entity, counter, &[dome_ecs::Value::Int(0)]);
+        entities.push(entity);
+    }
+    let trap = scripts
+        .update(&mut world)
+        .expect_err("the system runs past its shared budget");
+    assert!(
+        trap.message().contains("30 instruction budget"),
+        "{}",
+        trap.message()
+    );
+    for entity in &entities {
+        assert_eq!(
+            Value::from(world.dynamic().read_entity(*entity, counter, 0).unwrap()),
+            Value::Int(0),
+            "a budget trap rolls back every entity the system wrote"
+        );
+    }
+    let (hosts, _) = self::hosts();
+    let module =
+        compile("parallel-timeout.ama", script, &hosts).expect("the timeout script checks");
+    let mut scripts = Scripts::with_limits(
+        module,
+        hosts,
+        ambra::Limits::default().with_timeout(std::time::Duration::ZERO),
+    );
+    let mut world = World::new();
+    scripts.boot(&mut world).expect("the timeout script boots");
+    let counter = component(&scripts, "Counter");
+    let entity = world.spawn();
+    world
+        .dynamic_mut()
+        .insert(entity, counter, &[dome_ecs::Value::Int(0)]);
+    let trap = scripts
+        .update(&mut world)
+        .expect_err("the pure system runs past its timeout");
+    assert!(
+        trap.message().contains("timeout budget"),
+        "{}",
+        trap.message()
+    );
+    assert_eq!(
+        Value::from(world.dynamic().read_entity(entity, counter, 0).unwrap()),
+        Value::Int(0)
+    );
+}

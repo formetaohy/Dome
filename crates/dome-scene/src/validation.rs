@@ -1,4 +1,5 @@
 use crate::animation::AnimationEntry;
+use crate::component::ReferenceKind;
 use crate::environment::{EnvironmentEntry, EnvironmentSource};
 use crate::folder::Folder;
 use crate::image::{ImageEntry, ImageSource};
@@ -20,6 +21,9 @@ impl Scene {
     pub(crate) fn validate(&self, what: &str) -> Result<(), String> {
         unique(self.skins.iter(), what, "skin")?;
         for graph in self.graphs.iter() {
+            if self.is_catalog_asset(ReferenceKind::Graph, &graph.id) {
+                continue;
+            }
             graph
                 .asset
                 .validate(self)
@@ -32,24 +36,45 @@ impl Scene {
         }
 
         for image in self.images.iter() {
+            if self.is_catalog_asset(ReferenceKind::Image, &image.id) {
+                continue;
+            }
             image_rule(self, image, what)?;
         }
         for sound in self.sounds.iter() {
+            if self.is_catalog_asset(ReferenceKind::Sound, &sound.id) {
+                continue;
+            }
             sound_rule(self, sound, what)?;
         }
         for environment in self.environments.iter() {
+            if self.is_catalog_asset(ReferenceKind::Environment, &environment.id) {
+                continue;
+            }
             environment_rule(self, environment, what)?;
         }
         for skin in self.skins.iter() {
+            if self.is_catalog_asset(ReferenceKind::Skin, &skin.id) {
+                continue;
+            }
             skin_rule(self, skin, what)?;
         }
         for animation in self.animations.iter() {
+            if self.is_catalog_asset(ReferenceKind::Animation, &animation.id) {
+                continue;
+            }
             animation_rule(self, animation, what)?;
         }
         for mesh in self.meshes.iter() {
+            if self.is_catalog_asset(ReferenceKind::Mesh, &mesh.id) {
+                continue;
+            }
             mesh_rule(self, mesh, what)?;
         }
         for material in self.materials.iter() {
+            if self.is_catalog_asset(ReferenceKind::Material, &material.id) {
+                continue;
+            }
             material_rule(self, material, what)?;
         }
         for node in self.nodes.iter() {

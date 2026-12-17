@@ -16,6 +16,7 @@ const VISUAL: [ReferenceKind; 8] = [
 pub struct Changed {
     entries: BTreeMap<ReferenceKind, BTreeSet<String>>,
     pub(crate) views: bool,
+    pub(crate) catalog: bool,
 }
 
 impl Changed {
@@ -27,6 +28,10 @@ impl Changed {
         self.views
     }
 
+    pub fn catalog(&self) -> bool {
+        self.catalog
+    }
+
     pub fn insert(&mut self, kind: ReferenceKind, id: &str) {
         self.entries
             .entry(kind)
@@ -35,7 +40,7 @@ impl Changed {
     }
 
     pub fn any(&self) -> bool {
-        self.views || self.entries.values().any(|ids| !ids.is_empty())
+        self.views || self.catalog || self.entries.values().any(|ids| !ids.is_empty())
     }
 
     pub fn holds(&self, kind: ReferenceKind) -> bool {
@@ -66,6 +71,7 @@ impl Changed {
 
     pub fn extend(&mut self, other: &Changed) {
         self.views |= other.views;
+        self.catalog |= other.catalog;
         for (kind, ids) in &other.entries {
             let held = self.entries.entry(*kind).or_default();
             for id in ids {

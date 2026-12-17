@@ -62,11 +62,19 @@ impl SceneComponent for SkinRef {
         let data = assets.skin(self.skin.as_str(), node);
         let nodes = world
             .resource::<crate::install::NodeMap>()
-            .expect("a scene installs the nodes its skin joints name");
-        let joints = data
-            .joints()
-            .iter()
-            .map(|joint| (nodes.entity(joint.node().as_str()), joint.inverse_bind()));
+            .expect("a scene installs the nodes its skin joints name")
+            .clone();
+        let prefix = world
+            .get::<crate::node::SceneNode>(entity)
+            .and_then(|held| held.id.strip_suffix(node))
+            .map(str::to_owned)
+            .unwrap_or_default();
+        let joints = data.joints().iter().map(|joint| {
+            (
+                nodes.entity(&format!("{prefix}{}", joint.node().as_str())),
+                joint.inverse_bind(),
+            )
+        });
         world.insert(entity, Skin::new(self.skin.as_str(), joints));
         let anchor = world.get::<Parent>(entity).and_then(|parent| {
             let host = world.get::<crate::node::SceneNode>(parent.entity())?;

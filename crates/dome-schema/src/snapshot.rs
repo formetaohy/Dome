@@ -7,7 +7,7 @@ use dome_animation::Clip;
 use dome_audio::Source;
 use dome_physics::TriangleMesh;
 use dome_render::{CaptureProbe, Environment, Material, Mesh};
-use dome_scene::{NodeId, Scene, SkinData};
+use dome_scene::{NodeId, ReferenceKind, Scene, SkinData};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -18,7 +18,7 @@ pub(crate) struct SnapshotAssets {
     environments: HashMap<String, Environment>,
     captures: HashMap<String, Option<CaptureProbe>>,
     sounds: HashMap<String, Source>,
-    skins: HashMap<(String, String), SkinData>,
+    skins: HashMap<String, SkinData>,
     shapes: HashMap<String, Arc<TriangleMesh>>,
     animations: HashMap<String, Arc<Clip>>,
 }
@@ -57,9 +57,8 @@ impl SnapshotAssets {
             }
             if let Some(component) = node.component::<SkinRef>() {
                 let id = component.skin.as_str();
-                let key = (String::from(id), node.id.clone());
                 skins
-                    .entry(key)
+                    .entry(String::from(id))
                     .or_insert_with(|| assets.skin(id, node.id.as_str()));
             }
             if let Some(component) = node.component::<ColliderRef>()
@@ -73,6 +72,20 @@ impl SnapshotAssets {
                 shapes
                     .entry(String::from(id))
                     .or_insert_with(|| assets.mesh_shape(id));
+            }
+        }
+        for entry in scene.sounds() {
+            if scene.is_catalog_asset(ReferenceKind::Sound, &entry.id) {
+                sounds
+                    .entry(entry.id.clone())
+                    .or_insert_with(|| assets.sound(&entry.id));
+            }
+        }
+        for entry in scene.skins() {
+            if scene.is_catalog_asset(ReferenceKind::Skin, &entry.id) {
+                skins
+                    .entry(entry.id.clone())
+                    .or_insert_with(|| assets.skin(&entry.id, &entry.id));
             }
         }
         let animations = scene
@@ -124,11 +137,11 @@ impl Assets for SnapshotAssets {
             .unwrap_or_else(|| panic!("the scene holds no material {id}"))
     }
 
-    fn skin(&self, id: &str, node: &str) -> SkinData {
+    fn skin(&self, id: &str, _node: &str) -> SkinData {
         self.skins
-            .get(&(String::from(id), String::from(node)))
+            .get(id)
             .cloned()
-            .unwrap_or_else(|| panic!("the assets hold no skin {id} for node {node}"))
+            .unwrap_or_else(|| panic!("the assets hold no skin {id}"))
     }
 
     fn animation(&self, id: &str, _targets: &[NodeId]) -> Arc<Clip> {

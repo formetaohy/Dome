@@ -3,6 +3,7 @@ use dome_gltf::{Model, ModelSources};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -47,7 +48,40 @@ impl Sources {
             self.content.insert(path.to_path_buf(), Ok(digest));
             return Ok(digest);
         }
-        self.read(path).map(|(digest, _)| digest)
+        let mut file = match fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) => {
+                let message = format!(
+                    "the asset source {} reads no bytes: {error}",
+                    path.display(),
+                );
+                self.content
+                    .insert(path.to_path_buf(), Err(message.clone()));
+                return Err(message);
+            }
+        };
+        let mut builder = crate::digest::Digest::builder();
+        let mut block = [0u8; 64 << 10];
+        loop {
+            let held = match file.read(&mut block) {
+                Ok(0) => break,
+                Ok(held) => held,
+                Err(error) => {
+                    let message = format!(
+                        "the asset source {} reads no bytes: {error}",
+                        path.display(),
+                    );
+                    self.content
+                        .insert(path.to_path_buf(), Err(message.clone()));
+                    return Err(message);
+                }
+            };
+            builder.bytes(&block[..held]);
+        }
+        let digest = builder.finish();
+        self.files.entry(path.to_path_buf()).or_default().digest = Some(digest);
+        self.content.insert(path.to_path_buf(), Ok(digest));
+        Ok(digest)
     }
 
     pub fn read(&mut self, path: &Path) -> Result<(Digest, Arc<[u8]>), String> {

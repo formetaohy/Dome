@@ -14,7 +14,7 @@ use crate::sound::SoundEntry;
 use crate::value::Value;
 use dome_gltf::Cancel;
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -63,6 +63,9 @@ impl Loader {
             .expand_nodes(scene.nodes().iter().cloned().collect())?;
         scene.replace_nodes(nodes);
         self.pose_meshes(&mut scene, what)?;
+        if !scene.is_prefab() {
+            self.catalog(&mut scene, what)?;
+        }
         self.cancel.check(what)?;
         scene.validate(what)?;
         Ok(scene)
@@ -89,6 +92,48 @@ impl Loader {
 
     fn clear_models(&mut self) {
         self.models.clear();
+    }
+
+    fn catalog(&mut self, scene: &mut Scene, what: &str) -> Result<(), String> {
+        let mut keys = self.cache.keys().cloned().collect::<BTreeSet<_>>();
+        let folder = self.root.join(crate::folder::Folder::Prefab.name());
+        let mut pending = vec![folder];
+        while let Some(at) = pending.pop() {
+            let Ok(entries) = fs::read_dir(&at) else {
+                continue;
+            };
+            for entry in entries {
+                let entry =
+                    entry.map_err(|error| format!("{what} reads the prefab folder: {error}"))?;
+                let path = entry.path();
+                if path.is_dir() {
+                    pending.push(path);
+                    continue;
+                }
+                if !path.is_file() {
+                    continue;
+                }
+                let relative = path
+                    .strip_prefix(&self.root)
+                    .map_err(|_| format!("{what} reads {} outside its root", path.display()))?;
+                keys.insert(crate::folder::relative_path(&relative.to_string_lossy()));
+            }
+        }
+        let mut catalog = BTreeMap::new();
+        for key in keys {
+            self.cancel.check(what)?;
+            let template = self
+                .load(&key, what)
+                .map_err(|error| format!("{what}: {error}"))?;
+            claim_catalog(scene, &key, &template)?;
+            scene.add_prefab(&key);
+            for nested in template.prefabs() {
+                scene.add_prefab(nested);
+            }
+            catalog.insert(key, Arc::new(template));
+        }
+        scene.catalog = Arc::new(catalog);
+        Ok(())
     }
 
     fn pose_meshes(&mut self, scene: &mut Scene, what: &str) -> Result<(), String> {
@@ -699,6 +744,101 @@ fn import(scene: &mut Scene, template: &Scene, key: &Path, scope: &str) -> Resul
     Ok(())
 }
 
+fn claim_catalog(scene: &mut Scene, key: &Path, template: &Scene) -> Result<(), String> {
+    for entry in template.images() {
+        claim_catalog_entry::<ImageEntry>(
+            scene,
+            template,
+            key,
+            ReferenceKind::Image,
+            entry.clone(),
+        )?;
+    }
+    for entry in template.sounds() {
+        claim_catalog_entry::<SoundEntry>(
+            scene,
+            template,
+            key,
+            ReferenceKind::Sound,
+            entry.clone(),
+        )?;
+    }
+    for entry in template.environments() {
+        claim_catalog_entry::<crate::environment::EnvironmentEntry>(
+            scene,
+            template,
+            key,
+            ReferenceKind::Environment,
+            entry.clone(),
+        )?;
+    }
+    for entry in template.models() {
+        claim_catalog_entry::<ModelEntry>(
+            scene,
+            template,
+            key,
+            ReferenceKind::Model,
+            entry.clone(),
+        )?;
+    }
+    for entry in template.meshes() {
+        claim_catalog_entry::<MeshEntry>(scene, template, key, ReferenceKind::Mesh, entry.clone())?;
+    }
+    for entry in template.materials() {
+        claim_catalog_entry::<MaterialEntry>(
+            scene,
+            template,
+            key,
+            ReferenceKind::Material,
+            entry.clone(),
+        )?;
+    }
+    for entry in template.skins() {
+        claim_catalog_entry::<SkinEntry>(scene, template, key, ReferenceKind::Skin, entry.clone())?;
+    }
+    for entry in template.animations() {
+        claim_catalog_entry::<AnimationEntry>(
+            scene,
+            template,
+            key,
+            ReferenceKind::Animation,
+            entry.clone(),
+        )?;
+    }
+    for entry in template.graphs() {
+        claim_catalog_entry::<GraphEntry>(
+            scene,
+            template,
+            key,
+            ReferenceKind::Graph,
+            entry.clone(),
+        )?;
+    }
+    Ok(())
+}
+
+fn claim_catalog_entry<A: Entry>(
+    scene: &mut Scene,
+    template: &Scene,
+    key: &Path,
+    kind: ReferenceKind,
+    entry: A,
+) -> Result<(), String> {
+    let id = String::from(entry.id());
+    let catalog = !scene.holds_reference(kind, &id);
+    let source = template
+        .asset_owner(kind, &id)
+        .map_or_else(|| key.to_path_buf(), Path::to_path_buf);
+    scene
+        .claim::<A>(kind, &source, entry)
+        .map_err(|error| format!("the prefab {} {error}", key.display()))?;
+    scene.declare(key, kind, &id);
+    if catalog {
+        Arc::make_mut(&mut scene.catalog_assets).insert((kind, id));
+    }
+    Ok(())
+}
+
 fn claim<A: Entry>(
     scene: &mut Scene,
     template: &Scene,
@@ -758,7 +898,8 @@ impl SceneCache {
                 .map_err(|error| format!("the scene {} reads no text: {error}", path.display()))?;
             let mut loader = Loader::with_cancel(root, schema, cancel.clone());
             let raw = loader.parse_document(&text, &what)?;
-            let scene = loader.expand_document(raw.clone(), &what)?;
+            let mut scene = loader.expand_document(raw.clone(), &what)?;
+            scene.revision = crate::revision::next();
             self.loader = Some(loader);
             self.source = Some(CachedScene {
                 path: path.to_path_buf(),
@@ -813,7 +954,8 @@ impl SceneCache {
                 .raw
                 .clone()
         };
-        let scene = loader.expand_document(raw.clone(), &what)?;
+        let mut scene = loader.expand_document(raw.clone(), &what)?;
+        scene.revision = crate::revision::next();
         if scene_changed {
             self.source = Some(CachedScene {
                 path: path.to_path_buf(),
@@ -1017,6 +1159,53 @@ mod tests {
             translation(&scene, "outer_holder_arm"),
             Vec3::new(0.0, 4.0, 0.0)
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scene_cache_catalogs_prefabs_and_reloads_changed_versions() {
+        let root = root("catalog");
+        let scene_path = root.join("scenes/main.scene.toml");
+        let prefab_path = root.join("prefabs/unit.toml");
+        fs::write(
+            &prefab_path,
+            prefab("[[nodes]]\nid = \"body\"\ntransform = { translation = [1.0, 0.0, 0.0] }\n"),
+        )
+        .unwrap();
+        fs::write(&scene_path, format!("{HEADER}[[nodes]]\nid = \"main\"\n")).unwrap();
+        let cancel = Cancel::default();
+        let schema = schema();
+        let mut cache = SceneCache::new();
+        let scene = cache
+            .load(&scene_path, &root, Arc::clone(&schema), &cancel, &[])
+            .expect("the scene loads");
+        let key = PathBuf::from("prefabs/unit.toml");
+        let first = scene
+            .prefab_scene(&key)
+            .expect("the catalog loads the prefab");
+        assert_eq!(translation(&first, "body"), Vec3::new(1.0, 0.0, 0.0));
+        let first_revision = first.revision();
+        fs::write(
+            &prefab_path,
+            prefab("[[nodes]]\nid = \"body\"\ntransform = { translation = [4.0, 0.0, 0.0] }\n"),
+        )
+        .unwrap();
+        let updated = cache
+            .load(
+                &scene_path,
+                &root,
+                Arc::clone(&schema),
+                &cancel,
+                std::slice::from_ref(&prefab_path),
+            )
+            .expect("the changed prefab reloads");
+        let second = updated
+            .prefab_scene(&key)
+            .expect("the catalog keeps the prefab");
+        assert_eq!(translation(&second, "body"), Vec3::new(4.0, 0.0, 0.0));
+        assert_ne!(second.revision(), first_revision);
+        assert!(updated.diff(&scene).any());
+        assert!(updated.diff(&scene).catalog());
         let _ = fs::remove_dir_all(&root);
     }
 
