@@ -34,6 +34,8 @@ impl Project {
         }
         let manifest = Manifest {
             name: String::from(name),
+            script_instructions: None,
+            script_timeout_ms: None,
         };
         write(&root.join(MANIFEST), &manifest.write())?;
         starter::scaffold(&root)?;
@@ -90,6 +92,14 @@ impl Project {
 
     pub fn scripts(&self) -> PathBuf {
         self.folder(Folder::Script)
+    }
+
+    pub fn script_instructions(&self) -> Option<usize> {
+        self.manifest.script_instructions
+    }
+
+    pub fn script_timeout_ms(&self) -> Option<u64> {
+        self.manifest.script_timeout_ms
     }
 }
 

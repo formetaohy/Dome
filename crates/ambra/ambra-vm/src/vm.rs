@@ -1,12 +1,12 @@
 use crate::context::Context;
 use crate::journal::Journal;
+use crate::limits::{Budget, Limits};
 use crate::trap::Trap;
 use crate::value::Value;
 use ambra_bytecode::Module;
 use dome_ecs::Entity;
 
 pub(crate) const MAXIMUM_DEPTH: usize = 256;
-pub(crate) const INSTRUCTION_BUDGET: usize = 4 << 20;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Frame {
@@ -107,7 +107,24 @@ impl Vm {
         arguments: &[Value],
         context: &mut dyn Context,
     ) -> Result<Value, Trap> {
-        match self.invoke(module, function, arguments, context)? {
+        self.call_with(
+            module,
+            function,
+            arguments,
+            context,
+            &mut Budget::new(Limits::default()),
+        )
+    }
+
+    pub fn call_with(
+        &mut self,
+        module: &Module,
+        function: u32,
+        arguments: &[Value],
+        context: &mut dyn Context,
+        budget: &mut Budget,
+    ) -> Result<Value, Trap> {
+        match self.invoke(module, function, arguments, context, budget)? {
             Outcome::Returned(value) => Ok(value),
             Outcome::Stopped => Err(Trap::new(format!(
                 "the ambra function {} stops where its caller awaits a value",
@@ -122,7 +139,23 @@ impl Vm {
         function: u32,
         context: &mut dyn Context,
     ) -> Result<(), Trap> {
-        self.call(module, function, &[], context).map(|_| ())
+        self.boot_with(
+            module,
+            function,
+            context,
+            &mut Budget::new(Limits::default()),
+        )
+    }
+
+    pub fn boot_with(
+        &mut self,
+        module: &Module,
+        function: u32,
+        context: &mut dyn Context,
+        budget: &mut Budget,
+    ) -> Result<(), Trap> {
+        self.call_with(module, function, &[], context, budget)
+            .map(|_| ())
     }
 
     pub fn run(
@@ -133,6 +166,25 @@ impl Vm {
         components: &[u32],
         context: &mut dyn Context,
     ) -> Result<RunOutcome, Trap> {
+        self.run_with(
+            module,
+            function,
+            entity,
+            components,
+            context,
+            &mut Budget::new(Limits::default()),
+        )
+    }
+
+    pub fn run_with(
+        &mut self,
+        module: &Module,
+        function: u32,
+        entity: Option<Entity>,
+        components: &[u32],
+        context: &mut dyn Context,
+        budget: &mut Budget,
+    ) -> Result<RunOutcome, Trap> {
         self.enter(module, function);
         if let Some(entity) = entity {
             self.stack.push(Value::Entity(entity));
@@ -141,7 +193,7 @@ impl Vm {
             self.stack.push(Value::Component(*row));
         }
         self.start(module, function);
-        let outcome = self.execute(module, context);
+        let outcome = self.execute(module, context, budget);
         match self.settle(outcome)? {
             Outcome::Returned(_) => Ok(RunOutcome::Completed),
             Outcome::Stopped => Ok(RunOutcome::Stopped),
@@ -154,11 +206,12 @@ impl Vm {
         function: u32,
         arguments: &[Value],
         context: &mut dyn Context,
+        budget: &mut Budget,
     ) -> Result<Outcome, Trap> {
         self.enter(module, function);
         self.stack.extend_from_slice(arguments);
         self.start(module, function);
-        let outcome = self.execute(module, context);
+        let outcome = self.execute(module, context, budget);
         self.settle(outcome)
     }
 

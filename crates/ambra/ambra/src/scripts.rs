@@ -6,7 +6,7 @@ use crate::query::Matches;
 use crate::runner::Runner;
 use crate::state::{ScriptState, ScriptValue};
 use ambra_bytecode::{GlobalType, Kind, Module, Phase};
-use ambra_vm::{RunOutcome, Savepoint, Trap, Value, Vm};
+use ambra_vm::{Budget, Limits, RunOutcome, Savepoint, Trap, Value, Vm};
 use dome_ecs::{Dynamic, Layout, World};
 use std::path::Path;
 
@@ -23,6 +23,7 @@ pub struct Scripts {
     hosts: Hosts,
     matches: Matches,
     effects: Effects,
+    limits: Limits,
 }
 
 pub fn reset(world: &mut World) {
@@ -41,11 +42,23 @@ pub fn reset(world: &mut World) {
 
 impl Scripts {
     pub fn load(root: &Path, hosts: Hosts) -> Result<Self, ScriptError> {
+        Self::load_with_limits(root, hosts, Limits::default())
+    }
+
+    pub fn load_with_limits(
+        root: &Path,
+        hosts: Hosts,
+        limits: Limits,
+    ) -> Result<Self, ScriptError> {
         let module = crate::compile_folder(root, &hosts)?;
-        Ok(Self::new(module, hosts))
+        Ok(Self::with_limits(module, hosts, limits))
     }
 
     pub fn new(module: Module, hosts: Hosts) -> Self {
+        Self::with_limits(module, hosts, Limits::default())
+    }
+
+    pub fn with_limits(module: Module, hosts: Hosts, limits: Limits) -> Self {
         let vm = Vm::new(&module);
         let layout = module
             .components
@@ -66,7 +79,16 @@ impl Scripts {
             hosts,
             matches: Matches::new(),
             effects: Effects::new(),
+            limits,
         }
+    }
+
+    pub fn limits(&self) -> Limits {
+        self.limits
+    }
+
+    pub fn set_limits(&mut self, limits: Limits) {
+        self.limits = limits;
     }
 
     pub fn module(&self) -> &Module {
@@ -102,12 +124,15 @@ impl Scripts {
         };
         let savepoint = self.vm.savepoint();
         let outcome = {
+            let mut budget = Budget::new(self.limits);
             let mut runner = Runner {
                 world,
                 hosts: &mut self.hosts,
                 effects: &mut self.effects,
+                phase: Phase::Update,
             };
-            self.vm.boot(&self.module, function, &mut runner)
+            self.vm
+                .boot_with(&self.module, function, &mut runner, &mut budget)
         };
         let outcome = match self.settle(world, savepoint, outcome) {
             Ok(()) => Ok(()),
@@ -208,7 +233,7 @@ impl Scripts {
 
     pub fn update(&mut self, world: &mut World) -> Result<(), Trap> {
         ensure_events(world);
-        let events = self.dispatch_events(world);
+        let events = self.dispatch_events(world, Phase::Update);
         let phase = self.phase(world, Phase::Update);
         match (events, phase) {
             (Err(trap), _) => Err(trap),
@@ -218,30 +243,43 @@ impl Scripts {
 
     pub fn fixed(&mut self, world: &mut World) -> Result<(), Trap> {
         ensure_events(world);
-        self.phase(world, Phase::Fixed)
+        let events = self.dispatch_events(world, Phase::Fixed);
+        let phase = self.phase(world, Phase::Fixed);
+        match (events, phase) {
+            (Err(trap), _) => Err(trap),
+            (Ok(()), result) => result,
+        }
     }
 
-    fn dispatch_events(&mut self, world: &mut World) -> Result<(), Trap> {
-        let mut fault = None;
-        while let Some(event) = world
+    fn dispatch_events(&mut self, world: &mut World, phase: Phase) -> Result<(), Trap> {
+        let pending = world
             .resource::<ScriptEvents>()
-            .and_then(|events| events.front().cloned())
-        {
+            .expect("an application keeps its script events")
+            .len_in(phase);
+        let mut fault = None;
+        for _ in 0..pending {
+            let Some(event) = world
+                .resource::<ScriptEvents>()
+                .and_then(|events| events.front_in(phase).cloned())
+            else {
+                break;
+            };
             let handlers = self
                 .module
                 .events
                 .iter()
-                .filter(|handler| handler.name == event.name)
+                .filter(|handler| handler.name == event.name && handler.phase == phase)
                 .map(|handler| (handler.function, handler.params.clone()))
                 .collect::<Vec<_>>();
             if handlers.is_empty() {
                 world
                     .resource_mut::<ScriptEvents>()
                     .expect("an application keeps its script events")
-                    .pop_front();
+                    .pop_front_in(phase);
                 continue;
             }
             let savepoint = self.vm.savepoint();
+            let mut budget = Budget::new(self.limits);
             let outcome = (|| -> Result<(), Trap> {
                 let arguments = event
                     .args
@@ -254,9 +292,15 @@ impl Scripts {
                         world,
                         hosts: &mut self.hosts,
                         effects: &mut self.effects,
+                        phase,
                     };
-                    self.vm
-                        .call(&self.module, *function, &arguments, &mut runner)?;
+                    self.vm.call_with(
+                        &self.module,
+                        *function,
+                        &arguments,
+                        &mut runner,
+                        &mut budget,
+                    )?;
                 }
                 Ok(())
             })();
@@ -265,7 +309,7 @@ impl Scripts {
                     world
                         .resource_mut::<ScriptEvents>()
                         .expect("an application keeps its script events")
-                        .pop_front();
+                        .pop_front_in(phase);
                 }
                 Err(trap) => {
                     fault = Some(trap);
@@ -295,24 +339,30 @@ impl Scripts {
                 .collect(world, &self.module.systems[index].components);
             let savepoint = self.vm.savepoint();
             let outcome = {
+                let mut budget = Budget::new(self.limits);
                 let mut runner = Runner {
                     world,
                     hosts: &mut self.hosts,
                     effects: &mut self.effects,
+                    phase,
                 };
                 if width == 0 {
                     self.vm
-                        .run(&self.module, function, None, &[], &mut runner)
+                        .run_with(&self.module, function, None, &[], &mut runner, &mut budget)
                         .map(|_| ())
                 } else {
                     let mut outcome = Ok(());
                     for at in 0..self.matches.len() {
                         let entity = self.matches.entity(at);
                         let rows = self.matches.rows(at);
-                        match self
-                            .vm
-                            .run(&self.module, function, Some(entity), rows, &mut runner)
-                        {
+                        match self.vm.run_with(
+                            &self.module,
+                            function,
+                            Some(entity),
+                            rows,
+                            &mut runner,
+                            &mut budget,
+                        ) {
                             Ok(RunOutcome::Stopped) => break,
                             Ok(RunOutcome::Completed) => {}
                             Err(trap) => {

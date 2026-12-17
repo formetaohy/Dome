@@ -23,7 +23,7 @@ use dome_audio::Source;
 use dome_image::{ColorSpace, DecodeLimit, Spaces};
 use dome_render::CookedMesh;
 use dome_scene::EnvironmentSource;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, mpsc};
@@ -1213,6 +1213,7 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Sources, BTreeSet<std::path::PathBuf
     for id in &removed.graphs {
         changes.remove(AssetKey::Graph(id.clone()));
     }
+    changes.prefabs = prefab_dependencies(scene);
     let manifest = Manifest {
         scene: Arc::clone(&job.scene),
         dependencies: changes,
@@ -1227,6 +1228,21 @@ fn scan(job: &Job) -> (Manifest, Vec<Work>, Sources, BTreeSet<std::path::PathBuf
         faults,
     };
     (manifest, work, sources, files)
+}
+
+fn prefab_dependencies(
+    scene: &dome_scene::Scene,
+) -> BTreeMap<std::path::PathBuf, BTreeSet<AssetKey>> {
+    let mut edges: BTreeMap<std::path::PathBuf, BTreeSet<AssetKey>> = BTreeMap::new();
+    for (prefab, assets) in scene.prefab_declarations() {
+        let file = scene.root().join(prefab);
+        for (kind, id) in assets {
+            if let Some(key) = AssetKey::from_kind(*kind, id) {
+                edges.entry(file.clone()).or_default().insert(key);
+            }
+        }
+    }
+    edges
 }
 
 fn scan_incremental(
@@ -1768,6 +1784,7 @@ fn scan_incremental(
         });
     }
 
+    changes.prefabs = prefab_dependencies(scene);
     let manifest = Manifest {
         scene: Arc::clone(&job.scene),
         dependencies: changes,
@@ -2305,6 +2322,100 @@ camera = { vertical_fov = 60.0, near = 0.1, far = 1000.0 }
             !graph_manifest.changed_graphs.contains("hero_graph"),
             "an unchanged graph keeps its ledger fingerprint"
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prefab_file_edges_rebuild_only_assets_the_prefab_declares() {
+        let root = std::env::temp_dir().join(format!("dome-prefab-scan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("assets")).unwrap();
+        fs::create_dir_all(root.join("scenes")).unwrap();
+        fs::create_dir_all(root.join("prefabs")).unwrap();
+        fs::write(root.join("assets/model.gltf"), MODEL).unwrap();
+        fs::write(
+            root.join("assets/embedded.png"),
+            dome_image::encode(1, 1, &[255, 0, 0, 255]),
+        )
+        .unwrap();
+        fs::write(
+            root.join("assets/b.png"),
+            dome_image::encode(1, 1, &[0, 255, 0, 255]),
+        )
+        .unwrap();
+        let prefab_path = root.join("prefabs/unit.prefab.toml");
+        fs::write(&prefab_path, PREFAB).unwrap();
+        let scene_path = root.join("scenes/main.scene.toml");
+        fs::write(&scene_path, PREFAB_SCENE).unwrap();
+        let scene = Arc::new(
+            dome_scene::Scene::load(&scene_path, &root, Arc::new(Registry::default())).unwrap(),
+        );
+        let declared = scene.prefab_declarations();
+        assert!(
+            declared.contains_key(std::path::Path::new("prefabs/unit.prefab.toml")),
+            "{declared:?}"
+        );
+        let mut initial = job(Arc::clone(&scene), Ledger::default(), Sources::new());
+        initial.mode = JobMode::Scan;
+        let (manifest, _, mut sources, _) = scan(&initial);
+        let faults: Vec<String> = manifest.faults.iter().map(ToString::to_string).collect();
+        assert!(faults.is_empty(), "{faults:?}");
+        let mut graph = DependencyGraph::default();
+        graph.apply(manifest.dependencies.clone());
+        let mut ledger = manifest.ledger.clone();
+        complete_ledger(&mut ledger);
+        let dirty = vec![prefab_path.clone()];
+        assert!(graph.knows(&prefab_path));
+        let seeds = graph.file_assets(&dirty);
+        for key in [
+            AssetKey::Model(String::from("m")),
+            AssetKey::Image(String::from("tex")),
+            AssetKey::Mesh(String::from("shape")),
+            AssetKey::Material(String::from("mat")),
+            AssetKey::Animation(String::from("hero_anim")),
+            AssetKey::Graph(String::from("hero_graph")),
+        ] {
+            assert!(seeds.contains(&key), "{key:?}");
+        }
+        assert!(!seeds.contains(&AssetKey::Image(String::from("other"))));
+        let affected = graph.closure(seeds);
+        assert!(affected.contains(&AssetKey::Material(String::from("mat"))));
+        assert!(!affected.contains(&AssetKey::Image(String::from("other"))));
+        let changed_prefab = PREFAB.replace("roughness = 0.6", "roughness = 0.5");
+        fs::write(&prefab_path, &changed_prefab).unwrap();
+        let path = scene_path.clone();
+        let fresh =
+            Arc::new(dome_scene::Scene::load(&path, &root, Arc::new(Registry::default())).unwrap());
+        let difference = scene.diff(&fresh);
+        assert!(
+            difference.touches(dome_scene::ReferenceKind::Material, "mat"),
+            "a prefab asset change reports its material"
+        );
+        assert!(
+            !difference.touches(dome_scene::ReferenceKind::Image, "other"),
+            "a prefab asset change leaves unrelated assets alone"
+        );
+        sources.invalidate(&dirty);
+        let mut changed = job(fresh, ledger, sources);
+        changed.mode = JobMode::Incremental(affected.clone());
+        let (incremental, work, _, _) = scan_incremental(&changed, &affected);
+        assert!(
+            work.iter()
+                .any(|held| matches!(held, Work::Image(image) if image.id == "tex"))
+        );
+        assert!(!work.iter().any(|held| match held {
+            Work::Image(image) => image.id == "other",
+            _ => false,
+        }));
+        assert!(
+            incremental
+                .materials
+                .iter()
+                .any(|item| item.entry.id == "mat" && !item.rebind)
+        );
+        assert!(incremental.removed.materials.is_empty());
+        let edges = graph.closure(graph.file_assets(&dirty));
+        assert_eq!(edges, affected);
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -1,3 +1,4 @@
+pub use ambra::Limits;
 use ambra::{
     EventValue, Hosts, Intrinsic, Keyword, Kind, ScriptEvents, Scripts, Trap, Type, Value,
 };
@@ -61,8 +62,20 @@ pub fn validate(root: &Path) -> Result<(), String> {
 }
 
 pub fn install(app: &mut App, root: &Path) -> Result<Faults, String> {
+    install_with_limits(app, root, ambra::Limits::default())
+}
+
+pub fn install_with_limits(
+    app: &mut App,
+    root: &Path,
+    limits: ambra::Limits,
+) -> Result<Faults, String> {
     let registry = app.registry();
-    let scripts = Rc::new(RefCell::new(load(root, hosts_with(&registry))?));
+    let scripts = Rc::new(RefCell::new(load_with_limits(
+        root,
+        hosts_with(&registry),
+        limits,
+    )?));
     let faults = Faults::default();
     let boot = Rc::clone(&scripts);
     let boot_faults = faults.clone();
@@ -76,6 +89,9 @@ pub fn install(app: &mut App, root: &Path) -> Result<Faults, String> {
         }
     });
     app.add_system(|world: &mut World| {
+        ingest_events(world);
+    });
+    app.add_fixed(|world: &mut World| {
         ingest_events(world);
     });
     let update = Rc::clone(&scripts);
@@ -100,7 +116,7 @@ pub fn install(app: &mut App, root: &Path) -> Result<Faults, String> {
         if !change.script {
             return;
         }
-        match Scripts::load(&folder, hosts_with(&reload_registry)) {
+        match Scripts::load_with_limits(&folder, hosts_with(&reload_registry), limits) {
             Ok(fresh) => {
                 reload_faults.clear_reported();
                 let outcome = reload.borrow_mut().replace(fresh, world);
@@ -115,8 +131,8 @@ pub fn install(app: &mut App, root: &Path) -> Result<Faults, String> {
     Ok(faults)
 }
 
-fn load(root: &Path, hosts: Hosts) -> Result<Scripts, String> {
-    Scripts::load(root, hosts)
+fn load_with_limits(root: &Path, hosts: Hosts, limits: ambra::Limits) -> Result<Scripts, String> {
+    Scripts::load_with_limits(root, hosts, limits)
         .map_err(|error| format!("the ambra scripts of {} check: {error}", root.display()))
 }
 
@@ -133,12 +149,12 @@ const PICK_PARAMS: &[Kind] = &[
 const PICK_MISS_PARAMS: &[Kind] = &[Kind::Text, Kind::Text, Kind::Int];
 const AUDIO_ENDED_PARAMS: &[Kind] = &[Kind::Entity];
 
-fn event_definitions() -> [(&'static str, &'static [Kind]); 4] {
+fn event_definitions() -> [(&'static str, &'static [ambra::Phase], &'static [Kind]); 4] {
     [
-        ("collision", COLLISION_PARAMS),
-        ("pick", PICK_PARAMS),
-        ("pick_miss", PICK_MISS_PARAMS),
-        ("audio_ended", AUDIO_ENDED_PARAMS),
+        ("collision", &[ambra::Phase::Fixed], COLLISION_PARAMS),
+        ("pick", &[ambra::Phase::Update], PICK_PARAMS),
+        ("pick_miss", &[ambra::Phase::Update], PICK_MISS_PARAMS),
+        ("audio_ended", &[ambra::Phase::Update], AUDIO_ENDED_PARAMS),
     ]
 }
 
@@ -153,7 +169,8 @@ fn ingest_events(world: &mut World) {
     let mut queue = world.remove_resource::<ScriptEvents>().unwrap_or_default();
     for event in pending {
         match event {
-            GameEvent::Collision(held) => queue.push(
+            GameEvent::Collision(held) => queue.push_in(
+                ambra::Phase::Fixed,
                 "collision",
                 vec![
                     EventValue::Entity(held.first),
@@ -166,7 +183,8 @@ fn ingest_events(world: &mut World) {
                 let source = Arc::from(pointer_source_name(held.source));
                 let phase = Arc::from(held.phase.name());
                 match held.pick {
-                    Pick::Hit(hit) => queue.push(
+                    Pick::Hit(hit) => queue.push_in(
+                        ambra::Phase::Update,
                         "pick",
                         vec![
                             EventValue::Text(source),
@@ -178,7 +196,8 @@ fn ingest_events(world: &mut World) {
                             EventValue::Vector(Vec3::new(hit.uv.x, hit.uv.y, 0.0)),
                         ],
                     ),
-                    Pick::Miss | Pick::Stale => queue.push(
+                    Pick::Miss | Pick::Stale => queue.push_in(
+                        ambra::Phase::Update,
                         "pick_miss",
                         vec![
                             EventValue::Text(source),
@@ -189,7 +208,11 @@ fn ingest_events(world: &mut World) {
                 }
             }
             GameEvent::AudioEnded(entity) => {
-                queue.push("audio_ended", vec![EventValue::Entity(entity)]);
+                queue.push_in(
+                    ambra::Phase::Update,
+                    "audio_ended",
+                    vec![EventValue::Entity(entity)],
+                );
             }
         }
     }
@@ -565,9 +588,23 @@ pub fn schema(registry: &Arc<Registry>) -> SchemaFragment {
         .collect::<Vec<_>>();
     let events = event_definitions()
         .into_iter()
-        .map(|(name, params)| {
+        .map(|(name, phases, params)| {
             Toml::object([
                 ("name", Toml::string(name)),
+                (
+                    "phases",
+                    Toml::array(
+                        phases
+                            .iter()
+                            .map(|phase| {
+                                Toml::string(match phase {
+                                    ambra::Phase::Fixed => "fixed",
+                                    ambra::Phase::Update => "update",
+                                })
+                            })
+                            .collect(),
+                    ),
+                ),
                 (
                     "params",
                     Toml::array(
@@ -820,8 +857,8 @@ pub fn hosts_with(registry: &Arc<Registry>) -> Hosts {
             },
         );
     add_runtime_hosts(&mut hosts, registry);
-    for (name, params) in event_definitions() {
-        hosts.event(name, params);
+    for (name, phases, params) in event_definitions() {
+        hosts.event_with_phases(name, phases, params);
     }
     add_property_hosts(&mut hosts, registry);
     add_input_hosts(&mut hosts);
@@ -1537,7 +1574,7 @@ mod tests {
     fn game_events_bridge_into_script_event_handlers() {
         let root = temp_scripts(
             "events",
-            "global collisions: int = 0;\nglobal misses: int = 0;\nglobal ended: int = 0;\n\nevent collision(first: entity, second: entity, phase: string, sensor: bool) {\n    collisions += 1;\n}\n\nevent pick_miss(source: string, phase: string, view: int) {\n    misses += 1;\n}\n\nevent audio_ended(who: entity) {\n    ended += 1;\n}\n\nschedule update {\n}\n",
+            "global collisions: int = 0;\nglobal misses: int = 0;\nglobal ended: int = 0;\n\nevent fixed collision(first: entity, second: entity, phase: string, sensor: bool) {\n    collisions += 1;\n}\n\nevent update pick_miss(source: string, phase: string, view: int) {\n    misses += 1;\n}\n\nevent update audio_ended(who: entity) {\n    ended += 1;\n}\n\nschedule update {\n}\n",
         );
         let registry = Arc::new(Registry::default());
         let hosts = hosts_with(&registry);
@@ -1583,7 +1620,12 @@ mod tests {
         assert_eq!(queued[2], EventValue::Text("begin".into()));
         assert_eq!(queued[3], EventValue::Bool(false));
         assert!(world.resource::<GameEvents>().unwrap().is_empty());
-        scripts.update(&mut world).expect("the handlers run");
+        scripts.fixed(&mut world).expect("the fixed handler runs");
+        assert_eq!(scripts.globals()[0], Value::Int(1));
+        assert_eq!(scripts.globals()[1], Value::Int(0));
+        assert_eq!(scripts.globals()[2], Value::Int(0));
+        assert_eq!(world.resource::<ScriptEvents>().unwrap().len(), 2);
+        scripts.update(&mut world).expect("the update handlers run");
         assert_eq!(scripts.globals()[0], Value::Int(1));
         assert_eq!(scripts.globals()[1], Value::Int(1));
         assert_eq!(scripts.globals()[2], Value::Int(1));
@@ -1612,6 +1654,27 @@ mod tests {
                 })
             }));
         }
+        let collision = events
+            .iter()
+            .find_map(|event| {
+                let fields = event.clone().object_fields("an event").ok()?;
+                let name = fields
+                    .iter()
+                    .find(|(name, _)| name == "name")
+                    .and_then(|(_, value)| value.clone().string_value("name").ok())?;
+                (name == "collision").then_some(fields)
+            })
+            .expect("the schema lists collision");
+        let phases = collision
+            .iter()
+            .find(|(name, _)| name == "phases")
+            .expect("collision declares its phases")
+            .1
+            .clone()
+            .array_items("phases")
+            .expect("phases list");
+        assert_eq!(phases.len(), 1);
+        assert_eq!(phases[0].clone().string_value("phase").unwrap(), "fixed");
         let _ = std::fs::remove_dir_all(&root);
     }
 

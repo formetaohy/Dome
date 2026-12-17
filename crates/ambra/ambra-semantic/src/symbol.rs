@@ -35,10 +35,11 @@ pub enum Intrinsic {
     Maximum,
     Normalize,
     Dot,
+    Emit,
 }
 
 impl Intrinsic {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Spawn,
         Self::Despawn,
         Self::Add,
@@ -59,6 +60,7 @@ impl Intrinsic {
         Self::Maximum,
         Self::Normalize,
         Self::Dot,
+        Self::Emit,
     ];
 
     pub fn named(name: &str) -> Option<Self> {
@@ -83,6 +85,7 @@ impl Intrinsic {
             "max" => Self::Maximum,
             "normalize" => Self::Normalize,
             "dot" => Self::Dot,
+            "emit" => Self::Emit,
             _ => return None,
         })
     }
@@ -109,6 +112,7 @@ impl Intrinsic {
             Self::Maximum => "max",
             Self::Normalize => "normalize",
             Self::Dot => "dot",
+            Self::Emit => "emit",
         }
     }
 }

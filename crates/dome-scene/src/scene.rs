@@ -190,6 +190,13 @@ impl Scene {
         self.owners.get(kind, id).map(|held| held.source.as_path())
     }
 
+    pub fn prefab_declarations(
+        &self,
+    ) -> &std::collections::BTreeMap<PathBuf, std::collections::BTreeSet<(ReferenceKind, String)>>
+    {
+        self.owners.declarations()
+    }
+
     pub fn images(&self) -> &[ImageEntry] {
         self.images.entries()
     }

@@ -15,12 +15,14 @@ pub struct HostSignature {
 pub struct EventSignature {
     pub name: String,
     pub params: Vec<Kind>,
+    pub phases: Vec<Phase>,
 }
 
 #[derive(Clone, Debug)]
 pub struct CheckedEvent {
     pub name: String,
     pub span: Span,
+    pub phase: Phase,
     pub params: Vec<Kind>,
     pub locals: u16,
 }

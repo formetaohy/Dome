@@ -1,7 +1,8 @@
 use crate::context::Context;
+use crate::limits::{Budget, Exhausted};
 use crate::trap::Trap;
 use crate::value::Value;
-use crate::vm::{Frame, INSTRUCTION_BUDGET, MAXIMUM_DEPTH, Outcome, Vm};
+use crate::vm::{Frame, MAXIMUM_DEPTH, Outcome, Vm};
 use ambra_bytecode::{Instruction, Module, Op};
 use dome_ecs::Entity;
 use dome_math::Vec3;
@@ -14,18 +15,21 @@ impl Vm {
         &mut self,
         module: &Module,
         context: &mut dyn Context,
+        budget: &mut Budget,
     ) -> Result<Outcome, Trap> {
-        let mut remaining = INSTRUCTION_BUDGET;
         loop {
-            if remaining == 0 {
+            if let Err(exhausted) = budget.spend() {
                 let frame = *self.frames.last().expect("an ambra frame executes");
-                return Err(fault(
-                    module,
-                    frame,
-                    format!("the call runs past its {INSTRUCTION_BUDGET} instruction budget"),
-                ));
+                let message = match exhausted {
+                    Exhausted::Instructions { limit } => {
+                        format!("the call runs past its {limit} instruction budget")
+                    }
+                    Exhausted::Timeout { timeout } => {
+                        format!("the call runs past its {timeout:?} timeout budget")
+                    }
+                };
+                return Err(fault(module, frame, message));
             }
-            remaining -= 1;
             let frame = *self.frames.last().expect("an ambra frame executes");
             let instruction = module.functions[frame.function as usize].code[frame.pc];
             self.frames.last_mut().expect("an ambra frame executes").pc += 1;
@@ -265,6 +269,19 @@ impl Vm {
                             trap.locate(&module.functions[frame.function as usize].name, frame.pc)
                         })?;
                     self.stack[dst] = value;
+                }
+                Op::EmitEvent => {
+                    let arity = instruction.high() as usize;
+                    let at = base + instruction.low() as usize;
+                    let name = match &module.constants[instruction.imm as usize] {
+                        ambra_bytecode::Constant::Text(name) => name,
+                        _ => panic!("an emitted event names its host event in text"),
+                    };
+                    context
+                        .emit(name, &self.stack[at..at + arity])
+                        .map_err(|trap| {
+                            trap.locate(&module.functions[frame.function as usize].name, frame.pc)
+                        })?;
                 }
                 Op::Return | Op::ReturnUnit => {
                     let value = if instruction.op == Op::Return {

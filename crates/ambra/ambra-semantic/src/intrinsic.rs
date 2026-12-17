@@ -120,6 +120,63 @@ impl Checker<'_> {
                 }
                 Type::FLOAT
             }
+            Intrinsic::Emit => {
+                self.intrinsic_count(intrinsic, arguments, 1, span)?;
+                let ExprKind::Call {
+                    callee,
+                    arguments: event_arguments,
+                } = &arguments[0].kind
+                else {
+                    return Err(
+                        self.error(arguments[0].span, "emit publishes the event call it names")
+                    );
+                };
+                let signature = self
+                    .event_signatures
+                    .get(&callee.name)
+                    .cloned()
+                    .ok_or_else(|| {
+                        self.error(
+                            callee.span,
+                            format!("the host declares no event {}", callee.name),
+                        )
+                    })?;
+                if event_arguments.len() != signature.params.len() {
+                    return Err(self.error(
+                        arguments[0].span,
+                        format!(
+                            "the event {} passes {} where its handler takes {}",
+                            callee.name,
+                            event_arguments.len(),
+                            signature.params.len(),
+                        ),
+                    ));
+                }
+                for (at, (argument, kind)) in
+                    event_arguments.iter().zip(&signature.params).enumerate()
+                {
+                    let checked = self.expr(argument, Some(Type::Value(*kind)))?;
+                    if checked != Type::Value(*kind) {
+                        return Err(self.error(
+                            argument.span,
+                            format!(
+                                "the event {} passes {} as argument {at} where {} belongs",
+                                callee.name,
+                                self.describe(checked),
+                                kind.name(),
+                            ),
+                        ));
+                    }
+                }
+                self.infos.insert(
+                    arguments[0].id,
+                    ExprInfo {
+                        ty: Type::VOID,
+                        symbol: Symbol::Intrinsic(intrinsic),
+                    },
+                );
+                Type::VOID
+            }
         };
         Ok((ty, Symbol::Intrinsic(intrinsic)))
     }

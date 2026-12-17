@@ -1,3 +1,5 @@
+use crate::event::{EventValue, ScriptEvent, ScriptEvents};
+use ambra_bytecode::Phase;
 use ambra_vm::Trap;
 use dome_ecs::{Entity, World, children};
 use std::collections::HashMap;
@@ -29,6 +31,7 @@ enum Undo {
 pub(crate) struct Effects {
     undo: Vec<Undo>,
     commands: Vec<Command>,
+    events: Vec<(Phase, ScriptEvent)>,
     dead: HashMap<Entity, ()>,
     present: HashMap<(Entity, u16), bool>,
 }
@@ -38,9 +41,15 @@ impl Effects {
         Self {
             undo: Vec::new(),
             commands: Vec::new(),
+            events: Vec::new(),
             dead: HashMap::new(),
             present: HashMap::new(),
         }
+    }
+
+    pub(crate) fn emit(&mut self, phase: Phase, name: String, arguments: Vec<EventValue>) {
+        self.events
+            .push((phase, ScriptEvent::new(phase, name, arguments)));
     }
 
     pub(crate) fn spawned(&mut self, entity: Entity) {
@@ -107,11 +116,21 @@ impl Effects {
             }
         }
         self.undo.clear();
+        let events = std::mem::take(&mut self.events);
+        if !events.is_empty() {
+            let queue = world
+                .resource_mut::<ScriptEvents>()
+                .expect("a script run installs the event queue it emits into");
+            for (phase, event) in events {
+                queue.push_in(phase, event.name, event.args);
+            }
+        }
         Ok(())
     }
 
     pub(crate) fn rollback(&mut self, world: &mut World) {
         self.commands.clear();
+        self.events.clear();
         for undo in self.undo.drain(..).rev() {
             match undo {
                 Undo::Spawned(entity) => {

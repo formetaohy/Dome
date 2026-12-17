@@ -61,6 +61,7 @@ impl Scene {
         entry: E,
     ) -> Result<(), String> {
         let id = String::from(entry.id());
+        Arc::make_mut(&mut self.owners).declare(source, kind, &id);
         if let Some(at) = E::held(self).index_of(&id) {
             if E::held(self)[at] == entry {
                 return Ok(());

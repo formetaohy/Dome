@@ -119,6 +119,7 @@ pub fn compile(program: &Program, checked: &Checked) -> Result<Module, Diagnosti
             )?);
             module.events.push(ambra_bytecode::Event {
                 name: event.name.clone(),
+                phase: event.phase,
                 function,
                 params: event.params.clone(),
             });

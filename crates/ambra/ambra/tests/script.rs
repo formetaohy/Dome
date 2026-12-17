@@ -22,6 +22,7 @@ fn hosts() -> (Hosts, Rc<RefCell<Vec<String>>>) {
         "collision",
         &[Kind::Entity, Kind::Entity, Kind::Text, Kind::Bool],
     );
+    hosts.event("pulse", &[Kind::Int]);
     (hosts, messages)
 }
 
@@ -995,7 +996,7 @@ component Spawned {
 
 global hits: int = 0;
 
-event collision(first: entity, second: entity, phase: string, sensor: bool) {
+event update collision(first: entity, second: entity, phase: string, sensor: bool) {
     hits += 1;
     if phase == "begin" && !sensor {
         let born = spawn();
@@ -1077,7 +1078,7 @@ component Mark {
 
 global attempts: int = 0;
 
-event collision(first: entity, second: entity, phase: string, sensor: bool) {
+event update collision(first: entity, second: entity, phase: string, sensor: bool) {
     attempts += 1;
     let born = spawn();
     add(born, Mark { value: 9 });
@@ -1173,7 +1174,7 @@ fn event_handlers_migrate_by_name_across_a_reload() {
     let old = r#"
 global hits: int = 0;
 
-event collision(first: entity, second: entity, phase: string, sensor: bool) {
+event update collision(first: entity, second: entity, phase: string, sensor: bool) {
     hits += 1;
 }
 
@@ -1188,7 +1189,7 @@ schedule update {
     let new = r#"
 global hits: int = 0;
 
-event collision(first: entity, second: entity, phase: string, sensor: bool) {
+event update collision(first: entity, second: entity, phase: string, sensor: bool) {
     hits += 10;
 }
 
@@ -1237,11 +1238,265 @@ schedule update {
 }
 
 #[test]
+fn event_handlers_subscribe_by_phase_and_filter_the_queue() {
+    let script = r#"
+global fixed_hits: int = 0;
+global update_hits: int = 0;
+
+event fixed collision(first: entity, second: entity, phase: string, sensor: bool) {
+    fixed_hits += 1;
+}
+
+event update collision(first: entity, second: entity, phase: string, sensor: bool) {
+    update_hits += 1;
+}
+
+schedule update {
+}
+
+schedule fixed {
+}
+"#;
+    let (hosts, _messages) = hosts();
+    let module = compile("phase.ama", script, &hosts).expect("the phased handlers check");
+    assert_eq!(module.events[0].phase, ambra::Phase::Fixed);
+    assert_eq!(module.events[1].phase, ambra::Phase::Update);
+    let mut scripts = Scripts::new(module, hosts);
+    let mut world = World::new();
+    scripts.boot(&mut world).expect("the script boots");
+    let entity = world.spawn();
+    let collision = || {
+        vec![
+            EventValue::Entity(entity),
+            EventValue::Entity(entity),
+            EventValue::Text("begin".into()),
+            EventValue::Bool(false),
+        ]
+    };
+    let queue = world.resource_mut::<ScriptEvents>().unwrap();
+    queue.push_in(ambra::Phase::Fixed, "collision", collision());
+    queue.push_in(ambra::Phase::Update, "collision", collision());
+    queue.push_in(
+        ambra::Phase::Update,
+        "audio_ended",
+        vec![EventValue::Entity(entity)],
+    );
+    scripts.update(&mut world).expect("the update phase runs");
+    assert_eq!(scripts.globals()[0], Value::Int(0));
+    assert_eq!(scripts.globals()[1], Value::Int(1));
+    assert_eq!(world.resource::<ScriptEvents>().unwrap().len(), 1);
+    assert_eq!(
+        world
+            .resource::<ScriptEvents>()
+            .unwrap()
+            .front()
+            .unwrap()
+            .name,
+        "collision"
+    );
+    scripts.fixed(&mut world).expect("the fixed phase runs");
+    assert_eq!(scripts.globals()[0], Value::Int(1));
+    assert_eq!(scripts.globals()[1], Value::Int(1));
+    assert!(world.resource::<ScriptEvents>().unwrap().is_empty());
+    let mut fixed_only = Hosts::new();
+    fixed_only.event_with_phases("collision", &[ambra::Phase::Fixed], &[]);
+    let error = compile("scope.ama", "event update collision() {\n}\n", &fixed_only)
+        .expect_err("an update handler rejects a fixed event");
+    assert!(
+        error.message().contains("dispatches in fixed, not update"),
+        "{}",
+        error.message()
+    );
+}
+
+#[test]
+fn scripts_emit_host_events_in_their_phase_and_roll_back_on_fault() {
+    let script = r#"
+global pulses: int = 0;
+global ticks: int = 0;
+
+event update pulse(amount: int) {
+    pulses += amount;
+}
+
+system send() {
+    ticks += 1;
+    if ticks == 1 {
+        emit(pulse(3));
+    }
+}
+
+schedule update {
+    send,
+}
+"#;
+    let (hosts, _messages) = hosts();
+    let module = compile("emit.ama", script, &hosts).expect("the emitting script checks");
+    let mut scripts = Scripts::new(module, hosts);
+    let mut world = World::new();
+    scripts.boot(&mut world).expect("the script boots");
+    scripts.update(&mut world).expect("the system emits");
+    assert_eq!(scripts.globals()[0], Value::Int(0));
+    assert_eq!(
+        world
+            .resource::<ScriptEvents>()
+            .unwrap()
+            .len_in(ambra::Phase::Update),
+        1
+    );
+    scripts.update(&mut world).expect("the event dispatches");
+    assert_eq!(scripts.globals()[0], Value::Int(3));
+    assert_eq!(scripts.globals()[1], Value::Int(2));
+    assert!(world.resource::<ScriptEvents>().unwrap().is_empty());
+    let faulty = r#"
+event update pulse(amount: int) {
+    emit(pulse(amount));
+}
+boot {
+    emit(pulse(7));
+    let zero = 0;
+    let bad = 1 / zero;
+}
+schedule update {
+}
+"#;
+    let (hosts, _) = self::hosts();
+    let module = compile("emit-fault.ama", faulty, &hosts).expect("the fault script checks");
+    let mut failing = Scripts::new(module, hosts);
+    let mut world = World::new();
+    assert!(failing.boot(&mut world).is_err());
+    assert!(
+        world.resource::<ScriptEvents>().unwrap().is_empty(),
+        "a trapped boot drops the event it emitted"
+    );
+    let handler = r#"
+event update pulse(amount: int) {
+    let zero = 0;
+    let bad = 1 / zero;
+}
+schedule update {
+}
+"#;
+    let (hosts, _) = self::hosts();
+    let module = compile("emit-handler.ama", handler, &hosts).expect("the handler checks");
+    let mut failing = Scripts::new(module, hosts);
+    let mut world = World::new();
+    failing.boot(&mut world).expect("the handler script boots");
+    world
+        .resource_mut::<ScriptEvents>()
+        .unwrap()
+        .push("pulse", vec![EventValue::Int(2)]);
+    assert!(failing.update(&mut world).is_err());
+    assert_eq!(
+        world
+            .resource::<ScriptEvents>()
+            .unwrap()
+            .len_in(ambra::Phase::Update),
+        1,
+        "a faulted handler keeps its event queued"
+    );
+    let (check_hosts, _) = self::hosts();
+    let error = compile(
+        "emit-error.ama",
+        "boot {\n    emit(pulse());\n}\n",
+        &check_hosts,
+    )
+    .expect_err("emit checks its event arguments");
+    assert!(
+        error
+            .message()
+            .contains("passes 0 where its handler takes 1"),
+        "{}",
+        error.message()
+    );
+    let (check_hosts, _) = self::hosts();
+    let error = compile(
+        "emit-unknown.ama",
+        "boot {\n    emit(missing());\n}\n",
+        &check_hosts,
+    )
+    .expect_err("emit checks its event name");
+    assert!(
+        error.message().contains("declares no event missing"),
+        "{}",
+        error.message()
+    );
+}
+
+#[test]
+fn script_limits_trap_and_roll_back_a_runaway_system() {
+    use ambra::{Limits, Phase};
+    use std::time::Duration;
+
+    let script = r#"
+global ticks: int = 0;
+
+system spin() {
+    ticks += 1;
+    while ticks > 0 {
+        ticks += 1;
+    }
+}
+
+schedule update {
+    spin,
+}
+"#;
+    let (hosts, _) = hosts();
+    let module = compile("limit.ama", script, &hosts).expect("the spinning script checks");
+    let limits = Limits::instructions(40);
+    let mut scripts = Scripts::with_limits(module, hosts, limits);
+    assert_eq!(scripts.limits(), limits);
+    let mut world = World::new();
+    scripts.boot(&mut world).expect("the script boots");
+    let trap = scripts
+        .update(&mut world)
+        .expect_err("the system runs past its instruction budget");
+    assert!(
+        trap.message().contains("40 instruction budget"),
+        "{}",
+        trap.message()
+    );
+    assert_eq!(scripts.globals()[0], Value::Int(0));
+    assert!(world.resource::<ScriptEvents>().unwrap().is_empty());
+    let (timeout_hosts, _) = self::hosts();
+    let module = compile("timeout.ama", script, &timeout_hosts).expect("the timeout script checks");
+    let mut scripts = Scripts::with_limits(
+        module,
+        timeout_hosts,
+        Limits::default().with_timeout(Duration::ZERO),
+    );
+    let mut world = World::new();
+    scripts.boot(&mut world).expect("the script boots");
+    let trap = scripts
+        .update(&mut world)
+        .expect_err("the system runs past its timeout budget");
+    assert!(
+        trap.message().contains("timeout budget"),
+        "{}",
+        trap.message()
+    );
+    assert_eq!(scripts.globals()[0], Value::Int(0));
+    let (phase_hosts, _) = self::hosts();
+    let module = compile("phase-limit.ama", script, &phase_hosts).expect("the event script checks");
+    let mut scripts = Scripts::with_limits(module, phase_hosts, Limits::instructions(40));
+    scripts.set_limits(Limits::instructions(400));
+    assert_eq!(scripts.limits().instructions, 400);
+    assert_eq!(
+        world
+            .resource::<ScriptEvents>()
+            .unwrap()
+            .len_in(Phase::Fixed),
+        0
+    );
+}
+
+#[test]
 fn event_handlers_require_a_host_signature() {
     let (hosts, _) = hosts();
     let error = compile(
         "unknown.ama",
-        "event missing() {\n}\n\nsystem tick() {\n}\n\nschedule update {\n    tick,\n}\n",
+        "event update missing() {\n}\n\nsystem tick() {\n}\n\nschedule update {\n    tick,\n}\n",
         &hosts,
     )
     .expect_err("an unknown event fails to check");
@@ -1252,7 +1507,7 @@ fn event_handlers_require_a_host_signature() {
     );
     let error = compile(
         "wrong.ama",
-        "event collision(first: entity) {\n}\n\nsystem tick() {\n}\n\nschedule update {\n    tick,\n}\n",
+        "event update collision(first: entity) {\n}\n\nsystem tick() {\n}\n\nschedule update {\n    tick,\n}\n",
         &hosts,
     )
     .expect_err("a mismatched handler fails to check");

@@ -64,6 +64,7 @@ pub struct System {
 #[derive(Clone, Debug)]
 pub struct Event {
     pub name: String,
+    pub phase: Phase,
     pub function: u32,
     pub params: Vec<Kind>,
 }

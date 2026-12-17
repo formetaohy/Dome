@@ -1,5 +1,5 @@
 use crate::effects::Effects;
-use ambra_bytecode::Kind;
+use ambra_bytecode::{Kind, Phase};
 use ambra_semantic::{EventSignature, HostSignature, Intrinsic, Type};
 use ambra_vm::{Trap, Value};
 use dome_ecs::{Component, Entity, World};
@@ -120,10 +120,32 @@ impl Hosts {
     }
 
     pub fn event(&mut self, name: &str, params: &[Kind]) -> &mut Self {
+        self.event_with_phases(name, &[Phase::Fixed, Phase::Update], params)
+    }
+
+    pub fn event_with_phases(
+        &mut self,
+        name: &str,
+        phases: &[Phase],
+        params: &[Kind],
+    ) -> &mut Self {
         self.holds_event_name(name);
+        assert!(
+            !phases.is_empty(),
+            "the host event {name} dispatches in at least one phase",
+        );
+        let mut unique = Vec::new();
+        for phase in phases {
+            assert!(
+                !unique.contains(phase),
+                "the host event {name} dispatches in the same phase twice",
+            );
+            unique.push(*phase);
+        }
         self.events.push(EventSignature {
             name: String::from(name),
             params: params.to_vec(),
+            phases: unique,
         });
         self
     }

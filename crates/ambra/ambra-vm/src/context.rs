@@ -18,4 +18,8 @@ pub trait Context {
     fn despawn(&mut self, entity: Entity);
 
     fn host(&mut self, function: u16, arguments: &[Value]) -> Result<Value, Trap>;
+
+    fn emit(&mut self, name: &str, _arguments: &[Value]) -> Result<(), Trap> {
+        panic!("the machine emits the event {name} where its context publishes none")
+    }
 }

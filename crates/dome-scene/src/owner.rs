@@ -1,6 +1,6 @@
 use crate::component::ReferenceKind;
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Owned {
@@ -13,6 +13,7 @@ pub(crate) struct Owned {
 pub(crate) struct Owners {
     entries: Vec<Owned>,
     index: HashMap<ReferenceKind, HashMap<String, usize>>,
+    declarations: BTreeMap<PathBuf, BTreeSet<(ReferenceKind, String)>>,
 }
 
 impl Owners {
@@ -24,11 +25,24 @@ impl Owners {
         &self.entries
     }
 
+    pub(crate) fn declarations(&self) -> &BTreeMap<PathBuf, BTreeSet<(ReferenceKind, String)>> {
+        &self.declarations
+    }
+
     pub(crate) fn get(&self, kind: ReferenceKind, id: &str) -> Option<&Owned> {
         self.index
             .get(&kind)
             .and_then(|held| held.get(id))
             .map(|at| &self.entries[*at])
+    }
+
+    pub(crate) fn declare(&mut self, source: &Path, kind: ReferenceKind, id: &str) {
+        if crate::folder::Folder::Prefab.holds(source) {
+            self.declarations
+                .entry(source.to_path_buf())
+                .or_default()
+                .insert((kind, String::from(id)));
+        }
     }
 
     pub(crate) fn insert(&mut self, owned: Owned) {
@@ -50,6 +64,6 @@ impl Owners {
 
 impl PartialEq for Owners {
     fn eq(&self, other: &Self) -> bool {
-        self.entries == other.entries
+        self.entries == other.entries && self.declarations == other.declarations
     }
 }

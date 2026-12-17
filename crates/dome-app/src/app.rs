@@ -968,6 +968,21 @@ impl App {
         fixed.add_parallel(dome_ecs::propagation_access(), |world| {
             world.propagate_step();
         });
+        fixed.add(|world: &mut World| {
+            let collisions = world
+                .resource_mut::<dome_physics::Collisions>()
+                .map(dome_physics::Collisions::take_events)
+                .unwrap_or_default();
+            if collisions.is_empty() {
+                return;
+            }
+            let events = world
+                .resource_mut::<GameEvents>()
+                .expect("an application keeps its game events");
+            for collision in collisions {
+                events.push(GameEvent::Collision(collision));
+            }
+        });
         let journal = Journal::new(fixed_step.duration());
         let replay = match config.replay.as_ref() {
             Some(path) => {
@@ -1522,18 +1537,6 @@ impl App {
         }
         if let Some(edges) = restore {
             self.world.insert_resource(edges);
-        }
-        let collisions = self
-            .world
-            .resource_mut::<dome_physics::Collisions>()
-            .map(dome_physics::Collisions::take_events)
-            .unwrap_or_default();
-        let events = self
-            .world
-            .resource_mut::<GameEvents>()
-            .expect("an application keeps its game events");
-        for collision in collisions {
-            events.push(GameEvent::Collision(collision));
         }
         self.update.run(&mut self.world);
         self.world

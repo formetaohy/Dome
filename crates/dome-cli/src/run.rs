@@ -9,6 +9,7 @@ use dome_project::Project;
 use dome_schema::Registry;
 use dome_toml::Toml;
 use std::process::ExitCode;
+use std::time::Duration;
 
 pub fn run(items: impl IntoIterator<Item = String>) -> ExitCode {
     match execute(parse(items.into_iter())) {
@@ -24,7 +25,19 @@ pub fn run(items: impl IntoIterator<Item = String>) -> ExitCode {
     }
 }
 
-fn schema_document() -> Toml {
+pub(crate) fn script_limits(project: &Project) -> ambra_engine::Limits {
+    let defaults = ambra_engine::Limits::default();
+    let instructions = project
+        .script_instructions()
+        .unwrap_or(defaults.instructions);
+    let timeout = project.script_timeout_ms().map(Duration::from_millis);
+    ambra_engine::Limits {
+        instructions,
+        timeout,
+    }
+}
+
+pub(crate) fn schema_document() -> Toml {
     let registry = std::sync::Arc::new(Registry::default());
     let ambra = ambra_engine::schema(&registry);
     registry.schema_with([
@@ -123,7 +136,10 @@ mod tests {
             field(&project, "format").string_value("format").unwrap(),
             "dome_project"
         );
-        assert_eq!(list(field(&project, "fields")), ["format", "name"]);
+        assert_eq!(
+            list(field(&project, "fields")),
+            ["format", "name", "script_instructions", "script_timeout_ms"]
+        );
         assert_eq!(list(field(&project, "required_fields")), ["format", "name"]);
         assert!(
             field(&project, "defaults")

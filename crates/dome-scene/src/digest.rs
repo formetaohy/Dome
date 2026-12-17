@@ -422,6 +422,15 @@ impl crate::owner::Owners {
             state.feed_text(&entry.id);
             feed_path(state, &entry.source);
         }
+        state.feed_u64(self.declarations().len() as u64);
+        for (source, assets) in self.declarations() {
+            feed_path(state, source);
+            state.feed_u64(assets.len() as u64);
+            for (kind, id) in assets {
+                state.feed_text(kind.name());
+                state.feed_text(id);
+            }
+        }
     }
 }
 

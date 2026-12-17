@@ -168,6 +168,12 @@ impl<'a> Parser<'a> {
 
     fn event_handler(&mut self) -> Result<EventHandlerDecl, Diagnostic> {
         let start = self.expect_keyword(Keyword::Event)?;
+        let phase = match self.peek_keyword() {
+            Some(Keyword::Update) => Phase::Update,
+            Some(Keyword::Fixed) => Phase::Fixed,
+            _ => return Err(self.error_here("an event handler names update or fixed")),
+        };
+        self.at += 1;
         let name = self.expect_name()?;
         self.expect(Punctuation::LeftParen)?;
         let mut params = Vec::new();
@@ -190,6 +196,7 @@ impl<'a> Parser<'a> {
         let body = self.block()?;
         Ok(EventHandlerDecl {
             span: self.span_pair(start, body.span),
+            phase,
             name,
             params,
             body,

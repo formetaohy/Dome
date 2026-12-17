@@ -12,6 +12,7 @@ pub(super) struct DependencyEntry {
 pub(super) struct DependencyChanges {
     pub(super) updated: BTreeMap<AssetKey, DependencyEntry>,
     pub(super) removed: BTreeSet<AssetKey>,
+    pub(super) prefabs: BTreeMap<PathBuf, BTreeSet<AssetKey>>,
 }
 
 impl DependencyChanges {
@@ -34,19 +35,23 @@ impl DependencyChanges {
 #[derive(Clone, Default)]
 pub(super) struct DependencyGraph {
     files: BTreeMap<PathBuf, BTreeSet<AssetKey>>,
+    prefabs: BTreeMap<PathBuf, BTreeSet<AssetKey>>,
     assets: BTreeMap<AssetKey, DependencyEntry>,
     dependents: BTreeMap<AssetKey, BTreeSet<AssetKey>>,
 }
 
 impl DependencyGraph {
     pub(super) fn knows(&self, path: &Path) -> bool {
-        self.files.contains_key(path)
+        self.files.contains_key(path) || self.prefabs.contains_key(path)
     }
 
     pub(super) fn file_assets(&self, dirty: &[PathBuf]) -> BTreeSet<AssetKey> {
         let mut seeds = BTreeSet::new();
         for path in dirty {
             if let Some(keys) = self.files.get(path) {
+                seeds.extend(keys.iter().cloned());
+            }
+            if let Some(keys) = self.prefabs.get(path) {
                 seeds.extend(keys.iter().cloned());
             }
         }
@@ -69,6 +74,7 @@ impl DependencyGraph {
     }
 
     pub(super) fn apply(&mut self, changes: DependencyChanges) {
+        self.prefabs = changes.prefabs;
         for key in changes.removed {
             self.remove(&key);
         }

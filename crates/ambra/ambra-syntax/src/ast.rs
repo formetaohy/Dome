@@ -144,6 +144,7 @@ pub struct BootDecl {
 #[derive(Clone, Debug)]
 pub struct EventHandlerDecl {
     pub span: Span,
+    pub phase: Phase,
     pub name: Ident,
     pub params: Vec<ParamDecl>,
     pub body: Block,

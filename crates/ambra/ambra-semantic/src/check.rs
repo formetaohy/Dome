@@ -360,6 +360,28 @@ impl<'a> Checker<'a> {
         let signature = self.event_signatures.get(&name).cloned().ok_or_else(|| {
             self.error(decl.name.span, format!("the host declares no event {name}"))
         })?;
+        let phase = match decl.phase {
+            ambra_syntax::Phase::Update => Phase::Update,
+            ambra_syntax::Phase::Fixed => Phase::Fixed,
+        };
+        if !signature.phases.contains(&phase) {
+            let phases = signature
+                .phases
+                .iter()
+                .map(|held| match held {
+                    Phase::Update => "update",
+                    Phase::Fixed => "fixed",
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(self.error(
+                decl.name.span,
+                format!(
+                    "the event {name} dispatches in {phases}, not {}",
+                    ambra_syntax::Phase::name(decl.phase),
+                ),
+            ));
+        }
         let mut params = Vec::new();
         let mut locals = Vec::new();
         let mut names: Vec<Option<String>> = Vec::new();
@@ -409,6 +431,7 @@ impl<'a> Checker<'a> {
         self.events.push(CheckedEvent {
             name,
             span: decl.name.span,
+            phase,
             params,
             locals: 0,
         });

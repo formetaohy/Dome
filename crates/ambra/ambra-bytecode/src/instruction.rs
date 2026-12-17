@@ -52,6 +52,7 @@ pub enum Op {
     JumpIfTrue,
     Call,
     CallHost,
+    EmitEvent,
     Return,
     ReturnUnit,
     Stop,

@@ -1,6 +1,8 @@
 use crate::effects::Effects;
+use crate::event::EventValue;
 use crate::host::{Call, Hosts};
 use crate::scripts::ScriptSpawned;
+use ambra_bytecode::Phase;
 use ambra_vm::{Context, Trap, Value};
 use dome_ecs::{Entity, World};
 
@@ -8,6 +10,7 @@ pub(crate) struct Runner<'a> {
     pub(crate) world: &'a mut World,
     pub(crate) hosts: &'a mut Hosts,
     pub(crate) effects: &'a mut Effects,
+    pub(crate) phase: Phase,
 }
 
 impl Context for Runner<'_> {
@@ -49,5 +52,14 @@ impl Context for Runner<'_> {
     fn host(&mut self, function: u16, arguments: &[Value]) -> Result<Value, Trap> {
         let mut call = Call::new(self.world, self.effects);
         self.hosts.call(function, arguments, &mut call)
+    }
+
+    fn emit(&mut self, name: &str, arguments: &[Value]) -> Result<(), Trap> {
+        let arguments = arguments
+            .iter()
+            .map(EventValue::from_value)
+            .collect::<Result<Vec<_>, _>>()?;
+        self.effects.emit(self.phase, String::from(name), arguments);
+        Ok(())
     }
 }

@@ -293,6 +293,26 @@ impl FunctionBuilder<'_> {
                 self.expr(&arguments[1], right)?;
                 self.emit(Op::DotVector, dst, pair(left, right), 0);
             }
+            Intrinsic::Emit => {
+                let ExprKind::Call {
+                    callee,
+                    arguments: event_arguments,
+                } = &arguments[0].kind
+                else {
+                    panic!("the compiler emits the event call the checker names");
+                };
+                let arity = u8::try_from(event_arguments.len()).map_err(|_| {
+                    self.error("an event passes more arguments than the machine holds")
+                })?;
+                let base = self.reserve(event_arguments.len() as u16)?;
+                for (position, argument) in event_arguments.iter().enumerate() {
+                    self.expr(argument, base + position as u8)?;
+                }
+                let name = (self.constants.len()) as u32;
+                self.constants
+                    .push(Constant::Text(std::sync::Arc::from(callee.name.as_str())));
+                self.emit(Op::EmitEvent, 0, pair(base, arity), name);
+            }
         }
         Ok(())
     }
