@@ -8,5 +8,8 @@ mod watch;
 pub use cache::CookStore;
 pub use cook::{CookReport, cook_scene};
 pub use digest::Digest;
-pub use library::{AssetError, Library, Refresh, Residency, WaitOutcome, validate_assets};
+pub use library::{
+    AssetError, Library, RecoveryState, RecoveryStats, Refresh, Residency, WaitOutcome,
+    validate_assets,
+};
 pub use watch::{Change, Watch};

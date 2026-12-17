@@ -12,6 +12,7 @@ use dome_gpu::{
     BufferBinding, BufferUsages, Device, GpuBuffer, Queue, Texture, TextureFormat, TextureUsages,
 };
 use dome_math::{Mat4, Quat, Vec3, Vec4};
+use std::collections::HashMap;
 
 pub(crate) const POINT_SHADOW_NONE: f32 = -1.0;
 pub(crate) const POINT_BASE: usize = POINT_PAGE_BASE as usize;
@@ -227,6 +228,9 @@ pub(crate) struct VirtualShadows {
     point_gens: Vec<u32>,
     probe_gens: Vec<u32>,
     prev_keys: [Option<CascadeKey>; CASCADE_VIEWS],
+    view_keys: [Option<CascadeKey>; CASCADE_VIEWS],
+    frame_slots: HashMap<CascadeKey, usize>,
+    next_slot: usize,
     demanded: Vec<bool>,
     idle: Vec<u8>,
     jitter: Vec<u8>,
@@ -282,6 +286,9 @@ impl VirtualShadows {
             point_gens: vec![0; POINT_SLOTS],
             probe_gens: vec![0; PROBE_SLOTS],
             prev_keys: [None; CASCADE_VIEWS],
+            view_keys: [None; CASCADE_VIEWS],
+            frame_slots: HashMap::new(),
+            next_slot: 0,
             demanded: vec![false; TOTAL_VPAGES],
             idle: vec![0; TOTAL_VPAGES],
             jitter: vec![0; TOTAL_VPAGES],
@@ -293,16 +300,37 @@ impl VirtualShadows {
         }
     }
 
+    pub(crate) fn begin_frame(&mut self) {
+        self.frame_slots.clear();
+        self.next_slot = 0;
+    }
+
     pub(crate) fn note_cascades(&mut self, view: usize, cascades: &mut [Cascade; 4]) {
         assert!(view < MAX_VIEWS as usize, "a shadow view names view {view}");
         for (at, cascade) in cascades.iter_mut().enumerate() {
-            let slot = view * SHADOW_CASCADES as usize + at;
-            if self.prev_keys[slot] != Some(cascade.key) {
+            let key = cascade.key;
+            let slot = match self.frame_slots.get(&key).copied() {
+                Some(slot) => slot,
+                None => {
+                    let slot = self.next_slot;
+                    assert!(
+                        slot < CASCADE_VIEWS,
+                        "a frame shares {} cascade volumes across its views where the pool holds {CASCADE_VIEWS}",
+                        slot + 1,
+                    );
+                    self.next_slot += 1;
+                    self.frame_slots.insert(key, slot);
+                    slot
+                }
+            };
+            if self.prev_keys[slot] != Some(key) {
                 let next = (self.gens[slot] & 0xFFFF).wrapping_add(1);
                 self.gens[slot] = if next == 0 { 1 } else { next };
-                self.prev_keys[slot] = Some(cascade.key);
+                self.prev_keys[slot] = Some(key);
             }
+            cascade.base = slot as u32 * CASCADE_PAGE_STRIDE;
             cascade.generation = self.gens[slot];
+            self.view_keys[view * SHADOW_CASCADES as usize + at] = Some(key);
         }
     }
 
@@ -327,7 +355,7 @@ impl VirtualShadows {
     }
 
     pub(crate) fn cascade_key(&self, view: usize, at: usize) -> Option<CascadeKey> {
-        self.prev_keys
+        self.view_keys
             .get(view * SHADOW_CASCADES as usize + at)
             .copied()
             .flatten()
@@ -357,20 +385,20 @@ impl VirtualShadows {
             let Some(bounds) = slot.bounds else {
                 continue;
             };
-            for (view, cascades) in cascades.iter().take(MAX_VIEWS as usize).enumerate() {
-                for (at, cascade) in cascades.iter().enumerate() {
+            for cascades in cascades.iter().take(MAX_VIEWS as usize) {
+                for cascade in cascades.iter() {
                     if let Some(rect) = project(cascade, bounds) {
-                        let slot = view * SHADOW_CASCADES as usize + at;
+                        let slot = cascade.base as usize / CASCADE_PAGE_STRIDE as usize;
                         mark(&mut self.demanded, slot, cascade.pages_x, rect);
                     }
                 }
             }
         }
         for &(center, radius) in swept {
-            for (view, cascades) in cascades.iter().take(MAX_VIEWS as usize).enumerate() {
-                for (at, cascade) in cascades.iter().enumerate() {
+            for cascades in cascades.iter().take(MAX_VIEWS as usize) {
+                for cascade in cascades.iter() {
                     if let Some(rect) = project(cascade, (center, radius)) {
-                        let slot = view * SHADOW_CASCADES as usize + at;
+                        let slot = cascade.base as usize / CASCADE_PAGE_STRIDE as usize;
                         mark(&mut self.dirty, slot, cascade.pages_x, rect);
                     }
                 }
@@ -447,9 +475,14 @@ impl VirtualShadows {
             POINT_BASE..PROBE_BASE,
         );
         self.tasks.clear();
-        for (view, cascades) in cascades.iter().take(MAX_VIEWS as usize).enumerate() {
+        let mut seen = [false; CASCADE_VIEWS];
+        for cascades in cascades.iter().take(MAX_VIEWS as usize) {
             for (at, cascade) in cascades.iter().enumerate() {
-                let slot = view * SHADOW_CASCADES as usize + at;
+                let slot = cascade.base as usize / CASCADE_PAGE_STRIDE as usize;
+                if seen[slot] {
+                    continue;
+                }
+                seen[slot] = true;
                 self.cascade_pages[slot] = cascade.pages_x;
                 let generation = cascade.generation & 0xFFFF;
                 for py in 0..cascade.pages_x {

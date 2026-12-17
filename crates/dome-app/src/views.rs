@@ -9,6 +9,16 @@ pub(crate) struct PlannedView {
     pub(crate) offset: Vec3,
 }
 
+pub(crate) fn route_pick(planned: &[PlannedView], position: [f32; 2]) -> Option<usize> {
+    planned.iter().position(|view| {
+        let rect = view.rect;
+        position[0] >= rect.x as f32
+            && position[1] >= rect.y as f32
+            && position[0] < (rect.x + rect.width) as f32
+            && position[1] < (rect.y + rect.height) as f32
+    })
+}
+
 fn visible_cameras(world: &World) -> Vec<Entity> {
     let hidden = world.column::<EffectiveHidden>();
     let mut cameras = world
@@ -216,5 +226,32 @@ mod tests {
         let views = plan(ViewLayout::Columns, &none, 64, 32, false).unwrap();
         assert_eq!(views.len(), 1);
         assert_eq!(views[0].camera, None);
+    }
+
+    #[test]
+    fn pointer_positions_route_to_the_split_and_stereo_view_under_them() {
+        let world = world_with_cameras(2);
+        let columns = plan(ViewLayout::Columns, &world, 64, 32, true).unwrap();
+        assert_eq!(route_pick(&columns, [3.0, 4.0]), Some(0));
+        assert_eq!(route_pick(&columns, [31.5, 31.5]), Some(0));
+        assert_eq!(route_pick(&columns, [32.0, 4.0]), Some(1));
+        assert_eq!(route_pick(&columns, [63.9, 31.9]), Some(1));
+        assert_eq!(route_pick(&columns, [-0.1, 4.0]), None);
+        assert_eq!(route_pick(&columns, [64.0, 4.0]), None);
+        let rows = plan(ViewLayout::Rows, &world, 64, 33, true).unwrap();
+        assert_eq!(route_pick(&rows, [32.0, 15.9]), Some(0));
+        assert_eq!(route_pick(&rows, [32.0, 16.0]), Some(1));
+        let stereo = plan(
+            ViewLayout::Stereo { separation: 0.064 },
+            &world,
+            65,
+            32,
+            true,
+        )
+        .unwrap();
+        assert_eq!(route_pick(&stereo, [10.0, 10.0]), Some(0));
+        assert_eq!(route_pick(&stereo, [32.0, 10.0]), Some(1));
+        assert_eq!(route_pick(&stereo, [64.9, 31.9]), Some(1));
+        assert_eq!(route_pick(&stereo, [65.0, 10.0]), None);
     }
 }

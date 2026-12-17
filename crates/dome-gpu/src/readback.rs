@@ -72,18 +72,40 @@ impl Readback {
     }
 
     pub fn copy_texture(&mut self, submission: &mut Submission, source: &Texture) {
+        self.copy_textures(submission, &[source]);
+    }
+
+    pub fn copy_textures(&mut self, submission: &mut Submission, sources: &[&Texture]) {
         assert!(
             matches!(self.stage, Stage::Free),
             "a readback stages one copy before it is collected",
         );
         assert!(
-            source.readback_bytes() <= self.buffer.size(),
-            "a readback of {} bytes copies a texture of {}",
-            self.buffer.size(),
-            source.readback_bytes(),
+            !sources.is_empty(),
+            "a readback copies at least one texture",
         );
-        submission.copy_texture(source, &self.buffer, 0);
-        self.copied = source.readback_bytes();
+        let slot = |texture: &Texture| {
+            texture
+                .readback_bytes()
+                .next_multiple_of(Texture::READBACK_ALIGNMENT)
+        };
+        let total = sources
+            .iter()
+            .map(|source| slot(source))
+            .fold(0u64, u64::saturating_add);
+        self.fit(total);
+        let mut offset = 0u64;
+        for source in sources {
+            assert!(
+                source.readback_bytes() <= self.buffer.size() - offset,
+                "a readback of {} bytes copies a texture of {}",
+                self.buffer.size(),
+                source.readback_bytes(),
+            );
+            submission.copy_texture(source, &self.buffer, offset);
+            offset += slot(source);
+        }
+        self.copied = total;
         self.stage = Stage::Staged {
             owner: submission.id(),
         };

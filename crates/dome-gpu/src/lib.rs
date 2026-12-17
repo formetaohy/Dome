@@ -8,6 +8,7 @@ mod event;
 mod failure;
 mod identity;
 mod pipeline;
+mod pipeline_cache;
 mod query;
 mod readback;
 mod resident;
@@ -31,6 +32,7 @@ pub use identity::ResourceId;
 pub use pipeline::{
     BlendState, ColorTarget, ComputePipeline, Culling, DepthState, GraphicsPipeline, PipelineState,
 };
+pub use pipeline_cache::{PIPELINE_CACHE_VERSION, PipelineCacheStats};
 pub use query::{PassTime, PassTimestamps, Timestamps, Timing};
 pub use readback::{Readback, Readbacks};
 pub use resident::Resident;

@@ -1,6 +1,6 @@
 use crate::journal::{Journal, JournalStep, state_digest};
 use crate::time::Time;
-use crate::views::{PlannedView, plan as plan_views};
+use crate::views::{PlannedView, plan as plan_views, route_pick};
 use dome_asset::{Change, Library, WaitOutcome, Watch};
 use dome_audio::Audio;
 use dome_ecs::{
@@ -10,13 +10,14 @@ use dome_gpu::{
     Gpu, GpuCondition, GpuEventCursor, GpuFailure, GpuRequest, GpuUnavailable, Readbacks,
     Submission, Surface, SurfaceFrame, Texture, TextureFormat, TextureUsages,
 };
-use dome_math::{Transform, Vec3};
-use dome_render::{Camera, FrameStats, Lines, Renderer, Target};
+use dome_math::{Transform, Vec2, Vec3};
+use dome_render::{Camera, FrameStats, Lines, Pick, Renderer, Target};
 use dome_scene::{Changed, Scene, ViewLayout};
 use dome_schema::{Registry, SceneSync, WriteScript};
 use dome_time::{Elapsed, Span, Step};
 use dome_window::{
-    Event, Flow, FrameEdges, Handler, Input, Waker, Window, WindowConfig, run as run_window,
+    Event, Flow, FrameEdges, Handler, Input, MouseButton, TouchPhase, Waker, Window, WindowConfig,
+    run as run_window,
 };
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -159,6 +160,7 @@ impl Default for ClearColor {
 
 type Startup = Box<dyn Fn(&mut World, &mut Renderer)>;
 type Observer = Box<dyn Fn(&mut World, Change)>;
+type PickObserver = Box<dyn Fn(&mut World, Pick)>;
 
 pub struct App {
     world: World,
@@ -166,6 +168,8 @@ pub struct App {
     update: Schedule,
     startup: Vec<Startup>,
     reloads: Vec<Observer>,
+    pick_observers: Vec<PickObserver>,
+    pick_clicks: Vec<[f32; 2]>,
     config: AppConfig,
     journal: Journal,
     replay: Option<Journal>,
@@ -347,13 +351,20 @@ impl LiveScene {
     fn recover(
         &mut self,
         renderer: &mut Renderer,
-        health: &GpuHealth<'_>,
         world: &mut World,
         load: AssetLoad,
     ) -> Result<(), String> {
-        self.unload(renderer);
-        self.recovering = true;
-        if !load.blocking {
+        self.loader.cancel();
+        self.scene_pending = false;
+        self.wanted = None;
+        self.requested = None;
+        self.deadline = None;
+        self.abandoned = false;
+        self.dirty.clear();
+        self.changed_asset = false;
+        self.sync.invalidate();
+        self.assets.recover(renderer)?;
+        if !self.assets.has_scene() {
             assert!(
                 self.assets.request(Arc::clone(&self.scene), &[]),
                 "a recovered library loads its scene"
@@ -361,39 +372,16 @@ impl LiveScene {
             self.wanted = Some(Arc::clone(&self.scene));
             self.requested = Some(Arc::clone(&self.scene));
             self.deadline = Some(Instant::now() + load.timeout);
+            self.recovering = true;
             return Ok(());
         }
-        let outcome = self.assets.refresh(
-            Arc::clone(&self.scene),
-            renderer,
-            ASSET_UPLOAD_BYTES,
-            Instant::now() + load.timeout,
-            || health.unhealthy(),
-        );
-        match outcome {
-            WaitOutcome::Ready(refresh) => {
-                if !refresh.errors.is_empty() {
-                    self.messages.push(refresh.message());
-                }
-                self.sync
-                    .sync(&self.scene, world, &self.assets, &Changed::none());
-                self.assets.retire(renderer);
-                for (_, mut probe) in world.iter_mut::<dome_render::CaptureProbe>() {
-                    probe.forget();
-                }
-                self.recovering = false;
-                Ok(())
-            }
-            WaitOutcome::Timeout => Err(format!(
-                "the scene {} recovers its assets within {:?}",
-                self.path.display(),
-                load.timeout,
-            )),
-            WaitOutcome::Cancelled => Err(format!(
-                "the scene {} recovers its assets while its device holds",
-                self.path.display(),
-            )),
+        self.sync
+            .sync(&self.scene, world, &self.assets, &Changed::none());
+        for (_, mut probe) in world.iter_mut::<dome_render::CaptureProbe>() {
+            probe.forget();
         }
+        self.recovering = false;
+        Ok(())
     }
 
     fn update(
@@ -935,6 +923,8 @@ impl App {
             update: Schedule::new(),
             startup: Vec::new(),
             reloads: Vec::new(),
+            pick_observers: Vec::new(),
+            pick_clicks: Vec::new(),
             config,
             journal,
             replay,
@@ -1017,6 +1007,11 @@ impl App {
 
     pub fn add_reload(&mut self, reload: impl Fn(&mut World, Change) + 'static) -> &mut Self {
         self.reloads.push(Box::new(reload));
+        self
+    }
+
+    pub fn add_pick(&mut self, observer: impl Fn(&mut World, Pick) + 'static) -> &mut Self {
+        self.pick_observers.push(Box::new(observer));
         self
     }
 
@@ -1266,11 +1261,7 @@ impl App {
         mut live: LiveScene,
         load: AssetLoad,
     ) -> Result<(), String> {
-        let health = GpuHealth {
-            context: &session.context,
-            events: &session.events,
-        };
-        live.recover(&mut session.renderer, &health, &mut self.world, load)?;
+        live.recover(&mut session.renderer, &mut self.world, load)?;
         self.live = Some(live);
         Ok(())
     }
@@ -1281,9 +1272,6 @@ impl App {
         previous: Option<Session>,
         load: AssetLoad,
     ) -> Result<Session, String> {
-        if let Some(live) = &mut self.live {
-            live.unload(&session.renderer);
-        }
         drop(previous);
         if let Some(live) = self.live.take() {
             self.recover(&mut session, live, load)?;
@@ -1642,6 +1630,25 @@ impl Handler for App {
             self.occluded = *occluded;
             self.input_mut().resume();
         }
+        let click = match &event {
+            Event::Button {
+                button: MouseButton::Left,
+                pressed: true,
+            } => self.input().cursor(),
+            Event::Touch {
+                phase: TouchPhase::Started,
+                position,
+                ..
+            } => Some(*position),
+            Event::Focused(false) => {
+                self.pick_clicks.clear();
+                None
+            }
+            _ => None,
+        };
+        if let Some(position) = click {
+            self.pick_clicks.push(position);
+        }
         self.input_mut().handle(event);
     }
 
@@ -1651,6 +1658,7 @@ impl Handler for App {
             live.unload(&session.renderer);
         }
         self.session = None;
+        self.pick_clicks.clear();
         self.input_mut().handle(Event::Focused(false));
     }
 
@@ -1660,6 +1668,24 @@ impl Handler for App {
 }
 
 impl App {
+    fn route_picks(&mut self, session: &mut Session, planned: &[PlannedView]) {
+        for position in std::mem::take(&mut self.pick_clicks) {
+            if let Some(view) = route_pick(planned, position) {
+                session
+                    .renderer
+                    .pick(view, Vec2::new(position[0], position[1]));
+            }
+        }
+    }
+
+    fn deliver_pick(&mut self, session: &mut Session) {
+        while let Some(pick) = session.renderer.take_pick() {
+            for observer in &self.pick_observers {
+                observer(&mut self.world, pick);
+            }
+        }
+    }
+
     fn fail(&mut self, error: String) -> Flow {
         self.reload = Some(error);
         Flow::Exit
@@ -1733,6 +1759,10 @@ impl App {
             }
         };
         let drawn = session.draw_window(&mut self.world, clear, width, height, &planned)?;
+        if drawn {
+            self.route_picks(session, &planned);
+        }
+        self.deliver_pick(session);
         let captures = session.renderer.take_captures(&self.world);
         dome_render::install_captures(&mut self.world, captures);
         self.print_stats(session);
@@ -2247,6 +2277,113 @@ mesh = { mesh = "cube", material = "red", tint = [1.0, 1.0, 1.0] }
         result
             .expect("the headless scene captures its views")
             .expect("the headless screenshot encodes a frame")
+    }
+
+    #[test]
+    fn device_loss_recovery_restores_uploads_and_resumes_failed_bakes() {
+        use dome_schema::Assets;
+
+        const RECOVERY_SCENE: &str = r#"format = "dome_scene"
+models = []
+images = [{ id = "pixel", path = "assets/pixel.png", min_filter = "linear", mag_filter = "linear", mip_filter = "linear", wrap_u = "repeat", wrap_v = "repeat" }]
+sounds = []
+environments = [{ id = "sky", atmosphere = {} }]
+animations = []
+graphs = []
+
+[[meshes]]
+id = "cube"
+shape = "cube"
+
+[[materials]]
+id = "grey"
+base_color = [1.0, 1.0, 1.0]
+alpha = 1.0
+alpha_mode = "opaque"
+alpha_cutoff = 0.5
+metallic = 0.0
+roughness = 0.6
+normal_scale = 1.0
+occlusion_strength = 1.0
+emissive = [0.0, 0.0, 0.0]
+base_color_image = "pixel"
+
+[[nodes]]
+id = "camera"
+transform = { translation = [0.0, 1.0, 4.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [1.0, 1.0, 1.0] }
+camera = { vertical_fov = 60.0, near = 0.1, far = 1000.0 }
+"#;
+        let gpu = match dome_gpu::Gpu::open(&GpuRequest::default()) {
+            Ok(gpu) => gpu,
+            Err(GpuUnavailable::NoAdapter(_) | GpuUnavailable::NoDevice(_)) => return,
+            Err(error) => panic!("{error}"),
+        };
+        let root = std::env::temp_dir().join(format!("dome-app-recovery-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("assets")).expect("the asset folder opens");
+        std::fs::create_dir_all(root.join("scenes")).expect("the scene folder opens");
+        std::fs::write(
+            root.join("assets/pixel.png"),
+            dome_image::encode(1, 1, &[255, 0, 0, 255]),
+        )
+        .expect("the test image writes");
+        let scene_path = root.join("scenes/main.scene.toml");
+        std::fs::write(&scene_path, RECOVERY_SCENE).expect("the test scene writes");
+        let scene = Arc::new(
+            Scene::load(&scene_path, &root, Arc::new(Registry::default()))
+                .expect("the recovery scene parses"),
+        );
+        let mut renderer = Renderer::new(&gpu, TextureFormat::Rgba8Unorm)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        let mut library =
+            dome_asset::Library::build(&scene, &mut renderer).expect("the scene library builds");
+        assert_eq!(library.recovery_state(), dome_asset::RecoveryState::Idle);
+        gpu.device().destroy();
+        let failure = library
+            .recover(&mut renderer)
+            .expect_err("a lost device refuses the asset recovery");
+        assert!(failure.contains("lost"), "{failure}");
+        assert!(matches!(
+            library.recovery_state(),
+            dome_asset::RecoveryState::Failed(_)
+        ));
+        assert_eq!(library.recovery_stats().failed, 1);
+        let fresh = match dome_gpu::Gpu::open(&GpuRequest::default()) {
+            Ok(gpu) => gpu,
+            Err(error) => panic!("a fresh graphics device opens after loss: {error}"),
+        };
+        let mut recovered = Renderer::new(&fresh, TextureFormat::Rgba8Unorm)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        library
+            .recover(&mut recovered)
+            .expect("the fresh device restores the asset library");
+        assert_eq!(
+            library.recovery_state(),
+            dome_asset::RecoveryState::Recovered
+        );
+        let stats = library.recovery_stats();
+        assert_eq!(stats.attempts, 2);
+        assert_eq!(stats.failed, 1);
+        assert_eq!(stats.resumed, 1);
+        assert_eq!(stats.completed, 1);
+        assert!(stats.textures >= 1);
+        assert!(stats.meshes >= 1);
+        assert_eq!(stats.environments, 1);
+        assert_eq!(stats.bakes_resumed, 1);
+        assert_eq!(library.recovery_pending(), 0);
+        assert!(library.residency().bytes > 0);
+        let environment = library.environment("sky");
+        assert_eq!(
+            environment.levels,
+            dome_render::environment::SPECULAR_LEVELS
+        );
+        assert_eq!(
+            environment.radiance.mip_count(),
+            dome_render::environment::SPECULAR_LEVELS
+        );
+        assert!(recovered.bake_stats().completed >= 1);
+        assert_ne!(library.mesh("cube"), library.mesh("missing"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

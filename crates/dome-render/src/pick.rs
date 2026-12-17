@@ -2,6 +2,7 @@ use crate::abi::{ARGUMENT_WORDS, BatchRecord, ViewRecord, WORKGROUP};
 use crate::camera::Camera;
 use crate::frame::{Batch, Run, Screen, record_of_main_view};
 use crate::growing::Growing;
+use crate::material::Material;
 use crate::mesh::MeshLibrary;
 use crate::program;
 use crate::renderer::ViewRect;
@@ -24,16 +25,44 @@ const INDEX_BYTES: u64 = 4;
 const LOD_COUNT_BYTES: u64 = 4 * 4;
 const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
 const ID_LIMIT: usize = 1 << 24;
+const MATERIAL_LIMIT: u32 = 1 << 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickFace {
+    Front,
+    Back,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PickHit {
+    pub view: usize,
+    pub entity: Entity,
+    pub material: Material,
+    pub depth: f32,
+    pub face: PickFace,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pick {
-    Hit(Entity),
+    Hit(PickHit),
     Miss,
     Stale,
 }
 
+pub(crate) enum PickOutcome {
+    Hit {
+        view: usize,
+        entity: Entity,
+        material: u32,
+        depth: f32,
+        face: PickFace,
+    },
+    Miss,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct PickFrame {
+    pub(crate) view: usize,
     pub(crate) clip: Mat4,
     pub(crate) rect: ViewRect,
     pub(crate) eye: Vec3,
@@ -63,6 +92,7 @@ pub(crate) struct Picker {
     pipeline_two_sided: GraphicsPipeline,
     view: GpuBuffer,
     target: Texture,
+    info: Texture,
     depth: Texture,
     placeholder: Texture,
     visible: Growing,
@@ -85,21 +115,41 @@ pub(crate) struct Picker {
 struct PickPending {
     readback: Readback,
     entities: Vec<Entity>,
+    near: f32,
+    far: f32,
+    view: usize,
 }
 
 impl Picker {
     pub(crate) fn new(device: &Device, tables: TableCapacity) -> Self {
+        let target = |label| {
+            Texture::new(
+                device,
+                label,
+                TARGET_SIDE,
+                TARGET_SIDE,
+                1,
+                TextureFormat::Rgba8Unorm,
+                TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            )
+        };
         Self {
             pipeline: GraphicsPipeline::new(
                 device,
                 program::picking(tables),
-                &[ColorTarget::opaque(TextureFormat::Rgba8Unorm)],
+                &[
+                    ColorTarget::opaque(TextureFormat::Rgba8Unorm),
+                    ColorTarget::opaque(TextureFormat::Rgba8Unorm),
+                ],
                 PipelineState::COVERED.culled(Culling::Back),
             ),
             pipeline_two_sided: GraphicsPipeline::new(
                 device,
                 program::picking(tables),
-                &[ColorTarget::opaque(TextureFormat::Rgba8Unorm)],
+                &[
+                    ColorTarget::opaque(TextureFormat::Rgba8Unorm),
+                    ColorTarget::opaque(TextureFormat::Rgba8Unorm),
+                ],
                 PipelineState::COVERED,
             ),
             view: GpuBuffer::new(
@@ -108,15 +158,8 @@ impl Picker {
                 VIEW_BYTES,
                 BufferUsages::STORAGE | BufferUsages::COPY_DST,
             ),
-            target: Texture::new(
-                device,
-                "dome pick target",
-                TARGET_SIDE,
-                TARGET_SIDE,
-                1,
-                TextureFormat::Rgba8Unorm,
-                TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
-            ),
+            target: target("dome pick target"),
+            info: target("dome pick info"),
             depth: Texture::new(
                 device,
                 "dome pick depth",
@@ -124,7 +167,7 @@ impl Picker {
                 TARGET_SIDE,
                 1,
                 TextureFormat::Depth32Float,
-                TextureUsages::RENDER_ATTACHMENT,
+                TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
             ),
             placeholder: Texture::new(
                 device,
@@ -342,7 +385,9 @@ impl Picker {
             }
         });
         submission.render(
-            Pass::new("pick", &self.target, CLEAR).depth(&self.depth, DepthOps::KEEP),
+            Pass::new("pick", &self.target, CLEAR)
+                .cleared(&self.info, CLEAR)
+                .depth(&self.depth, DepthOps::KEEP),
             |render| {
                 for run in &self.color_runs {
                     let pipeline = if run.two_sided {
@@ -371,13 +416,16 @@ impl Picker {
             },
         );
         let mut readback = match self.spare.take() {
-            Some(mut held) => {
-                held.fit(self.target.readback_bytes());
-                held
-            }
-            None => Readback::new(device, "dome pick readback", self.target.readback_bytes()),
+            Some(held) => held,
+            None => Readback::new(
+                device,
+                "dome pick readback",
+                readback_slot(&self.target)
+                    + readback_slot(&self.info)
+                    + readback_slot(&self.depth),
+            ),
         };
-        readback.copy_texture(&mut submission, &self.target);
+        readback.copy_textures(&mut submission, &[&self.target, &self.info, &self.depth]);
         let committed = submission
             .submit(queue)
             .unwrap_or_else(|failure| panic!("{failure}"));
@@ -385,10 +433,13 @@ impl Picker {
         self.pending = Some(PickPending {
             readback,
             entities: self.entities.clone(),
+            near: frame.camera.near,
+            far: frame.camera.far,
+            view: frame.view,
         });
     }
 
-    pub(crate) fn take(&mut self) -> Option<Pick> {
+    pub(crate) fn take(&mut self) -> Option<PickOutcome> {
         let pending = self.pending.as_mut()?;
         let bytes = pending
             .readback
@@ -398,22 +449,58 @@ impl Picker {
             .pending
             .take()
             .expect("a pick waits in the slot it read");
+        let target_slot = readback_slot(&self.target);
+        let info_slot = readback_slot(&self.info);
+        let info_at = target_slot as usize;
+        let depth_at = (target_slot + info_slot) as usize;
         let pixel: [u8; 4] = bytes[..4].try_into().expect("a pick reads one pixel");
         self.spare = Some(held.readback);
         if pixel[3] == 0 {
-            return Some(Pick::Miss);
+            return Some(PickOutcome::Miss);
         }
         let shift = crate::abi::PICK_BYTE_SHIFT;
         let order = u32::from(pixel[0])
             | (u32::from(pixel[1]) << shift)
             | (u32::from(pixel[2]) << (shift * 2));
-        Some(
-            held.entities
-                .get(order as usize)
-                .copied()
-                .map_or(Pick::Miss, Pick::Hit),
-        )
+        let Some(entity) = held.entities.get(order as usize).copied() else {
+            return Some(PickOutcome::Miss);
+        };
+        let info: [u8; 4] = bytes[info_at..info_at + 4]
+            .try_into()
+            .expect("a pick reads one info pixel");
+        let material = u32::from(info[0]) | (u32::from(info[1]) << 8) | (u32::from(info[2]) << 16);
+        assert!(
+            material < MATERIAL_LIMIT,
+            "a picked material {material} outruns the channels a pick holds",
+        );
+        let face = if info[3] >= 128 {
+            PickFace::Front
+        } else {
+            PickFace::Back
+        };
+        let depth_bytes: [u8; 4] = bytes[depth_at..depth_at + 4]
+            .try_into()
+            .expect("a pick reads one depth pixel");
+        let ndc = f32::from_le_bytes(depth_bytes);
+        assert!(
+            ndc.is_finite() && (0.0..=1.0).contains(&ndc),
+            "a picked depth {ndc} leaves its clip volume",
+        );
+        let depth = held.near * held.far / (held.far - ndc * (held.far - held.near));
+        Some(PickOutcome::Hit {
+            view: held.view,
+            entity,
+            material,
+            depth,
+            face,
+        })
     }
+}
+
+fn readback_slot(texture: &Texture) -> u64 {
+    texture
+        .readback_bytes()
+        .next_multiple_of(Texture::READBACK_ALIGNMENT)
 }
 
 fn zoomed(clip: Mat4, width: u32, height: u32, point: Vec2) -> Mat4 {

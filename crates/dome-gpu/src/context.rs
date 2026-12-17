@@ -2,9 +2,13 @@ use crate::cache::Cache;
 use crate::commit::SubmissionId;
 use crate::event::{EventLog, GpuEvent, GpuEventCursor};
 use crate::failure::GpuFailure;
+use crate::pipeline_cache::{
+    PIPELINE_CACHE_VERSION, PipelineCacheStats, PipelineStore, default_root,
+};
 use crate::surface::Surface;
 use std::collections::BTreeSet;
 use std::fmt::{self, Display, Formatter};
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
@@ -18,6 +22,8 @@ pub const REQUIRED_FEATURES: wgpu::Features = wgpu::Features::TEXTURE_BINDING_AR
 
 pub const OPTIONAL_FEATURES: wgpu::Features =
     wgpu::Features::TEXTURE_COMPRESSION_BC.union(wgpu::Features::TEXTURE_COMPRESSION_ASTC);
+
+const CACHEABLE_FEATURES: wgpu::Features = OPTIONAL_FEATURES.union(wgpu::Features::PIPELINE_CACHE);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Compression {
@@ -52,6 +58,7 @@ impl Compression {
 pub struct GpuRequest {
     pub power: PowerPreference,
     pub timestamps: bool,
+    pub pipeline_cache: Option<PathBuf>,
 }
 
 impl GpuRequest {
@@ -70,6 +77,7 @@ impl Default for GpuRequest {
         Self {
             power: PowerPreference::HighPerformance,
             timestamps: false,
+            pipeline_cache: None,
         }
     }
 }
@@ -100,6 +108,7 @@ struct State {
     limits: wgpu::Limits,
     features: wgpu::Features,
     cache: Cache,
+    pipelines: PipelineStore,
     events: EventLog,
     submissions: Mutex<Submissions>,
 }
@@ -294,7 +303,7 @@ impl Device {
                 "the adapter binds no resource tables: {limits:?}"
             )));
         }
-        let required = request.features() | (offered & OPTIONAL_FEATURES);
+        let required = request.features() | (offered & CACHEABLE_FEATURES);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("dome"),
             required_features: required,
@@ -302,6 +311,28 @@ impl Device {
             ..Default::default()
         }))
         .map_err(|error| GpuUnavailable::NoDevice(error.to_string()))?;
+        let adapter_info = adapter.get_info();
+        let adapter_key = wgpu::util::pipeline_cache_key(&adapter_info);
+        let cache_root = request.pipeline_cache.clone().or_else(default_root);
+        let pipelines = match adapter_key {
+            Some(key)
+                if required.contains(wgpu::Features::PIPELINE_CACHE) && cache_root.is_some() =>
+            {
+                PipelineStore::new(
+                    cache_root,
+                    format!(
+                        "{key}|{:?}|{}|{}|{}|{}",
+                        adapter_info.backend,
+                        adapter_info.driver,
+                        adapter_info.driver_info,
+                        adapter_info.vendor,
+                        adapter_info.device,
+                    ),
+                    PIPELINE_CACHE_VERSION,
+                )
+            }
+            _ => PipelineStore::new(None, String::new(), PIPELINE_CACHE_VERSION),
+        };
         let events = EventLog::default();
         let lost = events.clone();
         device.set_device_lost_callback(move |reason, message| {
@@ -319,6 +350,7 @@ impl Device {
                 limits,
                 features: required,
                 cache: Cache::default(),
+                pipelines,
                 events,
                 submissions: Mutex::default(),
             }),
@@ -378,8 +410,20 @@ impl Device {
             .contains(wgpu::Features::TIMESTAMP_QUERY)
     }
 
+    pub fn pipeline_cache_stats(&self) -> PipelineCacheStats {
+        self.state.pipelines.stats()
+    }
+
+    pub fn pipeline_cache_enabled(&self) -> bool {
+        self.state.pipelines.enabled()
+    }
+
     pub fn events(&self) -> GpuEventCursor {
         self.state.events.cursor()
+    }
+
+    pub fn lost(&self) -> bool {
+        self.state.events.device_lost()
     }
 
     pub fn destroy(&self) {
@@ -418,6 +462,10 @@ impl Device {
 
     pub(crate) fn cache(&self) -> &Cache {
         &self.state.cache
+    }
+
+    pub(crate) fn pipelines(&self) -> &PipelineStore {
+        &self.state.pipelines
     }
 
     pub(crate) fn same(&self, other: &Self) -> bool {

@@ -1,7 +1,9 @@
 mod codec;
+mod dependencies;
 mod placeholder;
 mod plan;
 mod prepare;
+mod recovery;
 mod residency;
 mod stage;
 mod stream;
@@ -11,6 +13,7 @@ use crate::cache::CookStore;
 use crate::cook::CookReport;
 use crate::digest::Digest;
 use crate::source::Sources;
+use dependencies::DependencyGraph;
 use dome_animation::{Clip, Interpolation, Property, Track};
 use dome_audio::Source;
 use dome_image::{DecodeLimit, Spaces};
@@ -21,11 +24,14 @@ use dome_render::{
     TextureFormat, TextureUsages,
 };
 use dome_scene::Changed;
+use dome_scene::Folder;
 use dome_scene::MaterialEntry;
 use dome_scene::NodeId;
+use dome_scene::ReferenceKind;
 use dome_scene::Scene;
 use dome_scene::SkinData;
 use dome_schema::Assets;
+pub use recovery::{RecoveryState, RecoveryStats};
 use residency::ResidentTextures;
 use stage::Staging;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -36,7 +42,10 @@ use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use stream::Selection;
-use work::{Asset, Counters, Event, ImageWork, Job, JobMode, Ledger, Outcome, Window, Worker};
+use work::{
+    Asset, AssetKey, Counters, EnvironmentSource, Event, ImageWork, Job, JobMode, Ledger, Outcome,
+    PreparedTexture, Window, Worker,
+};
 
 const WAIT_SLICE: Duration = Duration::from_millis(50);
 const STALL_SLICE: Duration = Duration::from_millis(1);
@@ -57,11 +66,15 @@ pub struct Library {
     materials: HashMap<String, MaterialRecord>,
     sounds: HashMap<String, Source>,
     environments: HashMap<String, EnvironmentRecord>,
+    environment_sources: HashMap<String, EnvironmentSource>,
     skins: HashMap<String, SkinData>,
     animations: HashMap<String, Arc<Clip>>,
     ledger: Ledger,
+    dependencies: DependencyGraph,
+    scene: Option<Arc<Scene>>,
     cache: Option<Arc<CookStore>>,
     textures: HashMap<TextureKey, Texture>,
+    texture_sources: HashMap<TextureKey, PreparedTexture>,
     resident: ResidentTextures,
     demand: BTreeSet<TextureKey>,
     prefetch: BTreeSet<TextureKey>,
@@ -74,6 +87,7 @@ pub struct Library {
     generation: u64,
     fallback: Option<Fallback>,
     retired: Vec<Retired>,
+    recovery: recovery::Recovery,
     limit: DecodeLimit,
     compression: Compression,
 }
@@ -215,6 +229,7 @@ struct MeshRecord {
     mesh: Option<Mesh>,
     positions: Arc<[[f32; 3]]>,
     indices: Arc<[u32]>,
+    cooked: Option<Arc<dome_render::CookedMesh>>,
     shape: OnceLock<Arc<TriangleMesh>>,
 }
 
@@ -274,9 +289,13 @@ impl Library {
             skins: HashMap::new(),
             animations: HashMap::new(),
             ledger: Ledger::default(),
+            dependencies: DependencyGraph::default(),
+            scene: None,
             cache,
             textures: HashMap::new(),
-            resident: ResidentTextures::new(limit.resident_texels() as u64),
+            texture_sources: HashMap::new(),
+            environment_sources: HashMap::new(),
+            resident: ResidentTextures::new(limit.resident_bytes()),
             demand: BTreeSet::new(),
             prefetch: BTreeSet::new(),
             footprints: HashMap::new(),
@@ -288,6 +307,7 @@ impl Library {
             generation: 0,
             fallback: None,
             retired: Vec::new(),
+            recovery: recovery::Recovery::default(),
             limit,
             compression,
         }
@@ -302,7 +322,15 @@ impl Library {
         }
     }
 
+    pub fn has_scene(&self) -> bool {
+        self.scene.is_some()
+    }
+
     pub fn request(&mut self, scene: Arc<Scene>, dirty: &[PathBuf]) -> bool {
+        self.start(scene, dirty, false)
+    }
+
+    fn start(&mut self, scene: Arc<Scene>, dirty: &[PathBuf], force_full: bool) -> bool {
         self.drain();
         if let Some(pending) = &self.batch {
             if pending.kind == BatchKind::Refresh {
@@ -313,6 +341,11 @@ impl Library {
             self.drain();
         }
         self.sources.invalidate(dirty);
+        let mode = if force_full {
+            JobMode::Scan
+        } else {
+            self.scan_mode(&scene, dirty)
+        };
         self.worker.start(Job {
             scene,
             ledger: self.ledger.clone(),
@@ -322,7 +355,7 @@ impl Library {
             compression: self.compression,
             cache: self.cache.clone(),
             counters: Arc::new(Counters::default()),
-            mode: JobMode::Scan,
+            mode,
         });
         self.generation = self.worker.generation();
         self.batch = Some(PendingBatch {
@@ -330,6 +363,46 @@ impl Library {
             staging: Staging::new(self),
         });
         true
+    }
+
+    fn scan_mode(&self, scene: &Arc<Scene>, dirty: &[PathBuf]) -> JobMode {
+        let Some(previous) = &self.scene else {
+            return JobMode::Scan;
+        };
+        let mut scoped = Vec::new();
+        for path in dirty {
+            if self.dependencies.knows(path) {
+                scoped.push(path.clone());
+            } else if path
+                .strip_prefix(scene.root())
+                .is_ok_and(|relative| Folder::Asset.holds(relative))
+            {
+                return JobMode::Scan;
+            }
+        }
+        let mut seeds = self.dependencies.file_assets(&scoped);
+        if !Arc::ptr_eq(previous, scene) {
+            let changed = previous.diff(scene.as_ref());
+            if changed.holds(ReferenceKind::Model) {
+                return JobMode::Scan;
+            }
+            for kind in [
+                ReferenceKind::Image,
+                ReferenceKind::Material,
+                ReferenceKind::Mesh,
+                ReferenceKind::Skin,
+                ReferenceKind::Animation,
+                ReferenceKind::Sound,
+                ReferenceKind::Environment,
+            ] {
+                for id in changed.ids(kind) {
+                    if let Some(key) = AssetKey::from_kind(kind, id) {
+                        seeds.insert(key);
+                    }
+                }
+            }
+        }
+        JobMode::Incremental(self.dependencies.closure(seeds))
     }
 
     pub fn stream(
@@ -518,7 +591,7 @@ impl Library {
     ) -> WaitOutcome {
         let paths: Vec<PathBuf> = self.sources.paths();
         assert!(
-            self.request(scene, &paths),
+            self.start(scene, &paths, true),
             "a library refreshes one scene at a time",
         );
         self.wait(renderer, budget, deadline, cancelled)
@@ -595,6 +668,7 @@ impl Library {
             mesh: Some(mesh),
             positions,
             indices,
+            cooked: None,
             shape: OnceLock::new(),
         };
         let material = renderer.material(placeholder::material_desc());

@@ -31,16 +31,29 @@ fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance:
 }
 
 struct FragmentIn {
+    @builtin(front_facing) front: bool,
     @location(0) picked: vec4<f32>,
     @location(1) surface: vec4<f32>,
     @location(2) @interpolate(flat) entry: u32,
 };
 
+struct FragmentOut {
+    @location(0) picked: vec4<f32>,
+    @location(1) info: vec4<f32>,
+};
+
 @fragment
-fn fragment(input: FragmentIn) -> @location(0) vec4<f32> {
+fn fragment(input: FragmentIn) -> FragmentOut {
     let shape = input.surface;
     if cutout(materials[input.entry], shape.xy, shape.zw) {
         discard;
     }
-    return input.picked;
+    let entry = input.entry;
+    let info = vec4<f32>(
+        f32(entry & 255u) / 255.0,
+        f32((entry >> 8u) & 255u) / 255.0,
+        f32((entry >> 16u) & 255u) / 255.0,
+        select(0.0, 1.0, input.front),
+    );
+    return FragmentOut(input.picked, info);
 }

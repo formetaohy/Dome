@@ -9,12 +9,14 @@ use dome_gpu::{ResourceId, Sampler, Texture, TextureFormat, TextureRange};
 use dome_material::{AddressMode, CompareFunction, FilterMode, MipFilter, SamplerDesc};
 use dome_math::Vec3;
 
-pub use atmosphere::{Atmosphere, MODEL_VERSION, PANORAMA_HEIGHT, PANORAMA_WIDTH};
-pub use bake::Baked;
+pub use atmosphere::{
+    Atmosphere, AtmospherePanorama, MODEL_VERSION, PANORAMA_HEIGHT, PANORAMA_WIDTH,
+};
+pub use bake::{BakeFailure, BakeStats, Baked};
 pub use brdf::brdf;
 pub use panorama::Panorama;
 
-pub(crate) use atmosphere::{AtmosphereBaker, AtmospherePanorama};
+pub(crate) use atmosphere::AtmosphereBaker;
 pub(crate) use bake::{BakeJob, Baker, IRRADIANCE_FRAME_BUDGET};
 
 pub struct BakeRequest {
@@ -24,6 +26,10 @@ pub struct BakeRequest {
 impl BakeRequest {
     pub(crate) fn new(job: BakeJob) -> Self {
         Self { job: Some(job) }
+    }
+
+    pub fn failed(&self) -> Option<&BakeFailure> {
+        self.job.as_ref().and_then(|job| job.failure.as_ref())
     }
 
     pub(crate) fn job(&mut self) -> Option<&mut BakeJob> {

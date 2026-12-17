@@ -125,7 +125,7 @@ const PICKING: GraphicsShader = GraphicsShader {
     vertex: "vertex",
     fragment: "fragment",
     bindings: GEOMETRY_BINDINGS,
-    targets: 1,
+    targets: 2,
     tables: None,
 };
 

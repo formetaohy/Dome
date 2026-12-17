@@ -15,6 +15,10 @@ impl DecodeLimit {
         RESIDENT_TEXELS
     }
 
+    pub const fn resident_bytes(self) -> u64 {
+        (RESIDENT_TEXELS * DECODE_MULTIPLE) as u64
+    }
+
     pub const fn extent(self) -> u32 {
         self.extent
     }

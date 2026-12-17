@@ -382,6 +382,29 @@ impl Temporality {
         &screen.history[1 - screen.history_at]
     }
 
+    pub(crate) fn reset(&mut self, device: &Device, queue: &Queue) {
+        if let Some(screen) = &self.screen {
+            let mut submission = Submission::new(device, "dome history reset");
+            for texture in screen.history.iter().chain(screen.motion.iter()) {
+                submission.render(Pass::new("history clear", texture, CLEAR), |_| {});
+            }
+            if let (Some(ao), Some(ao_raw)) = (&self.ao, &self.ao_raw) {
+                submission.render(
+                    Pass::new("ambient occlusion clear", ao, [1.0, 1.0, 1.0, 1.0]),
+                    |_| {},
+                );
+                submission.render(
+                    Pass::new("ambient occlusion clear", ao_raw, [1.0, 1.0, 1.0, 1.0]),
+                    |_| {},
+                );
+            }
+            submission
+                .submit(queue)
+                .unwrap_or_else(|failure| panic!("{failure}"));
+        }
+        self.previous = None;
+    }
+
     pub(crate) fn finish(&mut self, pose: Pose) {
         let screen = self
             .screen

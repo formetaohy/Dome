@@ -5,6 +5,7 @@ mod time;
 mod views;
 
 pub use app::{App, AppConfig, ClearColor, Exit, HeadlessConfig, SceneConfig};
+pub use dome_render::{Pick, PickFace, PickHit};
 pub use dome_scene::Scene;
 pub use dome_scene::ViewLayout;
 pub use dome_window::{

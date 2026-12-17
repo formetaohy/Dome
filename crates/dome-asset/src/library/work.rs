@@ -1,3 +1,4 @@
+pub(super) use super::dependencies::DependencyChanges;
 use crate::cache::CookStore;
 use crate::digest::Digest;
 use crate::source::Sources;
@@ -14,6 +15,7 @@ use dome_scene::AnimationEntry;
 use dome_scene::EnvironmentEntry;
 use dome_scene::MaterialEntry;
 use dome_scene::MeshEntry;
+use dome_scene::ReferenceKind;
 use dome_scene::Scene;
 use dome_scene::SkinData;
 use dome_scene::SkinEntry;
@@ -43,6 +45,7 @@ pub(super) struct Job {
 #[derive(Clone)]
 pub(super) enum JobMode {
     Scan,
+    Incremental(BTreeSet<AssetKey>),
     Images(Vec<ImageWork>),
 }
 
@@ -121,6 +124,32 @@ pub(super) enum Asset {
     Environment,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum AssetKey {
+    Image(String),
+    Material(String),
+    Mesh(String),
+    Skin(String),
+    Animation(String),
+    Sound(String),
+    Environment(String),
+}
+
+impl AssetKey {
+    pub(super) fn from_kind(kind: ReferenceKind, id: &str) -> Option<Self> {
+        Some(match kind {
+            ReferenceKind::Image => Self::Image(String::from(id)),
+            ReferenceKind::Material => Self::Material(String::from(id)),
+            ReferenceKind::Mesh => Self::Mesh(String::from(id)),
+            ReferenceKind::Skin => Self::Skin(String::from(id)),
+            ReferenceKind::Animation => Self::Animation(String::from(id)),
+            ReferenceKind::Sound => Self::Sound(String::from(id)),
+            ReferenceKind::Environment => Self::Environment(String::from(id)),
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Ledger {
     images: HashMap<String, Entry>,
@@ -139,6 +168,10 @@ impl Ledger {
 
     pub(super) fn insert(&mut self, asset: Asset, id: String, entry: Entry) {
         self.map_mut(asset).insert(id, entry);
+    }
+
+    pub(super) fn remove(&mut self, asset: Asset, id: &str) {
+        self.map_mut(asset).remove(id);
     }
 
     pub(super) fn ids(&self, asset: Asset) -> impl Iterator<Item = &String> {
@@ -187,6 +220,8 @@ impl Ledger {
 pub(super) type TextureKey = (String, ColorSpace);
 
 pub(super) struct Manifest {
+    pub(super) scene: Arc<Scene>,
+    pub(super) dependencies: DependencyChanges,
     pub(super) materials: Vec<PreparedMaterial>,
     pub(super) ledger: Ledger,
     pub(super) samplers: HashMap<String, SamplerDesc>,
@@ -207,12 +242,14 @@ pub(super) struct Removed {
     pub(super) environments: Vec<String>,
 }
 
+#[derive(Clone)]
 pub(super) struct PreparedMaterial {
     pub(super) entry: MaterialEntry,
     pub(super) fingerprint: Digest,
     pub(super) rebind: bool,
 }
 
+#[derive(Clone)]
 pub(super) struct PreparedTexture {
     pub(super) key: TextureKey,
     pub(super) fingerprint: Digest,
@@ -242,7 +279,7 @@ impl PreparedTexture {
 pub(super) struct PreparedMesh {
     pub(super) entry: MeshEntry,
     pub(super) fingerprint: Digest,
-    pub(super) data: Box<dome_render::CookedMesh>,
+    pub(super) data: Arc<dome_render::CookedMesh>,
 }
 
 pub(super) struct PreparedSkin {
@@ -266,13 +303,18 @@ pub(super) struct PreparedSound {
 pub(super) struct PreparedEnvironment {
     pub(super) entry: EnvironmentEntry,
     pub(super) fingerprint: Digest,
-    pub(super) data: EnvironmentData,
+    pub(super) data: Arc<EnvironmentData>,
 }
 
 pub(super) enum EnvironmentData {
     Empty,
     Panorama(Panorama),
     Atmosphere(Atmosphere),
+}
+
+pub(super) struct EnvironmentSource {
+    pub(super) capture: bool,
+    pub(super) data: Arc<EnvironmentData>,
 }
 
 #[derive(Clone, Copy)]

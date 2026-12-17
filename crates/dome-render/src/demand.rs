@@ -20,7 +20,7 @@ impl MaterialDemand {
 }
 
 pub(crate) fn classify(
-    views: &[(&View, f32)],
+    views: &[(&View, f32, Vec3)],
     instances: &[(Material, Vec3, f32)],
 ) -> MaterialDemand {
     let mut visible = BTreeSet::new();
@@ -28,7 +28,7 @@ pub(crate) fn classify(
     for &(material, center, radius) in instances {
         let mut seen = false;
         let mut near = false;
-        for &(view, margin) in views {
+        for &(view, margin, motion) in views {
             let inside = view.planes.iter().all(|plane| {
                 plane.x * center.x + plane.y * center.y + plane.z * center.z + plane.w > -radius
             });
@@ -40,7 +40,13 @@ pub(crate) fn classify(
             let approaching = view.planes.iter().all(|plane| {
                 plane.x * center.x + plane.y * center.y + plane.z * center.z + plane.w > -reach
             });
-            near |= approaching;
+            let predicted = motion != Vec3::ZERO
+                && view.planes.iter().all(|plane| {
+                    let shift = plane.x * motion.x + plane.y * motion.y + plane.z * motion.z;
+                    plane.x * center.x + plane.y * center.y + plane.z * center.z + plane.w - shift
+                        > -reach
+                });
+            near |= approaching || predicted;
         }
         if seen {
             visible.insert(material);
@@ -78,7 +84,7 @@ mod tests {
         let behind = simulated(2);
         let far = simulated(3);
         let demand = classify(
-            &[(&camera, 10.0)],
+            &[(&camera, 10.0, Vec3::ZERO)],
             &[
                 (front, Vec3::new(0.0, 0.0, -5.0), 1.0),
                 (behind, Vec3::new(0.0, 0.0, 5.0), 1.0),
@@ -87,6 +93,23 @@ mod tests {
         );
         assert_eq!(demand.visible(), [front]);
         assert_eq!(demand.prefetch(), [behind]);
+    }
+
+    #[test]
+    fn camera_motion_predicts_prefetch_ahead_of_the_view() {
+        let camera = view();
+        let ahead = simulated(1);
+        let behind = simulated(2);
+        let instances = [
+            (ahead, Vec3::new(12.0, 0.0, -5.0), 0.5),
+            (behind, Vec3::new(-12.0, 0.0, -5.0), 0.5),
+        ];
+        let still = classify(&[(&camera, 0.0, Vec3::ZERO)], &instances);
+        assert!(still.visible().is_empty());
+        assert!(still.prefetch().is_empty());
+        let moving = classify(&[(&camera, 0.0, Vec3::new(12.0, 0.0, 0.0))], &instances);
+        assert!(moving.visible().is_empty());
+        assert_eq!(moving.prefetch(), [ahead]);
     }
 
     #[test]
@@ -102,9 +125,12 @@ mod tests {
             (front, Vec3::new(0.0, 0.0, -5.0), 1.0),
             (back, Vec3::new(0.0, 0.0, 5.0), 1.0),
         ];
-        let demand = classify(&[(&forward, 0.0), (&backward, 0.0)], &instances);
+        let demand = classify(
+            &[(&forward, 0.0, Vec3::ZERO), (&backward, 0.0, Vec3::ZERO)],
+            &instances,
+        );
         assert_eq!(demand.visible(), [front, back]);
-        let single = classify(&[(&forward, 0.0)], &instances);
+        let single = classify(&[(&forward, 0.0, Vec3::ZERO)], &instances);
         assert_eq!(single.visible(), [front]);
         assert!(single.prefetch().is_empty());
     }
@@ -115,7 +141,7 @@ mod tests {
         let first = simulated(4);
         let second = simulated(2);
         let demand = classify(
-            &[(&camera, 0.0)],
+            &[(&camera, 0.0, Vec3::ZERO)],
             &[
                 (first, Vec3::new(0.0, 0.0, -4.0), 1.0),
                 (second, Vec3::new(0.0, 0.0, -6.0), 1.0),

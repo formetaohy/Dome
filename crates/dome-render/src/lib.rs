@@ -64,7 +64,7 @@ pub use material::{
     AlphaMode, Material, MaterialDesc, MaterialImage, TextureCoordinate, TextureTransform,
 };
 pub use mesh::{GeometryError, Mesh, MorphTarget};
-pub use pick::Pick;
+pub use pick::{Pick, PickFace, PickHit};
 pub use renderer::{RenderView, Renderer, Target, ViewRect};
 pub use skin::{Joint, Skin, SkinAnchor};
 pub use stats::{Footprint, FrameStats, Memory};

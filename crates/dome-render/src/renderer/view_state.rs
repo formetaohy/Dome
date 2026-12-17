@@ -2,10 +2,10 @@ use super::*;
 use crate::shading::{Shading, ShadingIdentity};
 use dome_gpu::{
     BindGroup, Binding, BufferUsages, Device, GpuBuffer, GraphicsPipeline, Queue, Texture,
-    TextureFormat,
 };
 
 pub(super) struct ViewState {
+    pub(super) resolution: (u32, u32),
     pub(super) scene_depth: Option<Texture>,
     pub(super) sky_shade: BindGroup,
     pub(super) live_bindings_group: BindGroup,
@@ -15,7 +15,6 @@ pub(super) struct ViewState {
     pub(super) hzb: Option<Hzb>,
     pub(super) history: Option<ViewRecord>,
     pub(super) temporality: Temporality,
-    pub(super) post: Post,
     pub(super) transparency: Transparency,
     pub(super) views: GpuBuffer,
     pub(super) light: GpuBuffer,
@@ -35,7 +34,6 @@ impl ViewState {
     pub(super) fn new(
         device: &Device,
         queue: &Queue,
-        format: TextureFormat,
         sky: &GraphicsPipeline,
         sky_live: &GraphicsPipeline,
     ) -> Self {
@@ -56,6 +54,7 @@ impl ViewState {
             ],
         );
         Self {
+            resolution: (0, 0),
             scene_depth: None,
             sky_shade,
             live_bindings_group,
@@ -65,7 +64,6 @@ impl ViewState {
             hzb: None,
             history: None,
             temporality: Temporality::new(device),
-            post: Post::new(device, format),
             transparency: Transparency::new(device),
             views: GpuBuffer::new(device, "dome views", 3 * VIEW_BYTES, storage),
             light: GpuBuffer::new(device, "dome light", LIGHT_BYTES, storage),
@@ -91,17 +89,52 @@ impl ViewState {
             groups: Groups::new(),
         }
     }
+
+    pub(super) fn reuse(&mut self, device: &Device, queue: &Queue) {
+        self.ambient = None;
+        self.hzb = None;
+        self.history = None;
+        self.cluster_view = None;
+        self.cluster_lights.clear();
+        self.temporality.reset(device, queue);
+        self.transparency.reset();
+        self.groups = Groups::new();
+    }
 }
 
 impl Renderer {
     pub(super) fn make_view_state(&self) -> ViewState {
-        ViewState::new(
-            &self.device,
-            &self.queue,
-            self.format,
-            &self.sky,
-            &self.sky_live,
-        )
+        ViewState::new(&self.device, &self.queue, &self.sky, &self.sky_live)
+    }
+
+    pub(super) fn acquire_view_state(&mut self, resolution: (u32, u32)) -> ViewState {
+        let reused = self
+            .view_pool
+            .get_mut(&resolution)
+            .and_then(|pool| pool.pop());
+        let mut state = match reused {
+            Some(mut held) => {
+                held.reuse(&self.device, &self.queue);
+                held
+            }
+            None => self.make_view_state(),
+        };
+        state.resolution = resolution;
+        state
+    }
+
+    pub(super) fn release_view_state(&mut self, state: ViewState) {
+        if state.resolution == (0, 0) {
+            return;
+        }
+        let total: usize = self.view_pool.values().map(Vec::len).sum();
+        if let Some(pool) = self.view_pool.get_mut(&state.resolution) {
+            if pool.len() < crate::abi::MAX_VIEWS as usize {
+                pool.push(state);
+            }
+        } else if total < crate::abi::MAX_VIEWS as usize {
+            self.view_pool.insert(state.resolution, vec![state]);
+        }
     }
 
     pub(super) fn swap_view_state(&mut self, state: &mut ViewState) {
@@ -117,7 +150,6 @@ impl Renderer {
         std::mem::swap(&mut self.hzb, &mut state.hzb);
         std::mem::swap(&mut self.history, &mut state.history);
         std::mem::swap(&mut self.temporality, &mut state.temporality);
-        std::mem::swap(&mut self.post, &mut state.post);
         std::mem::swap(&mut self.transparency, &mut state.transparency);
         std::mem::swap(&mut self.views, &mut state.views);
         std::mem::swap(&mut self.light, &mut state.light);

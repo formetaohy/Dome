@@ -24,7 +24,7 @@ pub(crate) struct Cascade {
 
 pub(crate) const CASCADE_PAGE_STRIDE: u32 = 256;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct CascadeKey {
     pub(crate) direction: [i32; 3],
     pub(crate) cells: [i32; 3],
@@ -107,7 +107,7 @@ pub(crate) fn cascades(
     height: u32,
     limit: u32,
     previous: &[Option<CascadeKey>; SHADOW_CASCADES as usize],
-    view: u32,
+    slot: u32,
 ) -> [Cascade; SHADOW_CASCADES as usize] {
     let Sight {
         camera,
@@ -160,7 +160,7 @@ pub(crate) fn cascades(
     let mut fits = fits;
     for (index, fit) in fits.iter_mut().enumerate() {
         fit.side = sides[index];
-        fit.base = (view * SHADOW_CASCADES + index as u32) * CASCADE_PAGE_STRIDE;
+        fit.base = (slot * SHADOW_CASCADES + index as u32) * CASCADE_PAGE_STRIDE;
         fit.pages_x = sides[index].div_ceil(crate::abi::PAGE_TEXELS).max(1);
     }
     let quantized = travel.quantized();

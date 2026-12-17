@@ -368,6 +368,7 @@ impl Renderer {
             atmospheres,
             ambient: None,
             demand: crate::demand::MaterialDemand::default(),
+            view_poses: Vec::new(),
             cascades,
             instance_buffer,
             lod_state,
@@ -452,6 +453,8 @@ impl Renderer {
             skin_generation: 0,
             skin_joints: std::collections::HashMap::new(),
             view_states: Vec::new(),
+            view_pool: HashMap::new(),
+            post_pool: HashMap::new(),
         })
     }
 }

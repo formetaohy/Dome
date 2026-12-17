@@ -19,6 +19,23 @@ pub enum BindingKind {
 }
 
 impl BindingKind {
+    pub(crate) const fn code(self) -> u8 {
+        match self {
+            Self::Storage => 0,
+            Self::WritableStorage => 1,
+            Self::SampledTexture => 2,
+            Self::UnfilterableTexture => 3,
+            Self::DepthTexture => 4,
+            Self::StorageTexture => 5,
+            Self::StorageTextureRgba16 => 6,
+            Self::FilteringSampler => 7,
+            Self::NonFilteringSampler => 8,
+            Self::ComparisonSampler => 9,
+            Self::TextureTable => 10,
+            Self::SamplerTable => 11,
+        }
+    }
+
     pub const fn buffer(self) -> bool {
         matches!(self, Self::Storage | Self::WritableStorage)
     }

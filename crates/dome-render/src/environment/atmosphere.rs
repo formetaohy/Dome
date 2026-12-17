@@ -11,6 +11,8 @@ use dome_gpu::{
 use dome_math::Vec3;
 use std::mem::size_of;
 
+use super::bake::BakeFailure;
+
 pub const MODEL_VERSION: u32 = 3;
 pub const PANORAMA_WIDTH: u32 = 1024;
 pub const PANORAMA_HEIGHT: u32 = PANORAMA_WIDTH / 2;
@@ -309,7 +311,7 @@ impl AtmosphereBaker {
         &self.sampler
     }
 
-    pub(crate) fn bake(&self, atmosphere: &Atmosphere) -> AtmospherePanorama {
+    pub(crate) fn bake(&self, atmosphere: &Atmosphere) -> Result<AtmospherePanorama, BakeFailure> {
         let vertical = vertical();
         let records = [
             atmosphere.record(vertical, false),
@@ -382,13 +384,13 @@ impl AtmosphereBaker {
                 ));
             },
         );
-        submission
-            .submit(&self.queue)
-            .unwrap_or_else(|failure| panic!("{failure}"));
-        AtmospherePanorama {
+        if let Err(failure) = submission.submit(&self.queue) {
+            return Err(BakeFailure::new(failure.to_string()));
+        }
+        Ok(AtmospherePanorama {
             radiance,
             background,
-        }
+        })
     }
 }
 

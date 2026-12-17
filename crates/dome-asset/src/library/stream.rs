@@ -42,14 +42,14 @@ pub(super) fn select(
     let mut used = required
         .iter()
         .filter(|key| resident.contains(*key))
-        .map(|key| footprints.get(key).map_or(0, |held| held.0))
+        .map(|key| footprints.get(key).map_or(0, |held| held.1))
         .fold(0u64, u64::saturating_add);
     let mut load = Vec::new();
     for key in &required {
         if resident.contains(key) || failed.contains(key) {
             continue;
         }
-        let cost = footprints.get(key).map_or(0, |held| held.0);
+        let cost = footprints.get(key).map_or(0, |held| held.1);
         if cost <= cap.saturating_sub(used) {
             used = used.saturating_add(cost);
             load.push(key.clone());
@@ -59,7 +59,7 @@ pub(super) fn select(
         if required.contains(key) || resident.contains(key) || failed.contains(key) {
             continue;
         }
-        let Some(&(cost, _)) = footprints.get(key) else {
+        let Some(&(_, cost)) = footprints.get(key) else {
             continue;
         };
         if cost == 0 || cost > cap.saturating_sub(used) {
@@ -164,5 +164,67 @@ mod tests {
             100,
         );
         assert_eq!(selected.load, [key("next")]);
+    }
+
+    #[test]
+    fn large_ktx2_images_reside_by_compressed_bytes_and_switch_under_budget() {
+        use super::super::residency::ResidentTextures;
+
+        let budget = 64 << 20;
+        let (texels, bytes) = footprint(8192, 8192, 14, TextureFormat::Bc1RgbaUnormSrgb);
+        assert!(texels > 16_777_216, "the mip chain outruns a texel budget");
+        assert!(bytes < budget && bytes * 2 > budget);
+        let footprints = footprints(&[("a", bytes), ("b", bytes)]);
+        let (a, b) = (key("a"), key("b"));
+        let failed = HashSet::new();
+        let mut resident = ResidentTextures::new(budget);
+        let mut held = HashSet::new();
+        resident.admit(a.clone(), bytes);
+        held.insert(a.clone());
+        for _ in 0..4 {
+            let selected = select(
+                BTreeSet::from([a.clone()]),
+                BTreeSet::new(),
+                &held,
+                &failed,
+                &footprints,
+                budget,
+            );
+            assert!(
+                selected.load.is_empty(),
+                "the resident large image stays loaded"
+            );
+            assert!(
+                resident
+                    .evict_over_budget(&BTreeSet::from([a.clone()]), &BTreeSet::new())
+                    .is_empty()
+            );
+        }
+        let selected = select(
+            BTreeSet::from([b.clone()]),
+            BTreeSet::new(),
+            &held,
+            &failed,
+            &footprints,
+            budget,
+        );
+        assert_eq!(selected.load.as_slice(), std::slice::from_ref(&b));
+        resident.admit(b.clone(), bytes);
+        held.insert(b.clone());
+        let evicted = resident.evict_over_budget(&BTreeSet::from([b.clone()]), &BTreeSet::new());
+        assert_eq!(evicted.as_slice(), std::slice::from_ref(&a));
+        held.remove(&a);
+        let selected = select(
+            BTreeSet::from([a.clone()]),
+            BTreeSet::new(),
+            &held,
+            &failed,
+            &footprints,
+            budget,
+        );
+        assert_eq!(selected.load.as_slice(), std::slice::from_ref(&a));
+        resident.admit(a.clone(), bytes);
+        let evicted = resident.evict_over_budget(&BTreeSet::from([a]), &BTreeSet::new());
+        assert_eq!(evicted, [b]);
     }
 }

@@ -56,7 +56,7 @@ use crate::material::{AlphaMode, Material, MaterialDesc, MaterialLibrary};
 use crate::mesh::{GeometryError, Mesh, MeshLibrary};
 use crate::mip::MipGenerator;
 use crate::palette::Palettes;
-use crate::pick::{Pick, PickFrame, PickResources, Picker};
+use crate::pick::{Pick, PickFrame, PickHit, PickResources, Picker};
 use crate::point_slot::PointSlot;
 use crate::post::Post;
 use crate::probe::Probes;
@@ -82,7 +82,7 @@ use dome_gpu::{
     SubmissionIndex, SurfaceFrame, Texture, TextureFormat, TextureUsages, Timestamps, Viewport,
 };
 use dome_math::{Mat4, Vec2, Vec3};
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::mem::size_of;
 
 const VIEW_BYTES: u64 = size_of::<ViewRecord>() as u64;
@@ -223,6 +223,11 @@ enum Retired {
     Material(Material),
 }
 
+#[derive(Clone, Copy)]
+struct ViewPose {
+    eye: Vec3,
+}
+
 pub struct Renderer {
     device: Device,
     queue: Queue,
@@ -281,6 +286,7 @@ pub struct Renderer {
     captures: Captures,
     ambient: Option<crate::shading::ShadingIdentity>,
     demand: crate::demand::MaterialDemand,
+    view_poses: Vec<Option<ViewPose>>,
     cascades: GpuBuffer,
     instance_buffer: Growing,
     lod_state: Growing,
@@ -362,6 +368,8 @@ pub struct Renderer {
     skin_generation: u64,
     skin_joints: std::collections::HashMap<Entity, Vec<Entity>>,
     view_states: Vec<Option<ViewState>>,
+    view_pool: HashMap<(u32, u32), Vec<ViewState>>,
+    post_pool: HashMap<(u32, u32), Post>,
 }
 
 impl Renderer {
@@ -408,10 +416,28 @@ impl Renderer {
             },
             &mut surface,
         );
-        while self.view_states.len() < plans.len() {
-            let state = self.make_view_state();
-            self.view_states.push(Some(state));
+        if self.view_states.is_empty() {
+            self.view_states.push(None);
         }
+        if self.view_states.len() < plans.len() {
+            self.view_states.resize_with(plans.len(), || None);
+        }
+        for at in plans.len()..self.view_states.len() {
+            if let Some(held) = self.view_states[at].take() {
+                self.release_view_state(held);
+            }
+        }
+        self.view_states.truncate(plans.len().max(1));
+        for (at, _) in plans.iter().enumerate().skip(1) {
+            if self.view_states[at].is_none() {
+                let held = self.acquire_view_state((plans[at].width, plans[at].height));
+                self.view_states[at] = Some(held);
+            }
+        }
+        let post_keys = plans
+            .iter()
+            .map(|plan| (plan.width, plan.height))
+            .collect::<HashSet<_>>();
         let primary = &plans[0];
         let mut scratch = std::mem::take(&mut self.scratch);
         let collection = self.collect(
@@ -423,9 +449,31 @@ impl Renderer {
             &mut scratch,
         );
         self.absorb_damage(world, &collection);
-        let views_for_demand: Vec<(&View, f32)> = plans
+        let motions = plans
             .iter()
-            .map(|plan| (&plan.view, (plan.camera.far - plan.camera.near) * 0.05))
+            .enumerate()
+            .map(|(at, plan)| {
+                self.view_poses
+                    .get(at)
+                    .and_then(|held| *held)
+                    .map_or(Vec3::ZERO, |previous| {
+                        (plan.eye - previous.eye) * crate::abi::DEMAND_MOTION_LEAD
+                    })
+            })
+            .collect::<Vec<_>>();
+        self.view_poses.clear();
+        self.view_poses
+            .extend(plans.iter().map(|plan| Some(ViewPose { eye: plan.eye })));
+        let views_for_demand: Vec<(&View, f32, Vec3)> = plans
+            .iter()
+            .enumerate()
+            .map(|(at, plan)| {
+                (
+                    &plan.view,
+                    (plan.camera.far - plan.camera.near) * 0.05,
+                    motions[at],
+                )
+            })
             .collect();
         let instances = self
             .instances
@@ -497,25 +545,38 @@ impl Renderer {
             );
         }
         self.pick_frames.clear();
-        self.pick_frames.extend(plans.iter().map(|plan| PickFrame {
-            clip: plan.cluster.clip,
-            rect: plan.rect,
-            eye: plan.eye,
-            forward: plan.forward,
-            camera: plan.camera,
-            vertical: plan.vertical,
-            palette_base: self.palettes.base(),
-            frame: drawn as u32,
-        }));
+        self.pick_frames
+            .extend(plans.iter().enumerate().map(|(view, plan)| PickFrame {
+                view,
+                clip: plan.cluster.clip,
+                rect: plan.rect,
+                eye: plan.eye,
+                forward: plan.forward,
+                camera: plan.camera,
+                vertical: plan.vertical,
+                palette_base: self.palettes.base(),
+                frame: drawn as u32,
+            }));
         self.graph.build(empty, blended);
         self.graph.compile();
         let mut submission = Submission::new(&self.device, "dome frame");
         let mut bake = None;
         for (at, plan) in plans.iter().enumerate() {
-            let mut state = self.view_states[at]
-                .take()
-                .expect("a planned view holds its renderer state");
-            self.swap_view_state(&mut state);
+            let mut state = if at == 0 {
+                None
+            } else {
+                self.view_states[at].take()
+            };
+            if let Some(held) = state.as_mut() {
+                held.resolution = (plan.width, plan.height);
+                self.swap_view_state(held);
+            }
+            let post_key = (plan.width, plan.height);
+            let mut held_post = self
+                .post_pool
+                .remove(&post_key)
+                .unwrap_or_else(|| Post::new(&self.device, self.format));
+            std::mem::swap(&mut self.post, &mut held_post);
             self.refresh_ambient(plan.environment.as_ref());
             self.temporality
                 .prepare(&self.device, &self.queue, plan.width, plan.height);
@@ -605,9 +666,14 @@ impl Renderer {
                 bake = Some(held);
             }
             self.temporality.finish(plan.pose);
-            self.swap_view_state(&mut state);
-            self.view_states[at] = Some(state);
+            std::mem::swap(&mut self.post, &mut held_post);
+            self.post_pool.insert(post_key, held_post);
+            if let Some(mut held) = state {
+                self.swap_view_state(&mut held);
+                self.view_states[at] = Some(held);
+            }
         }
+        self.post_pool.retain(|key, _| post_keys.contains(key));
         let (cascade_grace, point_grace) = self.vsm.grace_ranges();
         self.cascade_grace_display = Some(smooth_grace_display(
             self.cascade_grace_display,
@@ -703,7 +769,7 @@ const _: () = assert!(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Camera, DirectionalLight, Vertex};
+    use crate::{Camera, DirectionalLight, PickFace, Vertex};
     use dome_ecs::WorldTransform;
     use dome_gpu::{
         Gpu, GpuRequest, GpuUnavailable, Readbacks, Submission, TextureFormat, TextureUsages,
@@ -1016,10 +1082,15 @@ mod tests {
         ];
         renderer.render_views(&mut world, views, [0.25, 0.5, 0.75, 1.0], None);
         renderer.wait();
-        assert_eq!(
-            wait_pick(&gpu, &mut renderer, 0, Vec2::new(16.0, 16.0)),
-            Pick::Hit(object),
-        );
+        let hit = match wait_pick(&gpu, &mut renderer, 0, Vec2::new(16.0, 16.0)) {
+            Pick::Hit(held) => held,
+            other => panic!("the front view picks the cube: {other:?}"),
+        };
+        assert_eq!(hit.view, 0);
+        assert_eq!(hit.entity, object);
+        assert_eq!(hit.material, material);
+        assert_eq!(hit.face, PickFace::Front);
+        assert!((hit.depth - 1.5).abs() < 0.05, "depth {}", hit.depth);
         assert_eq!(
             wait_pick(&gpu, &mut renderer, 1, Vec2::new(48.0, 16.0)),
             Pick::Miss,
@@ -1028,5 +1099,324 @@ mod tests {
             wait_pick(&gpu, &mut renderer, 0, Vec2::new(1.0, 1.0)),
             Pick::Miss,
         );
+    }
+
+    #[test]
+    fn overlapping_primitives_pick_the_nearest_hit_with_depth_face_and_material() {
+        let Some(gpu) = device() else {
+            return;
+        };
+        let device = gpu.device();
+        let mut renderer = Renderer::new(&gpu, TextureFormat::Rgba8Unorm)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        let mut world = World::new();
+        let first = camera(&mut world, Vec3::new(0.0, 0.0, 1.5));
+        let second = camera(&mut world, Vec3::new(2.0, 0.0, 1.5));
+        let light = world.spawn();
+        world.insert(light, WorldTransform(Mat4::IDENTITY));
+        world.insert(
+            light,
+            DirectionalLight {
+                color: Vec3::ONE,
+                intensity: 1.0,
+                shadow_distance: 100.0,
+            },
+        );
+        let vertices = [
+            Vertex {
+                position: [-0.6, -0.6, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.0, 0.0],
+                uv1: [0.0, 0.0],
+                color: [1.0; 4],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                position: [0.6, -0.6, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [1.0, 0.0],
+                uv1: [0.0, 0.0],
+                color: [1.0; 4],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                position: [0.0, 0.6, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.5, 1.0],
+                uv1: [0.0, 0.0],
+                color: [1.0; 4],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+        ];
+        let cooked = crate::CookedMesh::cook(&vertices, &[0, 1, 2], None, &[], [0.0; 4]);
+        let mesh = renderer
+            .upload_mesh(&cooked)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        renderer.progress_mesh_uploads(u64::MAX);
+        let far_material =
+            renderer.material(crate::MaterialDesc::new(Vec3::new(0.2, 0.8, 0.2)).unlit(true));
+        let near_material =
+            renderer.material(crate::MaterialDesc::new(Vec3::new(0.8, 0.2, 0.2)).unlit(true));
+        let far = world.spawn();
+        world.insert(far, WorldTransform(Mat4::IDENTITY));
+        world.insert(
+            far,
+            MeshInstance {
+                mesh,
+                material: far_material,
+                tint: Vec3::ONE,
+            },
+        );
+        let near = world.spawn();
+        world.insert(
+            near,
+            WorldTransform(Mat4::from_translation(Vec3::new(0.0, 0.0, 0.5))),
+        );
+        world.insert(
+            near,
+            MeshInstance {
+                mesh,
+                material: near_material,
+                tint: Vec3::ONE,
+            },
+        );
+        let back_facing = world.spawn();
+        world.insert(
+            back_facing,
+            WorldTransform(
+                Mat4::from_translation(Vec3::new(2.0, 0.0, 0.3))
+                    * Mat4::from_quat(dome_math::Quat::from_rotation_y(std::f32::consts::PI)),
+            ),
+        );
+        let back_material = renderer.material(
+            crate::MaterialDesc::new(Vec3::new(0.2, 0.2, 0.8))
+                .unlit(true)
+                .double_sided(true),
+        );
+        world.insert(
+            back_facing,
+            MeshInstance {
+                mesh,
+                material: back_material,
+                tint: Vec3::ONE,
+            },
+        );
+        let output = target(device, 64, 32);
+        let views = vec![
+            RenderView::new(Target::Texture(&output))
+                .camera(first)
+                .rect(ViewRect::new(0, 0, 32, 32)),
+            RenderView::new(Target::Texture(&output))
+                .camera(second)
+                .rect(ViewRect::new(32, 0, 32, 32)),
+        ];
+        renderer.render_views(&mut world, views, [0.25, 0.5, 0.75, 1.0], None);
+        renderer.wait();
+        let hit = match wait_pick(&gpu, &mut renderer, 0, Vec2::new(16.0, 16.0)) {
+            Pick::Hit(held) => held,
+            other => panic!("the overlapping view picks the nearest primitive: {other:?}"),
+        };
+        assert_eq!(hit.view, 0);
+        assert_eq!(hit.entity, near);
+        assert_eq!(hit.material, near_material);
+        assert_eq!(hit.face, PickFace::Front);
+        assert!((hit.depth - 1.0).abs() < 0.05, "depth {}", hit.depth);
+        let back = match wait_pick(&gpu, &mut renderer, 1, Vec2::new(48.0, 16.0)) {
+            Pick::Hit(held) => held,
+            other => panic!("the double sided view picks the back face: {other:?}"),
+        };
+        assert_eq!(back.view, 1);
+        assert_eq!(back.entity, back_facing);
+        assert_eq!(back.material, back_material);
+        assert_eq!(back.face, PickFace::Back);
+        assert!((back.depth - 1.2).abs() < 0.05, "depth {}", back.depth);
+    }
+
+    #[test]
+    fn multi_view_reuses_post_targets_and_shares_shadow_cascades() {
+        let Some(gpu) = device() else {
+            return;
+        };
+        let device = gpu.device();
+        let mut renderer = Renderer::new(&gpu, TextureFormat::Rgba8Unorm)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        let mut world = World::new();
+        let camera = camera(&mut world, Vec3::new(0.0, 0.0, 1.5));
+        let light = world.spawn();
+        world.insert(light, WorldTransform(Mat4::IDENTITY));
+        world.insert(
+            light,
+            DirectionalLight {
+                color: Vec3::ONE,
+                intensity: 1.0,
+                shadow_distance: 100.0,
+            },
+        );
+        let vertices = [
+            Vertex {
+                position: [-0.6, -0.6, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.0, 0.0],
+                uv1: [0.0, 0.0],
+                color: [1.0; 4],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                position: [0.6, -0.6, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [1.0, 0.0],
+                uv1: [0.0, 0.0],
+                color: [1.0; 4],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                position: [0.0, 0.6, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.5, 1.0],
+                uv1: [0.0, 0.0],
+                color: [1.0; 4],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+        ];
+        let cooked = crate::CookedMesh::cook(&vertices, &[0, 1, 2], None, &[], [0.0; 4]);
+        let mesh = renderer
+            .upload_mesh(&cooked)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        renderer.progress_mesh_uploads(u64::MAX);
+        let material =
+            renderer.material(crate::MaterialDesc::new(Vec3::new(0.8, 0.2, 0.2)).unlit(true));
+        let object = world.spawn();
+        world.insert(object, WorldTransform(Mat4::IDENTITY));
+        world.insert(
+            object,
+            MeshInstance {
+                mesh,
+                material,
+                tint: Vec3::ONE,
+            },
+        );
+        let output = target(device, 64, 64);
+        let rect = ViewRect::new(0, 0, 32, 64);
+        renderer.shadow_stale = true;
+        renderer.render_views(
+            &mut world,
+            vec![
+                RenderView::new(Target::Texture(&output))
+                    .camera(camera)
+                    .rect(rect),
+            ],
+            [0.0, 0.0, 0.0, 1.0],
+            None,
+        );
+        renderer.wait();
+        let single_tasks = renderer.vsm.tasks().len();
+        assert!(single_tasks > 0, "the scene casts shadowed pages");
+        assert_eq!(renderer.post_pool.len(), 1);
+        assert_eq!(renderer.view_states.len(), 1);
+        assert!(renderer.view_states.iter().all(Option::is_none));
+        assert_eq!(
+            renderer.view_pool.values().map(Vec::len).sum::<usize>(),
+            0,
+            "a single view allocates no extra view state"
+        );
+        let split = || {
+            vec![
+                RenderView::new(Target::Texture(&output))
+                    .camera(camera)
+                    .rect(ViewRect::new(0, 0, 32, 64)),
+                RenderView::new(Target::Texture(&output))
+                    .camera(camera)
+                    .rect(ViewRect::new(32, 0, 32, 64)),
+            ]
+        };
+        renderer.shadow_stale = true;
+        renderer.render_views(&mut world, split(), [0.0, 0.0, 0.0, 1.0], None);
+        renderer.wait();
+        assert_eq!(
+            renderer.vsm.tasks().len(),
+            single_tasks,
+            "identical view cascades share their shadow tasks"
+        );
+        assert_eq!(
+            renderer.post_pool.len(),
+            1,
+            "both views reuse one post target chain for their resolution"
+        );
+        assert!(renderer.view_states[1].is_some());
+        renderer.shadow_stale = true;
+        renderer.render_views(
+            &mut world,
+            vec![
+                RenderView::new(Target::Texture(&output))
+                    .camera(camera)
+                    .rect(rect),
+            ],
+            [0.0, 0.0, 0.0, 1.0],
+            None,
+        );
+        renderer.wait();
+        assert!(renderer.view_states.iter().all(Option::is_none));
+        assert_eq!(
+            renderer.view_pool.get(&(32, 64)).map_or(0, Vec::len),
+            1,
+            "the retired view state waits in the resolution pool"
+        );
+        renderer.shadow_stale = true;
+        renderer.render_views(&mut world, split(), [0.0, 0.0, 0.0, 1.0], None);
+        renderer.wait();
+        assert_eq!(
+            renderer.view_pool.get(&(32, 64)).map_or(0, Vec::len),
+            0,
+            "the split view reuses the pooled view state"
+        );
+        assert_eq!(renderer.vsm.tasks().len(), single_tasks);
+        assert_eq!(renderer.post_pool.len(), 1);
+    }
+
+    #[test]
+    fn environment_bake_reports_device_loss_instead_of_panicking() {
+        let Some(gpu) = device() else {
+            return;
+        };
+        let mut renderer = Renderer::new(&gpu, TextureFormat::Rgba8Unorm)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        let panorama = renderer.texture(
+            "dome bake loss test panorama",
+            4,
+            4,
+            1,
+            TextureFormat::Rgba16Float,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        );
+        renderer.write_texture(&panorama, &[&[0u8; 4 * 4 * 8]]);
+        let sampler = renderer.sampler(crate::SamplerDesc {
+            min_filter: crate::FilterMode::Linear,
+            mag_filter: crate::FilterMode::Linear,
+            mip_filter: crate::MipFilter::Linear,
+            address_mode_u: crate::AddressMode::ClampToEdge,
+            address_mode_v: crate::AddressMode::ClampToEdge,
+            compare: None,
+        });
+        let mut request = renderer.bake(&panorama, &sampler);
+        gpu.device().destroy();
+        gpu.poll_events();
+        let mut failure = None;
+        for _ in 0..16 {
+            match renderer.take_baked(&mut request) {
+                Ok(None) => {}
+                Ok(Some(_)) => panic!("a destroyed device completes no environment bake"),
+                Err(held) => {
+                    failure = Some(held);
+                    break;
+                }
+            }
+        }
+        let failure = failure.expect("the lost device fails the bake request");
+        assert!(!failure.message().is_empty());
+        assert!(request.failed().is_some());
+        let stats = renderer.bake_stats();
+        assert_eq!(stats.started, 1);
+        assert_eq!(stats.failed, 1);
+        assert_eq!(stats.completed, 0);
     }
 }

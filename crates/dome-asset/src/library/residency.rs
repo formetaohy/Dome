@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Copy)]
 struct Held {
-    texels: u64,
+    bytes: u64,
     used: u64,
 }
 
@@ -18,7 +18,7 @@ impl ResidentTextures {
     pub(super) fn new(cap: u64) -> Self {
         assert!(
             cap > 0,
-            "a texture residency budget of {cap} holds no texel"
+            "a texture residency budget of {cap} bytes holds no texture"
         );
         Self {
             cap,
@@ -31,12 +31,12 @@ impl ResidentTextures {
         self.cap
     }
 
-    pub(super) fn admit(&mut self, key: TextureKey, texels: u64) {
+    pub(super) fn admit(&mut self, key: TextureKey, bytes: u64) {
         self.clock = self.clock.wrapping_add(1);
         self.held.insert(
             key,
             Held {
-                texels,
+                bytes,
                 used: self.clock,
             },
         );
@@ -65,7 +65,7 @@ impl ResidentTextures {
             let total = self
                 .held
                 .values()
-                .map(|held| held.texels)
+                .map(|held| held.bytes)
                 .fold(0u64, u64::saturating_add);
             if total <= self.cap {
                 break;
@@ -91,8 +91,8 @@ impl ResidentTextures {
     }
 
     #[cfg(test)]
-    fn total_texels(&self) -> u64 {
-        self.held.values().map(|held| held.texels).sum()
+    fn total_bytes(&self) -> u64 {
+        self.held.values().map(|held| held.bytes).sum()
     }
 
     #[cfg(test)]
@@ -143,7 +143,7 @@ mod tests {
         let mut held = set(10, &[("a", 4), ("b", 4), ("c", 4)]);
         let evicted = held.evict_over_budget(&BTreeSet::new(), &BTreeSet::new());
         assert_eq!(evicted, [key("a", ColorSpace::Srgb)]);
-        assert_eq!(held.total_texels(), 8);
+        assert_eq!(held.total_bytes(), 8);
         assert!(!held.contains(&key("a", ColorSpace::Srgb)));
         assert!(held.contains(&key("b", ColorSpace::Srgb)));
         assert!(held.contains(&key("c", ColorSpace::Srgb)));
@@ -172,7 +172,7 @@ mod tests {
                 key("huge", ColorSpace::Srgb),
             ]
         );
-        assert_eq!(held.total_texels(), 0);
+        assert_eq!(held.total_bytes(), 0);
     }
 
     #[test]
@@ -200,7 +200,7 @@ mod tests {
         held.retain(&live);
         assert!(!held.contains(&key("a", ColorSpace::Srgb)));
         assert!(held.contains(&key("b", ColorSpace::Srgb)));
-        assert_eq!(held.total_texels(), 4);
+        assert_eq!(held.total_bytes(), 4);
     }
 
     #[test]

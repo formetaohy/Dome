@@ -49,7 +49,9 @@ impl Renderer {
             return;
         }
         if let Some(atmosphere) = environment.and_then(|held| held.atmosphere.as_ref()) {
-            self.atmospheres.bake(atmosphere);
+            if self.atmospheres.bake(atmosphere).is_err() {
+                return;
+            }
             let record = atmosphere.record(crate::frame::vertical(), true);
             self.shading.write_live(&self.queue, &record);
         }
@@ -209,19 +211,44 @@ impl Renderer {
         BakeRequest::new(self.baker.submit(panorama, sampler))
     }
 
-    pub fn atmosphere(&mut self, atmosphere: &Atmosphere) -> AtmospherePanorama {
+    pub fn atmosphere(
+        &mut self,
+        atmosphere: &Atmosphere,
+    ) -> Result<AtmospherePanorama, crate::environment::BakeFailure> {
         self.atmospheres.bake(atmosphere)
     }
 
-    pub fn take_baked(&mut self, request: &mut BakeRequest) -> Option<Baked> {
-        let job = request.job()?;
-        self.baker.advance(job);
-        let baked = self.baker.take(job)?;
-        request.claim();
-        Some(baked)
+    pub fn bake_stats(&self) -> crate::environment::BakeStats {
+        self.baker.stats()
     }
 
-    pub fn wait_baked(&mut self, request: BakeRequest) -> Baked {
+    pub fn note_bake_resume(&self) {
+        self.baker.record_resume();
+    }
+
+    pub fn device_lost(&self) -> bool {
+        self.device.lost()
+    }
+
+    pub fn take_baked(
+        &mut self,
+        request: &mut BakeRequest,
+    ) -> Result<Option<Baked>, crate::environment::BakeFailure> {
+        let Some(job) = request.job() else {
+            return Ok(None);
+        };
+        self.baker.advance(job);
+        let baked = self.baker.take(job)?;
+        if baked.is_some() {
+            request.claim();
+        }
+        Ok(baked)
+    }
+
+    pub fn wait_baked(
+        &mut self,
+        request: BakeRequest,
+    ) -> Result<Baked, crate::environment::BakeFailure> {
         let mut job = request
             .take()
             .expect("an environment bake waits for a request it holds");

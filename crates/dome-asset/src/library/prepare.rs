@@ -44,10 +44,12 @@ impl SharedModels {
     }
 }
 
+type CachedDigest = (Result<Digest, String>, BTreeSet<PathBuf>);
+
 pub(super) struct Models<'a> {
     scene: &'a Scene,
     loaded: HashMap<String, Result<Arc<Loaded>, String>>,
-    digests: HashMap<(String, Scope), Result<Digest, String>>,
+    digests: HashMap<(String, Scope), CachedDigest>,
     shared: Arc<SharedModels>,
 }
 
@@ -88,11 +90,14 @@ impl<'a> Models<'a> {
         files: &mut BTreeSet<PathBuf>,
     ) -> Result<Digest, String> {
         let key = (String::from(id), scope);
-        if let Some(held) = self.digests.get(&key) {
+        if let Some((held, used)) = self.digests.get(&key) {
+            files.extend(used.iter().cloned());
             return held.clone();
         }
-        let held = self.digest_uncached(id, scope, sources, files);
-        self.digests.insert(key, held.clone());
+        let mut used = BTreeSet::new();
+        let held = self.digest_uncached(id, scope, sources, &mut used);
+        files.extend(used.iter().cloned());
+        self.digests.insert(key, (held.clone(), used));
         held
     }
 

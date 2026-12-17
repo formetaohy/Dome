@@ -1,4 +1,5 @@
 use super::*;
+use crate::pick::PickOutcome;
 
 impl Renderer {
     pub fn take_captures(&mut self, world: &World) -> Vec<Capture> {
@@ -48,7 +49,26 @@ impl Renderer {
         if let Some(result) = self.pick_result.take() {
             return Some(result);
         }
-        let result = self.picker.take()?;
+        let outcome = self.picker.take()?;
+        let result = match outcome {
+            PickOutcome::Miss => Pick::Miss,
+            PickOutcome::Hit {
+                view,
+                entity,
+                material,
+                depth,
+                face,
+            } => match self.materials.handle(material) {
+                Some(material) => Pick::Hit(PickHit {
+                    view,
+                    entity,
+                    material,
+                    depth,
+                    face,
+                }),
+                None => Pick::Stale,
+            },
+        };
         if let Some((view, point)) = self.pick_queued.take() {
             self.launch_pick(view, point);
         }

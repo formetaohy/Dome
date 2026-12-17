@@ -11,7 +11,37 @@ use dome_gpu::{
     TextureFormat, TextureUsages,
 };
 use dome_math::Vec3;
+use std::fmt::{self, Display, Formatter};
 use std::mem::size_of;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BakeFailure(String);
+
+impl BakeFailure {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Display for BakeFailure {
+    fn fmt(&self, out: &mut Formatter<'_>) -> fmt::Result {
+        write!(out, "the environment bake fails: {}", self.0)
+    }
+}
+
+impl std::error::Error for BakeFailure {}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BakeStats {
+    pub started: u64,
+    pub completed: u64,
+    pub failed: u64,
+    pub resumed: u64,
+}
 
 const LEVEL_BYTES: u64 = size_of::<BakeLevelRecord>() as u64;
 const SETUP_BYTES: u64 = size_of::<IrradianceSetupRecord>() as u64;
@@ -76,6 +106,7 @@ enum Stage {
     Irradiance(u32),
     Reduce,
     Submitted,
+    Failed,
 }
 
 pub(crate) struct BakeJob {
@@ -90,6 +121,7 @@ pub(crate) struct BakeJob {
     total: GpuBuffer,
     accumulation: Texture,
     stage: Stage,
+    pub(crate) failure: Option<BakeFailure>,
     budget: u32,
     texels: u32,
     window: u32,
@@ -102,6 +134,7 @@ pub(crate) struct Baker {
     integration: GraphicsPipeline,
     reduction: ComputePipeline,
     telemetry: std::cell::Cell<WindowTelemetry>,
+    stats: std::cell::Cell<BakeStats>,
 }
 
 impl Baker {
@@ -123,6 +156,7 @@ impl Baker {
             reduction: ComputePipeline::new(&device, program::irradiance_reduction_program()),
             queue: Queue::of(&device),
             telemetry: std::cell::Cell::new(WindowTelemetry::default()),
+            stats: std::cell::Cell::new(BakeStats::default()),
             device,
         }
     }
@@ -205,6 +239,9 @@ impl Baker {
         let mut held = self.telemetry.get();
         held.record_job();
         self.telemetry.set(held);
+        let mut stats = self.stats.get();
+        stats.started = stats.started.saturating_add(1);
+        self.stats.set(stats);
         BakeJob {
             radiance,
             readback: Readback::new(&self.device, "dome bake readback", IRRADIANCE_TOTAL_BYTES),
@@ -230,6 +267,7 @@ impl Baker {
                 TextureUsages::RENDER_ATTACHMENT,
             ),
             stage: Stage::Prefilter(0),
+            failure: None,
             budget: level_budget(texels),
             texels: texels as u32,
             window,
@@ -240,12 +278,39 @@ impl Baker {
         self.telemetry.get()
     }
 
+    pub(crate) fn stats(&self) -> BakeStats {
+        self.stats.get()
+    }
+
+    pub(crate) fn record_resume(&self) {
+        let mut stats = self.stats.get();
+        stats.resumed = stats.resumed.saturating_add(1);
+        self.stats.set(stats);
+    }
+
+    fn fail(&self, job: &mut BakeJob, message: impl Into<String>) -> BakeFailure {
+        let failure = BakeFailure::new(message);
+        job.failure = Some(failure.clone());
+        job.stage = Stage::Failed;
+        let mut stats = self.stats.get();
+        stats.failed = stats.failed.saturating_add(1);
+        self.stats.set(stats);
+        failure
+    }
+
+    fn complete(&self) {
+        let mut stats = self.stats.get();
+        stats.completed = stats.completed.saturating_add(1);
+        self.stats.set(stats);
+    }
+
     pub(crate) fn advance(&self, job: &mut BakeJob) -> bool {
         self.advance_capped(job, u32::MAX).0
     }
 
     pub(crate) fn advance_capped(&self, job: &mut BakeJob, cap: u32) -> (bool, u32) {
         match job.stage {
+            Stage::Failed => (true, 0),
             Stage::Prefilter(level) => {
                 let source = [
                     Binding::texture(program::PREFILTER_PANORAMA, &job.panorama),
@@ -275,9 +340,11 @@ impl Baker {
                         break;
                     }
                 }
-                submission
-                    .submit(&self.queue)
-                    .unwrap_or_else(|failure| panic!("{failure}"));
+                if let Err(failure) = submission.submit(&self.queue) {
+                    let message = failure.to_string();
+                    self.fail(job, message);
+                    return (true, 0);
+                }
                 let mut held = self.telemetry.get();
                 held.record_levels(next - level);
                 self.telemetry.set(held);
@@ -332,9 +399,11 @@ impl Baker {
                         render.draw(Draw::new(&self.integration, &groups, FULLSCREEN_VERTICES));
                     },
                 );
-                submission
-                    .submit(&self.queue)
-                    .unwrap_or_else(|failure| panic!("{failure}"));
+                if let Err(failure) = submission.submit(&self.queue) {
+                    let message = failure.to_string();
+                    self.fail(job, message);
+                    return (true, 0);
+                }
                 let mut held = self.telemetry.get();
                 held.record(span);
                 self.telemetry.set(held);
@@ -363,9 +432,14 @@ impl Baker {
                 submission.dispatch(&self.reduction, &reduction, [1, 1, 1]);
                 job.readback
                     .copy(&mut submission, &job.total, IRRADIANCE_TOTAL_BYTES);
-                let committed = submission
-                    .submit(&self.queue)
-                    .unwrap_or_else(|failure| panic!("{failure}"));
+                let committed = match submission.submit(&self.queue) {
+                    Ok(committed) => committed,
+                    Err(failure) => {
+                        let message = failure.to_string();
+                        self.fail(job, message);
+                        return (true, 0);
+                    }
+                };
                 job.readback.commit(&committed);
                 job.stage = Stage::Submitted;
                 (true, 0)
@@ -374,31 +448,53 @@ impl Baker {
         }
     }
 
-    pub(crate) fn take(&self, job: &mut BakeJob) -> Option<Baked> {
+    pub(crate) fn take(&self, job: &mut BakeJob) -> Result<Option<Baked>, BakeFailure> {
+        if let Some(failure) = &job.failure {
+            return Err(failure.clone());
+        }
         if job.stage != Stage::Submitted {
-            return None;
+            return Ok(None);
         }
         match job.readback.take() {
-            Ok(Some(bytes)) => Some(finish(job, bytes)),
-            Ok(None) => None,
-            Err(failure) => panic!("{failure}"),
+            Ok(Some(bytes)) => {
+                self.complete();
+                Ok(Some(finish(job, bytes)))
+            }
+            Ok(None) => Ok(None),
+            Err(failure) => {
+                let message = failure.to_string();
+                Err(self.fail(job, message))
+            }
         }
     }
 
-    pub(crate) fn wait(&self, job: &mut BakeJob) -> Baked {
+    pub(crate) fn wait(&self, job: &mut BakeJob) -> Result<Baked, BakeFailure> {
         while !self.advance(job) {}
+        if let Some(failure) = &job.failure {
+            return Err(failure.clone());
+        }
         let submission = job
             .readback
             .submission()
             .cloned()
             .expect("a waited bake holds the submission its copy belongs to");
-        self.queue
-            .wait(submission, dome_gpu::READBACK_TIMEOUT)
-            .unwrap_or_else(|failure| panic!("{failure}"));
+        if let Err(failure) = self.queue.wait(submission, dome_gpu::READBACK_TIMEOUT) {
+            let message = failure.to_string();
+            return Err(self.fail(job, message));
+        }
         match job.readback.take() {
-            Ok(Some(bytes)) => finish(job, bytes),
-            Ok(None) => panic!("a bake whose submission completed stays unmapped"),
-            Err(failure) => panic!("{failure}"),
+            Ok(Some(bytes)) => {
+                self.complete();
+                Ok(finish(job, bytes))
+            }
+            Ok(None) => {
+                let message = String::from("a bake whose submission completed stays unmapped");
+                Err(self.fail(job, message))
+            }
+            Err(failure) => {
+                let message = failure.to_string();
+                Err(self.fail(job, message))
+            }
         }
     }
 }

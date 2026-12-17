@@ -92,7 +92,8 @@ pub(super) fn plan_views(
         crate::abi::MAX_VIEWS,
     );
     let mut cleared = HashSet::new();
-    let mut plans = Vec::with_capacity(views.len());
+    let mut plans: Vec<ViewPlan> = Vec::with_capacity(views.len());
+    vsm.begin_frame();
     for (index, view) in views.into_iter().enumerate() {
         let (target, frame) = match view.target {
             Target::Texture(texture) => (texture.clone(), None),
@@ -136,6 +137,12 @@ pub(super) fn plan_views(
         let travel = Travel::of(light_transform);
         let keys: [Option<CascadeKey>; CASCADE_COUNT as usize] =
             std::array::from_fn(|at| vsm.cascade_key(index, at));
+        let shared_keys: Option<[Option<CascadeKey>; CASCADE_COUNT as usize]> =
+            plans.first().map(|plan| {
+                let keys: [Option<CascadeKey>; CASCADE_COUNT as usize] =
+                    std::array::from_fn(|at| Some(plan.cascades[at].key));
+                keys
+            });
         let mut cascades = shadow::cascades(
             Sight {
                 camera,
@@ -149,6 +156,26 @@ pub(super) fn plan_views(
             &keys,
             index as u32,
         );
+        if let Some(shared) = shared_keys {
+            let candidate = shadow::cascades(
+                Sight {
+                    camera,
+                    transform,
+                    aspect,
+                },
+                light,
+                &travel,
+                height,
+                limit,
+                &shared,
+                index as u32,
+            );
+            for at in 0..CASCADE_COUNT as usize {
+                if candidate[at].key == shared[at].expect("a shared cascade key") {
+                    cascades[at] = candidate[at];
+                }
+            }
+        }
         vsm.note_cascades(index, &mut cascades);
         let already_cleared = !cleared.insert(target.range().identity);
         let output = output_plan(target_width, target_height, rect, already_cleared);

@@ -121,6 +121,12 @@ impl Transparency {
         self.pool.reset(submission);
     }
 
+    pub(crate) fn reset(&mut self) {
+        if let Some(screen) = &mut self.screen {
+            screen.fresh = true;
+        }
+    }
+
     pub(crate) fn feedback(&mut self, submission: &mut Submission) {
         self.pool.feedback(submission);
     }

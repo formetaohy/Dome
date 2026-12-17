@@ -1,6 +1,7 @@
 use super::work::{
-    Asset, Charged, Entry, EnvironmentData, Event, Item, Kind, Ledger, Manifest, Outcome,
-    PreparedEnvironment, PreparedMaterial, PreparedMesh, Removed, TextureKey, image_modes,
+    Asset, Charged, DependencyChanges, Entry, EnvironmentData, EnvironmentSource, Event, Item,
+    Kind, Ledger, Manifest, Outcome, PreparedEnvironment, PreparedMaterial, PreparedMesh,
+    PreparedTexture, Removed, TextureKey, image_modes,
 };
 use super::{
     AssetError, EnvironmentRecord, Library, MaterialRecord, MeshRecord, Refresh, Retired, Sources,
@@ -36,6 +37,8 @@ struct PendingEnvironment {
     panorama: Texture,
     sampler: Sampler,
     atmosphere: Option<dome_render::environment::Atmosphere>,
+    capture: bool,
+    source: Arc<EnvironmentData>,
 }
 
 struct TextureUpload {
@@ -51,7 +54,9 @@ pub(super) struct Staging {
     animations: BTreeMap<String, Arc<Clip>>,
     sounds: BTreeMap<String, Source>,
     environments: BTreeMap<String, EnvironmentRecord>,
+    environment_sources: BTreeMap<String, EnvironmentSource>,
     textures: HashMap<TextureKey, Texture>,
+    texture_sources: HashMap<TextureKey, PreparedTexture>,
     samplers: HashMap<SamplerDesc, Sampler>,
     descriptors: HashMap<String, SamplerDesc>,
     queued_materials: VecDeque<PreparedMaterial>,
@@ -65,6 +70,8 @@ pub(super) struct Staging {
     uploading: Vec<Mesh>,
     pending: Vec<PendingEnvironment>,
     ledger: Ledger,
+    dependencies: DependencyChanges,
+    scene: Option<Arc<dome_scene::Scene>>,
     faulted: BTreeMap<String, String>,
     live: HashSet<TextureKey>,
     removed: Removed,
@@ -86,7 +93,9 @@ impl Staging {
             animations: BTreeMap::new(),
             sounds: BTreeMap::new(),
             environments: BTreeMap::new(),
+            environment_sources: BTreeMap::new(),
             textures: HashMap::new(),
+            texture_sources: HashMap::new(),
             samplers: library.samplers.clone(),
             descriptors: HashMap::new(),
             queued_materials: VecDeque::new(),
@@ -100,6 +109,8 @@ impl Staging {
             uploading: Vec::new(),
             pending: Vec::new(),
             ledger: Ledger::default(),
+            dependencies: DependencyChanges::default(),
+            scene: None,
             faulted: BTreeMap::new(),
             live: HashSet::new(),
             removed: Removed::default(),
@@ -160,6 +171,8 @@ impl Staging {
             self.queued_materials.push_back(item);
         }
         self.ledger = manifest.ledger;
+        self.dependencies = manifest.dependencies;
+        self.scene = Some(manifest.scene);
         self.descriptors = manifest.samplers;
         self.live = manifest.live;
         for id in &manifest.changed_images {
@@ -249,6 +262,7 @@ impl Staging {
         }
         for id in &self.removed.environments {
             library.environments.remove(id);
+            library.environment_sources.remove(id);
         }
         for asset in [
             Asset::Material,
@@ -304,6 +318,7 @@ impl Staging {
                     }
                     Asset::Environment => {
                         library.environments.remove(&id);
+                        library.environment_sources.remove(&id);
                     }
                     Asset::Image => {}
                 }
@@ -319,6 +334,7 @@ impl Staging {
         for key in removed_textures {
             library.textures.remove(&key);
             library.footprints.remove(&key);
+            library.texture_sources.remove(&key);
             changed_keys.insert(key);
         }
         library.resident.retain(&self.live);
@@ -326,9 +342,11 @@ impl Staging {
             let footprint = texture_footprint(&texture);
             library.footprints.insert(key.clone(), footprint);
             library.textures.insert(key.clone(), texture);
-            library.resident.admit(key.clone(), footprint.0);
+            library.resident.admit(key.clone(), footprint.1);
             changed_keys.insert(key);
         }
+        library.texture_sources.extend(self.texture_sources);
+        library.environment_sources.extend(self.environment_sources);
         library.descriptors = self.descriptors;
         library.samplers.extend(self.samplers);
         for (id, ready) in self.materials {
@@ -362,6 +380,7 @@ impl Staging {
                     .footprints
                     .insert(key.clone(), texture_footprint(&texture));
             }
+            library.texture_sources.remove(&key);
             changed_keys.insert(key);
         }
         let affected: Vec<String> = library
@@ -425,8 +444,14 @@ impl Staging {
         library.sounds.extend(self.sounds);
         library.environments.extend(self.environments);
         library.ledger = self.ledger;
+        library
+            .dependencies
+            .apply(std::mem::take(&mut self.dependencies));
+        if let Some(scene) = self.scene.take() {
+            library.scene = Some(scene);
+        }
         let mut sources = self.sources.unwrap_or_default();
-        sources.retain(&self.files);
+        sources.retain(&library.dependencies.file_set());
         library.sources = sources;
         library.retired.extend(retired);
         Refresh {
@@ -664,6 +689,7 @@ impl Staging {
             item.key.0.clone(),
             Entry::built(item.fingerprint),
         );
+        self.texture_sources.insert(item.key.clone(), item.clone());
         self.textures.insert(item.key, upload.texture);
         self.items += 1;
         true
@@ -671,7 +697,7 @@ impl Staging {
 
     fn submit_environment(&mut self, renderer: &mut Renderer, item: PreparedEnvironment) {
         let sampler = self.sampler(renderer, super::environment_sampler_desc());
-        let (panorama, background, atmosphere) = match &item.data {
+        let (panorama, background, atmosphere) = match item.data.as_ref() {
             EnvironmentData::Empty => {
                 let radiance = super::empty_texture(renderer, &item.entry.id);
                 let panorama =
@@ -680,6 +706,13 @@ impl Staging {
                     Asset::Environment,
                     item.entry.id.clone(),
                     Entry::built(item.fingerprint),
+                );
+                self.environment_sources.insert(
+                    item.entry.id.clone(),
+                    EnvironmentSource {
+                        capture: item.entry.capture(),
+                        data: Arc::clone(&item.data),
+                    },
                 );
                 self.environments.insert(
                     item.entry.id.clone(),
@@ -700,10 +733,22 @@ impl Staging {
                 let texture = panorama.texture(renderer, &item.entry.id);
                 (texture.clone(), texture, None)
             }
-            EnvironmentData::Atmosphere(held) => {
-                let panoramas = renderer.atmosphere(held);
-                (panoramas.radiance, panoramas.background, Some(*held))
-            }
+            EnvironmentData::Atmosphere(held) => match renderer.atmosphere(held) {
+                Ok(panoramas) => (panoramas.radiance, panoramas.background, Some(*held)),
+                Err(failure) => {
+                    self.ledger.insert(
+                        Asset::Environment,
+                        item.entry.id.clone(),
+                        Entry::failed(item.fingerprint),
+                    );
+                    self.errors.push(AssetError {
+                        kind: "environment",
+                        id: item.entry.id,
+                        message: failure.to_string(),
+                    });
+                    return;
+                }
+            },
         };
         let request = renderer.bake(&panorama, &sampler);
         self.pending.push(PendingEnvironment {
@@ -713,15 +758,33 @@ impl Staging {
             panorama: background,
             sampler,
             atmosphere,
+            capture: item.entry.capture(),
+            source: Arc::clone(&item.data),
         });
     }
 
     fn settle_environments(&mut self, renderer: &mut Renderer) {
         let mut held = Vec::with_capacity(self.pending.len());
         for mut pending in std::mem::take(&mut self.pending) {
-            let Some(baked) = renderer.take_baked(&mut pending.request) else {
-                held.push(pending);
-                continue;
+            let baked = match renderer.take_baked(&mut pending.request) {
+                Ok(Some(baked)) => baked,
+                Ok(None) => {
+                    held.push(pending);
+                    continue;
+                }
+                Err(failure) => {
+                    self.ledger.insert(
+                        Asset::Environment,
+                        pending.id.clone(),
+                        Entry::failed(pending.fingerprint),
+                    );
+                    self.errors.push(AssetError {
+                        kind: "environment",
+                        id: pending.id,
+                        message: failure.to_string(),
+                    });
+                    continue;
+                }
             };
             let mut environment = Environment::new(
                 baked.radiance,
@@ -739,6 +802,13 @@ impl Staging {
                 Asset::Environment,
                 pending.id.clone(),
                 Entry::built(pending.fingerprint),
+            );
+            self.environment_sources.insert(
+                pending.id.clone(),
+                EnvironmentSource {
+                    capture: pending.capture,
+                    data: Arc::clone(&pending.source),
+                },
             );
             self.environments.insert(
                 pending.id,
@@ -812,6 +882,7 @@ impl Staging {
                         mesh: Some(mesh),
                         positions,
                         indices,
+                        cooked: Some(Arc::clone(&item.data)),
                         shape: OnceLock::new(),
                     },
                 );
@@ -871,7 +942,7 @@ impl Staging {
     }
 }
 
-fn describe_material(
+pub(super) fn describe_material(
     entry: &MaterialEntry,
     descriptors: &HashMap<String, SamplerDesc>,
     mut texture: impl FnMut(&str, ColorSpace) -> Option<Texture>,
