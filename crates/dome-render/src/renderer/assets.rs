@@ -52,15 +52,20 @@ impl Renderer {
             return Ok(());
         }
         if let Some(atmosphere) = environment.and_then(|held| held.atmosphere.as_ref()) {
-            if let Err(failure) = self.atmospheres.bake(atmosphere) {
-                return Err(message_failure(
-                    &self.device,
-                    SubmitPoint::Atmosphere,
-                    failure.to_string(),
-                ));
-            }
+            let luts = match self.atmospheres.prepare(atmosphere) {
+                Ok(luts) => luts,
+                Err(failure) => {
+                    return Err(message_failure(
+                        &self.device,
+                        SubmitPoint::Atmosphere,
+                        failure.to_string(),
+                    ));
+                }
+            };
             let record = atmosphere.record(crate::frame::vertical(), true);
             self.shading.write_live(&self.queue, &record);
+            self.shading.set_luts(luts);
+            self.live_bindings_group = self.shading.live_group(&self.sky_live);
         }
         self.sky_shade = self.shading.sky(&self.sky);
         self.ambient = identity;
@@ -81,7 +86,7 @@ impl Renderer {
         let (_, updated) = self.meshes.advance(&self.queue, budget)?;
         if updated > 0 {
             self.shadow_stale = true;
-            self.pick_frames.clear();
+            self.invalidate_picks();
         }
         Ok(())
     }
@@ -95,7 +100,7 @@ impl Renderer {
             Some(frame) => self.retired.push((frame, Retired::Mesh(mesh))),
             None => self.meshes.remove(mesh),
         }
-        self.pick_frames.clear();
+        self.invalidate_picks();
     }
 
     pub fn retire_material(&mut self, material: Material) {
@@ -103,7 +108,7 @@ impl Renderer {
             Some(frame) => self.retired.push((frame, Retired::Material(material))),
             None => self.materials.remove(material),
         }
-        self.pick_frames.clear();
+        self.invalidate_picks();
     }
 
     pub(super) fn settle_memory(&mut self) -> Result<(), RenderFailure> {
@@ -335,17 +340,17 @@ impl Renderer {
     }
 
     pub fn material(&mut self, desc: MaterialDesc) -> Material {
-        self.pick_frames.clear();
+        self.invalidate_picks();
         self.materials.add(desc)
     }
 
     pub fn update_material(&mut self, material: Material, desc: MaterialDesc) -> Material {
-        self.pick_frames.clear();
+        self.invalidate_picks();
         self.materials.set(material, desc)
     }
 
     pub fn rebind_material(&mut self, material: Material, desc: MaterialDesc) {
-        self.pick_frames.clear();
+        self.invalidate_picks();
         self.materials.rebind(material, desc);
     }
 
@@ -355,7 +360,7 @@ impl Renderer {
         value: Option<&dome_material::MaterialOverride>,
     ) {
         if self.materials.apply_override(material, value) {
-            self.pick_frames.clear();
+            self.invalidate_picks();
         }
     }
     pub(super) fn scene_depth(&mut self, width: u32, height: u32) -> Texture {

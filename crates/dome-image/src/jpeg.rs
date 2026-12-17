@@ -9,6 +9,30 @@ const GREY_BYTES: u64 = 1;
 const COLOUR_BYTES: u64 = 3;
 const RESIDENT_BYTES: u64 = 4;
 
+pub(crate) fn probe(
+    bytes: &[u8],
+    what: &str,
+    limit: DecodeLimit,
+) -> Result<crate::image::ImageInfo, String> {
+    if !bytes.starts_with(&JPEG_MAGIC) {
+        return Err(format!("{what} holds no jointly photographed expert group"));
+    }
+    let (_, info) = header(bytes, what)?;
+    let width = u32::from(info.width);
+    let height = u32::from(info.height);
+    limit.span(width, height, what)?;
+    match info.pixel_format {
+        PixelFormat::L8 | PixelFormat::RGB24 => {}
+        other => return Err(format!("{what} holds a JPEG of the {other:?} layout")),
+    }
+    Ok(crate::image::ImageInfo {
+        width,
+        height,
+        levels: 1,
+        format: None,
+    })
+}
+
 pub(crate) fn decode(
     bytes: &[u8],
     what: &str,

@@ -87,7 +87,48 @@ pub struct Images {
     linear: Option<Image>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageInfo {
+    pub width: u32,
+    pub height: u32,
+    pub levels: u32,
+    pub format: Option<PixelFormat>,
+}
+
 impl Images {
+    pub fn probe(
+        bytes: &[u8],
+        what: &str,
+        limit: DecodeLimit,
+        spaces: Spaces,
+    ) -> Result<ImageInfo, String> {
+        if bytes.starts_with(&crate::ktx2::KTX2_MAGIC) {
+            return crate::ktx2::probe(bytes, what, limit, spaces);
+        }
+        if bytes.starts_with(&PNG_MAGIC) {
+            return crate::png::probe(bytes, what, limit);
+        }
+        if bytes.starts_with(&JPEG_MAGIC) {
+            return crate::jpeg::probe(bytes, what, limit);
+        }
+        if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+            return crate::webp::probe(bytes, what, limit);
+        }
+        Err(format!(
+            "{what} holds neither a PNG, a JPEG, a WebP nor a KTX2 image"
+        ))
+    }
+
+    pub fn ktx2_levels(
+        bytes: &[u8],
+        what: &str,
+        limit: DecodeLimit,
+        spaces: Spaces,
+        first: u32,
+        count: u32,
+    ) -> Result<Images, String> {
+        crate::ktx2::read_range(bytes, what, limit, spaces, first, count)
+    }
     pub fn decode(
         bytes: &[u8],
         what: &str,

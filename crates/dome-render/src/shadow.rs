@@ -100,20 +100,37 @@ struct Fit {
     pages_x: u32,
 }
 
-pub(crate) fn cascades(
-    sight: Sight,
-    light: DirectionalLight,
-    travel: &Travel,
-    height: u32,
-    limit: u32,
-    previous: &[Option<CascadeKey>; SHADOW_CASCADES as usize],
-    slot: u32,
-) -> [Cascade; SHADOW_CASCADES as usize] {
+pub(crate) struct CascadeRequest<'a> {
+    pub(crate) sight: Sight,
+    pub(crate) light: DirectionalLight,
+    pub(crate) travel: &'a Travel,
+    pub(crate) spread: f32,
+    pub(crate) height: u32,
+    pub(crate) limit: u32,
+    pub(crate) previous: &'a [Option<CascadeKey>; SHADOW_CASCADES as usize],
+    pub(crate) slot: u32,
+}
+
+pub(crate) fn cascades_within(request: CascadeRequest<'_>) -> [Cascade; SHADOW_CASCADES as usize] {
+    let CascadeRequest {
+        sight,
+        light,
+        travel,
+        spread,
+        height,
+        limit,
+        previous,
+        slot,
+    } = request;
     let Sight {
         camera,
         transform,
         aspect,
     } = sight;
+    assert!(
+        spread.is_finite() && spread >= 0.0,
+        "a shared shadow group spreads {spread} over no sphere",
+    );
     assert!(
         light.shadow_distance.is_finite() && light.shadow_distance > camera.near,
         "a light whose shadow reaches {} cannot cover a camera near plane of {}",
@@ -142,7 +159,7 @@ pub(crate) fn cascades(
         let far_radius = corner * far;
         let center_depth = (near + far) * 0.5
             + (far_radius * far_radius - near_radius * near_radius) / (2.0 * (far - near));
-        let radius = ((center_depth - near).powi(2) + near_radius * near_radius).sqrt();
+        let radius = ((center_depth - near).powi(2) + near_radius * near_radius).sqrt() + spread;
         assert!(
             radius > 0.0 && radius.is_finite(),
             "cascade {index} of {near} to {far} bounds no sphere",
@@ -322,8 +339,26 @@ mod tests {
         let light = sample_light();
         let travel = Travel::of(Mat4::IDENTITY);
         let previous = [None; SHADOW_CASCADES as usize];
-        let first = cascades(sight, light, &travel, 720, 8192, &previous, 0);
-        let second = cascades(sight, light, &travel, 720, 8192, &previous, 1);
+        let first = cascades_within(CascadeRequest {
+            sight,
+            light,
+            travel: &travel,
+            spread: 0.0,
+            height: 720,
+            limit: 8192,
+            previous: &previous,
+            slot: 0,
+        });
+        let second = cascades_within(CascadeRequest {
+            sight,
+            light,
+            travel: &travel,
+            spread: 0.0,
+            height: 720,
+            limit: 8192,
+            previous: &previous,
+            slot: 1,
+        });
         for at in 0..SHADOW_CASCADES as usize {
             assert_eq!(first[at].base, at as u32 * CASCADE_PAGE_STRIDE);
             assert_eq!(

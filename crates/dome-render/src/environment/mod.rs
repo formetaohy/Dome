@@ -16,7 +16,7 @@ pub use bake::{BakeFailure, BakeStats, Baked};
 pub use brdf::brdf;
 pub use panorama::Panorama;
 
-pub(crate) use atmosphere::AtmosphereBaker;
+pub(crate) use atmosphere::{AtmosphereBaker, AtmosphereLuts};
 pub(crate) use bake::{BakeJob, Baker, IRRADIANCE_FRAME_BUDGET};
 
 pub struct BakeRequest {

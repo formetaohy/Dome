@@ -11,7 +11,7 @@ mod space;
 mod srgb;
 mod webp;
 
-pub use image::{Image, Images};
+pub use image::{Image, ImageInfo, Images};
 pub use limit::DecodeLimit;
 pub use pixel::{AstcBlock, Compression, PixelFormat};
 pub use png::encode;

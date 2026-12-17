@@ -5,11 +5,26 @@ pub(crate) use toml::parse;
 use crate::reference::AnimationId;
 use crate::reference::valid_id;
 use dome_animation::{Comparison, Parameter};
+use dome_ecs::{State, StateHasher};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GraphEntry {
     pub id: String,
     pub asset: GraphAsset,
+}
+
+impl State for GraphEntry {
+    fn feed_state(&self, state: &mut StateHasher) {
+        crate::digest::feed_graph(state, self);
+    }
+}
+
+impl GraphEntry {
+    pub fn state_hash(&self) -> u64 {
+        let mut state = StateHasher::new();
+        State::feed_state(self, &mut state);
+        state.finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

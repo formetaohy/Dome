@@ -245,7 +245,7 @@ fn feed_animation(state: &mut StateHasher, entry: &AnimationEntry) {
     }
 }
 
-fn feed_graph(state: &mut StateHasher, entry: &GraphEntry) {
+pub(crate) fn feed_graph(state: &mut StateHasher, entry: &GraphEntry) {
     state.feed_text(&entry.id);
     feed_graph_asset(state, &entry.asset);
 }

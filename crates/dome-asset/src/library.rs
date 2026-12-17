@@ -43,8 +43,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 use stream::Selection;
 use work::{
-    Asset, AssetKey, Counters, EnvironmentSource, Event, ImageWork, Job, JobMode, Ledger, Outcome,
-    PreparedTexture, Window, Worker,
+    Asset, AssetKey, Counters, EnvironmentSource, Event, ImageStage, ImageWork, Job, JobMode,
+    Ledger, Outcome, PreparedTexture, Window, Worker,
 };
 
 const WAIT_SLICE: Duration = Duration::from_millis(50);
@@ -74,6 +74,7 @@ pub struct Library {
     scene: Option<Arc<Scene>>,
     cache: Option<Arc<CookStore>>,
     textures: HashMap<TextureKey, Texture>,
+    previews: HashSet<TextureKey>,
     texture_sources: HashMap<TextureKey, PreparedTexture>,
     resident: ResidentTextures,
     demand: BTreeSet<TextureKey>,
@@ -293,6 +294,7 @@ impl Library {
             scene: None,
             cache,
             textures: HashMap::new(),
+            previews: HashSet::new(),
             texture_sources: HashMap::new(),
             environment_sources: HashMap::new(),
             resident: ResidentTextures::new(limit.resident_bytes()),
@@ -383,9 +385,6 @@ impl Library {
         let mut seeds = self.dependencies.file_assets(&scoped);
         if !Arc::ptr_eq(previous, scene) {
             let changed = previous.diff(scene.as_ref());
-            if changed.holds(ReferenceKind::Model) {
-                return JobMode::Scan;
-            }
             for kind in [
                 ReferenceKind::Image,
                 ReferenceKind::Material,
@@ -394,6 +393,8 @@ impl Library {
                 ReferenceKind::Animation,
                 ReferenceKind::Sound,
                 ReferenceKind::Environment,
+                ReferenceKind::Model,
+                ReferenceKind::Graph,
             ] {
                 for id in changed.ids(kind) {
                     if let Some(key) = AssetKey::from_kind(kind, id) {
@@ -416,7 +417,19 @@ impl Library {
         }
         self.capture_demand(renderer);
         if self.batch.is_none() {
-            let resident: HashSet<TextureKey> = self.textures.keys().cloned().collect();
+            let bound: HashMap<TextureKey, stream::Bound> = self
+                .textures
+                .iter()
+                .map(|(key, texture)| {
+                    (
+                        key.clone(),
+                        stream::Bound {
+                            bytes: texture_footprint(texture).1,
+                            complete: !self.previews.contains(key),
+                        },
+                    )
+                })
+                .collect();
             let failed: HashSet<TextureKey> = self
                 .demand
                 .iter()
@@ -428,30 +441,33 @@ impl Library {
                 })
                 .cloned()
                 .collect();
-            let Selection { load, .. } = stream::select(
+            let Selection { preview, full } = stream::select(
                 self.demand.clone(),
                 self.prefetch.clone(),
-                &resident,
+                &bound,
                 &failed,
                 &self.footprints,
                 self.resident.cap(),
             );
-            if !load.is_empty() {
-                let mut requests: BTreeMap<String, Spaces> = BTreeMap::new();
-                for (id, color) in &load {
+            let mut requests: BTreeMap<(String, ImageStage), Spaces> = BTreeMap::new();
+            for (keys, stage) in [(&preview, ImageStage::Preview), (&full, ImageStage::Full)] {
+                for (id, color) in keys {
                     requests
-                        .entry(id.clone())
+                        .entry((id.clone(), stage))
                         .and_modify(|held| *held = held.with(*color))
                         .or_insert(Spaces::of(*color));
                 }
+            }
+            if !requests.is_empty() {
                 let works: Vec<ImageWork> = requests
                     .into_iter()
-                    .filter_map(|(id, spaces)| {
+                    .filter_map(|((id, stage), spaces)| {
                         let entry = self.ledger.get(Asset::Image, &id)?;
                         (entry.outcome == Outcome::Built).then_some(ImageWork {
                             id,
                             fingerprint: entry.fingerprint,
                             spaces,
+                            stage,
                         })
                     })
                     .collect();
@@ -459,7 +475,7 @@ impl Library {
                     self.worker.start(Job {
                         scene,
                         ledger: self.ledger.clone(),
-                        textures: resident,
+                        textures: self.textures.keys().cloned().collect(),
                         sources: self.sources.clone(),
                         limit: self.limit,
                         compression: self.compression,

@@ -9,6 +9,7 @@ use dome_gpu::{
     Submission, Texture, TextureFormat, TextureUsages,
 };
 use dome_math::Vec3;
+use std::collections::HashMap;
 use std::mem::size_of;
 
 use super::bake::BakeFailure;
@@ -177,11 +178,45 @@ pub struct AtmospherePanorama {
     pub background: Texture,
 }
 
+#[derive(Clone)]
+pub(crate) struct AtmosphereLuts {
+    pub(crate) transmittance: Texture,
+    pub(crate) scattering: Texture,
+    pub(crate) sampler: Sampler,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct AtmosphereKey([u32; 12]);
+
+impl AtmosphereKey {
+    fn of(atmosphere: &Atmosphere) -> Self {
+        Self([
+            atmosphere.sun_elevation.to_bits(),
+            atmosphere.sun_azimuth.to_bits(),
+            atmosphere.sun_intensity.to_bits(),
+            atmosphere.rayleigh.to_bits(),
+            atmosphere.mie.to_bits(),
+            atmosphere.mie_anisotropy.to_bits(),
+            atmosphere.ozone.to_bits(),
+            atmosphere.ground_albedo.x.to_bits(),
+            atmosphere.ground_albedo.y.to_bits(),
+            atmosphere.ground_albedo.z.to_bits(),
+            atmosphere.altitude.to_bits(),
+            0,
+        ])
+    }
+}
+
+#[derive(Clone)]
+struct AtmosphereTables {
+    luts: AtmosphereLuts,
+    scattering_source: BindGroup,
+    sky_source: BindGroup,
+}
+
 pub(crate) struct AtmosphereBaker {
     device: Device,
     queue: Queue,
-    transmittance: Texture,
-    scattering: Texture,
     sampler: Sampler,
     transmittance_pass: GraphicsPipeline,
     scattering_pass: GraphicsPipeline,
@@ -192,8 +227,8 @@ pub(crate) struct AtmosphereBaker {
     scattering_group: BindGroup,
     radiance_group: BindGroup,
     background_group: BindGroup,
-    scattering_source: BindGroup,
-    sky_source: BindGroup,
+    empty: AtmosphereLuts,
+    tables: HashMap<AtmosphereKey, AtmosphereTables>,
 }
 
 impl AtmosphereBaker {
@@ -201,24 +236,17 @@ impl AtmosphereBaker {
         let device = device.clone();
         let queue = Queue::of(&device);
         let lut = TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT;
-        let transmittance = Texture::new(
-            &device,
-            "dome atmosphere transmittance",
-            TRANSMITTANCE_WIDTH,
-            TRANSMITTANCE_HEIGHT,
-            1,
-            TextureFormat::Rgba16Float,
-            lut,
-        );
-        let scattering = Texture::new(
-            &device,
-            "dome atmosphere scattering",
-            SCATTERING_WIDTH,
-            SCATTERING_HEIGHT,
-            1,
-            TextureFormat::Rgba16Float,
-            lut,
-        );
+        let empty_texture = |label, width, height| {
+            Texture::new(
+                &device,
+                label,
+                width,
+                height,
+                1,
+                TextureFormat::Rgba16Float,
+                lut,
+            )
+        };
         let sampler = Sampler::new(
             &device,
             SamplerDesc {
@@ -264,26 +292,14 @@ impl AtmosphereBaker {
             sky.bind_group(0, &[Binding::buffer(program::ATMOSPHERE_SETUP, record(2))]);
         let background_group =
             sky.bind_group(0, &[Binding::buffer(program::ATMOSPHERE_SETUP, record(3))]);
-        let scattering_source = scattering_pass.bind_group(
-            1,
-            &[
-                Binding::texture(program::ATMOSPHERE_TRANSMITTANCE, &transmittance),
-                Binding::sampler(program::ATMOSPHERE_LUT_SAMPLER, &sampler),
-            ],
-        );
-        let sky_source = sky.bind_group(
-            1,
-            &[
-                Binding::texture(program::ATMOSPHERE_TRANSMITTANCE, &transmittance),
-                Binding::texture(program::ATMOSPHERE_SCATTERING, &scattering),
-                Binding::sampler(program::ATMOSPHERE_SKY_SAMPLER, &sampler),
-            ],
-        );
+        let empty = AtmosphereLuts {
+            transmittance: empty_texture("dome atmosphere transmittance", 1, 1),
+            scattering: empty_texture("dome atmosphere scattering", 1, 1),
+            sampler: sampler.clone(),
+        };
         Self {
             device,
             queue,
-            transmittance,
-            scattering,
             sampler,
             transmittance_pass,
             scattering_pass,
@@ -294,24 +310,60 @@ impl AtmosphereBaker {
             scattering_group,
             radiance_group,
             background_group,
+            empty,
+            tables: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn empty_luts(&self) -> AtmosphereLuts {
+        self.empty.clone()
+    }
+
+    fn make_tables(&self) -> AtmosphereTables {
+        let luts = AtmosphereLuts {
+            transmittance: Texture::new(
+                &self.device,
+                "dome atmosphere transmittance",
+                TRANSMITTANCE_WIDTH,
+                TRANSMITTANCE_HEIGHT,
+                1,
+                TextureFormat::Rgba16Float,
+                TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
+            ),
+            scattering: Texture::new(
+                &self.device,
+                "dome atmosphere scattering",
+                SCATTERING_WIDTH,
+                SCATTERING_HEIGHT,
+                1,
+                TextureFormat::Rgba16Float,
+                TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
+            ),
+            sampler: self.sampler.clone(),
+        };
+        let scattering_source = self.scattering_pass.bind_group(
+            1,
+            &[
+                Binding::texture(program::ATMOSPHERE_TRANSMITTANCE, &luts.transmittance),
+                Binding::sampler(program::ATMOSPHERE_LUT_SAMPLER, &self.sampler),
+            ],
+        );
+        let sky_source = self.sky.bind_group(
+            1,
+            &[
+                Binding::texture(program::ATMOSPHERE_TRANSMITTANCE, &luts.transmittance),
+                Binding::texture(program::ATMOSPHERE_SCATTERING, &luts.scattering),
+                Binding::sampler(program::ATMOSPHERE_SKY_SAMPLER, &self.sampler),
+            ],
+        );
+        AtmosphereTables {
+            luts,
             scattering_source,
             sky_source,
         }
     }
 
-    pub(crate) fn transmittance(&self) -> &Texture {
-        &self.transmittance
-    }
-
-    pub(crate) fn scattering(&self) -> &Texture {
-        &self.scattering
-    }
-
-    pub(crate) fn sampler(&self) -> &Sampler {
-        &self.sampler
-    }
-
-    pub(crate) fn bake(&self, atmosphere: &Atmosphere) -> Result<AtmospherePanorama, BakeFailure> {
+    fn write_setup(&self, atmosphere: &Atmosphere) {
         let vertical = vertical();
         let records = [
             atmosphere.record(vertical, false),
@@ -325,6 +377,69 @@ impl AtmosphereBaker {
             bytes[start..start + RECORD_BYTES as usize].copy_from_slice(bytemuck::bytes_of(record));
         }
         self.setup.write(&self.queue, &bytes);
+    }
+
+    pub(crate) fn prepare(
+        &mut self,
+        atmosphere: &Atmosphere,
+    ) -> Result<AtmosphereLuts, BakeFailure> {
+        let key = AtmosphereKey::of(atmosphere);
+        if !self.tables.contains_key(&key) {
+            self.write_setup(atmosphere);
+            let tables = self.make_tables();
+            let mut submission = Submission::new(&self.device, "dome atmosphere");
+            submission.render(
+                Pass::new(
+                    "atmosphere transmittance",
+                    &tables.luts.transmittance,
+                    CLEAR,
+                ),
+                |render| {
+                    render.draw(Draw::new(
+                        &self.transmittance_pass,
+                        std::slice::from_ref(&self.transmittance_group),
+                        FULLSCREEN_VERTICES,
+                    ));
+                },
+            );
+            submission.render(
+                Pass::new("atmosphere scattering", &tables.luts.scattering, CLEAR),
+                |render| {
+                    render.draw(Draw::new(
+                        &self.scattering_pass,
+                        &[
+                            self.scattering_group.clone(),
+                            tables.scattering_source.clone(),
+                        ],
+                        FULLSCREEN_VERTICES,
+                    ));
+                },
+            );
+            if let Err(failure) = submission.submit(&self.queue) {
+                return Err(BakeFailure::new(failure.to_string()));
+            }
+            self.tables.insert(key, tables);
+        }
+        Ok(self
+            .tables
+            .get(&key)
+            .expect("a prepared atmosphere keeps its cached tables")
+            .luts
+            .clone())
+    }
+
+    pub(crate) fn bake(
+        &mut self,
+        atmosphere: &Atmosphere,
+    ) -> Result<AtmospherePanorama, BakeFailure> {
+        let key = AtmosphereKey::of(atmosphere);
+        self.prepare(atmosphere)?;
+        self.write_setup(atmosphere);
+        let tables = self
+            .tables
+            .get(&key)
+            .expect("a prepared atmosphere keeps its cached tables")
+            .clone();
         let panorama = || {
             Texture::new(
                 &self.device,
@@ -342,34 +457,11 @@ impl AtmosphereBaker {
         let background = panorama();
         let mut submission = Submission::new(&self.device, "dome atmosphere");
         submission.render(
-            Pass::new("atmosphere transmittance", &self.transmittance, CLEAR),
-            |render| {
-                render.draw(Draw::new(
-                    &self.transmittance_pass,
-                    std::slice::from_ref(&self.transmittance_group),
-                    FULLSCREEN_VERTICES,
-                ));
-            },
-        );
-        submission.render(
-            Pass::new("atmosphere scattering", &self.scattering, CLEAR),
-            |render| {
-                render.draw(Draw::new(
-                    &self.scattering_pass,
-                    &[
-                        self.scattering_group.clone(),
-                        self.scattering_source.clone(),
-                    ],
-                    FULLSCREEN_VERTICES,
-                ));
-            },
-        );
-        submission.render(
             Pass::new("atmosphere radiance", &radiance, CLEAR),
             |render| {
                 render.draw(Draw::new(
                     &self.sky,
-                    &[self.radiance_group.clone(), self.sky_source.clone()],
+                    &[self.radiance_group.clone(), tables.sky_source.clone()],
                     FULLSCREEN_VERTICES,
                 ));
             },
@@ -379,7 +471,7 @@ impl AtmosphereBaker {
             |render| {
                 render.draw(Draw::new(
                     &self.sky,
-                    &[self.background_group.clone(), self.sky_source.clone()],
+                    &[self.background_group.clone(), tables.sky_source.clone()],
                     FULLSCREEN_VERTICES,
                 ));
             },

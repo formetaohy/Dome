@@ -1,8 +1,7 @@
 use super::*;
-use crate::shading::{Shading, ShadingIdentity};
-use dome_gpu::{
-    BindGroup, Binding, BufferUsages, Device, GpuBuffer, GraphicsPipeline, Queue, Texture,
-};
+use crate::environment::AtmosphereLuts;
+use crate::shading::{ShadeTables, Shading, ShadingIdentity};
+use dome_gpu::{BindGroup, BufferUsages, Device, GpuBuffer, GraphicsPipeline, Queue, Texture};
 
 pub(super) struct ViewState {
     pub(super) resolution: (u32, u32),
@@ -10,7 +9,6 @@ pub(super) struct ViewState {
     pub(super) sky_shade: BindGroup,
     pub(super) live_bindings_group: BindGroup,
     pub(super) shading: Shading,
-    pub(super) atmospheres: AtmosphereBaker,
     pub(super) ambient: Option<ShadingIdentity>,
     pub(super) hzb: Option<Hzb>,
     pub(super) history: Option<ViewRecord>,
@@ -33,33 +31,21 @@ pub(super) struct ViewState {
 impl ViewState {
     pub(super) fn new(
         device: &Device,
-        queue: &Queue,
         sky: &GraphicsPipeline,
         sky_live: &GraphicsPipeline,
+        tables: &ShadeTables,
+        luts: AtmosphereLuts,
     ) -> Self {
         let storage = BufferUsages::STORAGE | BufferUsages::COPY_DST;
-        let shading = Shading::new(device, queue);
-        let atmospheres = AtmosphereBaker::new(device);
+        let shading = Shading::new(device, tables, luts);
         let sky_shade = shading.sky(sky);
-        let live_bindings_group = sky_live.bind_group(
-            1,
-            &[
-                Binding::buffer(program::LIVE_SETUP, shading.live_setup_binding()),
-                Binding::texture(
-                    program::ATMOSPHERE_TRANSMITTANCE,
-                    atmospheres.transmittance(),
-                ),
-                Binding::texture(program::ATMOSPHERE_SCATTERING, atmospheres.scattering()),
-                Binding::sampler(program::ATMOSPHERE_SKY_SAMPLER, atmospheres.sampler()),
-            ],
-        );
+        let live_bindings_group = shading.live_group(sky_live);
         Self {
             resolution: (0, 0),
             scene_depth: None,
             sky_shade,
             live_bindings_group,
             shading,
-            atmospheres,
             ambient: None,
             hzb: None,
             history: None,
@@ -105,7 +91,13 @@ impl ViewState {
 
 impl Renderer {
     pub(super) fn make_view_state(&self) -> ViewState {
-        ViewState::new(&self.device, &self.queue, &self.sky, &self.sky_live)
+        ViewState::new(
+            &self.device,
+            &self.sky,
+            &self.sky_live,
+            &self.shade_tables,
+            self.atmospheres.empty_luts(),
+        )
     }
 
     pub(super) fn acquire_view_state(
@@ -149,7 +141,6 @@ impl Renderer {
             &mut state.live_bindings_group,
         );
         std::mem::swap(&mut self.shading, &mut state.shading);
-        std::mem::swap(&mut self.atmospheres, &mut state.atmospheres);
         std::mem::swap(&mut self.ambient, &mut state.ambient);
         std::mem::swap(&mut self.hzb, &mut state.hzb);
         std::mem::swap(&mut self.history, &mut state.history);

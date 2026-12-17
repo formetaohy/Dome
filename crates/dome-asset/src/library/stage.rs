@@ -43,7 +43,8 @@ struct PendingEnvironment {
 
 struct TextureUpload {
     texture: Texture,
-    level: u32,
+    order: Vec<u32>,
+    order_at: usize,
     row: u32,
 }
 
@@ -56,6 +57,8 @@ pub(super) struct Staging {
     environments: BTreeMap<String, EnvironmentRecord>,
     environment_sources: BTreeMap<String, EnvironmentSource>,
     textures: HashMap<TextureKey, Texture>,
+    previews: HashSet<TextureKey>,
+    preview_footprints: HashMap<TextureKey, (u64, u64)>,
     texture_sources: HashMap<TextureKey, PreparedTexture>,
     samplers: HashMap<SamplerDesc, Sampler>,
     descriptors: HashMap<String, SamplerDesc>,
@@ -95,6 +98,8 @@ impl Staging {
             environments: BTreeMap::new(),
             environment_sources: BTreeMap::new(),
             textures: HashMap::new(),
+            previews: HashSet::new(),
+            preview_footprints: HashMap::new(),
             texture_sources: HashMap::new(),
             samplers: library.samplers.clone(),
             descriptors: HashMap::new(),
@@ -148,7 +153,7 @@ impl Staging {
                 self.errors.push(error);
             }
             Event::Ready(charged) => match charged.item.kind() {
-                Kind::Texture => self.queued_textures.push_back(charged),
+                Kind::Texture | Kind::Preview => self.queued_textures.push_back(charged),
                 Kind::Mesh => self.queued_meshes.push_back(charged),
                 Kind::Skin => self.queued_skins.push_back(charged),
                 Kind::Animation => self.queued_animations.push_back(charged),
@@ -177,6 +182,12 @@ impl Staging {
         self.live = manifest.live;
         for id in &manifest.changed_images {
             self.changed.insert(ReferenceKind::Image, id);
+        }
+        for id in &manifest.changed_models {
+            self.changed.insert(ReferenceKind::Model, id);
+        }
+        for id in &manifest.changed_graphs {
+            self.changed.insert(ReferenceKind::Graph, id);
         }
         for id in &manifest.removed.images {
             self.changed.insert(ReferenceKind::Image, id);
@@ -278,6 +289,8 @@ impl Staging {
             Asset::Sound,
             Asset::Environment,
             Asset::Image,
+            Asset::Model,
+            Asset::Graph,
         ] {
             let kind = match asset {
                 Asset::Image => ReferenceKind::Image,
@@ -287,6 +300,8 @@ impl Staging {
                 Asset::Animation => ReferenceKind::Animation,
                 Asset::Sound => ReferenceKind::Sound,
                 Asset::Environment => ReferenceKind::Environment,
+                Asset::Model => ReferenceKind::Model,
+                Asset::Graph => ReferenceKind::Graph,
             };
             let failed: Vec<String> = self
                 .ledger
@@ -326,7 +341,7 @@ impl Staging {
                         library.environments.remove(&id);
                         library.environment_sources.remove(&id);
                     }
-                    Asset::Image => {}
+                    Asset::Image | Asset::Model | Asset::Graph => {}
                 }
             }
         }
@@ -339,6 +354,7 @@ impl Staging {
             .collect();
         for key in removed_textures {
             library.textures.remove(&key);
+            library.previews.remove(&key);
             library.footprints.remove(&key);
             library.texture_sources.remove(&key);
             changed_keys.insert(key);
@@ -346,11 +362,20 @@ impl Staging {
         library.resident.retain(&self.live);
         for (key, texture) in self.textures {
             let footprint = texture_footprint(&texture);
-            library.footprints.insert(key.clone(), footprint);
+            let canonical = self.preview_footprints.remove(&key).unwrap_or(footprint);
+            library.footprints.insert(key.clone(), canonical);
             library.textures.insert(key.clone(), texture);
+            if self.previews.contains(&key) {
+                library.previews.insert(key.clone());
+            } else {
+                library.previews.remove(&key);
+            }
             library.resident.admit(key.clone(), footprint.1);
             changed_keys.insert(key);
         }
+        library
+            .previews
+            .retain(|key| library.textures.contains_key(key));
         library.texture_sources.extend(self.texture_sources);
         library.environment_sources.extend(self.environment_sources);
         library.descriptors = self.descriptors;
@@ -381,11 +406,8 @@ impl Staging {
         let required = library.demand.clone();
         let preferred = library.prefetch.clone();
         for key in library.resident.evict_over_budget(&required, &preferred) {
-            if let Some(texture) = library.textures.remove(&key) {
-                library
-                    .footprints
-                    .insert(key.clone(), texture_footprint(&texture));
-            }
+            library.textures.remove(&key);
+            library.previews.remove(&key);
             library.texture_sources.remove(&key);
             changed_keys.insert(key);
         }
@@ -616,27 +638,60 @@ impl Staging {
             let Some(charged) = self.queued_textures.front() else {
                 return Ok(false);
             };
-            let Item::Texture(item) = &charged.item else {
-                unreachable!("the texture queue of a batch holds textures")
+            let upload = match &charged.item {
+                Item::Preview(item) => {
+                    let mut usages = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+                    if item.generate_mips {
+                        usages |= TextureUsages::RENDER_ATTACHMENT;
+                    }
+                    TextureUpload {
+                        texture: renderer.texture(
+                            &item.key.0,
+                            item.width,
+                            item.height,
+                            item.mip_levels,
+                            item.format,
+                            usages,
+                        ),
+                        order: item.priority_order(),
+                        order_at: 0,
+                        row: 0,
+                    }
+                }
+                Item::Texture(item) => {
+                    let mut usages = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+                    if item.generate_mips {
+                        usages |= TextureUsages::RENDER_ATTACHMENT;
+                    }
+                    TextureUpload {
+                        texture: renderer.texture(
+                            &item.key.0,
+                            item.width,
+                            item.height,
+                            item.mip_levels,
+                            item.format,
+                            usages,
+                        ),
+                        order: item.priority_order(),
+                        order_at: 0,
+                        row: 0,
+                    }
+                }
+                _ => unreachable!("the texture queue of a batch holds textures"),
             };
-            let mut usages = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
-            if item.generate_mips {
-                usages |= TextureUsages::RENDER_ATTACHMENT;
-            }
-            self.upload = Some(TextureUpload {
-                texture: renderer.texture(
-                    &item.key.0,
-                    item.width,
-                    item.height,
-                    item.mip_levels,
-                    item.format,
-                    usages,
-                ),
-                level: 0,
-                row: 0,
-            });
+            self.upload = Some(upload);
         }
         let mut done = false;
+        let generate_mips = {
+            let Some(charged) = self.queued_textures.front() else {
+                unreachable!("an upload in flight holds its texture item")
+            };
+            match &charged.item {
+                Item::Preview(item) => item.generate_mips,
+                Item::Texture(item) => item.generate_mips,
+                _ => unreachable!("the texture queue of a batch holds textures"),
+            }
+        };
         {
             let upload = self
                 .upload
@@ -645,16 +700,19 @@ impl Staging {
             let Some(charged) = self.queued_textures.front() else {
                 unreachable!("an upload in flight holds its texture item")
             };
-            let Item::Texture(item) = &charged.item else {
-                unreachable!("the texture queue of a batch holds textures")
+            let level = |at: u32| match &charged.item {
+                Item::Preview(item) => item.level(at),
+                Item::Texture(item) => item.level(at),
+                _ => unreachable!("the texture queue of a batch holds textures"),
             };
             loop {
-                if upload.level >= item.uploaded_levels() {
+                if upload.order_at >= upload.order.len() {
                     done = true;
                     break;
                 }
-                let held_rows = upload.texture.level_row_count(upload.level);
-                let row = upload.texture.level_row_bytes(upload.level);
+                let held_level = upload.order[upload.order_at];
+                let held_rows = upload.texture.level_row_count(held_level);
+                let row = upload.texture.level_row_bytes(held_level);
                 let rows = (budget.saturating_sub(self.spent) / row)
                     .max(1)
                     .min(u64::from(held_rows - upload.row)) as u32;
@@ -662,18 +720,18 @@ impl Staging {
                 let end = start + (u64::from(rows) * row) as usize;
                 renderer.write_texture_rows(
                     &upload.texture,
-                    upload.level,
+                    held_level,
                     upload.row,
                     rows,
-                    &item.level(upload.level)[start..end],
+                    &level(held_level)[start..end],
                 );
                 self.spent = self.spent.saturating_add(u64::from(rows) * row);
                 upload.row += rows;
                 if upload.row == held_rows {
-                    upload.level += 1;
+                    upload.order_at += 1;
                     upload.row = 0;
                 }
-                if upload.level >= item.uploaded_levels() {
+                if upload.order_at >= upload.order.len() {
                     done = true;
                     break;
                 }
@@ -687,36 +745,48 @@ impl Staging {
         }
         let upload = self
             .upload
-            .as_ref()
-            .expect("a completed texture holds its upload");
-        let charged = self
-            .queued_textures
-            .front()
-            .expect("a completed texture holds its item");
-        let Item::Texture(item) = &charged.item else {
-            unreachable!("the texture queue of a batch holds textures")
-        };
-        if item.generate_mips {
-            renderer.generate_mips(&upload.texture)?;
-        }
-        let upload = self
-            .upload
             .take()
             .expect("a completed texture holds its upload");
         let charged = self
             .queued_textures
             .pop_front()
             .expect("a completed texture holds its item");
-        let Item::Texture(item) = charged.take() else {
-            unreachable!("the texture queue of a batch holds textures")
-        };
-        self.ledger.insert(
-            Asset::Image,
-            item.key.0.clone(),
-            Entry::built(item.fingerprint),
-        );
-        self.texture_sources.insert(item.key.clone(), item.clone());
-        self.textures.insert(item.key, upload.texture);
+        match charged.take() {
+            Item::Preview(item) => {
+                if generate_mips {
+                    renderer.generate_mips(&upload.texture)?;
+                }
+                self.ledger.insert(
+                    Asset::Image,
+                    item.key.0.clone(),
+                    Entry::built(item.fingerprint),
+                );
+                let footprint = super::stream::footprint(
+                    item.full_width,
+                    item.full_height,
+                    item.full_mip_levels,
+                    item.full_format,
+                );
+                self.preview_footprints.insert(item.key.clone(), footprint);
+                self.previews.insert(item.key.clone());
+                self.textures.insert(item.key, upload.texture);
+            }
+            Item::Texture(item) => {
+                if generate_mips {
+                    renderer.generate_mips(&upload.texture)?;
+                }
+                self.ledger.insert(
+                    Asset::Image,
+                    item.key.0.clone(),
+                    Entry::built(item.fingerprint),
+                );
+                self.previews.remove(&item.key);
+                self.preview_footprints.remove(&item.key);
+                self.texture_sources.insert(item.key.clone(), item.clone());
+                self.textures.insert(item.key, upload.texture);
+            }
+            _ => unreachable!("the texture queue of a batch holds textures"),
+        }
         self.items += 1;
         Ok(true)
     }
@@ -973,7 +1043,7 @@ impl Staging {
         let _ = self.upload.take();
         for charged in self.queued_textures.drain(..) {
             let Item::Texture(item) = charged.take() else {
-                unreachable!("the texture queue of a batch holds textures")
+                continue;
             };
             if texture_keys.insert(item.key.clone()) {
                 salvaged.textures.push(SalvagedTexture {

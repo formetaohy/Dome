@@ -1,4 +1,5 @@
 use crate::journal::{Journal, JournalStep, state_digest};
+use crate::pick::{PickEvent, PickPhase, PointerPicks};
 use crate::time::Time;
 use crate::views::{PlannedView, plan as plan_views, route_pick};
 use dome_asset::{Change, Library, WaitOutcome, Watch};
@@ -16,7 +17,7 @@ use dome_scene::{Changed, Scene, ViewLayout};
 use dome_schema::{Registry, SceneSync, WriteScript};
 use dome_time::{Elapsed, Span, Step};
 use dome_window::{
-    Event, Flow, FrameEdges, Handler, Input, MouseButton, TouchPhase, Waker, Window, WindowConfig,
+    Event, Flow, FrameEdges, Handler, Input, MouseButton, Waker, Window, WindowConfig,
     run as run_window,
 };
 use std::num::NonZeroU32;
@@ -161,6 +162,14 @@ impl Default for ClearColor {
 type Startup = Box<dyn Fn(&mut World, &mut Renderer)>;
 type Observer = Box<dyn Fn(&mut World, Change)>;
 type PickObserver = Box<dyn Fn(&mut World, Pick)>;
+type PickEventObserver = Box<dyn Fn(&mut World, PickEvent)>;
+
+struct PendingPick {
+    phase: PickPhase,
+    source: dome_window::PointerSource,
+    view: usize,
+    position: [f32; 2],
+}
 
 pub struct App {
     world: World,
@@ -169,7 +178,10 @@ pub struct App {
     startup: Vec<Startup>,
     reloads: Vec<Observer>,
     pick_observers: Vec<PickObserver>,
-    pick_clicks: Vec<[f32; 2]>,
+    pick_event_observers: Vec<PickEventObserver>,
+    pointers: PointerPicks,
+    pick_inflight: std::collections::HashMap<u64, PendingPick>,
+    pick_tag: u64,
     config: AppConfig,
     journal: Journal,
     replay: Option<Journal>,
@@ -972,7 +984,10 @@ impl App {
             startup: Vec::new(),
             reloads: Vec::new(),
             pick_observers: Vec::new(),
-            pick_clicks: Vec::new(),
+            pick_event_observers: Vec::new(),
+            pointers: PointerPicks::default(),
+            pick_inflight: std::collections::HashMap::new(),
+            pick_tag: 0,
             config,
             journal,
             replay,
@@ -1060,6 +1075,14 @@ impl App {
 
     pub fn add_pick(&mut self, observer: impl Fn(&mut World, Pick) + 'static) -> &mut Self {
         self.pick_observers.push(Box::new(observer));
+        self
+    }
+
+    pub fn add_pick_event(
+        &mut self,
+        observer: impl Fn(&mut World, PickEvent) + 'static,
+    ) -> &mut Self {
+        self.pick_event_observers.push(Box::new(observer));
         self
     }
 
@@ -1696,24 +1719,13 @@ impl Handler for App {
             self.occluded = *occluded;
             self.input_mut().resume();
         }
-        let click = match &event {
-            Event::Button {
-                button: MouseButton::Left,
-                pressed: true,
-            } => self.input().cursor(),
-            Event::Touch {
-                phase: TouchPhase::Started,
-                position,
-                ..
-            } => Some(*position),
-            Event::Focused(false) => {
-                self.pick_clicks.clear();
-                None
-            }
-            _ => None,
+        let (cursor, left_down) = {
+            let input = self.input();
+            (input.cursor(), input.button_down(MouseButton::Left))
         };
-        if let Some(position) = click {
-            self.pick_clicks.push(position);
+        self.pointers.observe(&event, cursor, left_down);
+        if matches!(event, Event::Focused(false)) {
+            self.pick_inflight.clear();
         }
         self.input_mut().handle(event);
     }
@@ -1724,7 +1736,8 @@ impl Handler for App {
             live.unload(&session.renderer);
         }
         self.session = None;
-        self.pick_clicks.clear();
+        self.pointers.clear();
+        self.pick_inflight.clear();
         self.input_mut().handle(Event::Focused(false));
     }
 
@@ -1739,21 +1752,56 @@ impl App {
         session: &mut Session,
         planned: &[PlannedView],
     ) -> Result<(), GpuFailure> {
-        for position in std::mem::take(&mut self.pick_clicks) {
-            if let Some(view) = route_pick(planned, position) {
-                session
-                    .renderer
-                    .pick(view, Vec2::new(position[0], position[1]))
-                    .map_err(GpuFailure::from)?;
-            }
+        for pointer in self.pointers.take() {
+            let Some(view) = route_pick(planned, pointer.position) else {
+                continue;
+            };
+            let tag = self.pick_tag;
+            self.pick_tag = self.pick_tag.wrapping_add(1);
+            session
+                .renderer
+                .pick_tagged(
+                    tag,
+                    view,
+                    Vec2::new(pointer.position[0], pointer.position[1]),
+                )
+                .map_err(GpuFailure::from)?;
+            self.pick_inflight.insert(
+                tag,
+                PendingPick {
+                    phase: pointer.phase,
+                    source: pointer.source,
+                    view,
+                    position: pointer.position,
+                },
+            );
         }
         Ok(())
     }
 
     fn deliver_pick(&mut self, session: &mut Session) -> Result<(), GpuFailure> {
-        while let Some(pick) = session.renderer.take_pick().map_err(GpuFailure::from)? {
-            for observer in &self.pick_observers {
-                observer(&mut self.world, pick);
+        while let Some((tag, pick)) = session
+            .renderer
+            .take_tagged_pick()
+            .map_err(GpuFailure::from)?
+        {
+            let Some(pending) = self.pick_inflight.remove(&tag) else {
+                continue;
+            };
+            let event = PickEvent {
+                pick,
+                phase: pending.phase,
+                source: pending.source,
+                view: pending.view,
+                position: pending.position,
+            };
+            for observer in &self.pick_event_observers {
+                observer(&mut self.world, event);
+            }
+            if pending.phase == PickPhase::Press {
+                for observer in &self.pick_observers {
+                    observer(&mut self.world, pick);
+                }
             }
         }
         Ok(())

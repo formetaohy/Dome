@@ -16,6 +16,7 @@ use dome_scene::Scene;
 use dome_scene::SoundEntry;
 use dome_scene::{EnvironmentEntry, EnvironmentSource};
 use dome_scene::{Geometry, MeshEntry};
+use dome_scene::{GraphEntry, ModelEntry};
 use dome_scene::{ImageEntry, ImageSource};
 use dome_scene::{SkinData, SkinEntry};
 use std::collections::{BTreeSet, HashMap};
@@ -188,6 +189,17 @@ impl<'a> Models<'a> {
         limit: DecodeLimit,
         spaces: Spaces,
     ) -> Result<Images, String> {
+        let bytes = self.image_bytes(id, index, what, sources)?;
+        Images::decode(&bytes, what, limit, spaces)
+    }
+
+    pub(super) fn image_bytes(
+        &mut self,
+        id: &str,
+        index: u32,
+        what: &str,
+        sources: &mut Sources,
+    ) -> Result<Arc<[u8]>, String> {
         let loaded = self.load_entry(id, sources)?;
         let source = loaded
             .model
@@ -198,8 +210,22 @@ impl<'a> Models<'a> {
             Some(path) => sources.read(path)?.1,
             None => Arc::from(&[][..]),
         };
-        let bytes = source.resolve(&loaded.bytes, file, what)?;
-        Images::decode(&bytes, what, limit, spaces)
+        source.resolve(&loaded.bytes, file, what)
+    }
+}
+
+pub(super) fn image_bytes(
+    entry: &ImageEntry,
+    scene: &Scene,
+    models: &mut Models<'_>,
+    sources: &mut Sources,
+) -> Result<Arc<[u8]>, String> {
+    let what = format!("the image {}", entry.id);
+    match &entry.source {
+        ImageSource::Path(path) => Ok(sources.read(&scene.asset(path))?.1),
+        ImageSource::Model { model, image } => {
+            models.image_bytes(model.as_str(), *image, &what, sources)
+        }
     }
 }
 
@@ -468,6 +494,31 @@ pub(super) fn environment_fingerprint(entry: &EnvironmentEntry, digest: Option<D
         Some(digest) => fingerprint.digest(digest),
         None => fingerprint.number(0),
     };
+    fingerprint.finish()
+}
+
+pub(super) fn model_fingerprint(entry: &ModelEntry, digest: Option<Digest>) -> Digest {
+    let mut fingerprint = Digest::builder();
+    fingerprint
+        .text("model")
+        .text(&entry.id)
+        .text(&entry.path.to_string_lossy());
+    match digest {
+        Some(digest) => fingerprint.digest(digest),
+        None => fingerprint.number(0),
+    };
+    fingerprint.finish()
+}
+
+pub(super) fn graph_fingerprint(entry: &GraphEntry, animations: &[Digest]) -> Digest {
+    let mut fingerprint = Digest::builder();
+    fingerprint
+        .text("graph")
+        .number(entry.state_hash())
+        .number(animations.len() as u64);
+    for animation in animations {
+        fingerprint.digest(*animation);
+    }
     fingerprint.finish()
 }
 

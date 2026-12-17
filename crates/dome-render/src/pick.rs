@@ -43,6 +43,9 @@ pub struct PickHit {
     pub material: Material,
     pub depth: f32,
     pub face: PickFace,
+    pub position: Vec3,
+    pub normal: Vec3,
+    pub uv: Vec2,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,6 +62,9 @@ pub(crate) enum PickOutcome {
         material: u32,
         depth: f32,
         face: PickFace,
+        position: Vec3,
+        normal: Vec3,
+        uv: Vec2,
     },
     Miss,
 }
@@ -96,6 +102,8 @@ pub(crate) struct Picker {
     view: GpuBuffer,
     target: Texture,
     info: Texture,
+    world: Texture,
+    geometry: Texture,
     depth: Texture,
     placeholder: Texture,
     visible: Growing,
@@ -136,6 +144,17 @@ impl Picker {
                 TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
             )
         };
+        let geometry_target = |label| {
+            Texture::new(
+                device,
+                label,
+                TARGET_SIDE,
+                TARGET_SIDE,
+                1,
+                TextureFormat::Rgba32Float,
+                TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            )
+        };
         Self {
             pipeline: GraphicsPipeline::new(
                 device,
@@ -143,6 +162,8 @@ impl Picker {
                 &[
                     ColorTarget::opaque(TextureFormat::Rgba8Unorm),
                     ColorTarget::opaque(TextureFormat::Rgba8Unorm),
+                    ColorTarget::opaque(TextureFormat::Rgba32Float),
+                    ColorTarget::opaque(TextureFormat::Rgba32Float),
                 ],
                 PipelineState::COVERED.culled(Culling::Back),
             ),
@@ -152,6 +173,8 @@ impl Picker {
                 &[
                     ColorTarget::opaque(TextureFormat::Rgba8Unorm),
                     ColorTarget::opaque(TextureFormat::Rgba8Unorm),
+                    ColorTarget::opaque(TextureFormat::Rgba32Float),
+                    ColorTarget::opaque(TextureFormat::Rgba32Float),
                 ],
                 PipelineState::COVERED,
             ),
@@ -163,6 +186,8 @@ impl Picker {
             ),
             target: target("dome pick target"),
             info: target("dome pick info"),
+            world: geometry_target("dome pick world"),
+            geometry: geometry_target("dome pick geometry"),
             depth: Texture::new(
                 device,
                 "dome pick depth",
@@ -413,6 +438,8 @@ impl Picker {
         submission.render(
             Pass::new("pick", &self.target, CLEAR)
                 .cleared(&self.info, CLEAR)
+                .cleared(&self.world, CLEAR)
+                .cleared(&self.geometry, CLEAR)
                 .depth(&self.depth, DepthOps::KEEP),
             |render| {
                 for run in &self.color_runs {
@@ -448,10 +475,21 @@ impl Picker {
                 "dome pick readback",
                 readback_slot(&self.target)
                     + readback_slot(&self.info)
+                    + readback_slot(&self.world)
+                    + readback_slot(&self.geometry)
                     + readback_slot(&self.depth),
             ),
         };
-        readback.copy_textures(&mut submission, &[&self.target, &self.info, &self.depth]);
+        readback.copy_textures(
+            &mut submission,
+            &[
+                &self.target,
+                &self.info,
+                &self.world,
+                &self.geometry,
+                &self.depth,
+            ],
+        );
         let committed = submission
             .submit(queue)
             .map_err(|failure| submission_failure(device, SubmitPoint::Pick, failure))?;
@@ -483,8 +521,12 @@ impl Picker {
             .expect("a pick waits in the slot it read");
         let target_slot = readback_slot(&self.target);
         let info_slot = readback_slot(&self.info);
+        let world_slot = readback_slot(&self.world);
+        let geometry_slot = readback_slot(&self.geometry);
         let info_at = target_slot as usize;
-        let depth_at = (target_slot + info_slot) as usize;
+        let world_at = (target_slot + info_slot) as usize;
+        let geometry_at = (target_slot + info_slot + world_slot) as usize;
+        let depth_at = (target_slot + info_slot + world_slot + geometry_slot) as usize;
         let pixel: [u8; 4] = bytes[..4].try_into().expect("a pick reads one pixel");
         self.spare = Some(held.readback);
         if pixel[3] == 0 {
@@ -525,14 +567,51 @@ impl Picker {
             ));
         }
         let depth = held.near * held.far / (held.far - ndc * (held.far - held.near));
+        let world = read_f32x4(&bytes[world_at..world_at + 16]);
+        let geometry = read_f32x4(&bytes[geometry_at..geometry_at + 16]);
+        let position = Vec3::new(world[0], world[1], world[2]);
+        let uv = Vec2::new(world[3], geometry[3]);
+        let normal = Vec3::new(geometry[0], geometry[1], geometry[2]);
+        let finite3 =
+            |value: Vec3| value.x.is_finite() && value.y.is_finite() && value.z.is_finite();
+        if !finite3(position)
+            || !uv.x.is_finite()
+            || !uv.y.is_finite()
+            || !finite3(normal)
+            || normal.length_squared() <= f32::EPSILON
+        {
+            return Err(message_failure(
+                device,
+                SubmitPoint::Pick,
+                format!(
+                    "a picked surface holds the position {position:?}, normal {normal:?} and uv {uv:?}"
+                ),
+            ));
+        }
         Ok(Some(PickOutcome::Hit {
             view: held.view,
             entity,
             material,
             depth,
             face,
+            position,
+            normal: normal.normalize(),
+            uv,
         }))
     }
+}
+
+fn read_f32x4(bytes: &[u8]) -> [f32; 4] {
+    let mut values = [0.0f32; 4];
+    for (at, value) in values.iter_mut().enumerate() {
+        let start = at * 4;
+        *value = f32::from_le_bytes(
+            bytes[start..start + 4]
+                .try_into()
+                .expect("a pick reads a four float texel"),
+        );
+    }
+    values
 }
 
 fn readback_slot(texture: &Texture) -> u64 {

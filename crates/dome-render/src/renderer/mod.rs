@@ -64,7 +64,7 @@ use crate::point_slot::PointSlot;
 use crate::post::Post;
 use crate::probe::Probes;
 use crate::program;
-use crate::shading::Shading;
+use crate::shading::{ShadeTables, Shading};
 use crate::shadow::{self, Cascade, Travel};
 use crate::skin::{Skin, SkinAnchor};
 use crate::span;
@@ -284,6 +284,7 @@ pub struct Renderer {
     light: GpuBuffer,
     shadow_sampler: Sampler,
     shading: Shading,
+    shade_tables: ShadeTables,
     baker: Baker,
     atmospheres: AtmosphereBaker,
     captures: Captures,
@@ -329,8 +330,10 @@ pub struct Renderer {
     line_vertices: u32,
     picker: Picker,
     pick_frames: Vec<PickFrame>,
-    pick_result: Option<Pick>,
-    pick_queued: Option<(usize, Vec2)>,
+    pick_requests: VecDeque<query::PickRequest>,
+    pick_active: Option<query::PickActive>,
+    pick_cache: HashMap<query::PickCacheKey, Pick>,
+    pick_epoch: u64,
     point_slot: PointSlot,
     light_cache: scene::LightCache,
     transparency: Transparency,
@@ -596,6 +599,8 @@ impl Renderer {
             );
         }
         self.pick_frames.clear();
+        self.pick_epoch = self.pick_epoch.wrapping_add(1);
+        self.pick_cache.clear();
         self.pick_frames
             .extend(plans.iter().enumerate().map(|(view, plan)| PickFrame {
                 view,
@@ -1167,6 +1172,20 @@ mod tests {
         assert_eq!(hit.material, material);
         assert_eq!(hit.face, PickFace::Front);
         assert!((hit.depth - 1.5).abs() < 0.05, "depth {}", hit.depth);
+        assert!((hit.position.z).abs() < 0.05, "position {:?}", hit.position);
+        assert!(
+            (hit.position.x - 0.0256).abs() < 0.05,
+            "position {:?}",
+            hit.position
+        );
+        assert!(
+            (hit.position.y + 0.0256).abs() < 0.05,
+            "position {:?}",
+            hit.position
+        );
+        assert!(hit.normal.z > 0.99, "normal {:?}", hit.normal);
+        assert!((hit.uv.x - 0.52).abs() < 0.1, "uv {:?}", hit.uv);
+        assert!((hit.uv.y - 0.48).abs() < 0.1, "uv {:?}", hit.uv);
         assert_eq!(
             wait_pick(&gpu, &mut renderer, 1, Vec2::new(48.0, 16.0)),
             Pick::Miss,
@@ -1175,6 +1194,28 @@ mod tests {
             wait_pick(&gpu, &mut renderer, 0, Vec2::new(1.0, 1.0)),
             Pick::Miss,
         );
+        renderer
+            .pick_tagged(7, 0, Vec2::new(16.0, 16.0))
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        renderer
+            .pick_tagged(8, 1, Vec2::new(48.0, 16.0))
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut answers = Vec::new();
+        while answers.len() < 2 {
+            gpu.poll_events();
+            while let Some(answer) = renderer
+                .take_tagged_pick()
+                .unwrap_or_else(|failure| panic!("{failure}"))
+            {
+                answers.push(answer);
+            }
+            assert!(Instant::now() < deadline, "cached picks answer");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(answers[0].0, 7);
+        assert_eq!(answers[0].1, Pick::Hit(hit));
+        assert_eq!(answers[1], (8, Pick::Miss));
         gpu.device().destroy();
         gpu.poll_events();
         let failure = renderer
@@ -1322,6 +1363,19 @@ mod tests {
         assert_eq!(back.material, back_material);
         assert_eq!(back.face, PickFace::Back);
         assert!((back.depth - 1.2).abs() < 0.05, "depth {}", back.depth);
+        assert!(
+            (back.position.x - 2.0256).abs() < 0.05,
+            "position {:?}",
+            back.position
+        );
+        assert!(
+            (back.position.z - 0.3).abs() < 0.05,
+            "position {:?}",
+            back.position
+        );
+        assert!(back.normal.z > 0.99, "facing normal {:?}", back.normal);
+        assert!((back.uv.x - 0.52).abs() < 0.1, "uv {:?}", back.uv);
+        assert!((back.uv.y - 0.52).abs() < 0.1, "uv {:?}", back.uv);
     }
 
     #[test]
@@ -1481,6 +1535,182 @@ mod tests {
         );
         assert_eq!(renderer.vsm.tasks().len(), single_tasks);
         assert_eq!(renderer.post_pool.len(), 1);
+    }
+
+    #[test]
+    fn stereo_views_share_cascade_pages_and_view_independent_tables() {
+        let Some(gpu) = device() else {
+            return;
+        };
+        let device = gpu.device();
+        let mut renderer = Renderer::new(&gpu, TextureFormat::Rgba8Unorm)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        let mut world = World::new();
+        let camera = camera(&mut world, Vec3::new(0.0, 0.0, 1.5));
+        let light = world.spawn();
+        world.insert(light, WorldTransform(Mat4::IDENTITY));
+        world.insert(
+            light,
+            DirectionalLight {
+                color: Vec3::ONE,
+                intensity: 1.0,
+                shadow_distance: 100.0,
+            },
+        );
+        let vertices = [
+            Vertex {
+                position: [-0.6, -0.6, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.0, 0.0],
+                uv1: [0.0, 0.0],
+                color: [1.0; 4],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                position: [0.6, -0.6, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [1.0, 0.0],
+                uv1: [0.0, 0.0],
+                color: [1.0; 4],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                position: [0.0, 0.6, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.5, 1.0],
+                uv1: [0.0, 0.0],
+                color: [1.0; 4],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+        ];
+        let cooked = crate::CookedMesh::cook(&vertices, &[0, 1, 2], None, &[], [0.0; 4]);
+        let mesh = renderer
+            .upload_mesh(&cooked)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        renderer
+            .progress_mesh_uploads(u64::MAX)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        let material =
+            renderer.material(crate::MaterialDesc::new(Vec3::new(0.8, 0.2, 0.2)).unlit(true));
+        let object = world.spawn();
+        world.insert(object, WorldTransform(Mat4::IDENTITY));
+        world.insert(
+            object,
+            MeshInstance {
+                mesh,
+                material,
+                tint: Vec3::ONE,
+            },
+        );
+        let radiance = renderer.texture(
+            "dome stereo shade radiance",
+            1,
+            1,
+            1,
+            TextureFormat::Rgba16Float,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        );
+        let panorama = renderer.texture(
+            "dome stereo shade panorama",
+            1,
+            1,
+            1,
+            TextureFormat::Rgba16Float,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        );
+        let zero = [0u8; 8];
+        renderer.write_texture(&radiance, &[&zero]);
+        renderer.write_texture(&panorama, &[&zero]);
+        let sampler = renderer.sampler(crate::SamplerDesc {
+            min_filter: crate::FilterMode::Nearest,
+            mag_filter: crate::FilterMode::Nearest,
+            mip_filter: crate::MipFilter::Nearest,
+            address_mode_u: crate::AddressMode::ClampToEdge,
+            address_mode_v: crate::AddressMode::ClampToEdge,
+            compare: None,
+        });
+        let environment = world.spawn();
+        world.insert(environment, WorldTransform(Mat4::IDENTITY));
+        world.insert(
+            environment,
+            Environment::new(radiance, panorama, sampler, 1, [Vec3::ZERO; 9])
+                .air(crate::environment::Atmosphere::default()),
+        );
+        let output = target(device, 64, 64);
+        renderer.shadow_stale = true;
+        renderer
+            .render_views(
+                &mut world,
+                vec![
+                    RenderView::new(Target::Texture(&output))
+                        .camera(camera)
+                        .environment(environment)
+                        .rect(ViewRect::new(0, 0, 32, 64)),
+                ],
+                [0.0, 0.0, 0.0, 1.0],
+                None,
+            )
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        renderer
+            .wait()
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        let single_tasks = renderer.vsm.tasks().len();
+        let single_slots = renderer.vsm.active_slots();
+        assert!(single_tasks > 0, "the scene casts shadowed pages");
+        let separation = 0.032;
+        let stereo = || {
+            vec![
+                RenderView::new(Target::Texture(&output))
+                    .camera(camera)
+                    .environment(environment)
+                    .offset(Vec3::new(-separation, 0.0, 0.0))
+                    .rect(ViewRect::new(0, 0, 32, 64)),
+                RenderView::new(Target::Texture(&output))
+                    .camera(camera)
+                    .environment(environment)
+                    .offset(Vec3::new(separation, 0.0, 0.0))
+                    .rect(ViewRect::new(32, 0, 32, 64)),
+            ]
+        };
+        renderer.shadow_stale = true;
+        renderer
+            .render_views(&mut world, stereo(), [0.0, 0.0, 0.0, 1.0], None)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        renderer
+            .wait()
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        assert_eq!(
+            renderer.vsm.active_slots(),
+            single_slots,
+            "both stereo eyes share the cascade page slots of one view"
+        );
+        assert!(
+            renderer.vsm.tasks().len() <= single_tasks,
+            "binocular shadows stay inside the single-view page budget: {} against {single_tasks}",
+            renderer.vsm.tasks().len(),
+        );
+        assert_eq!(renderer.post_pool.len(), 1);
+        let first = &renderer.shading;
+        let second = renderer
+            .view_states
+            .get(1)
+            .and_then(Option::as_ref)
+            .expect("the second view keeps its pooled state");
+        assert_eq!(
+            first.brdf().range().identity,
+            second.shading.brdf().range().identity,
+            "views share the view-independent BRDF table"
+        );
+        assert_eq!(
+            first.luts.transmittance.range().identity,
+            second.shading.luts.transmittance.range().identity,
+            "views with one atmosphere share its transmittance table"
+        );
+        assert_eq!(
+            first.luts.scattering.range().identity,
+            second.shading.luts.scattering.range().identity,
+            "views with one atmosphere share its scattering table"
+        );
     }
 
     #[test]

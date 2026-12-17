@@ -19,6 +19,40 @@ pub(crate) fn read(
     limit: DecodeLimit,
     spaces: Spaces,
 ) -> Result<Images, String> {
+    let parsed = parse(bytes, what, limit)?;
+    stream::decode(
+        &parsed.header,
+        &parsed.key,
+        &parsed.layout,
+        &parsed.data,
+        limit,
+        spaces,
+        what,
+    )
+}
+
+pub(crate) fn probe(
+    bytes: &[u8],
+    what: &str,
+    limit: DecodeLimit,
+) -> Result<crate::image::ImageInfo, String> {
+    let parsed = parse(bytes, what, limit)?;
+    Ok(crate::image::ImageInfo {
+        width: parsed.header.width,
+        height: parsed.header.height,
+        levels: 1,
+        format: None,
+    })
+}
+
+struct Parsed<'a> {
+    header: header::Header,
+    key: expand::Key,
+    layout: pass::Layout,
+    data: Vec<&'a [u8]>,
+}
+
+fn parse<'a>(bytes: &'a [u8], what: &str, limit: DecodeLimit) -> Result<Parsed<'a>, String> {
     if !bytes.starts_with(&PNG_MAGIC) {
         return Err(format!("{what} holds no portably networked graphic"));
     }
@@ -101,5 +135,10 @@ pub(crate) fn read(
     limit.span(header.width, header.height, what)?;
     let layout = pass::layout(&header, what)?;
     let key = expand::key(&header, palette, transparency, what)?;
-    stream::decode(&header, &key, &layout, &data, limit, spaces, what)
+    Ok(Parsed {
+        header,
+        key,
+        layout,
+        data,
+    })
 }

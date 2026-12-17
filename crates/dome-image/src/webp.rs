@@ -7,6 +7,25 @@ use std::io::Cursor;
 
 const RESIDENT_BYTES: u64 = 4;
 
+pub(crate) fn probe(
+    bytes: &[u8],
+    what: &str,
+    limit: DecodeLimit,
+) -> Result<crate::image::ImageInfo, String> {
+    let decoder = WebPDecoder::new(Cursor::new(bytes))
+        .map_err(|error| format!("{what} decodes no WebP image: {error}"))?;
+    let (width, height) = decoder.dimensions();
+    limit.span(width, height, what)?;
+    let plane: u64 = if decoder.has_alpha() { 4 } else { 3 };
+    limit.plane(width, height, plane, what)?;
+    Ok(crate::image::ImageInfo {
+        width,
+        height,
+        levels: 1,
+        format: None,
+    })
+}
+
 pub(crate) fn decode(
     bytes: &[u8],
     what: &str,

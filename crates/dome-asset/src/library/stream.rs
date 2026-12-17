@@ -2,6 +2,14 @@ use super::work::TextureKey;
 use dome_render::TextureFormat;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+pub(super) const PREVIEW_ESTIMATE_BYTES: u64 = 512 << 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Bound {
+    pub(super) bytes: u64,
+    pub(super) complete: bool,
+}
+
 pub(super) fn footprint(
     width: u32,
     height: u32,
@@ -28,47 +36,50 @@ pub(super) fn footprint(
 }
 
 pub(super) struct Selection {
-    pub(super) load: Vec<TextureKey>,
+    pub(super) preview: Vec<TextureKey>,
+    pub(super) full: Vec<TextureKey>,
 }
 
 pub(super) fn select(
     required: BTreeSet<TextureKey>,
     prefetch: BTreeSet<TextureKey>,
-    resident: &HashSet<TextureKey>,
+    bound: &HashMap<TextureKey, Bound>,
     failed: &HashSet<TextureKey>,
     footprints: &HashMap<TextureKey, (u64, u64)>,
     cap: u64,
 ) -> Selection {
     let mut used = required
         .iter()
-        .filter(|key| resident.contains(*key))
-        .map(|key| footprints.get(key).map_or(0, |held| held.1))
+        .filter_map(|key| bound.get(key).map(|held| held.bytes))
         .fold(0u64, u64::saturating_add);
-    let mut load = Vec::new();
-    for key in &required {
-        if resident.contains(key) || failed.contains(key) {
+    let mut preview = Vec::new();
+    let mut full = Vec::new();
+    for key in required.iter().chain(prefetch.iter()) {
+        if failed.contains(key) {
             continue;
         }
-        let cost = footprints.get(key).map_or(0, |held| held.1);
-        if cost <= cap.saturating_sub(used) {
-            used = used.saturating_add(cost);
-            load.push(key.clone());
+        match bound.get(key) {
+            None => {
+                let estimate = footprints
+                    .get(key)
+                    .map_or(0, |held| held.1.min(PREVIEW_ESTIMATE_BYTES));
+                if estimate == 0 || estimate <= cap.saturating_sub(used) {
+                    used = used.saturating_add(estimate);
+                    preview.push(key.clone());
+                }
+            }
+            Some(held) if !held.complete => {
+                let cost = footprints.get(key).map_or(0, |entry| entry.1);
+                let delta = cost.saturating_sub(held.bytes);
+                if delta == 0 || delta <= cap.saturating_sub(used) {
+                    used = used.saturating_add(delta);
+                    full.push(key.clone());
+                }
+            }
+            Some(_) => {}
         }
     }
-    for key in &prefetch {
-        if required.contains(key) || resident.contains(key) || failed.contains(key) {
-            continue;
-        }
-        let Some(&(_, cost)) = footprints.get(key) else {
-            continue;
-        };
-        if cost == 0 || cost > cap.saturating_sub(used) {
-            continue;
-        }
-        used = used.saturating_add(cost);
-        load.push(key.clone());
-    }
-    Selection { load }
+    Selection { preview, full }
 }
 
 #[cfg(test)]
@@ -84,6 +95,21 @@ mod tests {
         entries
             .iter()
             .map(|(name, texels)| (key(name), (*texels, *texels)))
+            .collect()
+    }
+
+    fn bound(entries: &[(&str, u64, bool)]) -> HashMap<TextureKey, Bound> {
+        entries
+            .iter()
+            .map(|(name, bytes, complete)| {
+                (
+                    key(name),
+                    Bound {
+                        bytes: *bytes,
+                        complete: *complete,
+                    },
+                )
+            })
             .collect()
     }
 
@@ -125,49 +151,70 @@ mod tests {
     }
 
     #[test]
-    fn required_textures_reload_before_prefetch_and_only_when_they_fit() {
-        let resident = HashSet::from([key("held")]);
-        let failed = HashSet::new();
-        let footprints = footprints(&[("held", 40), ("needed", 50), ("near", 20), ("huge", 90)]);
+    fn previews_load_before_full_levels_and_full_levels_respect_the_budget() {
+        let held = bound(&[("held", 40, true)]);
+        let footprints = footprints(&[("held", 40), ("needed", 90), ("near", 20), ("huge", 190)]);
         let required = BTreeSet::from([key("held"), key("needed"), key("huge")]);
         let prefetch = BTreeSet::from([key("near")]);
-        let selected = select(required, prefetch, &resident, &failed, &footprints, 100);
-        assert_eq!(selected.load, [key("needed")]);
-    }
-
-    #[test]
-    fn prefetch_uses_spare_budget_after_required_textures() {
-        let resident = HashSet::from([key("held")]);
-        let footprints = footprints(&[("held", 40), ("needed", 30), ("near", 30), ("far", 10)]);
+        let selected = select(
+            required.clone(),
+            prefetch.clone(),
+            &held,
+            &HashSet::new(),
+            &footprints,
+            150,
+        );
+        assert_eq!(selected.preview, [key("needed"), key("near")]);
+        assert!(selected.full.is_empty());
+        let previews = bound(&[
+            ("held", 40, true),
+            ("needed", 30, false),
+            ("near", 10, false),
+        ]);
+        let selected = select(
+            required.clone(),
+            prefetch.clone(),
+            &previews,
+            &HashSet::new(),
+            &footprints,
+            150,
+        );
+        assert!(selected.preview.is_empty());
+        assert_eq!(selected.full, [key("needed"), key("near")]);
+        let small = bound(&[("held", 40, true), ("needed", 30, false)]);
         let selected = select(
             BTreeSet::from([key("held"), key("needed")]),
-            BTreeSet::from([key("near"), key("far")]),
-            &resident,
+            BTreeSet::new(),
+            &small,
             &HashSet::new(),
             &footprints,
             100,
         );
-        assert_eq!(selected.load, [key("needed"), key("far")]);
+        assert!(
+            selected.full.is_empty(),
+            "a full level set that does not fit keeps its preview"
+        );
     }
 
     #[test]
-    fn failed_images_and_already_resident_ones_do_not_reload() {
-        let resident = HashSet::from([key("held")]);
+    fn failed_images_and_completed_ones_do_not_reload() {
+        let held = bound(&[("held", 10, true), ("broken", 10, false)]);
         let failed = HashSet::from([key("broken")]);
         let footprints = footprints(&[("held", 10), ("broken", 10), ("next", 10)]);
         let selected = select(
             BTreeSet::from([key("held"), key("broken"), key("next")]),
             BTreeSet::new(),
-            &resident,
+            &held,
             &failed,
             &footprints,
             100,
         );
-        assert_eq!(selected.load, [key("next")]);
+        assert_eq!(selected.preview, [key("next")]);
+        assert!(selected.full.is_empty());
     }
 
     #[test]
-    fn large_ktx2_images_reside_by_compressed_bytes_and_switch_under_budget() {
+    fn large_ktx2_images_switch_preview_and_full_under_budget() {
         use super::super::residency::ResidentTextures;
 
         let budget = 64 << 20;
@@ -178,53 +225,98 @@ mod tests {
         let (a, b) = (key("a"), key("b"));
         let failed = HashSet::new();
         let mut resident = ResidentTextures::new(budget);
-        let mut held = HashSet::new();
+        let mut bound = HashMap::new();
+        let preview_cost = bytes.min(PREVIEW_ESTIMATE_BYTES);
+        let a_preview = select(
+            BTreeSet::from([a.clone()]),
+            BTreeSet::new(),
+            &bound,
+            &failed,
+            &footprints,
+            budget,
+        );
+        assert_eq!(a_preview.preview, std::slice::from_ref(&a));
+        assert!(a_preview.full.is_empty());
+        bound.insert(
+            a.clone(),
+            Bound {
+                bytes: preview_cost,
+                complete: false,
+            },
+        );
+        resident.admit(a.clone(), preview_cost);
+        let a_full = select(
+            BTreeSet::from([a.clone()]),
+            BTreeSet::new(),
+            &bound,
+            &failed,
+            &footprints,
+            budget,
+        );
+        assert_eq!(a_full.full, std::slice::from_ref(&a));
+        bound.insert(
+            a.clone(),
+            Bound {
+                bytes,
+                complete: true,
+            },
+        );
         resident.admit(a.clone(), bytes);
-        held.insert(a.clone());
         for _ in 0..4 {
             let selected = select(
                 BTreeSet::from([a.clone()]),
                 BTreeSet::new(),
-                &held,
+                &bound,
                 &failed,
                 &footprints,
                 budget,
             );
-            assert!(
-                selected.load.is_empty(),
-                "the resident large image stays loaded"
-            );
+            assert!(selected.preview.is_empty() && selected.full.is_empty());
             assert!(
                 resident
                     .evict_over_budget(&BTreeSet::from([a.clone()]), &BTreeSet::new())
                     .is_empty()
             );
         }
-        let selected = select(
+        let b_preview = select(
             BTreeSet::from([b.clone()]),
             BTreeSet::new(),
-            &held,
+            &bound,
             &failed,
             &footprints,
             budget,
         );
-        assert_eq!(selected.load.as_slice(), std::slice::from_ref(&b));
+        assert_eq!(b_preview.preview, std::slice::from_ref(&b));
+        bound.insert(
+            b.clone(),
+            Bound {
+                bytes: preview_cost,
+                complete: false,
+            },
+        );
+        let b_full = select(
+            BTreeSet::from([b.clone()]),
+            BTreeSet::new(),
+            &bound,
+            &failed,
+            &footprints,
+            budget,
+        );
+        assert_eq!(
+            b_full.full,
+            std::slice::from_ref(&b),
+            "switching loads the full b page and evicts a"
+        );
+        bound.insert(
+            b.clone(),
+            Bound {
+                bytes,
+                complete: true,
+            },
+        );
         resident.admit(b.clone(), bytes);
-        held.insert(b.clone());
         let evicted = resident.evict_over_budget(&BTreeSet::from([b.clone()]), &BTreeSet::new());
         assert_eq!(evicted.as_slice(), std::slice::from_ref(&a));
-        held.remove(&a);
-        let selected = select(
-            BTreeSet::from([a.clone()]),
-            BTreeSet::new(),
-            &held,
-            &failed,
-            &footprints,
-            budget,
-        );
-        assert_eq!(selected.load.as_slice(), std::slice::from_ref(&a));
-        resident.admit(a.clone(), bytes);
-        let evicted = resident.evict_over_budget(&BTreeSet::from([a]), &BTreeSet::new());
-        assert_eq!(evicted, [b]);
+        bound.remove(&a);
     }
 }

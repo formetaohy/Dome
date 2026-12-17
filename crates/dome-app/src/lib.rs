@@ -1,5 +1,6 @@
 mod app;
 mod journal;
+mod pick;
 mod scene_loader;
 mod time;
 mod views;
@@ -13,4 +14,5 @@ pub use dome_window::{
     ModifiersState, MouseButton, Pointer, PointerSource, Preedit, TouchPhase, Window, WindowConfig,
 };
 pub use journal::{Journal, JournalStep, journal_schema, state_digest};
+pub use pick::{PickEvent, PickPhase};
 pub use time::Time;

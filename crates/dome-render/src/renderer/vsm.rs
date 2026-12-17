@@ -361,6 +361,11 @@ impl VirtualShadows {
             .flatten()
     }
 
+    #[cfg(test)]
+    pub(crate) fn active_slots(&self) -> usize {
+        self.frame_slots.len()
+    }
+
     pub(crate) fn prepare(&mut self, queue: &Queue, frame: ShadowPrepare<'_>) {
         let ShadowPrepare {
             cascades,

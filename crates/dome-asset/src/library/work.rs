@@ -122,6 +122,8 @@ pub(super) enum Asset {
     Animation,
     Sound,
     Environment,
+    Model,
+    Graph,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -133,6 +135,8 @@ pub(super) enum AssetKey {
     Animation(String),
     Sound(String),
     Environment(String),
+    Model(String),
+    Graph(String),
 }
 
 impl AssetKey {
@@ -145,6 +149,8 @@ impl AssetKey {
             ReferenceKind::Animation => Self::Animation(String::from(id)),
             ReferenceKind::Sound => Self::Sound(String::from(id)),
             ReferenceKind::Environment => Self::Environment(String::from(id)),
+            ReferenceKind::Model => Self::Model(String::from(id)),
+            ReferenceKind::Graph => Self::Graph(String::from(id)),
             _ => return None,
         })
     }
@@ -159,6 +165,8 @@ pub(super) struct Ledger {
     animations: HashMap<String, Entry>,
     sounds: HashMap<String, Entry>,
     environments: HashMap<String, Entry>,
+    models: HashMap<String, Entry>,
+    graphs: HashMap<String, Entry>,
 }
 
 impl Ledger {
@@ -187,6 +195,8 @@ impl Ledger {
             Asset::Animation,
             Asset::Sound,
             Asset::Environment,
+            Asset::Model,
+            Asset::Graph,
         ]
         .into_iter()
         .all(|asset| self.map(asset).values().all(|entry| entry.settled()))
@@ -201,6 +211,8 @@ impl Ledger {
             Asset::Animation => &self.animations,
             Asset::Sound => &self.sounds,
             Asset::Environment => &self.environments,
+            Asset::Model => &self.models,
+            Asset::Graph => &self.graphs,
         }
     }
 
@@ -213,6 +225,8 @@ impl Ledger {
             Asset::Animation => &mut self.animations,
             Asset::Sound => &mut self.sounds,
             Asset::Environment => &mut self.environments,
+            Asset::Model => &mut self.models,
+            Asset::Graph => &mut self.graphs,
         }
     }
 }
@@ -227,6 +241,8 @@ pub(super) struct Manifest {
     pub(super) samplers: HashMap<String, SamplerDesc>,
     pub(super) live: HashSet<TextureKey>,
     pub(super) changed_images: HashSet<String>,
+    pub(super) changed_models: HashSet<String>,
+    pub(super) changed_graphs: HashSet<String>,
     pub(super) removed: Removed,
     pub(super) faults: Vec<super::AssetError>,
 }
@@ -240,6 +256,8 @@ pub(super) struct Removed {
     pub(super) animations: Vec<String>,
     pub(super) sounds: Vec<String>,
     pub(super) environments: Vec<String>,
+    pub(super) models: Vec<String>,
+    pub(super) graphs: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -273,6 +291,53 @@ impl PreparedTexture {
 
     pub(super) fn level(&self, level: u32) -> &[u8] {
         &self.data[level as usize]
+    }
+
+    pub(super) fn priority_order(&self) -> Vec<u32> {
+        let count = self.uploaded_levels();
+        if self.generate_mips {
+            (0..count).collect()
+        } else {
+            (0..count).rev().collect()
+        }
+    }
+}
+
+pub(super) struct PreparedPreview {
+    pub(super) key: TextureKey,
+    pub(super) fingerprint: Digest,
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) format: TextureFormat,
+    pub(super) data: Arc<[Vec<u8>]>,
+    pub(super) mip_levels: u32,
+    pub(super) generate_mips: bool,
+    pub(super) full_width: u32,
+    pub(super) full_height: u32,
+    pub(super) full_format: TextureFormat,
+    pub(super) full_mip_levels: u32,
+}
+
+impl PreparedPreview {
+    pub(super) fn uploaded_levels(&self) -> u32 {
+        if self.generate_mips {
+            1
+        } else {
+            self.mip_levels.min(self.data.len() as u32)
+        }
+    }
+
+    pub(super) fn level(&self, level: u32) -> &[u8] {
+        &self.data[level as usize]
+    }
+
+    pub(super) fn priority_order(&self) -> Vec<u32> {
+        let count = self.uploaded_levels();
+        if self.generate_mips {
+            (0..count).collect()
+        } else {
+            (0..count).rev().collect()
+        }
     }
 }
 
@@ -320,6 +385,7 @@ pub(super) struct EnvironmentSource {
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
     Texture,
+    Preview,
     Mesh,
     Skin,
     Animation,
@@ -329,6 +395,7 @@ pub(super) enum Kind {
 
 pub(super) enum Item {
     Texture(PreparedTexture),
+    Preview(PreparedPreview),
     Mesh(PreparedMesh),
     Skin(PreparedSkin),
     Animation(PreparedAnimation),
@@ -340,6 +407,7 @@ impl Item {
     pub(super) fn kind(&self) -> Kind {
         match self {
             Item::Texture(_) => Kind::Texture,
+            Item::Preview(_) => Kind::Preview,
             Item::Mesh(_) => Kind::Mesh,
             Item::Skin(_) => Kind::Skin,
             Item::Animation(_) => Kind::Animation,
@@ -388,11 +456,18 @@ pub(super) enum Event {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum ImageStage {
+    Preview,
+    Full,
+}
+
 #[derive(Clone)]
 pub(super) struct ImageWork {
     pub(super) id: String,
     pub(super) fingerprint: Digest,
     pub(super) spaces: Spaces,
+    pub(super) stage: ImageStage,
 }
 
 pub(super) enum Work {
@@ -431,6 +506,7 @@ pub(super) fn texture_bytes(item: &PreparedTexture) -> u64 {
 pub(super) fn measure(item: &Item) -> u64 {
     match item {
         Item::Texture(texture) => texture_bytes(texture),
+        Item::Preview(preview) => preview.data.iter().map(|level| level.len() as u64).sum(),
         Item::Mesh(mesh) => mesh.data.byte_size(),
         Item::Skin(skin) => skin
             .data

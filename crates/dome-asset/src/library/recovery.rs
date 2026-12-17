@@ -414,6 +414,7 @@ impl Library {
             })));
         }
         self.textures.clear();
+        self.previews.clear();
         for record in self.meshes.values_mut() {
             record.mesh = None;
         }

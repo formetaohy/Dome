@@ -1,4 +1,5 @@
 use crate::image::Image;
+use crate::image::ImageInfo;
 use crate::image::Images;
 use crate::limit::DecodeLimit;
 use crate::pixel::AstcBlock;
@@ -12,12 +13,16 @@ pub(crate) const KTX2_MAGIC: [u8; 12] = [
 const HEADER_BYTES: usize = 80;
 const LEVEL_BYTES: usize = 24;
 
-pub(crate) fn read(
-    bytes: &[u8],
-    what: &str,
-    limit: DecodeLimit,
-    spaces: Spaces,
-) -> Result<Images, String> {
+struct Layout {
+    width: u32,
+    height: u32,
+    format: PixelFormat,
+    color: crate::space::ColorSpace,
+    levels: u32,
+    ranges: Vec<(usize, usize)>,
+}
+
+fn layout(bytes: &[u8], what: &str, limit: DecodeLimit, spaces: Spaces) -> Result<Layout, String> {
     if !bytes.starts_with(&KTX2_MAGIC) {
         return Err(format!("{what} holds no KTX2 container"));
     }
@@ -105,8 +110,7 @@ pub(crate) fn read(
     if bytes.len() < index_end {
         return Err(format!("{what} ends inside its KTX2 level index"));
     }
-    let mut data = Vec::with_capacity(levels as usize);
-    let mut total = 0u64;
+    let mut ranges = Vec::with_capacity(levels as usize);
     for level in 0..levels {
         let at = HEADER_BYTES + level as usize * LEVEL_BYTES;
         let offset = long(bytes, at, what)?;
@@ -133,6 +137,63 @@ pub(crate) fn read(
             .checked_add(count)
             .filter(|end| *end <= bytes.len())
             .ok_or_else(|| format!("{what} KTX2 level {level} reads beyond its bytes"))?;
+        ranges.push((start, end));
+    }
+    Ok(Layout {
+        width,
+        height,
+        format,
+        color,
+        levels,
+        ranges,
+    })
+}
+
+pub(crate) fn read(
+    bytes: &[u8],
+    what: &str,
+    limit: DecodeLimit,
+    spaces: Spaces,
+) -> Result<Images, String> {
+    let layout = layout(bytes, what, limit, spaces)?;
+    read_layout(bytes, &layout, 0, layout.levels, limit, what)
+}
+
+pub(crate) fn read_range(
+    bytes: &[u8],
+    what: &str,
+    limit: DecodeLimit,
+    spaces: Spaces,
+    first: u32,
+    count: u32,
+) -> Result<Images, String> {
+    let layout = layout(bytes, what, limit, spaces)?;
+    if !bytes.starts_with(&KTX2_MAGIC) {
+        return Err(format!("{what} holds no KTX2 container"));
+    }
+    if count == 0 || first >= layout.levels || first.saturating_add(count) > layout.levels {
+        return Err(format!(
+            "{what} holds {} KTX2 levels where the range {first} to {} reads",
+            layout.levels,
+            first.saturating_add(count),
+        ));
+    }
+    read_layout(bytes, &layout, first, count, limit, what)
+}
+
+fn read_layout(
+    bytes: &[u8],
+    layout: &Layout,
+    first: u32,
+    count: u32,
+    limit: DecodeLimit,
+    what: &str,
+) -> Result<Images, String> {
+    let mut data = Vec::with_capacity(count as usize);
+    let mut total = 0u64;
+    for level in first..first + count {
+        let (start, end) = layout.ranges[level as usize];
+        let length = (end - start) as u64;
         total = total.saturating_add(length);
         if total > limit.bytes() {
             return Err(format!(
@@ -142,9 +203,39 @@ pub(crate) fn read(
         }
         data.push(bytes[start..end].to_vec());
     }
+    let width = (layout.width >> first).max(1);
+    let height = (layout.height >> first).max(1);
     let mut images = Images::new();
-    images.insert(color, Image::from_levels(width, height, format, data));
+    images.insert(
+        layout.color,
+        Image::from_levels(width, height, layout.format, data),
+    );
     Ok(images)
+}
+
+pub(crate) fn probe(
+    bytes: &[u8],
+    what: &str,
+    limit: DecodeLimit,
+    spaces: Spaces,
+) -> Result<ImageInfo, String> {
+    let layout = layout(bytes, what, limit, spaces)?;
+    let mut total = 0u64;
+    for (start, end) in &layout.ranges {
+        total = total.saturating_add((end - start) as u64);
+        if total > limit.bytes() {
+            return Err(format!(
+                "{what} holds {total} compressed bytes where a decode holds at most {}",
+                limit.bytes(),
+            ));
+        }
+    }
+    Ok(ImageInfo {
+        width: layout.width,
+        height: layout.height,
+        levels: layout.levels,
+        format: Some(layout.format),
+    })
 }
 
 fn check_region(
@@ -330,5 +421,40 @@ mod tests {
         bytes[44..48].copy_from_slice(&1u32.to_le_bytes());
         let error = decode(&bytes, Spaces::SRGB).err().unwrap();
         assert!(error.contains("scheme 1"), "{error}");
+    }
+
+    #[test]
+    fn level_ranges_decode_prefix_and_tail_without_other_levels() {
+        let bytes = ktx(132, 8, 8, &[&[1u8; 32], &[2u8; 8], &[3u8; 8]]);
+        let mut tail = read_range(
+            &bytes,
+            "the texture",
+            DecodeLimit::of(4096),
+            Spaces::SRGB,
+            1,
+            2,
+        )
+        .unwrap();
+        let image = tail.take(ColorSpace::Srgb);
+        assert_eq!((image.width(), image.height()), (4, 4));
+        assert_eq!(image.levels(), 2);
+        assert_eq!(image.level(0), [2u8; 8]);
+        assert_eq!(image.level(1), [3u8; 8]);
+        let info = probe(&bytes, "the texture", DecodeLimit::of(4096), Spaces::SRGB).unwrap();
+        assert_eq!(info.width, 8);
+        assert_eq!(info.height, 8);
+        assert_eq!(info.levels, 3);
+        assert_eq!(info.format, Some(PixelFormat::Bc1 { srgb: true }));
+        assert!(
+            read_range(
+                &bytes,
+                "the texture",
+                DecodeLimit::of(4096),
+                Spaces::SRGB,
+                2,
+                2
+            )
+            .is_err()
+        );
     }
 }

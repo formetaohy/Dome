@@ -1,6 +1,4 @@
 use super::*;
-use dome_gpu::Binding;
-
 impl Renderer {
     pub fn new(context: &Gpu, format: TextureFormat) -> Result<Self, GpuUnavailable> {
         if !matches!(
@@ -218,7 +216,9 @@ impl Renderer {
                 compare: None,
             },
         );
-        let shading = Shading::new(&device, &queue);
+        let shade_tables = ShadeTables::new(&device, &queue);
+        let atmospheres = AtmosphereBaker::new(&device);
+        let shading = Shading::new(&device, &shade_tables, atmospheres.empty_luts());
         let probes = Probes::new(&device);
         let baker = Baker::new(context);
         let captures = Captures::new(context);
@@ -291,19 +291,7 @@ impl Renderer {
             storage | BufferUsages::COPY_SRC,
         );
         let picker = Picker::new(&device, tables);
-        let atmospheres = AtmosphereBaker::new(&device);
-        let live_bindings_group = sky_live.bind_group(
-            1,
-            &[
-                Binding::buffer(program::LIVE_SETUP, shading.live_setup_binding()),
-                Binding::texture(
-                    program::ATMOSPHERE_TRANSMITTANCE,
-                    atmospheres.transmittance(),
-                ),
-                Binding::texture(program::ATMOSPHERE_SCATTERING, atmospheres.scattering()),
-                Binding::sampler(program::ATMOSPHERE_SKY_SAMPLER, atmospheres.sampler()),
-            ],
-        );
+        let live_bindings_group = shading.live_group(&sky_live);
         let timestamps = device.timestamps().then(|| Timestamps::new(&device));
         let mut palettes = Palettes::new();
         palettes.prepare(&device);
@@ -364,6 +352,7 @@ impl Renderer {
             light,
             shadow_sampler,
             shading,
+            shade_tables,
             baker,
             atmospheres,
             ambient: None,
@@ -408,8 +397,10 @@ impl Renderer {
             line_vertices: 0,
             picker,
             pick_frames: Vec::new(),
-            pick_result: None,
-            pick_queued: None,
+            pick_requests: VecDeque::new(),
+            pick_active: None,
+            pick_cache: HashMap::new(),
+            pick_epoch: 0,
             point_slot: PointSlot::new(point_rows),
             light_cache: scene::LightCache::default(),
             transparency: Transparency::new(&device),

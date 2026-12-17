@@ -1,5 +1,5 @@
 use crate::abi::AtmosphereRecord;
-use crate::environment::{BRDF_SIZE, Environment};
+use crate::environment::{AtmosphereLuts, BRDF_SIZE, Environment};
 use crate::program;
 use dome_gpu::{
     AddressMode, BindGroup, Binding, BufferBinding, BufferUsages, Device, FilterMode, GpuBuffer,
@@ -13,19 +13,15 @@ pub(crate) type ShadingIdentity = (TextureRange, TextureRange, ResourceId);
 
 const LIVE_BYTES: u64 = size_of::<AtmosphereRecord>() as u64;
 
-pub(crate) struct Shading {
+#[derive(Clone)]
+pub(crate) struct ShadeTables {
     fallback: Texture,
-    radiance: Texture,
-    panorama: Texture,
     sampler: Sampler,
     brdf: Texture,
     brdf_sampler: Sampler,
-    identity: Option<ShadingIdentity>,
-    live: bool,
-    live_setup: GpuBuffer,
 }
 
-impl Shading {
+impl ShadeTables {
     pub(crate) fn new(device: &Device, queue: &Queue) -> Self {
         let brdf = Texture::new(
             device,
@@ -75,6 +71,28 @@ impl Shading {
                 compare: None,
             },
         );
+        Self {
+            fallback,
+            sampler,
+            brdf,
+            brdf_sampler,
+        }
+    }
+}
+
+pub(crate) struct Shading {
+    tables: ShadeTables,
+    radiance: Texture,
+    panorama: Texture,
+    sampler: Sampler,
+    identity: Option<ShadingIdentity>,
+    live: bool,
+    live_setup: GpuBuffer,
+    pub(crate) luts: AtmosphereLuts,
+}
+
+impl Shading {
+    pub(crate) fn new(device: &Device, tables: &ShadeTables, luts: AtmosphereLuts) -> Self {
         let live_setup = GpuBuffer::new(
             device,
             "dome live atmosphere",
@@ -82,15 +100,14 @@ impl Shading {
             BufferUsages::STORAGE | BufferUsages::COPY_DST,
         );
         Self {
-            radiance: fallback.clone(),
-            panorama: fallback.clone(),
-            fallback,
-            sampler,
-            brdf,
-            brdf_sampler,
+            radiance: tables.fallback.clone(),
+            panorama: tables.fallback.clone(),
+            sampler: tables.sampler.clone(),
+            tables: tables.clone(),
             identity: None,
             live: false,
             live_setup,
+            luts,
         }
     }
 
@@ -106,6 +123,22 @@ impl Shading {
         self.live_setup.binding(0, LIVE_BYTES)
     }
 
+    pub(crate) fn set_luts(&mut self, luts: AtmosphereLuts) {
+        self.luts = luts;
+    }
+
+    pub(crate) fn live_group(&self, pipeline: &GraphicsPipeline) -> BindGroup {
+        pipeline.bind_group(
+            1,
+            &[
+                Binding::buffer(program::LIVE_SETUP, self.live_setup_binding()),
+                Binding::texture(program::ATMOSPHERE_TRANSMITTANCE, &self.luts.transmittance),
+                Binding::texture(program::ATMOSPHERE_SCATTERING, &self.luts.scattering),
+                Binding::sampler(program::ATMOSPHERE_SKY_SAMPLER, &self.luts.sampler),
+            ],
+        )
+    }
+
     pub(crate) fn follow(&mut self, environment: Option<&Environment>) {
         self.live = environment.is_some_and(|held| held.atmosphere.is_some());
         let (radiance, panorama, sampler) = match environment {
@@ -115,9 +148,9 @@ impl Shading {
                 held.sampler.clone(),
             ),
             None => (
-                self.fallback.clone(),
-                self.fallback.clone(),
-                self.sampler.clone(),
+                self.tables.fallback.clone(),
+                self.tables.fallback.clone(),
+                self.tables.sampler.clone(),
             ),
         };
         let identity = (radiance.range(), panorama.range(), sampler.identity());
@@ -139,11 +172,11 @@ impl Shading {
     }
 
     pub(crate) fn brdf(&self) -> &Texture {
-        &self.brdf
+        &self.tables.brdf
     }
 
     pub(crate) fn brdf_sampler(&self) -> &Sampler {
-        &self.brdf_sampler
+        &self.tables.brdf_sampler
     }
 
     pub(crate) fn sky(&self, pipeline: &GraphicsPipeline) -> BindGroup {
