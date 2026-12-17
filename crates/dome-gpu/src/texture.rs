@@ -698,12 +698,10 @@ impl Texture {
         region: TextureRegion,
         row_pitch: u64,
         pixels: &[u8],
-    ) {
+    ) -> Result<(), crate::SubmissionFailure> {
         let mut submission = crate::Submission::new(&self.device, "dome texture region write");
         submission.write_texture_region(self, 0, region, row_pitch, pixels);
-        submission
-            .submit(queue)
-            .unwrap_or_else(|failure| panic!("{failure}"));
+        submission.submit(queue).map(|_| ())
     }
 
     pub fn row_bytes(&self) -> u64 {

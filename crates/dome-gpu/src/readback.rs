@@ -268,23 +268,25 @@ impl Readbacks {
             .expect("a pool abandons the readback standing at the front of its queue");
     }
 
-    pub fn take(&mut self) -> Option<Vec<u8>> {
+    pub fn take(&mut self) -> Result<Option<Vec<u8>>, GpuFailure> {
         self.prune();
-        let mut readback = self.queue.pop_front()?;
+        let Some(mut readback) = self.queue.pop_front() else {
+            return Ok(None);
+        };
         match readback.take() {
             Ok(Some(bytes)) => {
                 self.free.push(readback);
-                Some(bytes)
+                Ok(Some(bytes))
             }
             Ok(None) => {
                 self.queue.push_front(readback);
-                None
+                Ok(None)
             }
-            Err(failure) => panic!("{failure}"),
+            Err(failure) => Err(failure),
         }
     }
 
-    pub fn wait_next(&mut self, queue: &Queue) -> Vec<u8> {
+    pub fn wait_next(&mut self, queue: &Queue) -> Result<Vec<u8>, GpuFailure> {
         self.prune();
         let mut readback = self
             .queue
@@ -294,26 +296,24 @@ impl Readbacks {
             .submission()
             .cloned()
             .expect("a waited readback was mapped by its submission");
-        queue
-            .wait(submission, crate::READBACK_TIMEOUT)
-            .unwrap_or_else(|failure| panic!("{failure}"));
+        queue.wait(submission, crate::READBACK_TIMEOUT)?;
         match readback.take() {
             Ok(Some(bytes)) => {
                 self.free.push(readback);
-                bytes
+                Ok(bytes)
             }
-            Ok(None) => panic!("a readback whose submission completed stays unmapped"),
-            Err(failure) => panic!("{failure}"),
+            Ok(None) => Err(queue
+                .device()
+                .raise("a readback whose submission completed stays unmapped")),
+            Err(failure) => Err(failure),
         }
     }
 
-    pub fn front_ready(&mut self) -> bool {
+    pub fn front_ready(&mut self) -> Result<bool, GpuFailure> {
         self.prune();
         match self.queue.front_mut() {
-            Some(readback) => readback
-                .ready()
-                .unwrap_or_else(|failure| panic!("{failure}")),
-            None => false,
+            Some(readback) => readback.ready(),
+            None => Ok(false),
         }
     }
 

@@ -90,15 +90,16 @@ impl ViewState {
         }
     }
 
-    pub(super) fn reuse(&mut self, device: &Device, queue: &Queue) {
+    pub(super) fn reuse(&mut self, device: &Device, queue: &Queue) -> Result<(), RenderFailure> {
         self.ambient = None;
         self.hzb = None;
         self.history = None;
         self.cluster_view = None;
         self.cluster_lights.clear();
-        self.temporality.reset(device, queue);
+        self.temporality.reset(device, queue)?;
         self.transparency.reset();
         self.groups = Groups::new();
+        Ok(())
     }
 }
 
@@ -107,20 +108,23 @@ impl Renderer {
         ViewState::new(&self.device, &self.queue, &self.sky, &self.sky_live)
     }
 
-    pub(super) fn acquire_view_state(&mut self, resolution: (u32, u32)) -> ViewState {
+    pub(super) fn acquire_view_state(
+        &mut self,
+        resolution: (u32, u32),
+    ) -> Result<ViewState, RenderFailure> {
         let reused = self
             .view_pool
             .get_mut(&resolution)
             .and_then(|pool| pool.pop());
         let mut state = match reused {
             Some(mut held) => {
-                held.reuse(&self.device, &self.queue);
+                held.reuse(&self.device, &self.queue)?;
                 held
             }
             None => self.make_view_state(),
         };
         state.resolution = resolution;
-        state
+        Ok(state)
     }
 
     pub(super) fn release_view_state(&mut self, state: ViewState) {

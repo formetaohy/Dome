@@ -42,33 +42,48 @@ impl Renderer {
         self.interpolation = phase;
     }
 
-    pub(super) fn refresh_ambient(&mut self, environment: Option<&Environment>) {
+    pub(super) fn refresh_ambient(
+        &mut self,
+        environment: Option<&Environment>,
+    ) -> Result<(), RenderFailure> {
         self.shading.follow(environment);
         let identity = self.shading.identity();
         if self.ambient == identity {
-            return;
+            return Ok(());
         }
         if let Some(atmosphere) = environment.and_then(|held| held.atmosphere.as_ref()) {
-            if self.atmospheres.bake(atmosphere).is_err() {
-                return;
+            if let Err(failure) = self.atmospheres.bake(atmosphere) {
+                return Err(message_failure(
+                    &self.device,
+                    SubmitPoint::Atmosphere,
+                    failure.to_string(),
+                ));
             }
             let record = atmosphere.record(crate::frame::vertical(), true);
             self.shading.write_live(&self.queue, &record);
         }
         self.sky_shade = self.shading.sky(&self.sky);
         self.ambient = identity;
+        Ok(())
     }
 
     pub fn upload_mesh(&mut self, cooked: &crate::CookedMesh) -> Result<Mesh, GeometryError> {
         self.meshes.add_cooked(cooked)
     }
 
-    pub fn progress_mesh_uploads(&mut self, budget: u64) {
-        let (_, updated) = self.meshes.advance(&self.queue, budget);
+    pub fn progress_mesh_uploads(&mut self, budget: u64) -> Result<(), RenderFailure> {
+        self.healthy()?;
+        let result = self.progress_mesh_uploads_inner(budget);
+        self.finish(result)
+    }
+
+    pub(super) fn progress_mesh_uploads_inner(&mut self, budget: u64) -> Result<(), RenderFailure> {
+        let (_, updated) = self.meshes.advance(&self.queue, budget)?;
         if updated > 0 {
             self.shadow_stale = true;
             self.pick_frames.clear();
         }
+        Ok(())
     }
 
     pub fn mesh_uploaded(&self, mesh: Mesh) -> bool {
@@ -91,8 +106,8 @@ impl Renderer {
         self.pick_frames.clear();
     }
 
-    pub(super) fn settle_memory(&mut self) {
-        self.meshes.reclaim(&self.queue);
+    pub(super) fn settle_memory(&mut self) -> Result<(), RenderFailure> {
+        self.meshes.reclaim(&self.queue)?;
         self.materials.reclaim();
         self.forget_pages(self.materials.page_count());
         self.batches.reclaim();
@@ -104,15 +119,16 @@ impl Renderer {
             )),
             self.batches.footprint(),
         );
+        Ok(())
     }
 
-    pub(super) fn release_retired(&mut self) {
+    pub(super) fn release_retired(&mut self) -> Result<(), RenderFailure> {
         let mut released = None;
         while let Some((frame, index)) = self.frames.front() {
             let complete = self
                 .queue
                 .complete(index.clone())
-                .unwrap_or_else(|failure| panic!("{failure}"));
+                .map_err(|failure| gpu_failure(&self.device, SubmitPoint::Frame, failure))?;
             if !complete {
                 break;
             }
@@ -120,7 +136,7 @@ impl Renderer {
             self.frames.pop_front();
         }
         let Some(released) = released else {
-            return;
+            return Ok(());
         };
         let mut kept = 0;
         while kept < self.retired.len() {
@@ -134,6 +150,7 @@ impl Renderer {
                 Retired::Material(material) => self.materials.remove(material),
             }
         }
+        Ok(())
     }
 
     pub fn update_mesh(
@@ -183,8 +200,10 @@ impl Renderer {
         texture.write_level_rows(&self.queue, level, first_row, rows, pixels);
     }
 
-    pub fn generate_mips(&self, texture: &Texture) {
-        self.mip.generate(&self.device, &self.queue, texture);
+    pub fn generate_mips(&mut self, texture: &Texture) -> Result<(), RenderFailure> {
+        self.healthy()?;
+        let result = self.mip.generate(&self.device, &self.queue, texture);
+        self.finish(result)
     }
 
     pub fn texture_compression(&self) -> dome_gpu::Compression {
@@ -215,7 +234,13 @@ impl Renderer {
         &mut self,
         atmosphere: &Atmosphere,
     ) -> Result<AtmospherePanorama, crate::environment::BakeFailure> {
-        self.atmospheres.bake(atmosphere)
+        match self.atmospheres.bake(atmosphere) {
+            Ok(panorama) => Ok(panorama),
+            Err(failure) => {
+                self.note_bake_failure(SubmitPoint::Atmosphere, &failure);
+                Err(failure)
+            }
+        }
     }
 
     pub fn bake_stats(&self) -> crate::environment::BakeStats {
@@ -230,6 +255,10 @@ impl Renderer {
         self.device.lost()
     }
 
+    pub fn device_identity(&self) -> u64 {
+        self.device.identity()
+    }
+
     pub fn take_baked(
         &mut self,
         request: &mut BakeRequest,
@@ -238,11 +267,41 @@ impl Renderer {
             return Ok(None);
         };
         self.baker.advance(job);
-        let baked = self.baker.take(job)?;
-        if baked.is_some() {
-            request.claim();
+        match self.baker.take(job) {
+            Ok(baked) => {
+                if baked.is_some() {
+                    request.claim();
+                }
+                Ok(baked)
+            }
+            Err(failure) => {
+                self.note_bake_failure(SubmitPoint::Environment, &failure);
+                Err(failure)
+            }
         }
-        Ok(baked)
+    }
+
+    pub fn take_baked_within(
+        &mut self,
+        request: &mut BakeRequest,
+        cap: u32,
+    ) -> Result<(Option<Baked>, u32), crate::environment::BakeFailure> {
+        let Some(job) = request.job() else {
+            return Ok((None, 0));
+        };
+        let (_, consumed) = self.baker.advance_capped(job, cap);
+        match self.baker.take(job) {
+            Ok(baked) => {
+                if baked.is_some() {
+                    request.claim();
+                }
+                Ok((baked, consumed))
+            }
+            Err(failure) => {
+                self.note_bake_failure(SubmitPoint::Environment, &failure);
+                Err(failure)
+            }
+        }
     }
 
     pub fn wait_baked(
@@ -252,7 +311,27 @@ impl Renderer {
         let mut job = request
             .take()
             .expect("an environment bake waits for a request it holds");
-        self.baker.wait(&mut job)
+        match self.baker.wait(&mut job) {
+            Ok(baked) => Ok(baked),
+            Err(failure) => {
+                self.note_bake_failure(SubmitPoint::Environment, &failure);
+                Err(failure)
+            }
+        }
+    }
+
+    pub(super) fn note_bake_failure(
+        &mut self,
+        point: SubmitPoint,
+        failure: &crate::environment::BakeFailure,
+    ) {
+        let message = failure.to_string();
+        if self.device.lost() {
+            let failure = message_failure(&self.device, point, message);
+            self.record_failure(failure);
+        } else {
+            self.failure_stats.record(point, message);
+        }
     }
 
     pub fn material(&mut self, desc: MaterialDesc) -> Material {
@@ -299,7 +378,7 @@ impl Renderer {
         depth
     }
 
-    pub(super) fn flush_materials(&mut self) -> bool {
+    pub(super) fn flush_materials(&mut self) -> Result<bool, RenderFailure> {
         let shadow_changed = self.materials.take_shadow_dirty(&mut self.material_shadow);
         self.material_shadow.sort_unstable();
         self.material_shadow.dedup();
@@ -307,7 +386,7 @@ impl Renderer {
         self.materials.take_dirty(&mut dirty);
         if dirty.is_empty() {
             self.material_dirty = dirty;
-            return shadow_changed;
+            return Ok(shadow_changed);
         }
         dirty.sort_unstable();
         dirty.dedup();
@@ -315,11 +394,15 @@ impl Renderer {
         runs.clear();
         crate::runs::of(&dirty, &mut runs);
         let records = self.materials.records();
-        self.material_records.fit(
-            &self.device,
-            &self.queue,
-            records.len() as u64 * MATERIAL_BYTES,
-        );
+        self.material_records
+            .fit(
+                &self.device,
+                &self.queue,
+                records.len() as u64 * MATERIAL_BYTES,
+            )
+            .map_err(|failure| {
+                crate::failure::submission_failure(&self.device, SubmitPoint::Frame, failure)
+            })?;
         for run in runs.iter() {
             let end = (run.end as usize).min(records.len());
             if run.start as usize >= end {
@@ -333,7 +416,7 @@ impl Renderer {
         }
         self.material_runs = runs;
         self.material_dirty = dirty;
-        true
+        Ok(true)
     }
 
     pub(super) fn material_bytes(&self) -> u64 {

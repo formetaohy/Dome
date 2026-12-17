@@ -42,6 +42,9 @@ use crate::damage::Damage;
 use crate::environment::{
     Atmosphere, AtmosphereBaker, AtmospherePanorama, BakeRequest, Baked, Baker, Environment,
 };
+use crate::failure::{
+    FailureStats, RenderFailure, RenderState, SubmitPoint, gpu_failure, message_failure,
+};
 use crate::frame::{
     Batch, Placement, Run, Screen, direction_record, record_of, record_of_cascade,
     record_of_depth_view, record_of_main_view, vector,
@@ -370,17 +373,53 @@ pub struct Renderer {
     view_states: Vec<Option<ViewState>>,
     view_pool: HashMap<(u32, u32), Vec<ViewState>>,
     post_pool: HashMap<(u32, u32), Post>,
+    failure_stats: FailureStats,
+    failure_state: RenderState,
 }
 
 impl Renderer {
+    pub fn failure_state(&self) -> &RenderState {
+        &self.failure_state
+    }
+
+    pub fn failure_stats(&self) -> &FailureStats {
+        &self.failure_stats
+    }
+
+    pub(crate) fn record_failure(&mut self, failure: RenderFailure) -> RenderFailure {
+        self.failure_stats
+            .record(failure.point(), failure.message());
+        if matches!(self.failure_state, RenderState::Healthy) {
+            self.failure_state = RenderState::Failed(failure.clone());
+        }
+        failure
+    }
+
+    pub(crate) fn finish<T>(
+        &mut self,
+        result: Result<T, RenderFailure>,
+    ) -> Result<T, RenderFailure> {
+        match result {
+            Ok(value) => Ok(value),
+            Err(failure) => Err(self.record_failure(failure)),
+        }
+    }
+
+    pub(crate) fn healthy(&self) -> Result<(), RenderFailure> {
+        match &self.failure_state {
+            RenderState::Healthy => Ok(()),
+            RenderState::Failed(failure) => Err(failure.clone()),
+        }
+    }
+
     pub fn render(
         &mut self,
         world: &mut World,
         target: Target<'_>,
         clear: [f32; 4],
         highlight: Option<Entity>,
-    ) {
-        self.render_views(world, vec![RenderView::new(target)], clear, highlight);
+    ) -> Result<(), RenderFailure> {
+        self.render_views(world, vec![RenderView::new(target)], clear, highlight)
     }
 
     pub fn render_views(
@@ -389,12 +428,24 @@ impl Renderer {
         views: Vec<RenderView<'_>>,
         clear: [f32; 4],
         highlight: Option<Entity>,
-    ) {
-        self.release_retired();
-        self.progress_mesh_uploads(MESH_UPLOAD_BYTES);
-        self.settle_memory();
-        let materials_changed = self.flush_materials();
-        self.settle_captures(world);
+    ) -> Result<(), RenderFailure> {
+        self.healthy()?;
+        let result = self.render_views_inner(world, views, clear, highlight);
+        self.finish(result)
+    }
+
+    fn render_views_inner(
+        &mut self,
+        world: &mut World,
+        views: Vec<RenderView<'_>>,
+        clear: [f32; 4],
+        highlight: Option<Entity>,
+    ) -> Result<(), RenderFailure> {
+        self.release_retired()?;
+        self.progress_mesh_uploads_inner(MESH_UPLOAD_BYTES)?;
+        self.settle_memory()?;
+        let materials_changed = self.flush_materials()?;
+        self.settle_captures_inner(world)?;
         let drawn = self.frame.wrapping_add(1);
         let clock = self.timestamps.take();
         let timings = if self.profiling { clock.as_ref() } else { None };
@@ -430,7 +481,7 @@ impl Renderer {
         self.view_states.truncate(plans.len().max(1));
         for (at, _) in plans.iter().enumerate().skip(1) {
             if self.view_states[at].is_none() {
-                let held = self.acquire_view_state((plans[at].width, plans[at].height));
+                let held = self.acquire_view_state((plans[at].width, plans[at].height))?;
                 self.view_states[at] = Some(held);
             }
         }
@@ -447,7 +498,7 @@ impl Renderer {
             primary.eye,
             materials_changed,
             &mut scratch,
-        );
+        )?;
         self.absorb_damage(world, &collection);
         let motions = plans
             .iter()
@@ -490,7 +541,7 @@ impl Renderer {
         let template = plans[0].environment.clone();
         let probes_changed = self
             .probes
-            .prepare(&self.queue, world, primary.eye, template);
+            .prepare(&self.queue, world, primary.eye, template)?;
         if probes_changed {
             self.ambient = None;
             for state in self.view_states.iter_mut().flatten() {
@@ -514,7 +565,7 @@ impl Renderer {
             collection.batch_records,
             collection.batch_runs,
             collection.slots,
-        );
+        )?;
         let lost = reallocated || self.shadow_stale;
         self.shadow_stale = false;
         let cascades: Vec<[Cascade; CASCADE_COUNT as usize]> =
@@ -577,9 +628,9 @@ impl Renderer {
                 .remove(&post_key)
                 .unwrap_or_else(|| Post::new(&self.device, self.format));
             std::mem::swap(&mut self.post, &mut held_post);
-            self.refresh_ambient(plan.environment.as_ref());
+            self.refresh_ambient(plan.environment.as_ref())?;
             self.temporality
-                .prepare(&self.device, &self.queue, plan.width, plan.height);
+                .prepare(&self.device, &self.queue, plan.width, plan.height)?;
             self.temporality.begin(
                 &self.queue,
                 plan.pose,
@@ -607,7 +658,7 @@ impl Renderer {
                 total: collection.total,
                 frame: drawn as u32,
                 world,
-            });
+            })?;
             let FrameShared {
                 travel,
                 sky,
@@ -660,7 +711,7 @@ impl Renderer {
             };
             for step in 0..self.graph.len() {
                 let kind = self.graph.kind(step);
-                self.run(kind, &mut submission, &mut frame, timings);
+                self.run(kind, &mut submission, &mut frame, timings)?;
             }
             if let Some(held) = frame.bake.take() {
                 bake = Some(held);
@@ -704,13 +755,14 @@ impl Renderer {
             prefilter_levels: telemetry.levels,
             bake_jobs: telemetry.jobs,
         };
-        self.commit(submission, timings, surface, queued, drawn);
+        self.commit(submission, timings, surface, queued, drawn)?;
         if let Some(bake) = bake {
             self.bake_capture(bake);
         }
         self.timestamps = clock;
         self.palettes.finish();
         self.scratch = scratch;
+        Ok(())
     }
 
     pub fn material_demand(&self) -> &crate::demand::MaterialDemand {
@@ -772,7 +824,8 @@ mod tests {
     use crate::{Camera, DirectionalLight, PickFace, Vertex};
     use dome_ecs::WorldTransform;
     use dome_gpu::{
-        Gpu, GpuRequest, GpuUnavailable, Readbacks, Submission, TextureFormat, TextureUsages,
+        Gpu, GpuFailure, GpuRequest, GpuUnavailable, Readbacks, Submission, TextureFormat,
+        TextureUsages,
     };
     use std::time::{Duration, Instant};
 
@@ -806,7 +859,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             gpu.poll_events();
-            if let Some(bytes) = reads.take() {
+            if let Some(bytes) = reads.take().unwrap_or_else(|failure| panic!("{failure}")) {
                 return texture.rgba(&bytes);
             }
             assert!(Instant::now() < deadline, "a view readback arrives");
@@ -834,11 +887,16 @@ mod tests {
     }
 
     fn wait_pick(gpu: &Gpu, renderer: &mut Renderer, view: usize, point: Vec2) -> Pick {
-        renderer.pick(view, point);
+        renderer
+            .pick(view, point)
+            .unwrap_or_else(|failure| panic!("{failure}"));
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             gpu.poll_events();
-            if let Some(result) = renderer.take_pick() {
+            if let Some(result) = renderer
+                .take_pick()
+                .unwrap_or_else(|failure| panic!("{failure}"))
+            {
                 return result;
             }
             assert!(Instant::now() < deadline, "a pick answers");
@@ -897,7 +955,9 @@ mod tests {
         let mesh = renderer
             .upload_mesh(&cooked)
             .unwrap_or_else(|failure| panic!("{failure}"));
-        renderer.progress_mesh_uploads(u64::MAX);
+        renderer
+            .progress_mesh_uploads(u64::MAX)
+            .unwrap_or_else(|failure| panic!("{failure}"));
         let material =
             renderer.material(crate::MaterialDesc::new(Vec3::new(0.8, 0.2, 0.2)).unlit(true));
         let object = world.spawn();
@@ -911,18 +971,22 @@ mod tests {
             },
         );
         let output = target(device, 64, 32);
-        renderer.render(
-            &mut world,
-            Target::Texture(&output),
-            [0.25, 0.5, 0.75, 1.0],
-            None,
-        );
+        renderer
+            .render(
+                &mut world,
+                Target::Texture(&output),
+                [0.25, 0.5, 0.75, 1.0],
+                None,
+            )
+            .unwrap_or_else(|failure| panic!("{failure}"));
         let single = read_rgba(&gpu, &output);
         let center = pixel(&single, 64, 32, 16);
         let corner = pixel(&single, 64, 1, 1);
         assert!(center[0] > 0 && center[1] > 0 && center[2] > 0 && center[3] == 255);
         assert_ne!(center, corner, "the mesh covers the center of the frame");
-        renderer.wait();
+        renderer
+            .wait()
+            .unwrap_or_else(|failure| panic!("{failure}"));
         let views = vec![
             RenderView::new(Target::Texture(&output))
                 .camera(first)
@@ -931,7 +995,9 @@ mod tests {
                 .camera(second)
                 .rect(ViewRect::new(16, 0, 16, 32)),
         ];
-        renderer.render_views(&mut world, views, [0.25, 0.5, 0.75, 1.0], None);
+        renderer
+            .render_views(&mut world, views, [0.25, 0.5, 0.75, 1.0], None)
+            .unwrap_or_else(|failure| panic!("{failure}"));
         let split = read_rgba(&gpu, &output);
         assert_ne!(pixel(&split, 64, 8, 16), [0, 0, 0, 255]);
         assert_ne!(pixel(&split, 64, 24, 16), [0, 0, 0, 255]);
@@ -992,11 +1058,15 @@ mod tests {
                 .environment(second_environment)
                 .rect(ViewRect::new(32, 0, 32, 32)),
         ];
-        renderer.render_views(&mut world, views, [0.25, 0.5, 0.75, 1.0], None);
+        renderer
+            .render_views(&mut world, views, [0.25, 0.5, 0.75, 1.0], None)
+            .unwrap_or_else(|failure| panic!("{failure}"));
         let environments = read_rgba(&gpu, &output);
         assert_ne!(pixel(&environments, 64, 16, 16), [0, 0, 0, 255]);
         assert_ne!(pixel(&environments, 64, 48, 16), [0, 0, 0, 255]);
-        renderer.wait();
+        renderer
+            .wait()
+            .unwrap_or_else(|failure| panic!("{failure}"));
     }
 
     #[test]
@@ -1058,7 +1128,9 @@ mod tests {
         let mesh = renderer
             .upload_mesh(&cooked)
             .unwrap_or_else(|failure| panic!("{failure}"));
-        renderer.progress_mesh_uploads(u64::MAX);
+        renderer
+            .progress_mesh_uploads(u64::MAX)
+            .unwrap_or_else(|failure| panic!("{failure}"));
         let material =
             renderer.material(crate::MaterialDesc::new(Vec3::new(0.8, 0.2, 0.2)).unlit(true));
         let object = world.spawn();
@@ -1080,8 +1152,12 @@ mod tests {
                 .camera(backward)
                 .rect(ViewRect::new(32, 0, 32, 32)),
         ];
-        renderer.render_views(&mut world, views, [0.25, 0.5, 0.75, 1.0], None);
-        renderer.wait();
+        renderer
+            .render_views(&mut world, views, [0.25, 0.5, 0.75, 1.0], None)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        renderer
+            .wait()
+            .unwrap_or_else(|failure| panic!("{failure}"));
         let hit = match wait_pick(&gpu, &mut renderer, 0, Vec2::new(16.0, 16.0)) {
             Pick::Hit(held) => held,
             other => panic!("the front view picks the cube: {other:?}"),
@@ -1099,6 +1175,16 @@ mod tests {
             wait_pick(&gpu, &mut renderer, 0, Vec2::new(1.0, 1.0)),
             Pick::Miss,
         );
+        gpu.device().destroy();
+        gpu.poll_events();
+        let failure = renderer
+            .pick(0, Vec2::new(16.0, 16.0))
+            .expect_err("a pick on a lost device reports failure instead of panicking");
+        assert_eq!(failure.point(), SubmitPoint::Pick);
+        assert!(failure.device_lost());
+        assert_eq!(renderer.failure_stats().count(SubmitPoint::Pick), 1);
+        assert_eq!(renderer.failure_stats().total(), 1);
+        assert!(matches!(renderer.failure_state(), RenderState::Failed(_)));
     }
 
     #[test]
@@ -1152,7 +1238,9 @@ mod tests {
         let mesh = renderer
             .upload_mesh(&cooked)
             .unwrap_or_else(|failure| panic!("{failure}"));
-        renderer.progress_mesh_uploads(u64::MAX);
+        renderer
+            .progress_mesh_uploads(u64::MAX)
+            .unwrap_or_else(|failure| panic!("{failure}"));
         let far_material =
             renderer.material(crate::MaterialDesc::new(Vec3::new(0.2, 0.8, 0.2)).unlit(true));
         let near_material =
@@ -1210,8 +1298,12 @@ mod tests {
                 .camera(second)
                 .rect(ViewRect::new(32, 0, 32, 32)),
         ];
-        renderer.render_views(&mut world, views, [0.25, 0.5, 0.75, 1.0], None);
-        renderer.wait();
+        renderer
+            .render_views(&mut world, views, [0.25, 0.5, 0.75, 1.0], None)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        renderer
+            .wait()
+            .unwrap_or_else(|failure| panic!("{failure}"));
         let hit = match wait_pick(&gpu, &mut renderer, 0, Vec2::new(16.0, 16.0)) {
             Pick::Hit(held) => held,
             other => panic!("the overlapping view picks the nearest primitive: {other:?}"),
@@ -1282,7 +1374,9 @@ mod tests {
         let mesh = renderer
             .upload_mesh(&cooked)
             .unwrap_or_else(|failure| panic!("{failure}"));
-        renderer.progress_mesh_uploads(u64::MAX);
+        renderer
+            .progress_mesh_uploads(u64::MAX)
+            .unwrap_or_else(|failure| panic!("{failure}"));
         let material =
             renderer.material(crate::MaterialDesc::new(Vec3::new(0.8, 0.2, 0.2)).unlit(true));
         let object = world.spawn();
@@ -1298,17 +1392,21 @@ mod tests {
         let output = target(device, 64, 64);
         let rect = ViewRect::new(0, 0, 32, 64);
         renderer.shadow_stale = true;
-        renderer.render_views(
-            &mut world,
-            vec![
-                RenderView::new(Target::Texture(&output))
-                    .camera(camera)
-                    .rect(rect),
-            ],
-            [0.0, 0.0, 0.0, 1.0],
-            None,
-        );
-        renderer.wait();
+        renderer
+            .render_views(
+                &mut world,
+                vec![
+                    RenderView::new(Target::Texture(&output))
+                        .camera(camera)
+                        .rect(rect),
+                ],
+                [0.0, 0.0, 0.0, 1.0],
+                None,
+            )
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        renderer
+            .wait()
+            .unwrap_or_else(|failure| panic!("{failure}"));
         let single_tasks = renderer.vsm.tasks().len();
         assert!(single_tasks > 0, "the scene casts shadowed pages");
         assert_eq!(renderer.post_pool.len(), 1);
@@ -1330,8 +1428,12 @@ mod tests {
             ]
         };
         renderer.shadow_stale = true;
-        renderer.render_views(&mut world, split(), [0.0, 0.0, 0.0, 1.0], None);
-        renderer.wait();
+        renderer
+            .render_views(&mut world, split(), [0.0, 0.0, 0.0, 1.0], None)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        renderer
+            .wait()
+            .unwrap_or_else(|failure| panic!("{failure}"));
         assert_eq!(
             renderer.vsm.tasks().len(),
             single_tasks,
@@ -1344,17 +1446,21 @@ mod tests {
         );
         assert!(renderer.view_states[1].is_some());
         renderer.shadow_stale = true;
-        renderer.render_views(
-            &mut world,
-            vec![
-                RenderView::new(Target::Texture(&output))
-                    .camera(camera)
-                    .rect(rect),
-            ],
-            [0.0, 0.0, 0.0, 1.0],
-            None,
-        );
-        renderer.wait();
+        renderer
+            .render_views(
+                &mut world,
+                vec![
+                    RenderView::new(Target::Texture(&output))
+                        .camera(camera)
+                        .rect(rect),
+                ],
+                [0.0, 0.0, 0.0, 1.0],
+                None,
+            )
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        renderer
+            .wait()
+            .unwrap_or_else(|failure| panic!("{failure}"));
         assert!(renderer.view_states.iter().all(Option::is_none));
         assert_eq!(
             renderer.view_pool.get(&(32, 64)).map_or(0, Vec::len),
@@ -1362,8 +1468,12 @@ mod tests {
             "the retired view state waits in the resolution pool"
         );
         renderer.shadow_stale = true;
-        renderer.render_views(&mut world, split(), [0.0, 0.0, 0.0, 1.0], None);
-        renderer.wait();
+        renderer
+            .render_views(&mut world, split(), [0.0, 0.0, 0.0, 1.0], None)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        renderer
+            .wait()
+            .unwrap_or_else(|failure| panic!("{failure}"));
         assert_eq!(
             renderer.view_pool.get(&(32, 64)).map_or(0, Vec::len),
             0,
@@ -1418,5 +1528,117 @@ mod tests {
         assert_eq!(stats.started, 1);
         assert_eq!(stats.failed, 1);
         assert_eq!(stats.completed, 0);
+    }
+
+    #[test]
+    fn device_loss_reports_render_failure_instead_of_panicking() {
+        let Some(gpu) = device() else {
+            return;
+        };
+        let device = gpu.device();
+        let mut renderer = Renderer::new(&gpu, TextureFormat::Rgba8Unorm)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        let mut world = World::new();
+        camera(&mut world, Vec3::new(0.0, 0.0, 1.5));
+        let output = target(device, 16, 16);
+        gpu.device().destroy();
+        gpu.poll_events();
+        let failure = renderer
+            .render(
+                &mut world,
+                Target::Texture(&output),
+                [0.0, 0.0, 0.0, 1.0],
+                None,
+            )
+            .expect_err("a frame on a lost device reports failure instead of panicking");
+        assert_eq!(failure.point(), SubmitPoint::Frame);
+        assert!(failure.device_lost());
+        assert_eq!(renderer.failure_stats().count(SubmitPoint::Frame), 1);
+        assert_eq!(renderer.failure_stats().total(), 1);
+        assert!(matches!(renderer.failure_state(), RenderState::Failed(_)));
+        let again = renderer
+            .render(
+                &mut world,
+                Target::Texture(&output),
+                [0.0, 0.0, 0.0, 1.0],
+                None,
+            )
+            .expect_err("a failed renderer keeps its explicit failure state");
+        assert_eq!(again.point(), SubmitPoint::Frame);
+        assert_eq!(renderer.failure_stats().total(), 1);
+    }
+
+    #[test]
+    fn validation_failure_injection_returns_explicit_failures_and_counts_them() {
+        let Some(gpu) = device() else {
+            return;
+        };
+        let device = gpu.device();
+        let mut renderer = Renderer::new(&gpu, TextureFormat::Rgba8Unorm)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        let texture = renderer.texture(
+            "dome injected mip texture",
+            4,
+            4,
+            2,
+            TextureFormat::Rgba8Unorm,
+            TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_DST,
+        );
+        device.inject_validation_failure("injected mip validation");
+        let failure = renderer
+            .generate_mips(&texture)
+            .expect_err("mip generation reports the injected validation failure");
+        assert_eq!(failure.point(), SubmitPoint::Mip);
+        assert!(!failure.device_lost());
+        assert!(matches!(
+            failure.failure(),
+            GpuFailure::Fault(message) if message.contains("injected mip validation")
+        ));
+        assert_eq!(renderer.failure_stats().total(), 1);
+        assert_eq!(renderer.failure_stats().count(SubmitPoint::Mip), 1);
+        assert_eq!(
+            renderer.failure_stats().last_point(),
+            Some(SubmitPoint::Mip)
+        );
+        assert!(
+            renderer
+                .failure_stats()
+                .last_message()
+                .is_some_and(|message| message.contains("injected mip validation"))
+        );
+        assert!(matches!(renderer.failure_state(), RenderState::Failed(_)));
+    }
+
+    #[test]
+    fn frame_validation_failure_injection_marks_the_renderer_failed() {
+        let Some(gpu) = device() else {
+            return;
+        };
+        let device = gpu.device();
+        let mut renderer = Renderer::new(&gpu, TextureFormat::Rgba8Unorm)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        let mut world = World::new();
+        camera(&mut world, Vec3::new(0.0, 0.0, 1.5));
+        let output = target(device, 16, 16);
+        device.inject_validation_failure("injected frame validation");
+        let failure = renderer
+            .render(
+                &mut world,
+                Target::Texture(&output),
+                [0.0, 0.0, 0.0, 1.0],
+                None,
+            )
+            .expect_err("a frame reports the injected validation failure");
+        assert_eq!(failure.point(), SubmitPoint::Frame);
+        assert!(!failure.device_lost());
+        assert!(matches!(
+            failure.failure(),
+            GpuFailure::Fault(message) if message.contains("injected frame validation")
+        ));
+        assert_eq!(renderer.failure_stats().total(), 1);
+        assert_eq!(renderer.failure_stats().count(SubmitPoint::Frame), 1);
+        assert!(matches!(renderer.failure_state(), RenderState::Failed(_)));
     }
 }

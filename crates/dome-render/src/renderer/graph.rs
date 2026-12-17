@@ -515,7 +515,7 @@ impl Renderer {
         submission: &mut Submission,
         frame: &mut ChannelFrame<'_>,
         timings: Option<&Timestamps>,
-    ) {
+    ) -> Result<(), RenderFailure> {
         match kind {
             Kind::Reset => {
                 if frame.primary_view {
@@ -537,7 +537,7 @@ impl Renderer {
                 }
             }
             Kind::TransparencyPrepare => self.transparency.prepare(submission),
-            Kind::Forward => self.forward_stage(submission, frame, timings),
+            Kind::Forward => self.forward_stage(submission, frame, timings)?,
             Kind::Sky => self.sky_stage(submission, frame, timings),
             Kind::TransparencyResolve => {
                 let depth = frame.depth.clone();
@@ -604,7 +604,7 @@ impl Renderer {
             }
             Kind::Capture => {
                 if !frame.primary_view {
-                    return;
+                    return Ok(());
                 }
                 let probe = frame.probe.take();
                 let collection = frame.collection;
@@ -636,7 +636,7 @@ impl Renderer {
                     &frame.travel,
                     frame.capture_rotation,
                     frame.capture_intensity,
-                );
+                )?;
             }
             Kind::Overflow => {
                 if frame.primary_view {
@@ -644,5 +644,6 @@ impl Renderer {
                 }
             }
         }
+        Ok(())
     }
 }

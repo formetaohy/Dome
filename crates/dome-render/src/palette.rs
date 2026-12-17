@@ -1,5 +1,6 @@
 use crate::abi::JointRecord;
 use crate::abi::{SKIN_BINDS, SKIN_PALETTES, SKIN_WORLDS, WORKGROUP};
+use crate::failure::{RenderFailure, SubmitPoint, submission_failure};
 use dome_ecs::Entity;
 use dome_gpu::{Binding, BufferUsages, ComputePipeline, Device, GpuBuffer, Queue, Submission};
 use dome_math::{Mat4, Vec3};
@@ -307,15 +308,15 @@ impl Palettes {
         }
     }
 
-    pub(crate) fn commit(&mut self, device: &Device, queue: &Queue) {
+    pub(crate) fn commit(&mut self, device: &Device, queue: &Queue) -> Result<(), RenderFailure> {
         if !self.changed {
-            return;
+            return Ok(());
         }
         self.changed = false;
         if self.pipeline.is_none() {
             self.pipeline = Some(ComputePipeline::new(device, crate::program::skinning()));
         }
-        self.fit(device, queue, self.used);
+        self.fit(device, queue, self.used)?;
         self.posed = self.base();
         let at = self.at;
         let bases = [self.half_base(0), self.half_base(1)];
@@ -363,7 +364,7 @@ impl Palettes {
         }
         for (side, written) in written.into_iter().enumerate() {
             if written {
-                self.dispatch(device, queue, &pool, &transforms, &binds, side);
+                self.dispatch(device, queue, &pool, &transforms, &binds, side)?;
             }
         }
         for palette in &whole {
@@ -377,6 +378,7 @@ impl Palettes {
         whole.clear();
         self.dirty = dirty;
         self.whole = whole;
+        Ok(())
     }
 
     fn flush_side(
@@ -438,7 +440,7 @@ impl Palettes {
         transforms: &GpuBuffer,
         binds: &GpuBuffer,
         side: usize,
-    ) {
+    ) -> Result<(), RenderFailure> {
         let pipeline = self
             .pipeline
             .as_ref()
@@ -463,7 +465,8 @@ impl Palettes {
         submission.dispatch(pipeline, &group, [full, 1, 1]);
         submission
             .submit(queue)
-            .unwrap_or_else(|failure| panic!("{failure}"));
+            .map_err(|failure| submission_failure(device, SubmitPoint::Palette, failure))?;
+        Ok(())
     }
 
     fn coalesce(&mut self) {
@@ -570,13 +573,13 @@ impl Palettes {
         })
     }
 
-    fn fit(&mut self, device: &Device, queue: &Queue, joints: u32) {
+    fn fit(&mut self, device: &Device, queue: &Queue, joints: u32) -> Result<(), RenderFailure> {
         let alignment = device.binding_alignment().max(4);
         let half_unit = POOL_BYTES.next_multiple_of(alignment);
         let wanted = HALVES as u64 * u64::from(joints) * JOINT_BYTES;
         let held = HALVES as u64 * u64::from(self.joints) * JOINT_BYTES;
         if self.pool.is_some() && wanted <= held {
-            return;
+            return Ok(());
         }
         let grown = wanted
             .next_multiple_of(half_unit * HALVES as u64)
@@ -602,12 +605,13 @@ impl Palettes {
             }
             submission
                 .submit(queue)
-                .unwrap_or_else(|failure| panic!("{failure}"));
+                .map_err(|failure| submission_failure(device, SubmitPoint::Palette, failure))?;
         }
         self.joints = (grown / HALVES as u64 / JOINT_BYTES) as u32;
         self.pool = Some(pool);
         self.transforms = Some(transforms);
         self.binds = Some(binds);
+        Ok(())
     }
 }
 
@@ -929,6 +933,29 @@ mod tests {
         let posed = palettes.store(entity, &moved, center, radius);
         let expected = reference_bounds(center, radius, &moved);
         assert_approx(posed.bounds, expected, 1e-4);
+    }
+
+    #[test]
+    fn palette_growth_reports_validation_failure() {
+        use dome_gpu::{Gpu, GpuRequest, GpuUnavailable};
+        let gpu = match Gpu::open(&GpuRequest::default()) {
+            Ok(gpu) => gpu,
+            Err(GpuUnavailable::NoAdapter(_) | GpuUnavailable::NoDevice(_)) => return,
+            Err(error) => panic!("{error}"),
+        };
+        let device = gpu.device();
+        let queue = gpu.queue();
+        let mut palettes = Palettes::new();
+        palettes
+            .fit(device, &queue, 1)
+            .expect("the first palette allocation fits");
+        device.inject_validation_failure("injected palette failure");
+        let failure = palettes
+            .fit(device, &queue, 65)
+            .expect_err("palette growth reports its submit failure");
+        assert_eq!(failure.point(), SubmitPoint::Palette);
+        assert!(!failure.device_lost());
+        assert!(failure.message().contains("injected palette failure"));
     }
 
     #[test]

@@ -19,6 +19,9 @@ dome-gpu = { workspace = true }
 dome-material = { workspace = true }
 dome-math = { workspace = true }
 
+[dev-dependencies]
+dome-gpu = { workspace = true, features = ["testing"] }
+
 [build-dependencies]
 naga = { workspace = true }
 toml = { workspace = true }

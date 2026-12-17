@@ -1,5 +1,5 @@
 use crate::watermark::Watermark;
-use dome_gpu::{BufferUsages, Device, GpuBuffer, Queue, Submission};
+use dome_gpu::{BufferUsages, Device, GpuBuffer, Queue, Submission, SubmissionFailure};
 
 const INITIAL_BYTES: u64 = 256;
 const BLOCK_BYTES: u64 = 4096;
@@ -42,7 +42,12 @@ impl Growing {
         self.bytes
     }
 
-    pub(crate) fn fit(&mut self, device: &Device, queue: &Queue, bytes: u64) -> bool {
+    pub(crate) fn fit(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        bytes: u64,
+    ) -> Result<bool, SubmissionFailure> {
         if bytes > self.bytes {
             let grown = bytes
                 .next_multiple_of(BLOCK_BYTES)
@@ -50,27 +55,30 @@ impl Growing {
             return self.resize(device, queue, grown);
         }
         if !self.watermark.due(self.bytes, bytes) {
-            return false;
+            return Ok(false);
         }
         let held = bytes.next_multiple_of(BLOCK_BYTES).max(INITIAL_BYTES);
         if held >= self.bytes {
-            return false;
+            return Ok(false);
         }
         self.resize(device, queue, held)
     }
 
-    fn resize(&mut self, device: &Device, queue: &Queue, bytes: u64) -> bool {
+    fn resize(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        bytes: u64,
+    ) -> Result<bool, SubmissionFailure> {
         let carried = self.bytes.min(bytes);
         let buffer = GpuBuffer::new(device, self.label, bytes, self.usage);
         if carried > 0 {
             let mut migration = Submission::new(device, "dome growing migration");
             migration.copy(&self.buffer, 0, &buffer, 0, carried);
-            migration
-                .submit(queue)
-                .unwrap_or_else(|failure| panic!("{failure}"));
+            migration.submit(queue)?;
         }
         self.buffer = buffer;
         self.bytes = bytes;
-        true
+        Ok(true)
     }
 }

@@ -1,5 +1,6 @@
 use crate::abi::{PackedMorphRecord, PackedSkinRecord, PackedVertexRecord};
 use crate::cook::{Cluster, CookedMesh};
+use crate::failure::{RenderFailure, SubmitPoint};
 use crate::packing;
 use crate::stats::Footprint;
 use crate::watermark::Watermark;
@@ -321,25 +322,27 @@ impl Pool {
         })
     }
 
-    fn fit(&mut self, device: &Device, queue: &Queue) {
+    fn fit(&mut self, device: &Device, queue: &Queue) -> Result<(), RenderFailure> {
         let needed = self.arena.end;
         if needed <= self.capacity {
-            return;
+            return Ok(());
         }
         let capacity = grown(needed, self.max);
         if capacity > self.capacity {
-            self.resize(device, queue, capacity);
+            self.resize(device, queue, capacity)?;
         }
+        Ok(())
     }
 
-    fn reclaim(&mut self, device: &Device, queue: &Queue) {
+    fn reclaim(&mut self, device: &Device, queue: &Queue) -> Result<(), RenderFailure> {
         if !self.watermark.due(self.resident(), self.used()) {
-            return;
+            return Ok(());
         }
         let capacity = self.arena.trim().max(1);
         if capacity < self.capacity {
-            self.resize(device, queue, capacity);
+            self.resize(device, queue, capacity)?;
         }
+        Ok(())
     }
 
     fn resident(&self) -> u64 {
@@ -350,7 +353,12 @@ impl Pool {
         u64::from(self.arena.live()) * self.record
     }
 
-    fn resize(&mut self, device: &Device, queue: &Queue, capacity: u32) {
+    fn resize(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        capacity: u32,
+    ) -> Result<(), RenderFailure> {
         let carried = self.capacity.min(capacity);
         let buffer = GpuBuffer::new(
             device,
@@ -367,12 +375,13 @@ impl Pool {
                 0,
                 u64::from(carried) * self.record,
             );
-            migration
-                .submit(queue)
-                .unwrap_or_else(|failure| panic!("{failure}"));
+            migration.submit(queue).map_err(|failure| {
+                crate::failure::submission_failure(device, SubmitPoint::Mesh, failure)
+            })?;
         }
         self.buffer = buffer;
         self.capacity = capacity;
+        Ok(())
     }
 }
 
@@ -585,13 +594,17 @@ impl MeshLibrary {
         self.return_spans(held.geometry);
     }
 
-    pub(crate) fn advance(&mut self, queue: &Queue, mut budget: u64) -> (u32, u32) {
-        self.vertices.fit(&self.device, queue);
-        self.skins.fit(&self.device, queue);
-        self.morphs.fit(&self.device, queue);
-        self.indices.fit(&self.device, queue);
+    pub(crate) fn advance(
+        &mut self,
+        queue: &Queue,
+        mut budget: u64,
+    ) -> Result<(u32, u32), RenderFailure> {
+        self.vertices.fit(&self.device, queue)?;
+        self.skins.fit(&self.device, queue)?;
+        self.morphs.fit(&self.device, queue)?;
+        self.indices.fit(&self.device, queue)?;
         if self.pending.is_empty() {
-            return (0, 0);
+            return Ok((0, 0));
         }
         let mut added = 0;
         let mut updated = 0;
@@ -690,17 +703,18 @@ impl MeshLibrary {
             self.slots[pending.index as usize].clusters = pending.clusters;
             self.bump();
         }
-        (added, updated)
+        Ok((added, updated))
     }
 
-    pub(crate) fn reclaim(&mut self, queue: &Queue) {
+    pub(crate) fn reclaim(&mut self, queue: &Queue) -> Result<(), RenderFailure> {
         if !self.pending.is_empty() {
-            return;
+            return Ok(());
         }
-        self.vertices.reclaim(&self.device, queue);
-        self.skins.reclaim(&self.device, queue);
-        self.morphs.reclaim(&self.device, queue);
-        self.indices.reclaim(&self.device, queue);
+        self.vertices.reclaim(&self.device, queue)?;
+        self.skins.reclaim(&self.device, queue)?;
+        self.morphs.reclaim(&self.device, queue)?;
+        self.indices.reclaim(&self.device, queue)?;
+        Ok(())
     }
 
     pub(crate) fn footprint(&self) -> Footprint {
@@ -867,6 +881,43 @@ mod tests {
         let mut state = StateHasher::new();
         value.feed_state(&mut state);
         state.finish()
+    }
+
+    #[test]
+    fn mesh_pool_growth_reports_validation_failure() {
+        use dome_gpu::{Gpu, GpuRequest, GpuUnavailable};
+        let gpu = match Gpu::open(&GpuRequest::default()) {
+            Ok(gpu) => gpu,
+            Err(GpuUnavailable::NoAdapter(_) | GpuUnavailable::NoDevice(_)) => return,
+            Err(error) => panic!("{error}"),
+        };
+        let device = gpu.device();
+        let queue = gpu.queue();
+        let vertex = |position: [f32; 3]| crate::Vertex {
+            position,
+            normal: [0.0, 0.0, 1.0],
+            uv: [0.0, 0.0],
+            uv1: [0.0, 0.0],
+            color: [1.0; 4],
+            tangent: [1.0, 0.0, 0.0, 1.0],
+        };
+        let vertices = [
+            vertex([0.0, 0.0, 0.0]),
+            vertex([1.0, 0.0, 0.0]),
+            vertex([0.0, 1.0, 0.0]),
+        ];
+        let cooked = CookedMesh::cook(&vertices, &[0, 1, 2], None, &[], [0.0; 4]);
+        let mut meshes = MeshLibrary::new(device);
+        meshes
+            .add_cooked(&cooked)
+            .expect("the test mesh stages inside its arena");
+        device.inject_validation_failure("injected mesh pool failure");
+        let failure = meshes
+            .advance(&queue, u64::MAX)
+            .expect_err("mesh pool growth reports its submit failure");
+        assert_eq!(failure.point(), SubmitPoint::Mesh);
+        assert!(!failure.device_lost());
+        assert!(failure.message().contains("injected mesh pool failure"));
     }
 
     #[test]

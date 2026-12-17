@@ -8,6 +8,7 @@ mod damage;
 mod demand;
 mod effect;
 pub mod environment;
+mod failure;
 mod frame;
 mod growing;
 mod hzb;
@@ -57,6 +58,7 @@ pub use effect::{
     effective_range, effective_spot_cone,
 };
 pub use environment::{Baked, Environment};
+pub use failure::{FailureStats, RenderFailure, RenderState, SubmitPoint};
 pub use instance::{MaterialBinding, MeshInstance};
 pub use light::{DirectionalLight, PointLight, SpotLight};
 pub use line::{Line, Lines};

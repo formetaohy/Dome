@@ -13,8 +13,8 @@ use dome_audio::Source;
 use dome_image::ColorSpace;
 use dome_render::environment::BakeRequest;
 use dome_render::{
-    Environment, MaterialDesc, MaterialImage, Mesh, Renderer, Sampler, SamplerDesc, Texture,
-    TextureUsages,
+    Environment, MaterialDesc, MaterialImage, Mesh, RenderFailure, Renderer, Sampler, SamplerDesc,
+    Texture, TextureUsages,
 };
 use dome_scene::{Changed, MaterialEntry, ReferenceKind, SkinData};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -203,17 +203,23 @@ impl Staging {
         self.errors.extend(manifest.faults);
     }
 
-    pub(super) fn run(&mut self, library: &Library, renderer: &mut Renderer, budget: u64) {
+    pub(super) fn run(
+        &mut self,
+        library: &Library,
+        renderer: &mut Renderer,
+        budget: u64,
+    ) -> Result<(), RenderFailure> {
         self.spent = 0;
         self.items = 0;
         loop {
             if self.items >= ITEM_LIMIT {
                 break;
             }
-            if !self.progress(library, renderer, budget) {
+            if !self.progress(library, renderer, budget)? {
                 break;
             }
         }
+        Ok(())
     }
 
     pub(super) fn finished(&self, renderer: &Renderer) -> bool {
@@ -468,16 +474,21 @@ impl Staging {
         }
     }
 
-    fn progress(&mut self, library: &Library, renderer: &mut Renderer, budget: u64) -> bool {
+    fn progress(
+        &mut self,
+        library: &Library,
+        renderer: &mut Renderer,
+        budget: u64,
+    ) -> Result<bool, RenderFailure> {
         self.settle_environments(renderer);
-        if self.progress_texture(renderer, budget) {
-            return true;
+        if self.progress_texture(renderer, budget)? {
+            return Ok(true);
         }
         if self.progress_mesh(renderer) {
-            return true;
+            return Ok(true);
         }
         if self.progress_environment(renderer, budget) {
-            return true;
+            return Ok(true);
         }
         let drained = self.queued_textures.is_empty() && self.upload.is_none();
         let item = if drained {
@@ -491,7 +502,7 @@ impl Staging {
         if let Some(item) = item {
             self.commit_material(library, renderer, item);
             self.items += 1;
-            return true;
+            return Ok(true);
         }
         if drained
             && self.done
@@ -510,7 +521,7 @@ impl Staging {
                 message,
             });
             self.items += 1;
-            return true;
+            return Ok(true);
         }
         if let Some(charged) = self.queued_skins.pop_front() {
             let Item::Skin(item) = charged.take() else {
@@ -524,7 +535,7 @@ impl Staging {
             self.skins.insert(item.entry.id.clone(), item.data);
             self.changed.insert(ReferenceKind::Skin, &item.entry.id);
             self.items += 1;
-            return true;
+            return Ok(true);
         }
         if let Some(charged) = self.queued_animations.pop_front() {
             let Item::Animation(item) = charged.take() else {
@@ -540,7 +551,7 @@ impl Staging {
             self.changed
                 .insert(ReferenceKind::Animation, &item.entry.id);
             self.items += 1;
-            return true;
+            return Ok(true);
         }
         if let Some(charged) = self.queued_sounds.pop_front() {
             let Item::Sound(item) = charged.take() else {
@@ -554,9 +565,9 @@ impl Staging {
             self.sounds.insert(item.entry.id.clone(), item.source);
             self.changed.insert(ReferenceKind::Sound, &item.entry.id);
             self.items += 1;
-            return true;
+            return Ok(true);
         }
-        false
+        Ok(false)
     }
 
     fn progress_mesh(&mut self, renderer: &mut Renderer) -> bool {
@@ -596,10 +607,14 @@ impl Staging {
         true
     }
 
-    fn progress_texture(&mut self, renderer: &mut Renderer, budget: u64) -> bool {
+    fn progress_texture(
+        &mut self,
+        renderer: &mut Renderer,
+        budget: u64,
+    ) -> Result<bool, RenderFailure> {
         if self.upload.is_none() {
             let Some(charged) = self.queued_textures.front() else {
-                return false;
+                return Ok(false);
             };
             let Item::Texture(item) = &charged.item else {
                 unreachable!("the texture queue of a batch holds textures")
@@ -668,7 +683,21 @@ impl Staging {
             }
         }
         if !done {
-            return false;
+            return Ok(false);
+        }
+        let upload = self
+            .upload
+            .as_ref()
+            .expect("a completed texture holds its upload");
+        let charged = self
+            .queued_textures
+            .front()
+            .expect("a completed texture holds its item");
+        let Item::Texture(item) = &charged.item else {
+            unreachable!("the texture queue of a batch holds textures")
+        };
+        if item.generate_mips {
+            renderer.generate_mips(&upload.texture)?;
         }
         let upload = self
             .upload
@@ -681,9 +710,6 @@ impl Staging {
         let Item::Texture(item) = charged.take() else {
             unreachable!("the texture queue of a batch holds textures")
         };
-        if item.generate_mips {
-            renderer.generate_mips(&upload.texture);
-        }
         self.ledger.insert(
             Asset::Image,
             item.key.0.clone(),
@@ -692,7 +718,7 @@ impl Staging {
         self.texture_sources.insert(item.key.clone(), item.clone());
         self.textures.insert(item.key, upload.texture);
         self.items += 1;
-        true
+        Ok(true)
     }
 
     fn submit_environment(&mut self, renderer: &mut Renderer, item: PreparedEnvironment) {
@@ -940,6 +966,126 @@ impl Staging {
         self.samplers.insert(desc, sampler.clone());
         sampler
     }
+
+    pub(super) fn salvage(mut self) -> Salvaged {
+        let mut salvaged = Salvaged::default();
+        let mut texture_keys = HashSet::new();
+        let _ = self.upload.take();
+        for charged in self.queued_textures.drain(..) {
+            let Item::Texture(item) = charged.take() else {
+                unreachable!("the texture queue of a batch holds textures")
+            };
+            if texture_keys.insert(item.key.clone()) {
+                salvaged.textures.push(SalvagedTexture {
+                    key: item.key.clone(),
+                    source: item,
+                });
+            }
+        }
+        for key in std::mem::take(&mut self.textures).into_keys() {
+            if let Some(source) = self.texture_sources.remove(&key)
+                && texture_keys.insert(key.clone())
+            {
+                salvaged.textures.push(SalvagedTexture { key, source });
+            }
+        }
+        let mut mesh_ids = HashSet::new();
+        for charged in self.queued_meshes.drain(..) {
+            let Item::Mesh(item) = charged.take() else {
+                unreachable!("the mesh queue of a batch holds meshes")
+            };
+            if mesh_ids.insert(item.entry.id.clone()) {
+                salvaged.meshes.push(SalvagedMesh {
+                    id: item.entry.id,
+                    fingerprint: item.fingerprint,
+                    cooked: item.data,
+                });
+            }
+        }
+        for (id, mut record) in std::mem::take(&mut self.meshes) {
+            let Some(cooked) = record.cooked.take() else {
+                continue;
+            };
+            let fingerprint = self
+                .ledger
+                .get(Asset::Mesh, &id)
+                .map_or_else(Digest::default, |entry| entry.fingerprint);
+            if mesh_ids.insert(id.clone()) {
+                salvaged.meshes.push(SalvagedMesh {
+                    id,
+                    fingerprint,
+                    cooked,
+                });
+            }
+        }
+        let mut environment_ids = HashSet::new();
+        for charged in self.queued_environments.drain(..) {
+            let Item::Environment(item) = charged.take() else {
+                unreachable!("the environment queue of a batch holds environments")
+            };
+            if environment_ids.insert(item.entry.id.clone()) {
+                salvaged.environments.push(SalvagedEnvironment {
+                    id: item.entry.id.clone(),
+                    fingerprint: item.fingerprint,
+                    capture: item.entry.capture(),
+                    source: item.data,
+                });
+            }
+        }
+        for pending in std::mem::take(&mut self.pending) {
+            if environment_ids.insert(pending.id.clone()) {
+                salvaged.environments.push(SalvagedEnvironment {
+                    id: pending.id,
+                    fingerprint: pending.fingerprint,
+                    capture: pending.capture,
+                    source: pending.source,
+                });
+            }
+        }
+        for id in std::mem::take(&mut self.environments).into_keys() {
+            let Some(source) = self.environment_sources.remove(&id) else {
+                continue;
+            };
+            if environment_ids.insert(id.clone()) {
+                let fingerprint = self
+                    .ledger
+                    .get(Asset::Environment, &id)
+                    .map_or_else(Digest::default, |entry| entry.fingerprint);
+                salvaged.environments.push(SalvagedEnvironment {
+                    id,
+                    fingerprint,
+                    capture: source.capture,
+                    source: source.data,
+                });
+            }
+        }
+        salvaged
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Salvaged {
+    pub(super) textures: Vec<SalvagedTexture>,
+    pub(super) meshes: Vec<SalvagedMesh>,
+    pub(super) environments: Vec<SalvagedEnvironment>,
+}
+
+pub(super) struct SalvagedTexture {
+    pub(super) key: TextureKey,
+    pub(super) source: PreparedTexture,
+}
+
+pub(super) struct SalvagedMesh {
+    pub(super) id: String,
+    pub(super) fingerprint: Digest,
+    pub(super) cooked: Arc<dome_render::CookedMesh>,
+}
+
+pub(super) struct SalvagedEnvironment {
+    pub(super) id: String,
+    pub(super) fingerprint: Digest,
+    pub(super) capture: bool,
+    pub(super) source: Arc<EnvironmentData>,
 }
 
 pub(super) fn describe_material(

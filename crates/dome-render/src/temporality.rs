@@ -3,6 +3,7 @@ use crate::abi::{
     MotionRecord, TEMPORAL_HISTORY_MAX, TEMPORAL_HISTORY_MIN, TEMPORAL_MOTION_PIXELS,
     TEMPORAL_SEARCH_TEXELS, TEMPORAL_VARIANCE, TemporalRecord,
 };
+use crate::failure::{RenderFailure, SubmitPoint, submission_failure};
 use crate::program;
 use dome_gpu::{
     AddressMode, Binding, BufferBinding, BufferUsages, ColorTarget, Device, Draw, FilterMode,
@@ -170,13 +171,19 @@ impl Temporality {
         Vec2::new(halton(index, 2) - 0.5, halton(index, 3) - 0.5)
     }
 
-    pub(crate) fn prepare(&mut self, device: &Device, queue: &Queue, width: u32, height: u32) {
+    pub(crate) fn prepare(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        width: u32,
+        height: u32,
+    ) -> Result<(), RenderFailure> {
         if self
             .screen
             .as_ref()
             .is_some_and(|screen| screen.width == width && screen.height == height)
         {
-            return;
+            return Ok(());
         }
         let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
         let history = [
@@ -222,7 +229,7 @@ impl Temporality {
         self.ao_raw = Some(ao_raw);
         submission
             .submit(queue)
-            .unwrap_or_else(|failure| panic!("{failure}"));
+            .map_err(|failure| submission_failure(device, SubmitPoint::Frame, failure))?;
         self.screen = Some(Screen {
             history,
             motion,
@@ -232,6 +239,7 @@ impl Temporality {
             height,
         });
         self.previous = None;
+        Ok(())
     }
 
     pub(crate) fn record(&self) -> BufferBinding<'_> {
@@ -382,7 +390,7 @@ impl Temporality {
         &screen.history[1 - screen.history_at]
     }
 
-    pub(crate) fn reset(&mut self, device: &Device, queue: &Queue) {
+    pub(crate) fn reset(&mut self, device: &Device, queue: &Queue) -> Result<(), RenderFailure> {
         if let Some(screen) = &self.screen {
             let mut submission = Submission::new(device, "dome history reset");
             for texture in screen.history.iter().chain(screen.motion.iter()) {
@@ -400,9 +408,10 @@ impl Temporality {
             }
             submission
                 .submit(queue)
-                .unwrap_or_else(|failure| panic!("{failure}"));
+                .map_err(|failure| submission_failure(device, SubmitPoint::Frame, failure))?;
         }
         self.previous = None;
+        Ok(())
     }
 
     pub(crate) fn finish(&mut self, pose: Pose) {

@@ -31,7 +31,7 @@ use dome_scene::ReferenceKind;
 use dome_scene::Scene;
 use dome_scene::SkinData;
 use dome_schema::Assets;
-pub use recovery::{RecoveryState, RecoveryStats};
+pub use recovery::{RecoveryProgress, RecoveryState, RecoveryStats};
 use residency::ResidentTextures;
 use stage::Staging;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -562,8 +562,14 @@ impl Library {
             self.batch = Some(pending);
             return None;
         }
-        renderer.progress_mesh_uploads(budget);
-        pending.staging.run(self, renderer, budget);
+        if renderer.progress_mesh_uploads(budget).is_err() {
+            self.batch = Some(pending);
+            return None;
+        }
+        if pending.staging.run(self, renderer, budget).is_err() {
+            self.batch = Some(pending);
+            return None;
+        }
         if pending.staging.finished(renderer) {
             return Some(pending.staging.commit(self, renderer));
         }

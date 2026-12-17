@@ -77,12 +77,14 @@ impl Renderer {
         travel: &Travel,
         rotation: Mat4,
         intensity: f32,
-    ) -> Option<CaptureBake> {
+    ) -> Result<Option<CaptureBake>, RenderFailure> {
         if let Some(probe) = probe {
             let absorbed = self.damage.absorbed(probe.entity);
             self.captures.begin(probe, absorbed);
         }
-        let slot = self.captures.next_face()?;
+        let Some(slot) = self.captures.next_face() else {
+            return Ok(None);
+        };
         self.capture_face(submission, slot, inputs, travel, rotation, intensity)
     }
 
@@ -105,7 +107,7 @@ impl Renderer {
         travel: &Travel,
         rotation: Mat4,
         intensity: f32,
-    ) -> Option<CaptureBake> {
+    ) -> Result<Option<CaptureBake>, RenderFailure> {
         let face = self.captures.face(slot);
         let shadowed = self.captures.shadowed(slot);
         let (entity, transform) = {
@@ -131,7 +133,7 @@ impl Renderer {
             slots: inputs.slots,
             points: inputs.points,
             frame: inputs.frame,
-        });
+        })?;
         let argument_bytes = (inputs.records.len().max(1) as u64) * ARGUMENT_BYTES;
         if inputs.instances > 0 {
             let instances = super::groups::instances_binding(&self.instance_buffer);
@@ -298,7 +300,7 @@ impl Renderer {
             );
             self.captures.advance_shadow(slot, end as u32);
             if end < tasks.len() {
-                return None;
+                return Ok(None);
             }
             let blur = self.vsm.blur_tasks(self.vsm.probe_tasks());
             if !blur.is_empty() {
@@ -417,7 +419,7 @@ impl Renderer {
         self.captures.feedback(submission);
         self.captures.drawn_face(slot);
         if self.captures.face(slot) < crate::capture::CUBE_FACES {
-            return None;
+            return Ok(None);
         }
         let panorama = self.captures.panorama(slot);
         let reach = self.captures.reach(slot);
@@ -429,17 +431,17 @@ impl Renderer {
                 render.draw(Draw::new(&self.captures.convert, &convert, 3));
             },
         );
-        Some(CaptureBake {
+        Ok(Some(CaptureBake {
             entity,
             slot,
             panorama,
-        })
+        }))
     }
 
-    pub(super) fn settle_captures(&mut self, world: &World) {
+    pub(super) fn settle_captures_inner(&mut self, world: &World) -> Result<(), RenderFailure> {
         let mut remaining = crate::environment::IRRADIANCE_FRAME_BUDGET;
         for slot in 0..self.captures.slot_count() {
-            let mut failed = false;
+            let mut failure = None;
             let baked = {
                 let Some(pending) = self.captures.pending(slot) else {
                     continue;
@@ -459,16 +461,20 @@ impl Renderer {
                         }
                         baked
                     }
-                    Err(_) => {
+                    Err(error) => {
                         request.claim();
-                        failed = true;
+                        failure = Some(error);
                         None
                     }
                 }
             };
-            if failed {
+            if let Some(error) = failure {
                 self.captures.discard(slot);
-                continue;
+                return Err(message_failure(
+                    &self.device,
+                    SubmitPoint::Capture,
+                    error.to_string(),
+                ));
             }
             let Some(baked) = baked else {
                 continue;
@@ -479,5 +485,6 @@ impl Renderer {
                 self.captures.discard(slot);
             }
         }
+        Ok(())
     }
 }

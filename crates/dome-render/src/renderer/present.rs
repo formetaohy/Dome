@@ -191,22 +191,60 @@ impl Renderer {
         self.queued.clear();
     }
 
-    pub fn wait(&self) {
+    pub fn wait(&mut self) -> Result<(), RenderFailure> {
+        self.healthy()?;
         let Some((_, index)) = self.frames.back() else {
-            return;
+            return Ok(());
         };
-        self.queue
+        let result = self
+            .queue
             .wait(index.clone(), FRAME_WAIT_TIMEOUT)
-            .unwrap_or_else(|failure| panic!("{failure}"));
+            .map_err(|failure| {
+                crate::failure::gpu_failure(&self.device, SubmitPoint::Frame, failure)
+            });
+        self.finish(result)
     }
 
-    pub fn take_stats(&mut self) -> Option<FrameStats> {
-        let frame = self.statistics.ready_frame()?;
-        let passes = self.passes_of(frame)?;
-        let (counted, counts) = self
-            .statistics
-            .take()
-            .expect("a readied sample collects the counts it copied");
+    pub fn take_stats(&mut self) -> Result<Option<FrameStats>, RenderFailure> {
+        self.healthy()?;
+        let result = self.take_stats_inner();
+        self.finish(result)
+    }
+
+    fn take_stats_inner(&mut self) -> Result<Option<FrameStats>, RenderFailure> {
+        let frame = match self.statistics.ready_frame() {
+            Ok(Some(frame)) => frame,
+            Ok(None) => return Ok(None),
+            Err(failure) => {
+                return Err(crate::failure::gpu_failure(
+                    &self.device,
+                    SubmitPoint::Readback,
+                    failure,
+                ));
+            }
+        };
+        let passes = match self.passes_of(frame) {
+            Ok(Some(passes)) => passes,
+            Ok(None) => return Ok(None),
+            Err(failure) => {
+                return Err(crate::failure::gpu_failure(
+                    &self.device,
+                    SubmitPoint::Readback,
+                    failure,
+                ));
+            }
+        };
+        let (counted, counts) = match self.statistics.take() {
+            Ok(Some(held)) => held,
+            Ok(None) => return Ok(None),
+            Err(failure) => {
+                return Err(crate::failure::gpu_failure(
+                    &self.device,
+                    SubmitPoint::Readback,
+                    failure,
+                ));
+            }
+        };
         assert_eq!(
             counted, frame,
             "a sample reads back the counts of the frame it queued",
@@ -219,7 +257,7 @@ impl Renderer {
             queued.frame, frame,
             "a sample reads back the passes of the frame it queued",
         );
-        Some(stats_of(
+        Ok(Some(stats_of(
             passes,
             queued,
             &counts,
@@ -232,19 +270,20 @@ impl Renderer {
                 lod: self.lod_statistics,
             },
             self.memory,
-        ))
+        )))
     }
 
-    pub(super) fn passes_of(&self, frame: u64) -> Option<Vec<dome_gpu::PassTime>> {
+    pub(super) fn passes_of(
+        &self,
+        frame: u64,
+    ) -> Result<Option<Vec<dome_gpu::PassTime>>, dome_gpu::GpuFailure> {
         let Some(timings) = self.timestamps.as_ref() else {
-            return Some(Vec::new());
+            return Ok(Some(Vec::new()));
         };
         if !self.profiling {
-            return Some(Vec::new());
+            return Ok(Some(Vec::new()));
         }
-        timings
-            .take_frame(&self.queue, frame)
-            .unwrap_or_else(|failure| panic!("{failure}"))
+        timings.take_frame(&self.queue, frame)
     }
 
     pub(super) fn commit(
@@ -254,7 +293,7 @@ impl Renderer {
         surface: Option<SurfaceFrame>,
         queued: Queued,
         drawn: u64,
-    ) {
+    ) -> Result<(), RenderFailure> {
         if let Some(frame) = surface {
             submission.present(frame);
         }
@@ -262,9 +301,9 @@ impl Renderer {
         if sampled && let Some(held) = timings {
             held.resolve(&mut submission, drawn);
         }
-        let committed = submission
-            .submit(&self.queue)
-            .unwrap_or_else(|failure| panic!("{failure}"));
+        let committed = submission.submit(&self.queue).map_err(|failure| {
+            crate::failure::submission_failure(&self.device, SubmitPoint::Frame, failure)
+        })?;
         self.transparency.committed(&committed);
         for state in self.view_states.iter_mut().flatten() {
             state.transparency.committed(&committed);
@@ -281,15 +320,17 @@ impl Renderer {
             self.queued.push_back(queued);
         }
         self.frame = drawn;
-        self.issue(committed.submission());
+        self.issue(committed.submission())?;
+        Ok(())
     }
 
-    pub(super) fn issue(&mut self, index: SubmissionIndex) {
+    pub(super) fn issue(&mut self, index: SubmissionIndex) -> Result<(), RenderFailure> {
         if let Some((oldest, timeout)) = self.frames.issue(self.frame, index) {
-            self.queue
-                .wait(oldest, timeout)
-                .unwrap_or_else(|failure| panic!("{failure}"));
+            self.queue.wait(oldest, timeout).map_err(|failure| {
+                crate::failure::gpu_failure(&self.device, SubmitPoint::Frame, failure)
+            })?;
         }
+        Ok(())
     }
 }
 

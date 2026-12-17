@@ -25,3 +25,6 @@ dome-schema = { workspace = true }
 dome-time = { workspace = true }
 dome-toml = { workspace = true }
 dome-window = { workspace = true }
+
+[dev-dependencies]
+dome-gpu = { workspace = true, features = ["testing"] }

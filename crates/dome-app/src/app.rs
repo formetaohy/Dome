@@ -354,6 +354,7 @@ impl LiveScene {
         world: &mut World,
         load: AssetLoad,
     ) -> Result<(), String> {
+        let _ = (world, load);
         self.loader.cancel();
         self.scene_pending = false;
         self.wanted = None;
@@ -364,24 +365,46 @@ impl LiveScene {
         self.changed_asset = false;
         self.sync.invalidate();
         self.assets.recover(renderer)?;
-        if !self.assets.has_scene() {
-            assert!(
-                self.assets.request(Arc::clone(&self.scene), &[]),
-                "a recovered library loads its scene"
-            );
-            self.wanted = Some(Arc::clone(&self.scene));
-            self.requested = Some(Arc::clone(&self.scene));
-            self.deadline = Some(Instant::now() + load.timeout);
-            self.recovering = true;
-            return Ok(());
-        }
-        self.sync
-            .sync(&self.scene, world, &self.assets, &Changed::none());
-        for (_, mut probe) in world.iter_mut::<dome_render::CaptureProbe>() {
-            probe.forget();
-        }
-        self.recovering = false;
+        self.recovering = true;
         Ok(())
+    }
+
+    fn poll_recovery(
+        &mut self,
+        renderer: &mut Renderer,
+        world: &mut World,
+        load: AssetLoad,
+    ) -> Result<bool, String> {
+        match self.assets.poll_recovery(renderer, ASSET_UPLOAD_BYTES) {
+            Ok(dome_asset::RecoveryProgress::Pending) => Ok(false),
+            Ok(dome_asset::RecoveryProgress::Completed) => {
+                self.assets.retire(renderer);
+                if !self.assets.has_scene() {
+                    assert!(
+                        self.assets.request(Arc::clone(&self.scene), &[]),
+                        "a recovered library loads its scene"
+                    );
+                    self.wanted = Some(Arc::clone(&self.scene));
+                    self.requested = Some(Arc::clone(&self.scene));
+                    self.deadline = Some(Instant::now() + load.timeout);
+                    return Ok(true);
+                }
+                self.sync
+                    .sync(&self.scene, world, &self.assets, &Changed::none());
+                for (_, mut probe) in world.iter_mut::<dome_render::CaptureProbe>() {
+                    probe.forget();
+                }
+                self.recovering = false;
+                Ok(true)
+            }
+            Err(error) => {
+                if renderer.device_lost() {
+                    Ok(false)
+                } else {
+                    Err(error)
+                }
+            }
+        }
     }
 
     fn update(
@@ -392,6 +415,22 @@ impl LiveScene {
         health: &GpuHealth<'_>,
         load: AssetLoad,
     ) -> Option<Reload> {
+        if self.recovering && self.assets.recovering() {
+            match self.poll_recovery(renderer, world, load) {
+                Ok(true) => {
+                    if !self.assets.loading() {
+                        return Some(self.reloaded());
+                    }
+                }
+                Ok(false) => return None,
+                Err(error) => {
+                    self.recovering = false;
+                    self.messages.push(error);
+                    world.insert_resource(Exit);
+                    return Some(self.reloaded());
+                }
+            }
+        }
         self.reconcile(world);
         if let Some(report) = self.watch.changed() {
             if let Some(errors) = report.errors
@@ -758,12 +797,14 @@ impl Session {
         }
         let texture = frame.texture().clone();
         self.renderer.set_interpolation(phase_of(world));
-        self.renderer.render_views(
-            world,
-            render_views(planned, Some(Box::new(frame)), &texture),
-            clear,
-            None,
-        );
+        self.renderer
+            .render_views(
+                world,
+                render_views(planned, Some(Box::new(frame)), &texture),
+                clear,
+                None,
+            )
+            .map_err(GpuFailure::from)?;
         Ok(true)
     }
 
@@ -775,7 +816,11 @@ impl Session {
         planned: &[PlannedView],
     ) -> Result<Option<Vec<u8>>, String> {
         if self.pending_shot() {
-            let Some(bytes) = self.shot_readback.take() else {
+            let Some(bytes) = self
+                .shot_readback
+                .take()
+                .map_err(|failure| failure.to_string())?
+            else {
                 return Ok(None);
             };
             let shot = self
@@ -795,7 +840,8 @@ impl Session {
                 .expect("a captured frame holds its target");
             self.renderer.set_interpolation(phase_of(world));
             self.renderer
-                .render_views(world, render_views(planned, None, shot), clear, None);
+                .render_views(world, render_views(planned, None, shot), clear, None)
+                .map_err(|failure| failure.to_string())?;
             let shot = self
                 .shot
                 .as_ref()
@@ -815,12 +861,14 @@ impl Session {
         }
         if let Presentation::Offscreen(texture) = &self.presentation {
             self.renderer.set_interpolation(phase_of(world));
-            self.renderer.render_views(
-                world,
-                render_views(planned, None, texture.as_ref()),
-                clear,
-                None,
-            );
+            self.renderer
+                .render_views(
+                    world,
+                    render_views(planned, None, texture.as_ref()),
+                    clear,
+                    None,
+                )
+                .map_err(|failure| failure.to_string())?;
         }
         Ok(None)
     }
@@ -1083,6 +1131,10 @@ impl App {
             }
             self.reload_scene(&mut session, config.asset_timeout);
             let loading = self.loading();
+            if self.recovering() {
+                self.input_mut().resume();
+                continue;
+            }
             if loading || session.pending_shot() {
                 self.input_mut().resume();
             } else {
@@ -1117,12 +1169,22 @@ impl App {
             )? {
                 screenshot = Some(png);
             }
-            let captures = session.renderer.take_captures(&self.world);
+            let captures = session
+                .renderer
+                .take_captures(&self.world)
+                .map_err(|failure| failure.to_string())?;
             dome_render::install_captures(&mut self.world, captures);
-            self.print_stats(&mut session);
+            self.print_stats(&mut session)
+                .map_err(|failure| failure.to_string())?;
             if last && !(config.screenshot && session.pending_shot()) {
-                session.renderer.wait();
-                while self.print_stats(&mut session) {}
+                session
+                    .renderer
+                    .wait()
+                    .map_err(|failure| failure.to_string())?;
+                while self
+                    .print_stats(&mut session)
+                    .map_err(|failure| failure.to_string())?
+                {}
                 match session.events.condition() {
                     GpuCondition::Healthy => break,
                     GpuCondition::Lost => {
@@ -1321,12 +1383,12 @@ impl App {
         self.world.insert_resource(lines);
     }
 
-    fn print_stats(&mut self, session: &mut Session) -> bool {
+    fn print_stats(&mut self, session: &mut Session) -> Result<bool, GpuFailure> {
         if !self.config.stats {
-            return false;
+            return Ok(false);
         }
-        let Some(stats) = session.renderer.take_stats() else {
-            return false;
+        let Some(stats) = session.renderer.take_stats().map_err(GpuFailure::from)? else {
+            return Ok(false);
         };
         let starved = self
             .world
@@ -1337,7 +1399,7 @@ impl App {
             .as_ref()
             .map_or(0.0, |held| held.assets.residency().bytes as f64 / 1e6);
         println!("{}", stats_line(&stats, starved, resident_mb));
-        true
+        Ok(true)
     }
 
     fn step(&mut self, span: Elapsed) -> Result<(), String> {
@@ -1619,6 +1681,10 @@ impl Handler for App {
                 Ok(()) => Flow::Continuous,
                 Err(error) => self.fail(error),
             },
+            Err(GpuFailure::DeviceLost(_)) => match self.recover_window(window, session) {
+                Ok(()) => Flow::Continuous,
+                Err(error) => self.fail(error),
+            },
             Err(GpuFailure::Fault(message)) => {
                 self.fail(format!("the graphics device fails: {message}"))
             }
@@ -1668,22 +1734,29 @@ impl Handler for App {
 }
 
 impl App {
-    fn route_picks(&mut self, session: &mut Session, planned: &[PlannedView]) {
+    fn route_picks(
+        &mut self,
+        session: &mut Session,
+        planned: &[PlannedView],
+    ) -> Result<(), GpuFailure> {
         for position in std::mem::take(&mut self.pick_clicks) {
             if let Some(view) = route_pick(planned, position) {
                 session
                     .renderer
-                    .pick(view, Vec2::new(position[0], position[1]));
+                    .pick(view, Vec2::new(position[0], position[1]))
+                    .map_err(GpuFailure::from)?;
             }
         }
+        Ok(())
     }
 
-    fn deliver_pick(&mut self, session: &mut Session) {
-        while let Some(pick) = session.renderer.take_pick() {
+    fn deliver_pick(&mut self, session: &mut Session) -> Result<(), GpuFailure> {
+        while let Some(pick) = session.renderer.take_pick().map_err(GpuFailure::from)? {
             for observer in &self.pick_observers {
                 observer(&mut self.world, pick);
             }
         }
+        Ok(())
     }
 
     fn fail(&mut self, error: String) -> Flow {
@@ -1760,12 +1833,15 @@ impl App {
         };
         let drawn = session.draw_window(&mut self.world, clear, width, height, &planned)?;
         if drawn {
-            self.route_picks(session, &planned);
+            self.route_picks(session, &planned)?;
         }
-        self.deliver_pick(session);
-        let captures = session.renderer.take_captures(&self.world);
+        self.deliver_pick(session)?;
+        let captures = session
+            .renderer
+            .take_captures(&self.world)
+            .map_err(GpuFailure::from)?;
         dome_render::install_captures(&mut self.world, captures);
-        self.print_stats(session);
+        self.print_stats(session)?;
         Ok(if exit {
             Flow::Exit
         } else if drawn {
@@ -2279,11 +2355,7 @@ mesh = { mesh = "cube", material = "red", tint = [1.0, 1.0, 1.0] }
             .expect("the headless screenshot encodes a frame")
     }
 
-    #[test]
-    fn device_loss_recovery_restores_uploads_and_resumes_failed_bakes() {
-        use dome_schema::Assets;
-
-        const RECOVERY_SCENE: &str = r#"format = "dome_scene"
+    const RECOVERY_SCENE: &str = r#"format = "dome_scene"
 models = []
 images = [{ id = "pixel", path = "assets/pixel.png", min_filter = "linear", mag_filter = "linear", mip_filter = "linear", wrap_u = "repeat", wrap_v = "repeat" }]
 sounds = []
@@ -2313,12 +2385,15 @@ id = "camera"
 transform = { translation = [0.0, 1.0, 4.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [1.0, 1.0, 1.0] }
 camera = { vertical_fov = 60.0, near = 0.1, far = 1000.0 }
 "#;
+
+    fn recovery_fixture(name: &str) -> Option<(PathBuf, Gpu, Library, Renderer)> {
         let gpu = match dome_gpu::Gpu::open(&GpuRequest::default()) {
             Ok(gpu) => gpu,
-            Err(GpuUnavailable::NoAdapter(_) | GpuUnavailable::NoDevice(_)) => return,
+            Err(GpuUnavailable::NoAdapter(_) | GpuUnavailable::NoDevice(_)) => return None,
             Err(error) => panic!("{error}"),
         };
-        let root = std::env::temp_dir().join(format!("dome-app-recovery-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("dome-app-recovery-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("assets")).expect("the asset folder opens");
         std::fs::create_dir_all(root.join("scenes")).expect("the scene folder opens");
@@ -2335,8 +2410,33 @@ camera = { vertical_fov = 60.0, near = 0.1, far = 1000.0 }
         );
         let mut renderer = Renderer::new(&gpu, TextureFormat::Rgba8Unorm)
             .unwrap_or_else(|failure| panic!("{failure}"));
-        let mut library =
+        let library =
             dome_asset::Library::build(&scene, &mut renderer).expect("the scene library builds");
+        Some((root, gpu, library, renderer))
+    }
+
+    fn complete_recovery(library: &mut Library, renderer: &mut Renderer, gpu: &Gpu, budget: u64) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            gpu.poll_events();
+            match library
+                .poll_recovery(renderer, budget)
+                .expect("the recovered library advances")
+            {
+                dome_asset::RecoveryProgress::Completed => break,
+                dome_asset::RecoveryProgress::Pending => {}
+            }
+            assert!(Instant::now() < deadline, "the asset library recovers");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn device_loss_recovery_restores_uploads_and_resumes_failed_bakes() {
+        use dome_schema::Assets;
+        let Some((root, gpu, mut library, mut renderer)) = recovery_fixture("base") else {
+            return;
+        };
         assert_eq!(library.recovery_state(), dome_asset::RecoveryState::Idle);
         gpu.device().destroy();
         let failure = library
@@ -2357,6 +2457,18 @@ camera = { vertical_fov = 60.0, near = 0.1, far = 1000.0 }
         library
             .recover(&mut recovered)
             .expect("the fresh device restores the asset library");
+        assert_eq!(
+            library.recovery_state(),
+            dome_asset::RecoveryState::Recovering
+        );
+        assert_eq!(
+            library
+                .poll_recovery(&mut recovered, 1)
+                .expect("a tiny recovery budget advances a row"),
+            dome_asset::RecoveryProgress::Pending
+        );
+        assert!(library.recovery_pending() > 0);
+        complete_recovery(&mut library, &mut recovered, &fresh, 1 << 20);
         assert_eq!(
             library.recovery_state(),
             dome_asset::RecoveryState::Recovered
@@ -2382,7 +2494,137 @@ camera = { vertical_fov = 60.0, near = 0.1, far = 1000.0 }
             dome_render::environment::SPECULAR_LEVELS
         );
         assert!(recovered.bake_stats().completed >= 1);
+        assert_eq!(
+            recovered.bake_stats().started,
+            1,
+            "a budgeted recovery keeps one in flight bake"
+        );
         assert_ne!(library.mesh("cube"), library.mesh("missing"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recovery_resumes_interrupted_bakes_and_counts_skipped_work() {
+        let Some((root, gpu, mut library, _renderer)) = recovery_fixture("resume") else {
+            return;
+        };
+        gpu.device().destroy();
+        let fresh = match dome_gpu::Gpu::open(&GpuRequest::default()) {
+            Ok(gpu) => gpu,
+            Err(error) => panic!("a fresh graphics device opens after loss: {error}"),
+        };
+        let mut recovered = Renderer::new(&fresh, TextureFormat::Rgba8Unorm)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        library
+            .recover(&mut recovered)
+            .expect("the fresh device starts recovery");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            fresh.poll_events();
+            match library
+                .poll_recovery(&mut recovered, 1 << 16)
+                .expect("the recovery advances before interruption")
+            {
+                dome_asset::RecoveryProgress::Pending => {}
+                dome_asset::RecoveryProgress::Completed => {
+                    panic!("the recovery completes before the injected bake failure")
+                }
+            }
+            let stats = library.recovery_stats();
+            if stats.textures >= 1 && stats.meshes >= 1 && stats.environments == 0 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the asset recovery progresses");
+        }
+        let pending = library.recovery_pending();
+        fresh
+            .device()
+            .inject_validation_failure("injected recovery bake failure");
+        let failure = library
+            .poll_recovery(&mut recovered, 1 << 16)
+            .expect_err("the injected validation failure interrupts recovery");
+        assert!(
+            failure.contains("injected recovery bake failure"),
+            "{failure}"
+        );
+        assert!(matches!(
+            library.recovery_state(),
+            dome_asset::RecoveryState::Failed(_)
+        ));
+        assert_eq!(library.recovery_pending(), pending);
+        assert_eq!(library.recovery_stats().failed, 1);
+        let resumed = library.recovery_stats().resumed;
+        let skipped = library.recovery_stats().skipped;
+        library
+            .recover(&mut recovered)
+            .expect("the healthy device resumes the interrupted recovery");
+        let stats = library.recovery_stats();
+        assert_eq!(stats.resumed, resumed + 1);
+        assert!(stats.skipped > skipped, "resume skips preserved work");
+        complete_recovery(&mut library, &mut recovered, &fresh, 1 << 20);
+        let stats = library.recovery_stats();
+        assert_eq!(stats.completed, 1);
+        assert!(stats.textures >= 1);
+        assert!(stats.meshes >= 1);
+        assert_eq!(stats.environments, 1);
+        assert_eq!(stats.bakes_resumed, 1);
+        assert_eq!(library.recovery_pending(), 0);
+        assert_eq!(
+            recovered.failure_stats().last_point(),
+            Some(dome_render::SubmitPoint::Environment)
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recovery_jobs_survive_a_second_device_loss_mid_transfer() {
+        let Some((root, gpu, mut library, _renderer)) = recovery_fixture("twice") else {
+            return;
+        };
+        gpu.device().destroy();
+        let fresh = match dome_gpu::Gpu::open(&GpuRequest::default()) {
+            Ok(gpu) => gpu,
+            Err(error) => panic!("a fresh graphics device opens after loss: {error}"),
+        };
+        let mut recovered = Renderer::new(&fresh, TextureFormat::Rgba8Unorm)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        library
+            .recover(&mut recovered)
+            .expect("the first fresh device starts recovery");
+        assert_eq!(
+            library
+                .poll_recovery(&mut recovered, 1)
+                .expect("a tiny budget leaves the upload in flight"),
+            dome_asset::RecoveryProgress::Pending
+        );
+        let pending = library.recovery_pending();
+        assert!(pending > 0);
+        fresh.device().destroy();
+        fresh.poll_events();
+        let third = match dome_gpu::Gpu::open(&GpuRequest::default()) {
+            Ok(gpu) => gpu,
+            Err(error) => panic!("a third graphics device opens after loss: {error}"),
+        };
+        let mut final_renderer = Renderer::new(&third, TextureFormat::Rgba8Unorm)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        library
+            .recover(&mut final_renderer)
+            .expect("the third device resumes the preserved recovery jobs");
+        assert_eq!(
+            library.recovery_state(),
+            dome_asset::RecoveryState::Recovering
+        );
+        assert!(library.recovery_pending() >= pending);
+        complete_recovery(&mut library, &mut final_renderer, &third, 1 << 20);
+        let stats = library.recovery_stats();
+        assert_eq!(stats.completed, 1);
+        assert_eq!(stats.environments, 1);
+        assert_eq!(stats.bakes_resumed, 1);
+        assert!(stats.textures >= 1);
+        assert!(stats.meshes >= 1);
+        assert_eq!(library.recovery_pending(), 0);
+        assert!(library.residency().bytes > 0);
+        assert!(final_renderer.bake_stats().completed >= 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 

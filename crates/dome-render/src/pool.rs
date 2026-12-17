@@ -74,9 +74,13 @@ impl Pool {
         self.readbacks.committed(committed);
     }
 
-    pub(crate) fn adapt(&mut self, device: &Device, queue: &Queue) {
-        let Some(bytes) = self.readbacks.take() else {
-            return;
+    pub(crate) fn adapt(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+    ) -> Result<(), dome_gpu::GpuFailure> {
+        let Some(bytes) = self.readbacks.take()? else {
+            return Ok(());
         };
         let usage = u32::from_ne_bytes(bytes[..WORD_BYTES as usize].try_into().unwrap());
         let overflow = u32::from_ne_bytes(
@@ -94,7 +98,7 @@ impl Pool {
                 self.rebuild(device, queue, grown);
             }
             self.quiet = 0;
-            return;
+            return Ok(());
         }
         if usage.saturating_mul(OIT_SHRINK_DIVISOR) < self.capacity {
             self.quiet = self.quiet.saturating_add(1);
@@ -108,6 +112,7 @@ impl Pool {
                 self.rebuild(device, queue, shrunk);
             }
         }
+        Ok(())
     }
 
     fn rebuild(&mut self, device: &Device, queue: &Queue, capacity: u32) {

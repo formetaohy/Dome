@@ -1,5 +1,8 @@
 use crate::abi::{ARGUMENT_WORDS, BatchRecord, ViewRecord, WORKGROUP};
 use crate::camera::Camera;
+use crate::failure::{
+    RenderFailure, SubmitPoint, gpu_failure, message_failure, submission_failure,
+};
 use crate::frame::{Batch, Run, Screen, record_of_main_view};
 use crate::growing::Growing;
 use crate::material::Material;
@@ -243,27 +246,44 @@ impl Picker {
         frame: &PickFrame,
         resources: &PickResources<'_>,
         point: Vec2,
-    ) {
+    ) -> Result<(), RenderFailure> {
         let width = frame.rect.width;
         let height = frame.rect.height;
-        assert!(
-            point.x >= 0.0 && point.y >= 0.0 && point.x < width as f32 && point.y < height as f32,
-            "a pick of {point:?} leaves the {width} by {height} viewport",
-        );
-        assert!(
-            self.entities.len() < ID_LIMIT,
-            "a pick names {} instances where its channels hold {ID_LIMIT}",
-            self.entities.len(),
-        );
-        if self.pending.is_some() {
-            return;
+        if !(point.x >= 0.0 && point.y >= 0.0 && point.x < width as f32 && point.y < height as f32)
+        {
+            return Err(message_failure(
+                device,
+                SubmitPoint::Pick,
+                format!("a pick of {point:?} leaves the {width} by {height} viewport"),
+            ));
         }
-        let instances = u32::try_from(self.entities.len())
-            .expect("a picked instance count fits the channels a frame indexes");
-        assert!(
-            instances > 0 && self.records > 0,
-            "a pick draws the instances and batches its frame staged",
-        );
+        if self.entities.len() >= ID_LIMIT {
+            return Err(message_failure(
+                device,
+                SubmitPoint::Pick,
+                format!(
+                    "a pick names {} instances where its channels hold {ID_LIMIT}",
+                    self.entities.len()
+                ),
+            ));
+        }
+        if self.pending.is_some() {
+            return Ok(());
+        }
+        let instances = u32::try_from(self.entities.len()).map_err(|_| {
+            message_failure(
+                device,
+                SubmitPoint::Pick,
+                "a picked instance count outruns the channels a frame indexes",
+            )
+        })?;
+        if instances == 0 || self.records == 0 {
+            return Err(message_failure(
+                device,
+                SubmitPoint::Pick,
+                "a pick draws the instances and batches its frame staged",
+            ));
+        }
         let slots = self.slots.max(1);
         let records = self.records;
         let argument_bytes = u64::from(records) * ARGUMENT_BYTES;
@@ -271,9 +291,15 @@ impl Picker {
         let instances_bytes = u64::from(instances) * INSTANCE_BYTES;
         let bases_bytes = u64::from(records) * BATCH_BYTES;
         let lod_bytes = u64::from(slots) * 4;
-        self.visible.fit(device, queue, visible_bytes);
-        self.arguments.fit(device, queue, argument_bytes);
-        self.lod.fit(device, queue, lod_bytes);
+        self.visible
+            .fit(device, queue, visible_bytes)
+            .map_err(|failure| submission_failure(device, SubmitPoint::Pick, failure))?;
+        self.arguments
+            .fit(device, queue, argument_bytes)
+            .map_err(|failure| submission_failure(device, SubmitPoint::Pick, failure))?;
+        self.lod
+            .fit(device, queue, lod_bytes)
+            .map_err(|failure| submission_failure(device, SubmitPoint::Pick, failure))?;
         let clip = zoomed(frame.clip, width, height, point);
         let record = record_of_main_view(
             &View::of(clip),
@@ -428,7 +454,7 @@ impl Picker {
         readback.copy_textures(&mut submission, &[&self.target, &self.info, &self.depth]);
         let committed = submission
             .submit(queue)
-            .unwrap_or_else(|failure| panic!("{failure}"));
+            .map_err(|failure| submission_failure(device, SubmitPoint::Pick, failure))?;
         readback.commit(&committed);
         self.pending = Some(PickPending {
             readback,
@@ -437,14 +463,20 @@ impl Picker {
             far: frame.camera.far,
             view: frame.view,
         });
+        Ok(())
     }
 
-    pub(crate) fn take(&mut self) -> Option<PickOutcome> {
-        let pending = self.pending.as_mut()?;
-        let bytes = pending
-            .readback
-            .take()
-            .unwrap_or_else(|failure| panic!("{failure}"))?;
+    pub(crate) fn take(&mut self, device: &Device) -> Result<Option<PickOutcome>, RenderFailure> {
+        let Some(pending) = self.pending.as_mut() else {
+            return Ok(None);
+        };
+        let bytes = match pending.readback.take() {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return Ok(None),
+            Err(failure) => {
+                return Err(gpu_failure(device, SubmitPoint::Pick, failure));
+            }
+        };
         let held = self
             .pending
             .take()
@@ -456,23 +488,26 @@ impl Picker {
         let pixel: [u8; 4] = bytes[..4].try_into().expect("a pick reads one pixel");
         self.spare = Some(held.readback);
         if pixel[3] == 0 {
-            return Some(PickOutcome::Miss);
+            return Ok(Some(PickOutcome::Miss));
         }
         let shift = crate::abi::PICK_BYTE_SHIFT;
         let order = u32::from(pixel[0])
             | (u32::from(pixel[1]) << shift)
             | (u32::from(pixel[2]) << (shift * 2));
         let Some(entity) = held.entities.get(order as usize).copied() else {
-            return Some(PickOutcome::Miss);
+            return Ok(Some(PickOutcome::Miss));
         };
         let info: [u8; 4] = bytes[info_at..info_at + 4]
             .try_into()
             .expect("a pick reads one info pixel");
         let material = u32::from(info[0]) | (u32::from(info[1]) << 8) | (u32::from(info[2]) << 16);
-        assert!(
-            material < MATERIAL_LIMIT,
-            "a picked material {material} outruns the channels a pick holds",
-        );
+        if material >= MATERIAL_LIMIT {
+            return Err(message_failure(
+                device,
+                SubmitPoint::Pick,
+                format!("a picked material {material} outruns the channels a pick holds"),
+            ));
+        }
         let face = if info[3] >= 128 {
             PickFace::Front
         } else {
@@ -482,18 +517,21 @@ impl Picker {
             .try_into()
             .expect("a pick reads one depth pixel");
         let ndc = f32::from_le_bytes(depth_bytes);
-        assert!(
-            ndc.is_finite() && (0.0..=1.0).contains(&ndc),
-            "a picked depth {ndc} leaves its clip volume",
-        );
+        if !(ndc.is_finite() && (0.0..=1.0).contains(&ndc)) {
+            return Err(message_failure(
+                device,
+                SubmitPoint::Pick,
+                format!("a picked depth {ndc} leaves its clip volume"),
+            ));
+        }
         let depth = held.near * held.far / (held.far - ndc * (held.far - held.near));
-        Some(PickOutcome::Hit {
+        Ok(Some(PickOutcome::Hit {
             view: held.view,
             entity,
             material,
             depth,
             face,
-        })
+        }))
     }
 }
 

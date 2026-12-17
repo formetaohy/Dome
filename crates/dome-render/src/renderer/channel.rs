@@ -623,7 +623,7 @@ impl Renderer {
         submission: &mut Submission,
         frame: &mut ChannelFrame<'_>,
         timings: Option<&Timestamps>,
-    ) {
+    ) -> Result<(), RenderFailure> {
         let draw = frame
             .draw
             .clone()
@@ -699,7 +699,13 @@ impl Renderer {
                 }
             }
             Ok(None) => {}
-            Err(failure) => panic!("{failure}"),
+            Err(failure) => {
+                return Err(crate::failure::gpu_failure(
+                    &self.device,
+                    crate::failure::SubmitPoint::Readback,
+                    failure,
+                ));
+            }
         }
         if scene {
             let reflective = self
@@ -751,6 +757,7 @@ impl Renderer {
                 },
             );
         }
+        Ok(())
     }
 
     pub(super) fn sky_stage(

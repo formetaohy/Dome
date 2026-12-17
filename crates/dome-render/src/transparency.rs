@@ -104,11 +104,15 @@ impl Transparency {
         });
     }
 
-    pub(crate) fn adapt(&mut self, device: &Device, queue: &Queue) {
+    pub(crate) fn adapt(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+    ) -> Result<(), dome_gpu::GpuFailure> {
         if self.screen.is_none() {
-            return;
+            return Ok(());
         }
-        self.pool.adapt(device, queue);
+        self.pool.adapt(device, queue)
     }
 
     pub(crate) fn prepare(&mut self, submission: &mut Submission) {

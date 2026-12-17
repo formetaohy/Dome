@@ -995,6 +995,23 @@ impl Submission {
             self.device.same(queue.device()),
             "a submission crosses compute devices"
         );
+        if self.fault.is_none() {
+            let message = if queue.device().lost() {
+                Some(String::from("the graphics device is lost"))
+            } else {
+                #[cfg(feature = "testing")]
+                {
+                    queue.device().take_injected_failure()
+                }
+                #[cfg(not(feature = "testing"))]
+                {
+                    None
+                }
+            };
+            if let Some(message) = message {
+                self.fault = Some(SubmissionFailure::of(&self.label, None, message));
+            }
+        }
         if self.fault.is_some() {
             if let Some(scope) = self.scope.take() {
                 Self::close(&self.label, &mut self.fault, scope);

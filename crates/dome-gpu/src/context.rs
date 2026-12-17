@@ -7,8 +7,11 @@ use crate::pipeline_cache::{
 };
 use crate::surface::Surface;
 use std::collections::BTreeSet;
+#[cfg(feature = "testing")]
+use std::collections::VecDeque;
 use std::fmt::{self, Display, Formatter};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
@@ -102,6 +105,7 @@ impl Display for GpuUnavailable {
 impl std::error::Error for GpuUnavailable {}
 
 struct State {
+    identity: u64,
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -111,7 +115,11 @@ struct State {
     pipelines: PipelineStore,
     events: EventLog,
     submissions: Mutex<Submissions>,
+    #[cfg(feature = "testing")]
+    injected: Mutex<VecDeque<String>>,
 }
+
+static NEXT_DEVICE: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
 struct Submissions {
@@ -344,6 +352,7 @@ impl Device {
         }));
         Ok(Self {
             state: Arc::new(State {
+                identity: NEXT_DEVICE.fetch_add(1, Ordering::Relaxed),
                 adapter,
                 device,
                 queue,
@@ -353,6 +362,8 @@ impl Device {
                 pipelines,
                 events,
                 submissions: Mutex::default(),
+                #[cfg(feature = "testing")]
+                injected: Mutex::default(),
             }),
         })
     }
@@ -440,8 +451,33 @@ impl Device {
 
     pub(crate) fn raise(&self, message: impl Into<String>) -> GpuFailure {
         let message = message.into();
+        if self.lost() {
+            return GpuFailure::DeviceLost(message);
+        }
         self.emit(GpuEvent::Fault(message.clone()));
         GpuFailure::Fault(message)
+    }
+
+    pub fn identity(&self) -> u64 {
+        self.state.identity
+    }
+
+    #[cfg(feature = "testing")]
+    pub fn inject_validation_failure(&self, message: impl Into<String>) {
+        self.state
+            .injected
+            .lock()
+            .expect("a failure injection queue is never poisoned")
+            .push_back(message.into());
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn take_injected_failure(&self) -> Option<String> {
+        self.state
+            .injected
+            .lock()
+            .expect("a failure injection queue is never poisoned")
+            .pop_front()
     }
 
     pub fn binding_alignment(&self) -> u64 {

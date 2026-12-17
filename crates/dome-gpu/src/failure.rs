@@ -5,7 +5,14 @@ pub enum GpuFailure {
     SurfaceOutdated,
     SurfaceLost,
     SurfaceFormat,
+    DeviceLost(String),
     Fault(String),
+}
+
+impl GpuFailure {
+    pub fn device_lost(&self) -> bool {
+        matches!(self, Self::DeviceLost(_))
+    }
 }
 
 impl Display for GpuFailure {
@@ -17,6 +24,9 @@ impl Display for GpuFailure {
             ),
             Self::SurfaceLost => write!(out, "the present surface stays lost after recreating it"),
             Self::SurfaceFormat => write!(out, "the present surface changes its format"),
+            Self::DeviceLost(message) => {
+                write!(out, "the graphics device is lost: {message}")
+            }
             Self::Fault(message) => write!(out, "the graphics device fails: {message}"),
         }
     }

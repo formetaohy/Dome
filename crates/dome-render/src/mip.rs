@@ -1,3 +1,4 @@
+use crate::failure::{RenderFailure, SubmitPoint, submission_failure};
 use crate::program;
 use dome_gpu::{
     AddressMode, Binding, ColorTarget, Device, Draw, FilterMode, GraphicsPipeline, MipFilter, Pass,
@@ -40,7 +41,12 @@ impl MipGenerator {
         }
     }
 
-    pub(crate) fn generate(&self, device: &Device, queue: &Queue, texture: &Texture) {
+    pub(crate) fn generate(
+        &self,
+        device: &Device,
+        queue: &Queue,
+        texture: &Texture,
+    ) -> Result<(), RenderFailure> {
         assert!(
             texture.mip_count() > 1,
             "a mip generator fills the mip levels beneath a base level",
@@ -72,7 +78,8 @@ impl MipGenerator {
             });
             submission
                 .submit(queue)
-                .unwrap_or_else(|failure| panic!("{failure}"));
+                .map_err(|failure| submission_failure(device, SubmitPoint::Mip, failure))?;
         }
+        Ok(())
     }
 }

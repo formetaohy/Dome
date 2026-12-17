@@ -235,12 +235,12 @@ impl Timestamps {
             if front > frame {
                 return Ok(Some(Vec::new()));
             }
-            if self.readbacks.borrow_mut().take().is_none() {
+            if self.readbacks.borrow_mut().take()?.is_none() {
                 return Ok(None);
             }
             self.frames.borrow_mut().pop_front();
         }
-        let Some(ticks) = self.readbacks.borrow_mut().take() else {
+        let Some(ticks) = self.readbacks.borrow_mut().take()? else {
             return Ok(None);
         };
         let held = self

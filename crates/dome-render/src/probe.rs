@@ -3,6 +3,7 @@ use crate::abi::{
 };
 use crate::capture::CaptureProbe;
 use crate::environment::{Environment, ProbeIdentity};
+use crate::failure::{RenderFailure, SubmitPoint, submission_failure};
 use crate::program;
 use dome_ecs::{Entity, LocalTransform, World, propagate_from};
 use dome_gpu::{
@@ -163,7 +164,7 @@ impl Probes {
         world: &mut World,
         eye: Vec3,
         template: Option<Environment>,
-    ) -> bool {
+    ) -> Result<bool, RenderFailure> {
         if template.is_some() {
             self.template = template;
         }
@@ -266,11 +267,11 @@ impl Probes {
             let Some(slot) = self.next_bake_slot(world) else {
                 break;
             };
-            self.bake_slot(queue, world, slot);
+            self.bake_slot(queue, world, slot)?;
             baked_count += 1;
             changed = true;
         }
-        changed
+        Ok(changed)
     }
 
     fn free_slot(&self, wanted: &HashSet<CellKey>) -> u32 {
@@ -344,7 +345,7 @@ impl Probes {
         None
     }
 
-    fn bake_slot(&mut self, queue: &Queue, world: &World, slot: u32) {
+    fn bake_slot(&mut self, queue: &Queue, world: &World, slot: u32) -> Result<(), RenderFailure> {
         let at = slot as usize;
         let entity = self.pool[at];
         let environment = world
@@ -421,11 +422,12 @@ impl Probes {
             origin_x,
             origin_y,
         );
-        let _committed = submission
+        submission
             .submit(queue)
-            .unwrap_or_else(|failure| panic!("{failure}"));
+            .map_err(|failure| submission_failure(&self.device, SubmitPoint::Probe, failure))?;
         self.baked[at] = Some(environment.identity());
         self.fresh[at] = false;
+        Ok(())
     }
 
     pub(crate) fn atlas(&self) -> &Texture {
@@ -484,5 +486,51 @@ mod tests {
             .map(|dims| dims[0] * dims[1] * dims[2])
             .sum();
         assert_eq!(total, PROBE_GRID_CELLS);
+    }
+
+    #[test]
+    fn probe_bake_reports_validation_failure() {
+        use dome_gpu::{Gpu, GpuRequest, GpuUnavailable};
+        let gpu = match Gpu::open(&GpuRequest::default()) {
+            Ok(gpu) => gpu,
+            Err(GpuUnavailable::NoAdapter(_) | GpuUnavailable::NoDevice(_)) => return,
+            Err(error) => panic!("{error}"),
+        };
+        let device = gpu.device();
+        let queue = gpu.queue();
+        let texture = |label| {
+            Texture::new(
+                device,
+                label,
+                1,
+                1,
+                1,
+                TextureFormat::Rgba16Float,
+                TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            )
+        };
+        let radiance = texture("dome probe radiance test");
+        let panorama = texture("dome probe panorama test");
+        let sampler = dome_gpu::Sampler::new(
+            device,
+            dome_gpu::SamplerDesc {
+                min_filter: dome_gpu::FilterMode::Linear,
+                mag_filter: dome_gpu::FilterMode::Linear,
+                mip_filter: dome_gpu::MipFilter::Linear,
+                address_mode_u: dome_gpu::AddressMode::Repeat,
+                address_mode_v: dome_gpu::AddressMode::ClampToEdge,
+                compare: None,
+            },
+        );
+        let environment = Environment::new(radiance, panorama, sampler, 1, [Vec3::ZERO; 9]);
+        let mut world = World::new();
+        let mut probes = Probes::new(device);
+        device.inject_validation_failure("injected probe failure");
+        let failure = probes
+            .prepare(&queue, &mut world, Vec3::ZERO, Some(environment))
+            .expect_err("probe baking reports its submit failure");
+        assert_eq!(failure.point(), SubmitPoint::Probe);
+        assert!(!failure.device_lost());
+        assert!(failure.message().contains("injected probe failure"));
     }
 }

@@ -34,7 +34,7 @@ pub(super) struct FrameShared {
 }
 
 impl Renderer {
-    pub(super) fn record(&mut self, frame: FrameRecord<'_>) -> FrameShared {
+    pub(super) fn record(&mut self, frame: FrameRecord<'_>) -> Result<FrameShared, RenderFailure> {
         let FrameRecord {
             clear,
             width,
@@ -89,12 +89,19 @@ impl Renderer {
         );
         let point_bytes =
             (u64::from(point_lights.len() as u32) * POINT_LIGHT_BYTES).max(POINT_LIGHT_BYTES);
-        self.point_light.fit(&self.device, &self.queue, point_bytes);
+        self.point_light
+            .fit(&self.device, &self.queue, point_bytes)
+            .map_err(|failure| {
+                crate::failure::submission_failure(&self.device, SubmitPoint::Frame, failure)
+            })?;
         self.points_up
             .write(&self.queue, self.point_light.buffer(), point_lights);
         if self
             .cluster_ranges
             .fit(&self.device, &self.queue, cluster_bytes)
+            .map_err(|failure| {
+                crate::failure::submission_failure(&self.device, SubmitPoint::Frame, failure)
+            })?
         {
             self.cluster_view = None;
         }
@@ -248,14 +255,26 @@ impl Renderer {
             camera.far / (camera.near - camera.far),
             camera.near,
         );
-        self.transparency.adapt(&self.device, &self.queue);
-        self.captures.adapt(&self.device, &self.queue);
+        self.transparency
+            .adapt(&self.device, &self.queue)
+            .map_err(|failure| {
+                crate::failure::gpu_failure(&self.device, SubmitPoint::Frame, failure)
+            })?;
+        self.captures
+            .adapt(&self.device, &self.queue)
+            .map_err(|failure| {
+                crate::failure::gpu_failure(&self.device, SubmitPoint::Capture, failure)
+            })?;
         let debug = world.resource::<Lines>().filter(|lines| !lines.is_empty());
         let line_segments = debug.map_or(0, Lines::len);
         self.line_group = None;
         if let Some(lines) = debug {
             let bytes = line_segments as u64 * DEBUG_LINE_BYTES;
-            self.line_records.fit(&self.device, &self.queue, bytes);
+            self.line_records
+                .fit(&self.device, &self.queue, bytes)
+                .map_err(|failure| {
+                    crate::failure::submission_failure(&self.device, SubmitPoint::Frame, failure)
+                })?;
             self.line_staging.clear();
             self.line_staging
                 .extend(lines.lines().iter().map(|line| DebugLineRecord {
@@ -269,13 +288,13 @@ impl Renderer {
             self.line_group = Some(self.line_group(bytes));
         }
         self.line_vertices = line_segments as u32 * crate::abi::LINE_VERTICES;
-        FrameShared {
+        Ok(FrameShared {
             travel,
             sky: sky.is_some(),
             cluster_bytes,
             cluster_x,
             cluster_y,
             cluster_view,
-        }
+        })
     }
 }

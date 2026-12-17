@@ -40,7 +40,7 @@ impl Renderer {
         eye: Vec3,
         materials_changed: bool,
         scratch: &'a mut Scratch,
-    ) -> Collection<'a> {
+    ) -> Result<Collection<'a>, RenderFailure> {
         if let Some(bindings) = world.column::<MaterialBinding>() {
             let overrides = world.column::<dome_material::MaterialOverride>();
             for (entity, binding) in bindings.iter() {
@@ -49,6 +49,8 @@ impl Renderer {
             }
         }
         let Renderer {
+            device,
+            queue,
             instances,
             meshes,
             materials,
@@ -61,6 +63,8 @@ impl Renderer {
             mesh_generation,
             skin_generation,
             skin_joints,
+            instance_buffer,
+            lod_state,
             ..
         } = self;
         let Scratch {
@@ -379,18 +383,21 @@ impl Renderer {
             instances.mark(index);
             instances.set_sphere(index, bounds);
         }
-        palettes.commit(&self.device, &self.queue);
-        let alignment = self.device.binding_alignment().max(WORD_BYTES);
+        palettes.commit(device, queue)?;
+        let alignment = device.binding_alignment().max(WORD_BYTES);
         let blocks = span::blocks(alignment, INDEX_BYTES);
         let batches_changed = batches.settle(blocks);
         let total = instances.len() as u32;
-        self.instance_buffer
-            .fit(&self.device, &self.queue, u64::from(total) * INSTANCE_BYTES);
-        self.lod_state.fit(
-            &self.device,
-            &self.queue,
-            u64::from(batches.slots().max(1)) * 4,
-        );
+        instance_buffer
+            .fit(device, queue, u64::from(total) * INSTANCE_BYTES)
+            .map_err(|failure| {
+                crate::failure::submission_failure(device, SubmitPoint::Frame, failure)
+            })?;
+        lod_state
+            .fit(device, queue, u64::from(batches.slots().max(1)) * 4)
+            .map_err(|failure| {
+                crate::failure::submission_failure(device, SubmitPoint::Frame, failure)
+            })?;
         swept.extend_from_slice(instances.removed_bounds());
         dirty.clear();
         dirty.extend(instances.dirty().iter().copied());
@@ -468,7 +475,7 @@ impl Renderer {
         } else {
             light_cache.restore(lights, casting, spot_angles);
         }
-        Collection {
+        Ok(Collection {
             entities,
             batches: held_batches,
             batch_records,
@@ -486,7 +493,7 @@ impl Renderer {
             casting,
             spot_angles,
             uploads: Uploads { records, runs },
-        }
+        })
     }
 }
 

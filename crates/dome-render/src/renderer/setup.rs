@@ -455,6 +455,8 @@ impl Renderer {
             view_states: Vec::new(),
             view_pool: HashMap::new(),
             post_pool: HashMap::new(),
+            failure_stats: FailureStats::default(),
+            failure_state: RenderState::Healthy,
         })
     }
 }

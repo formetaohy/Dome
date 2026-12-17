@@ -709,7 +709,10 @@ impl Captures {
         CLUSTER_ROWS
     }
 
-    pub(crate) fn prepare(&mut self, frame: &CaptureFrame<'_>) {
+    pub(crate) fn prepare(
+        &mut self,
+        frame: &CaptureFrame<'_>,
+    ) -> Result<(), crate::failure::RenderFailure> {
         let alignment = frame.device.binding_alignment().max(WORD_BYTES);
         self.pool.ensure(&frame.device, &frame.queue, PIXELS);
         self.sky_span = crate::span::padded(alignment, SKY_BYTES);
@@ -722,22 +725,45 @@ impl Captures {
         self.argument_span =
             crate::span::padded(alignment, u64::from(self.ids.max(1)) * ARGUMENT_BYTES);
         self.point_light
-            .fit(&frame.device, &frame.queue, self.point_bytes);
-        self.bases.fit(
-            &frame.device,
-            &frame.queue,
-            u64::from(self.ids) * BATCH_BYTES,
-        );
+            .fit(&frame.device, &frame.queue, self.point_bytes)
+            .map_err(|failure| {
+                crate::failure::submission_failure(
+                    &frame.device,
+                    crate::failure::SubmitPoint::Capture,
+                    failure,
+                )
+            })?;
+        self.bases
+            .fit(
+                &frame.device,
+                &frame.queue,
+                u64::from(self.ids) * BATCH_BYTES,
+            )
+            .map_err(|failure| {
+                crate::failure::submission_failure(
+                    &frame.device,
+                    crate::failure::SubmitPoint::Capture,
+                    failure,
+                )
+            })?;
         if self.ids > 0 {
             self.bases
                 .buffer()
                 .write(&frame.queue, bytemuck::cast_slice(frame.records));
         }
-        self.cluster_ranges.fit(
-            &frame.device,
-            &frame.queue,
-            u64::from(CUBE_FACES) * self.cluster_span,
-        );
+        self.cluster_ranges
+            .fit(
+                &frame.device,
+                &frame.queue,
+                u64::from(CUBE_FACES) * self.cluster_span,
+            )
+            .map_err(|failure| {
+                crate::failure::submission_failure(
+                    &frame.device,
+                    crate::failure::SubmitPoint::Capture,
+                    failure,
+                )
+            })?;
         if !frame.points.is_empty() {
             self.point_light
                 .buffer()
@@ -827,16 +853,33 @@ impl Captures {
             &self.cascades,
             &[record_of_cascade(&frame.shadow); SHADOW_CASCADES as usize],
         );
-        self.arguments.fit(
-            &frame.device,
-            &frame.queue,
-            u64::from(VIEWS) * self.argument_span,
-        );
-        self.visible.fit(
-            &frame.device,
-            &frame.queue,
-            u64::from(VIEWS) * self.visible_span,
-        );
+        self.arguments
+            .fit(
+                &frame.device,
+                &frame.queue,
+                u64::from(VIEWS) * self.argument_span,
+            )
+            .map_err(|failure| {
+                crate::failure::submission_failure(
+                    &frame.device,
+                    crate::failure::SubmitPoint::Capture,
+                    failure,
+                )
+            })?;
+        self.visible
+            .fit(
+                &frame.device,
+                &frame.queue,
+                u64::from(VIEWS) * self.visible_span,
+            )
+            .map_err(|failure| {
+                crate::failure::submission_failure(
+                    &frame.device,
+                    crate::failure::SubmitPoint::Capture,
+                    failure,
+                )
+            })?;
+        Ok(())
     }
 
     pub(crate) fn feedback(&mut self, submission: &mut Submission) {
@@ -851,8 +894,12 @@ impl Captures {
         self.pool.committed(committed);
     }
 
-    pub(crate) fn adapt(&mut self, device: &Device, queue: &Queue) {
-        self.pool.adapt(device, queue);
+    pub(crate) fn adapt(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+    ) -> Result<(), dome_gpu::GpuFailure> {
+        self.pool.adapt(device, queue)
     }
 }
 

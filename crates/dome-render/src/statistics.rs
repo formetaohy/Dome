@@ -116,22 +116,21 @@ impl Statistics {
         }
     }
 
-    pub(crate) fn ready_frame(&mut self) -> Option<u64> {
+    pub(crate) fn ready_frame(&mut self) -> Result<Option<u64>, dome_gpu::GpuFailure> {
         self.align();
-        if !self.readbacks.front_ready() {
-            return None;
+        if !self.readbacks.front_ready()? {
+            return Ok(None);
         }
-        Some(
-            self.frames
-                .front()
-                .copied()
-                .expect("a collected readback answers the frame that copied it"),
-        )
+        Ok(Some(self.frames.front().copied().expect(
+            "a collected readback answers the frame that copied it",
+        )))
     }
 
-    pub(crate) fn take(&mut self) -> Option<(u64, Vec<Region>)> {
+    pub(crate) fn take(&mut self) -> Result<Option<(u64, Vec<Region>)>, dome_gpu::GpuFailure> {
         self.align();
-        let bytes = self.readbacks.take()?;
+        let Some(bytes) = self.readbacks.take()? else {
+            return Ok(None);
+        };
         let frame = self
             .frames
             .pop_front()
@@ -150,7 +149,7 @@ impl Statistics {
                 })
             })
             .collect();
-        Some((frame, counted))
+        Ok(Some((frame, counted)))
     }
 }
 
