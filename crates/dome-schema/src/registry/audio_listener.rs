@@ -29,6 +29,10 @@ impl SceneComponent for AudioListenerRef {
 
     const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
+    fn world_access(access: dome_ecs::Access) -> dome_ecs::Access {
+        access.write_world().declare_component_write::<Held>()
+    }
+
     fn install(
         &self,
         _scene: &Scene,

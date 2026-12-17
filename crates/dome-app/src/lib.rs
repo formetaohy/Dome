@@ -2,9 +2,11 @@ mod app;
 mod journal;
 mod scene_loader;
 mod time;
+mod views;
 
 pub use app::{App, AppConfig, ClearColor, Exit, HeadlessConfig, SceneConfig};
 pub use dome_scene::Scene;
+pub use dome_scene::ViewLayout;
 pub use dome_window::{
     Event, Flow, FrameEdges, Gesture, GestureKind, Handler, Ime, Input, InputState, KeyCode,
     ModifiersState, MouseButton, Pointer, PointerSource, Preedit, TouchPhase, Window, WindowConfig,

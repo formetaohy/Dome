@@ -183,6 +183,13 @@ impl SceneComponent for JointRef {
 
     const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
+    fn world_access(access: dome_ecs::Access) -> dome_ecs::Access {
+        access
+            .write_world()
+            .declare_component_write::<Joint>()
+            .read_resource::<NodeMap>()
+    }
+
     fn install(
         &self,
         scene: &Scene,

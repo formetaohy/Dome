@@ -1,5 +1,6 @@
 use crate::journal::{Journal, JournalStep, state_digest};
 use crate::time::Time;
+use crate::views::{PlannedView, plan as plan_views};
 use dome_asset::{Change, Library, WaitOutcome, Watch};
 use dome_audio::Audio;
 use dome_ecs::{
@@ -7,11 +8,11 @@ use dome_ecs::{
 };
 use dome_gpu::{
     Gpu, GpuCondition, GpuEventCursor, GpuFailure, GpuRequest, GpuUnavailable, Readbacks,
-    Submission, Surface, Texture, TextureFormat, TextureUsages,
+    Submission, Surface, SurfaceFrame, Texture, TextureFormat, TextureUsages,
 };
 use dome_math::{Transform, Vec3};
 use dome_render::{Camera, FrameStats, Lines, Renderer, Target};
-use dome_scene::{Changed, Scene};
+use dome_scene::{Changed, Scene, ViewLayout};
 use dome_schema::{Registry, SceneSync, WriteScript};
 use dome_time::{Elapsed, Span, Step};
 use dome_window::{
@@ -90,6 +91,7 @@ pub struct AppConfig {
     pub replay: Option<PathBuf>,
     pub writes: Option<PathBuf>,
     pub registry: Arc<Registry>,
+    pub views: Option<ViewLayout>,
 }
 
 impl Default for AppConfig {
@@ -110,6 +112,7 @@ impl Default for AppConfig {
             replay: None,
             writes: None,
             registry: Arc::new(Registry::default()),
+            views: None,
         }
     }
 }
@@ -612,6 +615,31 @@ fn phase_of(world: &World) -> f32 {
     world.resource::<Time>().map_or(1.0, |time| time.alpha())
 }
 
+fn render_views<'a>(
+    planned: &[PlannedView],
+    surface: Option<Box<SurfaceFrame>>,
+    texture: &'a Texture,
+) -> Vec<dome_render::RenderView<'a>> {
+    let mut surface = surface;
+    planned
+        .iter()
+        .map(|held| {
+            let target = match surface.take() {
+                Some(frame) => Target::Surface(frame),
+                None => Target::Texture(texture),
+            };
+            let mut view = dome_render::RenderView::new(target).rect(held.rect);
+            if let Some(camera) = held.camera {
+                view = view.camera(camera);
+            }
+            if held.offset != Vec3::ZERO {
+                view = view.offset(held.offset);
+            }
+            view
+        })
+        .collect()
+}
+
 fn device_error(error: GpuUnavailable) -> String {
     format!("the engine opens its render device: {error}")
 }
@@ -720,6 +748,7 @@ impl Session {
         clear: [f32; 4],
         width: u32,
         height: u32,
+        planned: &[PlannedView],
     ) -> Result<bool, GpuFailure> {
         let frame = {
             let Presentation::Window(surface) = &mut self.presentation else {
@@ -739,9 +768,14 @@ impl Session {
             frame.discard();
             return Err(GpuFailure::SurfaceFormat);
         }
+        let texture = frame.texture().clone();
         self.renderer.set_interpolation(phase_of(world));
-        self.renderer
-            .render(world, Target::Surface(Box::new(frame)), clear, None);
+        self.renderer.render_views(
+            world,
+            render_views(planned, Some(Box::new(frame)), &texture),
+            clear,
+            None,
+        );
         Ok(true)
     }
 
@@ -750,6 +784,7 @@ impl Session {
         world: &mut World,
         clear: [f32; 4],
         screenshot: bool,
+        planned: &[PlannedView],
     ) -> Result<Option<Vec<u8>>, String> {
         if self.pending_shot() {
             let Some(bytes) = self.shot_readback.take() else {
@@ -772,7 +807,7 @@ impl Session {
                 .expect("a captured frame holds its target");
             self.renderer.set_interpolation(phase_of(world));
             self.renderer
-                .render(world, Target::Texture(shot), clear, None);
+                .render_views(world, render_views(planned, None, shot), clear, None);
             let shot = self
                 .shot
                 .as_ref()
@@ -792,8 +827,12 @@ impl Session {
         }
         if let Presentation::Offscreen(texture) = &self.presentation {
             self.renderer.set_interpolation(phase_of(world));
-            self.renderer
-                .render(world, Target::Texture(texture.as_ref()), clear, None);
+            self.renderer.render_views(
+                world,
+                render_views(planned, None, texture.as_ref()),
+                clear,
+                None,
+            );
         }
         Ok(None)
     }
@@ -1068,9 +1107,19 @@ impl App {
             let last = exit
                 || replayed.is_some_and(|steps| self.replayed as u64 >= steps)
                 || config.frames.is_some_and(|frames| frame >= frames);
-            if let Some(png) =
-                session.draw_headless(&mut self.world, clear, config.screenshot && last)?
-            {
+            let planned = plan_views(
+                self.view_layout(),
+                &self.world,
+                config.width,
+                config.height,
+                self.views_ready(),
+            )?;
+            if let Some(png) = session.draw_headless(
+                &mut self.world,
+                clear,
+                config.screenshot && last,
+                &planned,
+            )? {
                 screenshot = Some(png);
             }
             let captures = session.renderer.take_captures(&self.world);
@@ -1256,6 +1305,20 @@ impl App {
 
     fn recovering(&self) -> bool {
         self.live.as_ref().is_some_and(|live| live.recovering)
+    }
+
+    fn views_ready(&self) -> bool {
+        !self.loading() && !self.recovering()
+    }
+
+    fn view_layout(&self) -> ViewLayout {
+        if let Some(held) = self.config.views {
+            return held;
+        }
+        self.live
+            .as_ref()
+            .and_then(|live| live.sync.applied())
+            .map_or(ViewLayout::Single, |scene| scene.views())
     }
 
     fn sync_debug(&mut self) {
@@ -1656,7 +1719,20 @@ impl App {
         if self.recovering() {
             return Ok(Flow::Wait(RECOVERY_POLL));
         }
-        let drawn = session.draw_window(&mut self.world, clear, width, height)?;
+        let planned = match plan_views(
+            self.view_layout(),
+            &self.world,
+            width,
+            height,
+            self.views_ready(),
+        ) {
+            Ok(held) => held,
+            Err(error) => {
+                self.reload = Some(error);
+                return Ok(Flow::Exit);
+            }
+        };
+        let drawn = session.draw_window(&mut self.world, clear, width, height, &planned)?;
         let captures = session.renderer.take_captures(&self.world);
         dome_render::install_captures(&mut self.world, captures);
         self.print_stats(session);
@@ -2077,5 +2153,152 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let error = result.err().expect("a journal at another step is rejected");
         assert!(error.contains("replays at"), "{error}");
+    }
+
+    const VIEW_SCENE: &str = r#"format = "dome_scene"
+models = []
+images = []
+sounds = []
+environments = []
+animations = []
+graphs = []
+
+[[meshes]]
+id = "cube"
+shape = "cube"
+
+[[materials]]
+id = "red"
+base_color = [1.0, 0.0, 0.0]
+alpha = 1.0
+alpha_mode = "opaque"
+alpha_cutoff = 0.5
+metallic = 0.0
+roughness = 0.6
+normal_scale = 1.0
+occlusion_strength = 1.0
+emissive = [0.5, 0.0, 0.0]
+
+[[nodes]]
+id = "left"
+transform = { translation = [0.0, 0.0, 4.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [1.0, 1.0, 1.0] }
+camera = { vertical_fov = 60.0, near = 0.1, far = 100.0 }
+
+[[nodes]]
+id = "right"
+transform = { translation = [0.0, 0.0, 4.0], rotation = [0.0, 1.0, 0.0, 0.0], scale = [1.0, 1.0, 1.0] }
+camera = { vertical_fov = 60.0, near = 0.1, far = 100.0 }
+
+[[nodes]]
+id = "cube"
+mesh = { mesh = "cube", material = "red", tint = [1.0, 1.0, 1.0] }
+"#;
+
+    fn pixel_bytes(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+        let at = ((y * width + x) * 4) as usize;
+        rgba[at..at + 4]
+            .try_into()
+            .expect("a pixel spans four bytes")
+    }
+
+    fn view_scene_root(name: &str, scene_views: Option<ViewLayout>) -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let at = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let root =
+            std::env::temp_dir().join(format!("dome-app-{name}-{}-{at}", std::process::id(),));
+        let scenes = root.join("scenes");
+        std::fs::create_dir_all(&scenes).expect("the test scene folder opens");
+        let block = match scene_views {
+            None => String::new(),
+            Some(ViewLayout::Stereo { separation }) => {
+                format!("[views]\nlayout = \"stereo\"\nseparation = {separation}\n\n")
+            }
+            Some(held) => format!("[views]\nlayout = \"{}\"\n\n", held.name()),
+        };
+        let text = VIEW_SCENE.replace("[[meshes]]", &format!("{block}[[meshes]]"));
+        std::fs::write(scenes.join("main.scene.toml"), text).expect("the test scene writes");
+        root
+    }
+
+    fn screenshot_views(
+        layout: Option<ViewLayout>,
+        scene_views: Option<ViewLayout>,
+        name: &str,
+    ) -> Vec<u8> {
+        let root = view_scene_root(name, scene_views);
+        let path = root.join("scenes").join("main.scene.toml");
+        let mut app = App::with_config(AppConfig {
+            scene: Some(SceneConfig {
+                path,
+                root: root.clone(),
+            }),
+            views: layout,
+            ..Default::default()
+        })
+        .expect("the screenshot application holds its config");
+        let result = app.run_headless(HeadlessConfig {
+            width: 64,
+            height: 32,
+            frames: Some(1),
+            screenshot: true,
+            ..Default::default()
+        });
+        let _ = std::fs::remove_dir_all(&root);
+        result
+            .expect("the headless scene captures its views")
+            .expect("the headless screenshot encodes a frame")
+    }
+
+    #[test]
+    fn multi_view_layouts_render_split_and_stereo_screenshots() {
+        match dome_gpu::Gpu::open(&GpuRequest::default()) {
+            Ok(_) => {}
+            Err(GpuUnavailable::NoAdapter(_) | GpuUnavailable::NoDevice(_)) => return,
+            Err(error) => panic!("{error}"),
+        }
+        let split = screenshot_views(Some(ViewLayout::Columns), None, "split");
+        let mut images = dome_image::Images::decode(
+            &split,
+            "the split screenshot",
+            dome_image::DecodeLimit::of(4096),
+            dome_image::Spaces::SRGB,
+        )
+        .expect("the split screenshot decodes");
+        let image = images.take(dome_image::ColorSpace::Srgb);
+        assert_eq!((image.width(), image.height()), (64, 32));
+        let rgba = image.rgba();
+        let left = pixel_bytes(rgba, 64, 16, 16);
+        let right = pixel_bytes(rgba, 64, 48, 16);
+        let corner = pixel_bytes(rgba, 64, 1, 1);
+        let right_corner = pixel_bytes(rgba, 64, 62, 1);
+        assert_ne!(
+            left, corner,
+            "the first camera renders the cube in its column"
+        );
+        assert_eq!(
+            right, right_corner,
+            "the second camera faces away from the cube"
+        );
+
+        let stereo = screenshot_views(None, Some(ViewLayout::Stereo { separation: 0.5 }), "stereo");
+        let mut images = dome_image::Images::decode(
+            &stereo,
+            "the stereo screenshot",
+            dome_image::DecodeLimit::of(4096),
+            dome_image::Spaces::SRGB,
+        )
+        .expect("the stereo screenshot decodes");
+        let image = images.take(dome_image::ColorSpace::Srgb);
+        assert_eq!((image.width(), image.height()), (64, 32));
+        let rgba = image.rgba();
+        let background = pixel_bytes(rgba, 64, 1, 1);
+        let left = pixel_bytes(rgba, 64, 16, 16);
+        let right = pixel_bytes(rgba, 64, 48, 16);
+        assert_ne!(left, background, "the left eye renders the cube");
+        assert_ne!(right, background, "the right eye renders the cube");
+        let differs = (0..32).any(|y| {
+            (0..32).any(|x| pixel_bytes(rgba, 64, x, y) != pixel_bytes(rgba, 64, x + 32, y))
+        });
+        assert!(differs, "the stereo eyes see distinct parallax");
     }
 }

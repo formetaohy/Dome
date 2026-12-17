@@ -1,13 +1,16 @@
-use crate::abi::{ARGUMENT_WORDS, ViewRecord};
-use crate::frame::{Batch, Run, record_of_view};
+use crate::abi::{ARGUMENT_WORDS, BatchRecord, ViewRecord, WORKGROUP};
+use crate::camera::Camera;
+use crate::frame::{Batch, Run, Screen, record_of_main_view};
+use crate::growing::Growing;
 use crate::mesh::MeshLibrary;
 use crate::program;
+use crate::renderer::ViewRect;
 use crate::view::View;
 use dome_ecs::Entity;
 use dome_gpu::{
-    BindGroup, BufferUsages, ColorTarget, Culling, DepthOps, Device, Draw, GpuBuffer,
-    GraphicsPipeline, Pass, PipelineState, Queue, Readback, Resident, Submission, TableCapacity,
-    Texture, TextureFormat, TextureUsages,
+    BindGroup, Binding, BufferUsages, ColorTarget, ComputePipeline, Culling, DepthOps, Device,
+    Draw, GpuBuffer, GraphicsPipeline, Pass, PipelineState, Queue, Readback, Resident, Sampler,
+    Submission, TableCapacity, Texture, TextureFormat, TextureUsages,
 };
 use dome_math::{Mat4, Vec2, Vec3, Vec4};
 use std::mem::size_of;
@@ -16,6 +19,9 @@ const VIEW_BYTES: u64 = size_of::<ViewRecord>() as u64;
 const ARGUMENT_BYTES: u64 = (ARGUMENT_WORDS * 4) as u64;
 const TARGET_SIDE: u32 = 1;
 const INSTANCE_BYTES: u64 = size_of::<crate::abi::InstanceRecord>() as u64;
+const BATCH_BYTES: u64 = size_of::<BatchRecord>() as u64;
+const INDEX_BYTES: u64 = 4;
+const LOD_COUNT_BYTES: u64 = 4 * 4;
 const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
 const ID_LIMIT: usize = 1 << 24;
 
@@ -29,16 +35,18 @@ pub enum Pick {
 #[derive(Clone, Copy)]
 pub(crate) struct PickFrame {
     pub(crate) clip: Mat4,
+    pub(crate) rect: ViewRect,
+    pub(crate) eye: Vec3,
+    pub(crate) forward: Vec3,
+    pub(crate) camera: Camera,
+    pub(crate) vertical: f32,
     pub(crate) palette_base: u32,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
     pub(crate) frame: u32,
 }
 
 pub(crate) struct PickResources<'a> {
-    pub(crate) visible: &'a GpuBuffer,
     pub(crate) instances: &'a GpuBuffer,
-    pub(crate) arguments: &'a GpuBuffer,
+    pub(crate) bases: &'a GpuBuffer,
     pub(crate) meshes: &'a MeshLibrary,
     pub(crate) palette: dome_gpu::BufferBinding<'a>,
     pub(crate) materials: dome_gpu::BufferBinding<'a>,
@@ -46,6 +54,8 @@ pub(crate) struct PickResources<'a> {
     pub(crate) pool: BindGroup,
     pub(crate) depth: &'a GraphicsPipeline,
     pub(crate) depth_two_sided: &'a GraphicsPipeline,
+    pub(crate) cull: &'a ComputePipeline,
+    pub(crate) hzb_sampler: &'a Sampler,
 }
 
 pub(crate) struct Picker {
@@ -54,8 +64,16 @@ pub(crate) struct Picker {
     view: GpuBuffer,
     target: Texture,
     depth: Texture,
+    placeholder: Texture,
+    visible: Growing,
+    arguments: Growing,
+    lod: Growing,
+    statistics: GpuBuffer,
+    lod_counts: GpuBuffer,
     batches: Vec<Batch>,
     entities: Vec<Entity>,
+    slots: u32,
+    records: u32,
     pending: Option<PickPending>,
     spare: Option<Readback>,
     scene_group: Resident,
@@ -108,8 +126,38 @@ impl Picker {
                 TextureFormat::Depth32Float,
                 TextureUsages::RENDER_ATTACHMENT,
             ),
+            placeholder: Texture::new(
+                device,
+                "dome pick hzb",
+                1,
+                1,
+                1,
+                TextureFormat::R32Float,
+                TextureUsages::TEXTURE_BINDING,
+            ),
+            visible: Growing::new(device, "dome pick visible", BufferUsages::STORAGE),
+            arguments: Growing::new(
+                device,
+                "dome pick arguments",
+                BufferUsages::STORAGE | BufferUsages::INDIRECT,
+            ),
+            lod: Growing::new(device, "dome pick lod", BufferUsages::STORAGE),
+            statistics: GpuBuffer::new(
+                device,
+                "dome pick statistics",
+                crate::statistics::REGION_BYTES,
+                BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            ),
+            lod_counts: GpuBuffer::new(
+                device,
+                "dome pick lod counts",
+                LOD_COUNT_BYTES,
+                BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            ),
             batches: Vec::new(),
             entities: Vec::new(),
+            slots: 0,
+            records: 0,
             pending: None,
             spare: None,
             scene_group: Resident::default(),
@@ -126,11 +174,19 @@ impl Picker {
             .map(|batch| batch.page)
     }
 
-    pub(crate) fn stage(&mut self, batches: &[Batch], entities: &[Entity]) {
+    pub(crate) fn stage(
+        &mut self,
+        batches: &[Batch],
+        entities: &[Entity],
+        slots: u32,
+        records: u32,
+    ) {
         self.batches.clear();
         self.batches.extend_from_slice(batches);
         self.entities.clear();
         self.entities.extend_from_slice(entities);
+        self.slots = slots;
+        self.records = records;
     }
 
     pub(crate) fn busy(&self) -> bool {
@@ -145,14 +201,11 @@ impl Picker {
         resources: &PickResources<'_>,
         point: Vec2,
     ) {
+        let width = frame.rect.width;
+        let height = frame.rect.height;
         assert!(
-            point.x >= 0.0
-                && point.y >= 0.0
-                && point.x < frame.width as f32
-                && point.y < frame.height as f32,
-            "a pick of {point:?} leaves the {} by {} viewport",
-            frame.width,
-            frame.height,
+            point.x >= 0.0 && point.y >= 0.0 && point.x < width as f32 && point.y < height as f32,
+            "a pick of {point:?} leaves the {width} by {height} viewport",
         );
         assert!(
             self.entities.len() < ID_LIMIT,
@@ -162,23 +215,48 @@ impl Picker {
         if self.pending.is_some() {
             return;
         }
-        let clip = zoomed(frame.clip, frame.width, frame.height, point);
-        let record = record_of_view(
+        let instances = u32::try_from(self.entities.len())
+            .expect("a picked instance count fits the channels a frame indexes");
+        assert!(
+            instances > 0 && self.records > 0,
+            "a pick draws the instances and batches its frame staged",
+        );
+        let slots = self.slots.max(1);
+        let records = self.records;
+        let argument_bytes = u64::from(records) * ARGUMENT_BYTES;
+        let visible_bytes = u64::from(slots) * INDEX_BYTES;
+        let instances_bytes = u64::from(instances) * INSTANCE_BYTES;
+        let bases_bytes = u64::from(records) * BATCH_BYTES;
+        let lod_bytes = u64::from(slots) * 4;
+        self.visible.fit(device, queue, visible_bytes);
+        self.arguments.fit(device, queue, argument_bytes);
+        self.lod.fit(device, queue, lod_bytes);
+        let clip = zoomed(frame.clip, width, height, point);
+        let record = record_of_main_view(
             &View::of(clip),
-            self.entities.len() as u32,
-            Vec3::ZERO,
-            Vec3::Z,
+            instances,
+            frame.eye,
+            frame.forward,
             frame.palette_base,
-            frame.frame,
+            frame.camera,
+            Screen {
+                width,
+                height,
+                vertical: frame.vertical,
+                hzb_levels: 0,
+                cluster_x: 0,
+                cluster_y: 0,
+                point_lights: 0,
+                cluster_offset: 0,
+                highlight: 0,
+                frame: frame.frame,
+            },
         );
         self.view.write(queue, bytemuck::bytes_of(&record));
-        let instances = resources
-            .instances
-            .binding(0, self.entities.len().max(1) as u64 * INSTANCE_BYTES);
         let scene = crate::batch::GeometryScene {
             palette: resources.palette,
             materials: resources.materials,
-            instances,
+            instances: resources.instances.binding(0, instances_bytes),
         };
         let scene_entries = scene.entries();
         let layout = resources.depth.group_layout(0);
@@ -187,12 +265,41 @@ impl Picker {
         });
         let view_entries = crate::batch::view_entries(
             self.view.binding(0, VIEW_BYTES),
-            resources.visible.binding(0, resources.visible.size()),
+            self.visible.buffer().binding(0, visible_bytes),
         );
         let layout = resources.depth.group_layout(2);
         let view = self.view_group.resolve(layout, &view_entries, || {
             crate::batch::group(resources.depth, 2, &view_entries)
         });
+        let cull_entries = [
+            Binding::buffer(program::CULL_VIEW, self.view.binding(0, VIEW_BYTES)),
+            Binding::buffer(
+                program::CULL_INSTANCES,
+                resources.instances.binding(0, instances_bytes),
+            ),
+            Binding::buffer(
+                program::CULL_VISIBLE,
+                self.visible.buffer().binding(0, visible_bytes),
+            ),
+            Binding::buffer(
+                program::CULL_ARGUMENTS,
+                self.arguments.buffer().binding(0, argument_bytes),
+            ),
+            Binding::buffer(program::CULL_BASES, resources.bases.binding(0, bases_bytes)),
+            Binding::buffer(
+                program::CULL_STATS,
+                self.statistics.binding(0, crate::statistics::REGION_BYTES),
+            ),
+            Binding::texture(program::CULL_HZB, &self.placeholder),
+            Binding::sampler(program::CULL_FILTER, resources.hzb_sampler),
+            Binding::buffer(program::CULL_LOD, self.lod.buffer().binding(0, lod_bytes)),
+            Binding::buffer(program::CULL_PALETTE, resources.palette),
+            Binding::buffer(
+                program::CULL_LOD_COUNTS,
+                self.lod_counts.binding(0, LOD_COUNT_BYTES),
+            ),
+        ];
+        let cull = resources.cull.bind_group(0, &cull_entries);
         crate::frame::runs(
             &self.batches,
             |_, batch| !batch.blended && resources.meshes.published(batch.mesh),
@@ -204,6 +311,10 @@ impl Picker {
             &mut self.color_runs,
         );
         let mut submission = Submission::new(device, "dome pick");
+        submission.clear(self.arguments.buffer(), 0, argument_bytes);
+        submission.clear(&self.statistics, 0, crate::statistics::REGION_BYTES);
+        submission.clear(&self.lod_counts, 0, LOD_COUNT_BYTES);
+        submission.dispatch(resources.cull, &cull, [instances.div_ceil(WORKGROUP), 1, 1]);
         submission.render(Pass::depth_only("pick depth", &self.depth), |render| {
             for run in &self.depth_runs {
                 let pipeline = if run.two_sided {
@@ -222,7 +333,7 @@ impl Picker {
                         resources.pool.clone(),
                     ],
                     resources.meshes.index_binding(),
-                    resources.arguments.binding(
+                    self.arguments.buffer().binding(
                         u64::from(run.start) * ARGUMENT_BYTES,
                         u64::from(run.count) * ARGUMENT_BYTES,
                     ),
@@ -250,7 +361,7 @@ impl Picker {
                             resources.pool.clone(),
                         ],
                         resources.meshes.index_binding(),
-                        resources.arguments.binding(
+                        self.arguments.buffer().binding(
                             u64::from(run.start) * ARGUMENT_BYTES,
                             u64::from(run.count) * ARGUMENT_BYTES,
                         ),

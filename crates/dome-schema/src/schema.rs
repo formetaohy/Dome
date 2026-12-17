@@ -981,6 +981,7 @@ mod tests {
                 "animations",
                 "graphs",
                 "nodes",
+                "views",
             ]
         );
         for key in [
@@ -999,9 +1000,19 @@ mod tests {
         let defaults = field(&prefab, "defaults")
             .object_fields("defaults")
             .unwrap();
-        assert_eq!(defaults.len(), 5);
-        for (_, value) in defaults {
-            assert!(value.array_items("a default section").unwrap().is_empty());
+        assert_eq!(defaults.len(), 6);
+        for (name, value) in defaults {
+            if name == "views" {
+                assert_eq!(
+                    field(&value.object_fields("the views default").unwrap(), "layout",)
+                        .clone()
+                        .string_value("layout")
+                        .unwrap(),
+                    "single",
+                );
+            } else {
+                assert!(value.array_items("a default section").unwrap().is_empty());
+            }
         }
         let objects = field(&fields, "objects").array_items("objects").unwrap();
         let names = objects
@@ -1011,7 +1022,12 @@ mod tests {
                 field(&held, "name").string_value("name").unwrap()
             })
             .collect::<Vec<_>>();
-        for name in ["scene.node", "scene.transform", "scene.override"] {
+        for name in [
+            "scene.node",
+            "scene.transform",
+            "scene.override",
+            "scene.views",
+        ] {
             assert!(names.iter().any(|held| held == name), "{name}");
         }
     }

@@ -32,7 +32,7 @@ pub use audio_listener::AudioListenerRef;
 pub use audio_reverb::AudioReverbRef;
 pub use audio_source::AudioSourceRef;
 pub use camera::CAMERA;
-use dome_ecs::{Entity, Hidden, World};
+use dome_ecs::{Access, Entity, Hidden, World};
 use dome_render::{Camera, DirectionalLight, PointLight, SpotLight};
 use dome_scene::Scene;
 use dome_scene::Value;
@@ -52,6 +52,7 @@ pub(crate) struct ComponentRegistration {
     remove: fn(&mut World, Entity),
     write_world: WorldWriter,
     pub(crate) runtime: for<'a> fn(&'a dyn Component) -> &'a dyn Runtime,
+    pub(crate) access: Access,
 }
 
 pub struct Registry {
@@ -153,8 +154,17 @@ impl Registry {
             remove: T::remove,
             write_world: T::write_world,
             runtime: runtime::<T>,
+            access: T::world_access(Access::new()),
         });
         self
+    }
+
+    pub(crate) fn access(&self) -> Access {
+        self.registrations
+            .iter()
+            .fold(Access::new(), |access, registration| {
+                access.merge(&registration.access)
+            })
     }
 
     pub fn components(&self) -> &[&'static ComponentSpec] {

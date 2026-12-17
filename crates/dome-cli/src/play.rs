@@ -14,6 +14,7 @@ pub(crate) fn run(flags: PlayFlags) -> Result<(), Failure> {
         shadow_grace: flags.shadow_grace,
         cascade_grace: flags.cascade_grace,
         point_grace: flags.point_grace,
+        views: flags.views,
         ..Default::default()
     })?;
     app.run()?;

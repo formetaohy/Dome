@@ -10,21 +10,38 @@ impl Renderer {
         self.captures.occupied()
     }
 
-    pub fn pick(&mut self, point: Vec2) {
-        if self.pick_frame.is_none() {
+    pub fn pick(&mut self, view: usize, point: Vec2) {
+        if self.pick_frames.is_empty() {
             self.pick_result = Some(Pick::Stale);
             return;
         }
+        assert!(
+            view < self.pick_frames.len(),
+            "a pick names the view {view} where the frame renders {} views",
+            self.pick_frames.len(),
+        );
+        let frame = self.pick_frames[view];
+        assert!(
+            point.x >= frame.rect.x as f32
+                && point.y >= frame.rect.y as f32
+                && point.x < (frame.rect.x + frame.rect.width) as f32
+                && point.y < (frame.rect.y + frame.rect.height) as f32,
+            "a pick of {point:?} leaves the view {view} rect of {} by {} at ({}, {})",
+            frame.rect.width,
+            frame.rect.height,
+            frame.rect.x,
+            frame.rect.y,
+        );
         if self.main_ids.is_empty() {
             self.pick_result = Some(Pick::Miss);
             return;
         }
         if self.picker.busy() {
-            self.pick_queued = Some(point);
+            self.pick_queued = Some((view, point));
             self.pick_result = None;
             return;
         }
-        self.launch_pick(point);
+        self.launch_pick(view, point);
     }
 
     pub fn take_pick(&mut self) -> Option<Pick> {
@@ -32,22 +49,24 @@ impl Renderer {
             return Some(result);
         }
         let result = self.picker.take()?;
-        if let Some(point) = self.pick_queued.take() {
-            self.launch_pick(point);
+        if let Some((view, point)) = self.pick_queued.take() {
+            self.launch_pick(view, point);
         }
         Some(result)
     }
 
-    fn launch_pick(&mut self, point: Vec2) {
-        let Some(frame) = self.pick_frame else {
+    fn launch_pick(&mut self, view: usize, point: Vec2) {
+        if self.pick_frames.is_empty() {
             self.pick_result = Some(Pick::Stale);
             return;
-        };
+        }
+        let frame = self.pick_frames[view];
         if self.main_ids.is_empty() {
             self.pick_result = Some(Pick::Miss);
             return;
         }
         self.pick_result = None;
+        let point = Vec2::new(point.x - frame.rect.x as f32, point.y - frame.rect.y as f32);
         let materials = self.material_bytes();
         let used = self.picker.pages(&self.meshes).collect::<Vec<_>>();
         self.page_tables.clear();
@@ -62,9 +81,8 @@ impl Renderer {
         }
         let pool = self.pool_group();
         let resources = PickResources {
-            visible: self.main_visible.buffer(),
             instances: self.instance_buffer.buffer(),
-            arguments: self.main_arguments.buffer(),
+            bases: self.batch_bases.buffer(),
             meshes: &self.meshes,
             palette: self.palettes.binding(),
             materials: self.material_records.buffer().binding(0, materials),
@@ -72,6 +90,8 @@ impl Renderer {
             pool,
             depth: &self.depth,
             depth_two_sided: &self.depth_two_sided,
+            cull: &self.cull,
+            hzb_sampler: &self.hzb_sampler,
         };
         self.picker
             .pick(&self.device, &self.queue, &frame, &resources, point);

@@ -968,6 +968,84 @@ mod tests {
     }
 
     #[test]
+    fn access_covers_every_read_and_write_of_a_command() {
+        let required = Access::new()
+            .write_world()
+            .write_component::<First>()
+            .read_resource::<Total>();
+        let held = Access::new()
+            .write_world()
+            .write_component::<First>()
+            .write_resource::<Total>();
+        assert!(held.covers(&required));
+        assert!(!required.covers(&held));
+        assert!(!Access::new().write_world().covers(&required));
+        assert!(!Access::new().read_component::<First>().covers(&required));
+        assert!(
+            Access::new()
+                .write_world()
+                .merge(&Access::new().write_component::<Second>())
+                .covers(&Access::new().write_world().write_component::<Second>())
+        );
+    }
+
+    #[test]
+    fn command_buffers_run_declared_world_commands() {
+        let (mut world, entity) = command_world();
+        let mut schedule = Schedule::new();
+        schedule.add_parallel(
+            Access::new()
+                .write_world()
+                .declare_component_write::<First>()
+                .write_resource::<Total>(),
+            move |view| {
+                let access = Access::new()
+                    .write_world()
+                    .write_component::<First>()
+                    .write_resource::<Total>();
+                view.commands().run(access, move |world, _| {
+                    world.insert(entity, First(5));
+                    world.insert_resource(Total(9));
+                });
+            },
+        );
+        schedule.run(&mut world);
+        assert_eq!(world.get::<First>(entity), Some(&First(5)));
+        assert_eq!(world.resource::<Total>(), Some(&Total(9)));
+    }
+
+    #[test]
+    #[should_panic(expected = "does not declare")]
+    fn command_buffers_reject_undeclared_world_commands() {
+        let mut world = World::new();
+        let mut schedule = Schedule::new();
+        schedule.add_parallel(
+            Access::new()
+                .write_world()
+                .declare_component_write::<First>(),
+            move |view| {
+                let access = Access::new()
+                    .write_world()
+                    .declare_component_write::<Second>();
+                view.commands().run(access, |_, _| {});
+            },
+        );
+        schedule.run(&mut world);
+    }
+
+    #[test]
+    #[should_panic(expected = "declares write_world")]
+    fn command_buffers_reject_world_commands_without_write_world() {
+        let mut world = World::new();
+        let mut schedule = Schedule::new();
+        schedule.add_parallel(Access::new().write_world(), move |view| {
+            view.commands()
+                .run(Access::new().write_resource::<Total>(), |_, _| {});
+        });
+        schedule.run(&mut world);
+    }
+
+    #[test]
     fn command_buffers_discard_commands_of_a_panicking_system() {
         let (mut world, _) = command_world();
         let armed = Arc::new(std::sync::atomic::AtomicBool::new(true));

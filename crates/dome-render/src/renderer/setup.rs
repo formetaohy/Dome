@@ -406,7 +406,7 @@ impl Renderer {
             line_group: None,
             line_vertices: 0,
             picker,
-            pick_frame: None,
+            pick_frames: Vec::new(),
             pick_result: None,
             pick_queued: None,
             point_slot: PointSlot::new(point_rows),

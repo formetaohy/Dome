@@ -61,6 +61,10 @@ impl SceneComponent for PointLight {
 
     const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
+    fn world_access(access: dome_ecs::Access) -> dome_ecs::Access {
+        access.write_world().declare_component_write::<PointLight>()
+    }
+
     fn install(
         &self,
         _scene: &dome_scene::Scene,

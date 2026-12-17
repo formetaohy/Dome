@@ -62,6 +62,7 @@ pub fn diff(previous: &Scene, scene: &Scene) -> Changed {
         &mut changed,
     );
     nodes(previous, scene, &mut changed);
+    changed.views = previous.views() != scene.views();
     if previous.root != scene.root
         || previous.prefab != scene.prefab
         || previous.owners.as_ref() != scene.owners.as_ref()

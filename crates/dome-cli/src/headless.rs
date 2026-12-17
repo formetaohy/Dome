@@ -12,6 +12,7 @@ pub(crate) fn run(command: HeadlessCommand) -> Result<(), Failure> {
         replay,
         writes,
         observe,
+        views,
         ..
     } = command;
     let mut app = App::with_config(AppConfig {
@@ -24,6 +25,7 @@ pub(crate) fn run(command: HeadlessCommand) -> Result<(), Failure> {
         record,
         replay: replay.clone(),
         writes,
+        views,
         ..Default::default()
     })?;
     let shot = app.run_headless(HeadlessConfig {

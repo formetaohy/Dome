@@ -33,6 +33,7 @@ mod table;
 pub mod transform;
 mod validation;
 mod value;
+mod view;
 
 pub use animation::{AnimationAsset, AnimationEntry};
 pub use asset_schema::{asset_schema, entry_fields, enum_domains, object_schema};
@@ -80,6 +81,7 @@ pub use shape::Shape;
 pub use skin::{SkinAsset, SkinData, SkinEntry, SkinJoint};
 pub use sound::SoundEntry;
 pub use value::{Effect, Value};
+pub use view::ViewLayout;
 
 #[doc(hidden)]
 pub mod __private {

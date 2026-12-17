@@ -1,5 +1,5 @@
 use crate::assets::Assets;
-use dome_ecs::{Entity, World};
+use dome_ecs::{Access, Entity, World};
 use dome_scene::{
     Axis, Changed, Component, ComponentSpec, Effect, FieldMetadata, FieldType, Scene, Value,
     VectorSize,
@@ -36,6 +36,8 @@ pub trait SceneComponent: Any + Clone + PartialEq + Send + Sync {
     const SPEC: &'static ComponentSpec;
 
     const ACCESS: &'static [FieldAccess<Self>] = &[];
+
+    fn world_access(access: Access) -> Access;
 
     fn read(&self, field: &str) -> Option<Value> {
         if let Some(access) = Self::ACCESS.iter().find(|held| held.name == field) {

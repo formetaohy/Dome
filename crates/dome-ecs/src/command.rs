@@ -253,8 +253,20 @@ impl<'a> Commands<'a> {
         });
     }
 
-    pub fn execute(&mut self, run: impl FnOnce(&mut World, &EntityResolver<'_>) + Send + 'static) {
+    pub fn run(
+        &mut self,
+        access: Access,
+        run: impl FnOnce(&mut World, &EntityResolver<'_>) + Send + 'static,
+    ) {
         self.require_write_world();
+        assert!(
+            access.allows_write_world(),
+            "a parallel command declares write_world for its world command",
+        );
+        assert!(
+            self.access.covers(&access),
+            "a parallel command runs with access its system does not declare",
+        );
         self.buffer.push(run);
     }
 }

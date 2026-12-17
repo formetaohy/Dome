@@ -137,6 +137,15 @@ impl SceneComponent for MeshRef {
 
     const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
+    fn world_access(access: dome_ecs::Access) -> dome_ecs::Access {
+        access
+            .write_world()
+            .declare_component_write::<MeshInstance>()
+            .declare_component_write::<MaterialBinding>()
+            .declare_component_write::<MorphWeights>()
+            .read_resource::<crate::install::NodeMap>()
+    }
+
     fn derived(&self, field: &str) -> Option<Toml> {
         match field {
             "morph_weights" => self.morph_weights.map(|weights| {

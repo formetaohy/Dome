@@ -66,6 +66,7 @@ pub(crate) fn document(
         .map(|(index, item)| graph(item, &format!("graph {index} of {what}")))
         .collect::<Result<Vec<GraphEntry>, String>>()?;
     let nodes = nodes(scene.take_array("nodes")?, what, schema.as_ref())?;
+    let views = views(scene.take("views")?, what)?;
     scene.done()?;
     Ok(Scene {
         revision: crate::revision::next(),
@@ -84,7 +85,34 @@ pub(crate) fn document(
         animations: Arc::new(Table::checked(animations, what, "animation")?),
         graphs: Arc::new(Table::checked(graphs, what, "graph")?),
         nodes: Nodes::from(nodes),
+        views,
     })
+}
+
+fn views(value: Toml, what: &str) -> Result<crate::view::ViewLayout, String> {
+    let spec = crate::schema::views_spec();
+    let mut fields = ObjectFields::of(spec, value, format!("the views of {what}"))?;
+    let layout = fields.take_enum("layout", crate::view::ViewLayout::of_name)?;
+    let separation = fields.take_optional_number("separation")?;
+    fields.done()?;
+    match layout {
+        crate::view::ViewLayout::Stereo { .. } => {
+            let separation = separation
+                .ok_or_else(|| format!("the views of {what} holds no stereo separation"))?;
+            let held = crate::view::ViewLayout::Stereo { separation };
+            held.check(&format!("the views of {what}"))?;
+            Ok(held)
+        }
+        held => {
+            if separation.is_some() {
+                return Err(format!(
+                    "the views of {what} holds a stereo separation beside the {} layout",
+                    held.name(),
+                ));
+            }
+            Ok(held)
+        }
+    }
 }
 
 fn read_models(items: Vec<Toml>, what: &str) -> Result<Vec<ModelEntry>, String> {
@@ -887,6 +915,49 @@ probe = { value = \"held\" }
         ]);
         let error = node(unknown, "the node", &TestSchema).unwrap_err();
         assert!(error.contains("ghost"), "{error}");
+    }
+
+    #[test]
+    fn views_parsing_reads_layouts_and_rejects_bad_stereo() {
+        let parse = |text: &str| views(Toml::parse(text, "the views").unwrap(), "the views");
+        assert_eq!(parse("").unwrap(), crate::ViewLayout::Single);
+        assert_eq!(
+            parse("layout = \"single\"").unwrap(),
+            crate::ViewLayout::Single
+        );
+        assert_eq!(
+            parse("layout = \"columns\"").unwrap(),
+            crate::ViewLayout::Columns
+        );
+        assert_eq!(parse("layout = \"rows\"").unwrap(), crate::ViewLayout::Rows);
+        let stereo = parse("layout = \"stereo\"\nseparation = 0.064").unwrap();
+        assert!(matches!(
+            stereo,
+            crate::ViewLayout::Stereo { separation } if (separation - 0.064).abs() < 1e-6,
+        ));
+        assert!(parse("layout = \"stereo\"").is_err());
+        assert!(parse("layout = \"stereo\"\nseparation = 0.0").is_err());
+        assert!(parse("layout = \"columns\"\nseparation = 0.064").is_err());
+        assert!(parse("layout = \"panorama\"").is_err());
+        let scene = Scene::parse(
+            "format = \"dome_prefab\"\nimages = []\nmeshes = []\nmaterials = []\nnodes = []\n[views]\nlayout = \"rows\"\n",
+            ".",
+            "the views scene",
+            Arc::new(TestSchema),
+        )
+        .expect("the scene reads its views");
+        assert_eq!(scene.views(), crate::ViewLayout::Rows);
+        let changed = scene.diff(
+            &Scene::parse(
+                "format = \"dome_prefab\"\nimages = []\nmeshes = []\nmaterials = []\nnodes = []\n",
+                ".",
+                "the default views scene",
+                Arc::new(TestSchema),
+            )
+            .expect("the default scene parses"),
+        );
+        assert!(changed.any());
+        assert!(changed.views());
     }
 
     #[test]

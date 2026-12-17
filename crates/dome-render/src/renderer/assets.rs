@@ -65,7 +65,7 @@ impl Renderer {
         let (_, updated) = self.meshes.advance(&self.queue, budget);
         if updated > 0 {
             self.shadow_stale = true;
-            self.pick_frame = None;
+            self.pick_frames.clear();
         }
     }
 
@@ -78,7 +78,7 @@ impl Renderer {
             Some(frame) => self.retired.push((frame, Retired::Mesh(mesh))),
             None => self.meshes.remove(mesh),
         }
-        self.pick_frame = None;
+        self.pick_frames.clear();
     }
 
     pub fn retire_material(&mut self, material: Material) {
@@ -86,7 +86,7 @@ impl Renderer {
             Some(frame) => self.retired.push((frame, Retired::Material(material))),
             None => self.materials.remove(material),
         }
-        self.pick_frame = None;
+        self.pick_frames.clear();
     }
 
     pub(super) fn settle_memory(&mut self) {
@@ -229,17 +229,17 @@ impl Renderer {
     }
 
     pub fn material(&mut self, desc: MaterialDesc) -> Material {
-        self.pick_frame = None;
+        self.pick_frames.clear();
         self.materials.add(desc)
     }
 
     pub fn update_material(&mut self, material: Material, desc: MaterialDesc) -> Material {
-        self.pick_frame = None;
+        self.pick_frames.clear();
         self.materials.set(material, desc)
     }
 
     pub fn rebind_material(&mut self, material: Material, desc: MaterialDesc) {
-        self.pick_frame = None;
+        self.pick_frames.clear();
         self.materials.rebind(material, desc);
     }
 
@@ -249,7 +249,7 @@ impl Renderer {
         value: Option<&dome_material::MaterialOverride>,
     ) {
         if self.materials.apply_override(material, value) {
-            self.pick_frame = None;
+            self.pick_frames.clear();
         }
     }
     pub(super) fn scene_depth(&mut self, width: u32, height: u32) -> Texture {

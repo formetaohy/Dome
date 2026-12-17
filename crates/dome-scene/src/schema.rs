@@ -1,5 +1,5 @@
 use crate::component::ReferenceKind;
-use crate::field_schema::{FieldMetadata, FieldType, LengthRange, field_maps};
+use crate::field_schema::{FieldMetadata, FieldRange, FieldType, LengthRange, field_maps};
 use crate::folder::Folder;
 use crate::object::ObjectSpec;
 use crate::scene::FORMAT;
@@ -11,7 +11,7 @@ pub struct EnumDomain {
     pub values: &'static [&'static str],
 }
 
-const ROOT_FIELDS: [FieldMetadata<'static>; 10] = [
+const ROOT_FIELDS: [FieldMetadata<'static>; 11] = [
     FieldMetadata {
         name: "format",
         kind: FieldType::Text,
@@ -92,12 +92,70 @@ const ROOT_FIELDS: [FieldMetadata<'static>; 10] = [
         references: &[],
         allow_empty: false,
     },
+    FieldMetadata {
+        name: "views",
+        kind: FieldType::Object,
+        range: None,
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
 ];
 const REQUIRED: [&str; 5] = ["format", "images", "meshes", "materials", "nodes"];
-const OPTIONAL: [&str; 5] = ["models", "sounds", "environments", "animations", "graphs"];
+const OPTIONAL: [&str; 6] = [
+    "models",
+    "sounds",
+    "environments",
+    "animations",
+    "graphs",
+    "views",
+];
 const NODE_REQUIRED: [&str; 1] = ["id"];
 const OVERRIDE_FIELDS: [&str; 3] = ["node", "path", "value"];
-const SCENE_OBJECTS: [&str; 3] = ["scene.node", "scene.transform", "scene.override"];
+const SCENE_OBJECTS: [&str; 4] = [
+    "scene.node",
+    "scene.transform",
+    "scene.override",
+    "scene.views",
+];
+const VIEWS_FIELDS: [FieldMetadata<'static>; 2] = [
+    FieldMetadata {
+        name: "layout",
+        kind: FieldType::Text,
+        range: None,
+        domain: Some("view_layout"),
+        references: &[],
+        allow_empty: false,
+    },
+    FieldMetadata {
+        name: "separation",
+        kind: FieldType::Number,
+        range: Some(FieldRange::positive()),
+        domain: None,
+        references: &[],
+        allow_empty: false,
+    },
+];
+const VIEWS_REQUIRED: [&str; 1] = ["layout"];
+static VIEW_DOMAINS: &[EnumDomain] = &[EnumDomain {
+    name: "view_layout",
+    values: crate::view::ViewLayout::NAMES,
+}];
+
+fn view_defaults() -> Toml {
+    Toml::object([("layout", Toml::string("single"))])
+}
+
+static VIEWS_SPEC: ObjectSpec = ObjectSpec {
+    fields: &VIEWS_FIELDS,
+    required: &VIEWS_REQUIRED,
+    defaults: view_defaults,
+    domains: VIEW_DOMAINS,
+    format: None,
+    one_of: &[],
+    objects: &[],
+    scene_section: None,
+};
 
 static ROOT_SPEC: ObjectSpec = ObjectSpec {
     fields: &ROOT_FIELDS,
@@ -154,7 +212,13 @@ fn empty_object() -> Toml {
 }
 
 fn section_defaults() -> Toml {
-    Toml::object(OPTIONAL.iter().map(|name| (*name, Toml::array(Vec::new()))))
+    let mut fields = OPTIONAL
+        .iter()
+        .filter(|name| **name != "views")
+        .map(|name| (*name, Toml::array(Vec::new())))
+        .collect::<Vec<_>>();
+    fields.push(("views", view_defaults()));
+    Toml::object(fields)
 }
 
 pub fn described_spec(name: &str, spec: &ObjectSpec) -> Toml {
@@ -287,11 +351,16 @@ pub(crate) fn override_spec() -> &'static ObjectSpec {
     &OVERRIDE_SPEC
 }
 
+pub(crate) fn views_spec() -> &'static ObjectSpec {
+    &VIEWS_SPEC
+}
+
 fn scene_object_spec(name: &str) -> &'static ObjectSpec {
     match name {
         "scene.node" => &NODE_SPEC,
         "scene.transform" => crate::transform::spec(),
         "scene.override" => &OVERRIDE_SPEC,
+        "scene.views" => &VIEWS_SPEC,
         _ => panic!("the scene schema holds no object {name}"),
     }
 }
@@ -352,6 +421,7 @@ pub fn scene_objects() -> Vec<Toml> {
         described_spec("scene.node", &NODE_SPEC),
         described_spec("scene.transform", crate::transform::spec()),
         described_spec("scene.override", &OVERRIDE_SPEC),
+        described_spec("scene.views", &VIEWS_SPEC),
     ]
 }
 
@@ -415,8 +485,15 @@ mod tests {
                 .collect::<Vec<_>>(),
             OPTIONAL
         );
-        for (_, value) in defaults {
-            assert!(value.array_items("a default").unwrap().is_empty());
+        for (name, value) in defaults {
+            if name == "views" {
+                let views = value.object_fields("the views default").unwrap();
+                assert_eq!(views.len(), 1);
+                assert_eq!(views[0].0, "layout");
+                assert_eq!(views[0].1.clone().string_value("layout").unwrap(), "single",);
+            } else {
+                assert!(value.array_items("a default").unwrap().is_empty());
+            }
         }
         assert_eq!(list(field(&prefab, "objects")), SCENE_OBJECTS);
     }
@@ -472,6 +549,29 @@ mod tests {
             .object_fields("transform defaults")
             .unwrap();
         assert_eq!(defaults.len(), 3);
+        let views = fields(objects[3].clone());
+        assert_eq!(
+            list(field(&views, "fields")),
+            VIEWS_REQUIRED
+                .iter()
+                .copied()
+                .chain(["separation"])
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(list(field(&views, "required_fields")), VIEWS_REQUIRED);
+        let defaults = field(&views, "defaults")
+            .object_fields("views defaults")
+            .unwrap();
+        assert_eq!(defaults.len(), 1);
+        assert_eq!(
+            defaults[0].1.clone().string_value("layout").unwrap(),
+            "single"
+        );
+        let domains = field(&views, "enums").object_fields("views enums").unwrap();
+        assert_eq!(
+            domains[0].1.clone().string_value("kind").unwrap(),
+            "view_layout"
+        );
     }
 
     #[test]

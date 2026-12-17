@@ -1,5 +1,6 @@
 use crate::failure::Failure;
 use crate::validate::DetailSort;
+use dome_app::ViewLayout;
 use dome_scene::{
     EnumDomain, FieldMetadata, FieldRange, FieldType, LengthRange, ObjectSpec, described_spec,
     field_maps,
@@ -18,28 +19,30 @@ pub(crate) enum ValueKind {
     Text,
     Folder,
     File,
+    Number,
     U8,
     U32,
     U64,
 }
 
 impl ValueKind {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Switch,
         Self::Text,
         Self::Folder,
         Self::File,
+        Self::Number,
         Self::U8,
         Self::U32,
         Self::U64,
     ];
     const NAMES: &'static [&'static str] = &Self::names();
 
-    const fn names() -> [&'static str; 7] {
+    const fn names() -> [&'static str; 8] {
         let all = Self::ALL;
-        let mut names = [""; 7];
+        let mut names = [""; 8];
         let mut index = 0;
-        while index < 7 {
+        while index < 8 {
             names[index] = all[index].name();
             index += 1;
         }
@@ -52,6 +55,7 @@ impl ValueKind {
             Self::Text => "text",
             Self::Folder => "folder",
             Self::File => "file",
+            Self::Number => "number",
             Self::U8 => "u8",
             Self::U32 => "u32",
             Self::U64 => "u64",
@@ -64,6 +68,7 @@ impl ValueKind {
             Self::Text => Some("<text>"),
             Self::Folder => Some("<folder>"),
             Self::File => Some("<file>"),
+            Self::Number => Some("<number>"),
             Self::U8 | Self::U32 | Self::U64 => Some("<count>"),
         }
     }
@@ -126,6 +131,9 @@ const PLAY_FLAGS: &[FlagSpec] = &[
     FlagSpec::new("--shadow-grace", ValueKind::U8),
     FlagSpec::new("--cascade-grace", ValueKind::U8),
     FlagSpec::new("--point-grace", ValueKind::U8),
+    FlagSpec::new("--split-columns", ValueKind::Switch),
+    FlagSpec::new("--split-rows", ValueKind::Switch),
+    FlagSpec::new("--stereo", ValueKind::Number),
 ];
 
 const HEADLESS_FLAGS: &[FlagSpec] = &[
@@ -143,12 +151,21 @@ const HEADLESS_FLAGS: &[FlagSpec] = &[
     FlagSpec::with_default("--width", ValueKind::U32, DEFAULT_WIDTH as u64),
     FlagSpec::with_default("--height", ValueKind::U32, DEFAULT_HEIGHT as u64),
     FlagSpec::new("--realtime", ValueKind::Switch),
+    FlagSpec::new("--split-columns", ValueKind::Switch),
+    FlagSpec::new("--split-rows", ValueKind::Switch),
+    FlagSpec::new("--stereo", ValueKind::Number),
 ];
 
 const VALIDATE_CHOICES: &[ChoiceSpec] = &[ChoiceSpec {
     name: "sort",
     flags: &["--by-path", "--by-kind"],
     default: Some("size"),
+}];
+
+const VIEW_CHOICES: &[ChoiceSpec] = &[ChoiceSpec {
+    name: "views",
+    flags: &["--split-columns", "--split-rows", "--stereo"],
+    default: None,
 }];
 
 pub(crate) const COMMANDS: &[CommandSpec] = &[
@@ -197,7 +214,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         flags: PLAY_FLAGS,
         required_unless: &[],
         conflicts: &[],
-        choices: &[],
+        choices: VIEW_CHOICES,
     },
     CommandSpec {
         name: "headless",
@@ -208,7 +225,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         flags: HEADLESS_FLAGS,
         required_unless: &[("--frames", "--replay")],
         conflicts: &[("--record", "--replay"), ("--replay", "--frames")],
-        choices: &[],
+        choices: VIEW_CHOICES,
     },
     CommandSpec {
         name: "validate",
@@ -530,6 +547,7 @@ pub(crate) struct PlayFlags {
     pub(crate) shadow_grace: Option<u8>,
     pub(crate) cascade_grace: Option<u8>,
     pub(crate) point_grace: Option<u8>,
+    pub(crate) views: Option<ViewLayout>,
 }
 
 pub(crate) struct Capture {
@@ -552,11 +570,13 @@ pub(crate) struct HeadlessCommand {
     pub(crate) replay: Option<PathBuf>,
     pub(crate) writes: Option<PathBuf>,
     pub(crate) observe: Option<PathBuf>,
+    pub(crate) views: Option<ViewLayout>,
 }
 
 enum FlagValue {
     Switch,
     Text(String),
+    Number(f32),
     U8(u8),
     U32(u32),
     U64(u64),
@@ -576,6 +596,14 @@ impl Parsed {
         match self.flags.get(name) {
             Some(FlagValue::Text(value)) => Some(value),
             Some(_) => panic!("the flag {name} holds no text"),
+            None => None,
+        }
+    }
+
+    fn number(&self, name: &str) -> Option<f32> {
+        match self.flags.get(name) {
+            Some(FlagValue::Number(value)) => Some(*value),
+            Some(_) => panic!("the flag {name} holds no number"),
             None => None,
         }
     }
@@ -621,7 +649,7 @@ pub(crate) fn parse(mut items: impl Iterator<Item = String>) -> Result<Command, 
         "build" => Ok(Command::Build {
             root: PathBuf::from(&parsed.positionals[0]),
         }),
-        "play" => Ok(Command::Play(play_flags(&parsed))),
+        "play" => Ok(Command::Play(play_flags(&parsed)?)),
         "headless" => Ok(Command::Headless(headless_command(&parsed)?)),
         "validate" => {
             let choice = spec
@@ -646,15 +674,34 @@ pub(crate) fn parse(mut items: impl Iterator<Item = String>) -> Result<Command, 
     }
 }
 
-fn play_flags(parsed: &Parsed) -> PlayFlags {
-    PlayFlags {
+fn view_layout(parsed: &Parsed) -> Result<Option<ViewLayout>, Failure> {
+    if parsed.has("--split-columns") {
+        return Ok(Some(ViewLayout::Columns));
+    }
+    if parsed.has("--split-rows") {
+        return Ok(Some(ViewLayout::Rows));
+    }
+    if let Some(separation) = parsed.number("--stereo") {
+        if !separation.is_finite() || separation <= 0.0 {
+            return Err(Failure::Usage(format!(
+                "--stereo holds {separation}, which separates no eyes",
+            )));
+        }
+        return Ok(Some(ViewLayout::Stereo { separation }));
+    }
+    Ok(None)
+}
+
+fn play_flags(parsed: &Parsed) -> Result<PlayFlags, Failure> {
+    Ok(PlayFlags {
         root: PathBuf::from(&parsed.positionals[0]),
         debug: parsed.has("--debug"),
         stats: parsed.has("--stats"),
         shadow_grace: parsed.u8("--shadow-grace"),
         cascade_grace: parsed.u8("--cascade-grace"),
         point_grace: parsed.u8("--point-grace"),
-    }
+        views: view_layout(parsed)?,
+    })
 }
 
 fn headless_command(parsed: &Parsed) -> Result<HeadlessCommand, Failure> {
@@ -688,6 +735,7 @@ fn headless_command(parsed: &Parsed) -> Result<HeadlessCommand, Failure> {
         replay,
         writes: parsed.text("--write").map(PathBuf::from),
         observe: parsed.text("--observe").map(PathBuf::from),
+        views: view_layout(parsed)?,
     })
 }
 
@@ -714,6 +762,16 @@ fn parse_spec(
             let held = match flag.kind {
                 ValueKind::Switch => unreachable!("a switch flag consumes no value"),
                 ValueKind::Text | ValueKind::Folder | ValueKind::File => FlagValue::Text(value),
+                ValueKind::Number => {
+                    let number = value.parse::<f32>().ok().filter(|held| held.is_finite());
+                    let number = number.ok_or_else(|| {
+                        Failure::Usage(format!(
+                            "{} holds {value}, which is no finite number",
+                            flag.name,
+                        ))
+                    })?;
+                    FlagValue::Number(number)
+                }
                 ValueKind::U8 => FlagValue::U8(value.parse::<u8>().map_err(|_| {
                     Failure::Usage(format!(
                         "{} holds {value}, which is no whole number",
@@ -769,7 +827,7 @@ fn parse_spec(
                 ValueKind::Switch => {
                     panic!("the switch flag {} holds no default", flag.name)
                 }
-                ValueKind::Text | ValueKind::Folder | ValueKind::File => {
+                ValueKind::Text | ValueKind::Folder | ValueKind::File | ValueKind::Number => {
                     panic!(
                         "the flag {} of a text kind holds no numeric default",
                         flag.name
@@ -904,6 +962,32 @@ mod tests {
         assert!(parse(args(&["validate", "proj", "--by-path", "--by-kind"])).is_err());
         assert!(parse(args(&["validate", "proj", "--by-size"])).is_err());
         assert!(parse(args(&["validate"])).is_err());
+    }
+
+    #[test]
+    fn play_and_headless_flags_read_view_layouts() {
+        let held = flags(args(&["proj", "--split-columns"])).unwrap();
+        assert_eq!(held.views, Some(ViewLayout::Columns));
+        let held = flags(args(&["proj", "--split-rows"])).unwrap();
+        assert_eq!(held.views, Some(ViewLayout::Rows));
+        let held = flags(args(&["proj", "--stereo", "0.064"])).unwrap();
+        assert!(matches!(
+            held.views,
+            Some(ViewLayout::Stereo { separation }) if (separation - 0.064).abs() < 1e-6,
+        ));
+        let held = flags(args(&["proj"])).unwrap();
+        assert_eq!(held.views, None);
+        assert!(flags(args(&["proj", "--stereo", "0"])).is_err());
+        assert!(flags(args(&["proj", "--stereo", "-0.1"])).is_err());
+        assert!(flags(args(&["proj", "--stereo", "nan"])).is_err());
+        assert!(flags(args(&["proj", "--stereo"])).is_err());
+        assert!(flags(args(&["proj", "--split-columns", "--split-rows"])).is_err());
+        assert!(flags(args(&["proj", "--split-columns", "--stereo", "0.064"])).is_err());
+        let held = headless_flags(args(&["proj", "--frames", "1", "--stereo", "0.1"])).unwrap();
+        assert!(matches!(
+            held.views,
+            Some(ViewLayout::Stereo { separation }) if (separation - 0.1).abs() < 1e-6,
+        ));
     }
 
     #[test]

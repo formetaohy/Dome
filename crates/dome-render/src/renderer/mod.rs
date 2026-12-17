@@ -177,6 +177,7 @@ pub struct RenderView<'a> {
     pub camera: Option<Entity>,
     pub light: Option<Entity>,
     pub environment: Option<Entity>,
+    pub offset: Vec3,
 }
 
 impl<'a> RenderView<'a> {
@@ -187,7 +188,13 @@ impl<'a> RenderView<'a> {
             camera: None,
             light: None,
             environment: None,
+            offset: Vec3::ZERO,
         }
+    }
+
+    pub fn offset(mut self, offset: Vec3) -> Self {
+        self.offset = offset;
+        self
     }
 
     pub fn rect(mut self, rect: ViewRect) -> Self {
@@ -312,9 +319,9 @@ pub struct Renderer {
     line_group: Option<BindGroup>,
     line_vertices: u32,
     picker: Picker,
-    pick_frame: Option<PickFrame>,
+    pick_frames: Vec<PickFrame>,
     pick_result: Option<Pick>,
-    pick_queued: Option<Vec2>,
+    pick_queued: Option<(usize, Vec2)>,
     point_slot: PointSlot,
     light_cache: scene::LightCache,
     transparency: Transparency,
@@ -480,10 +487,26 @@ impl Renderer {
         let blended = collection.depth_batches < collection.batches.len() as u32;
         let empty = collection.total == 0;
         if collection.total == 0 {
-            self.picker.stage(&[], &[]);
+            self.picker.stage(&[], &[], 0, 0);
         } else {
-            self.picker.stage(collection.batches, collection.entities);
+            self.picker.stage(
+                collection.batches,
+                collection.entities,
+                collection.slots,
+                collection.batch_records.len() as u32,
+            );
         }
+        self.pick_frames.clear();
+        self.pick_frames.extend(plans.iter().map(|plan| PickFrame {
+            clip: plan.cluster.clip,
+            rect: plan.rect,
+            eye: plan.eye,
+            forward: plan.forward,
+            camera: plan.camera,
+            vertical: plan.vertical,
+            palette_base: self.palettes.base(),
+            frame: drawn as u32,
+        }));
         self.graph.build(empty, blended);
         self.graph.compile();
         let mut submission = Submission::new(&self.device, "dome frame");
@@ -534,13 +557,6 @@ impl Renderer {
             } = recorded;
             self.cluster_range_capacity = cluster_bytes;
             let depth = self.scene_depth(plan.width, plan.height);
-            self.pick_frame = Some(PickFrame {
-                clip: plan.view.clip,
-                palette_base: self.palettes.base(),
-                width: plan.target.width(),
-                height: plan.target.height(),
-                frame: drawn as u32,
-            });
             let probe = if at == 0 { probe.take() } else { None };
             let mut frame = ChannelFrame {
                 clear,
@@ -751,6 +767,19 @@ mod tests {
             .expect("a pixel spans four bytes")
     }
 
+    fn wait_pick(gpu: &Gpu, renderer: &mut Renderer, view: usize, point: Vec2) -> Pick {
+        renderer.pick(view, point);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            gpu.poll_events();
+            if let Some(result) = renderer.take_pick() {
+                return result;
+            }
+            assert!(Instant::now() < deadline, "a pick answers");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     #[test]
     fn single_and_multi_view_frames_render_without_validation_faults() {
         let Some(gpu) = device() else {
@@ -902,5 +931,102 @@ mod tests {
         assert_ne!(pixel(&environments, 64, 16, 16), [0, 0, 0, 255]);
         assert_ne!(pixel(&environments, 64, 48, 16), [0, 0, 0, 255]);
         renderer.wait();
+    }
+
+    #[test]
+    fn multi_view_frames_pick_within_each_view() {
+        let Some(gpu) = device() else {
+            return;
+        };
+        let device = gpu.device();
+        let mut renderer = Renderer::new(&gpu, TextureFormat::Rgba8Unorm)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        let mut world = World::new();
+        let forward = camera(&mut world, Vec3::new(0.0, 0.0, 1.5));
+        let backward = world.spawn();
+        world.insert(
+            backward,
+            WorldTransform(
+                Mat4::from_translation(Vec3::new(0.0, 0.0, 1.5))
+                    * Mat4::from_quat(dome_math::Quat::from_rotation_y(std::f32::consts::PI)),
+            ),
+        );
+        world.insert(backward, Camera::new(1.0, 0.1, 100.0));
+        let light = world.spawn();
+        world.insert(light, WorldTransform(Mat4::IDENTITY));
+        world.insert(
+            light,
+            DirectionalLight {
+                color: Vec3::ONE,
+                intensity: 1.0,
+                shadow_distance: 100.0,
+            },
+        );
+        let vertices = [
+            Vertex {
+                position: [-0.6, -0.6, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.0, 0.0],
+                uv1: [0.0, 0.0],
+                color: [1.0; 4],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                position: [0.6, -0.6, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [1.0, 0.0],
+                uv1: [0.0, 0.0],
+                color: [1.0; 4],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                position: [0.0, 0.6, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.5, 1.0],
+                uv1: [0.0, 0.0],
+                color: [1.0; 4],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+        ];
+        let cooked = crate::CookedMesh::cook(&vertices, &[0, 1, 2], None, &[], [0.0; 4]);
+        let mesh = renderer
+            .upload_mesh(&cooked)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        renderer.progress_mesh_uploads(u64::MAX);
+        let material =
+            renderer.material(crate::MaterialDesc::new(Vec3::new(0.8, 0.2, 0.2)).unlit(true));
+        let object = world.spawn();
+        world.insert(object, WorldTransform(Mat4::IDENTITY));
+        world.insert(
+            object,
+            MeshInstance {
+                mesh,
+                material,
+                tint: Vec3::ONE,
+            },
+        );
+        let output = target(device, 64, 32);
+        let views = vec![
+            RenderView::new(Target::Texture(&output))
+                .camera(forward)
+                .rect(ViewRect::new(0, 0, 32, 32)),
+            RenderView::new(Target::Texture(&output))
+                .camera(backward)
+                .rect(ViewRect::new(32, 0, 32, 32)),
+        ];
+        renderer.render_views(&mut world, views, [0.25, 0.5, 0.75, 1.0], None);
+        renderer.wait();
+        assert_eq!(
+            wait_pick(&gpu, &mut renderer, 0, Vec2::new(16.0, 16.0)),
+            Pick::Hit(object),
+        );
+        assert_eq!(
+            wait_pick(&gpu, &mut renderer, 1, Vec2::new(48.0, 16.0)),
+            Pick::Miss,
+        );
+        assert_eq!(
+            wait_pick(&gpu, &mut renderer, 0, Vec2::new(1.0, 1.0)),
+            Pick::Miss,
+        );
     }
 }

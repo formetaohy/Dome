@@ -14,7 +14,7 @@ use crate::sound::SoundEntry;
 use crate::table::Table;
 use crate::value::Value;
 use dome_animation::Parameter;
-use dome_ecs::StateHasher;
+use dome_ecs::{State, StateHasher};
 use dome_material::{FACTORS, FactorValue, TextureSlot};
 use dome_render::Vertex;
 use dome_render::environment::Atmosphere;
@@ -31,6 +31,7 @@ impl Scene {
                 .map(|path| path.to_string_lossy().into_owned()),
         );
         self.owners.feed_state(state);
+        self.views.feed_state(state);
         feed_table(state, self.images.as_ref(), feed_image);
         feed_table(state, self.meshes.as_ref(), feed_mesh);
         feed_table(state, self.materials.as_ref(), feed_material);
@@ -606,6 +607,27 @@ mod tests {
         child.parent = Some(String::from("a"));
         scene.replace_nodes(vec![node, child]);
         assert_ne!(base, digest(&scene), "node transform");
+        let mut scene = sample();
+        scene.views = crate::ViewLayout::Columns;
+        assert_ne!(base, digest(&scene), "views layout");
+        let mut scene = sample();
+        scene.views = crate::ViewLayout::Stereo { separation: 0.064 };
+        assert_ne!(base, digest(&scene), "stereo separation");
+        let mut scene = sample();
+        scene.views = crate::ViewLayout::Stereo { separation: 0.032 };
+        assert_ne!(
+            digest(&sample_with_views(crate::ViewLayout::Stereo {
+                separation: 0.064
+            })),
+            digest(&scene),
+            "stereo separation value"
+        );
+    }
+
+    fn sample_with_views(views: crate::ViewLayout) -> Scene {
+        let mut scene = sample();
+        scene.views = views;
+        scene
     }
 
     #[test]

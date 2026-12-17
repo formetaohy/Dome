@@ -15,11 +15,16 @@ const VISUAL: [ReferenceKind; 8] = [
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Changed {
     entries: BTreeMap<ReferenceKind, BTreeSet<String>>,
+    pub(crate) views: bool,
 }
 
 impl Changed {
     pub fn none() -> Self {
         Self::default()
+    }
+
+    pub fn views(&self) -> bool {
+        self.views
     }
 
     pub fn insert(&mut self, kind: ReferenceKind, id: &str) {
@@ -30,7 +35,7 @@ impl Changed {
     }
 
     pub fn any(&self) -> bool {
-        self.entries.values().any(|ids| !ids.is_empty())
+        self.views || self.entries.values().any(|ids| !ids.is_empty())
     }
 
     pub fn holds(&self, kind: ReferenceKind) -> bool {
@@ -60,6 +65,7 @@ impl Changed {
     }
 
     pub fn extend(&mut self, other: &Changed) {
+        self.views |= other.views;
         for (kind, ids) in &other.entries {
             let held = self.entries.entry(*kind).or_default();
             for id in ids {

@@ -41,6 +41,7 @@ pub struct Scene {
     pub(crate) animations: Arc<Table<AnimationEntry>>,
     pub(crate) graphs: Arc<Table<GraphEntry>>,
     pub(crate) nodes: Nodes,
+    pub(crate) views: crate::view::ViewLayout,
 }
 
 impl fmt::Debug for Scene {
@@ -61,6 +62,7 @@ impl fmt::Debug for Scene {
             .field("animations", &self.animations)
             .field("graphs", &self.graphs)
             .field("nodes", &self.nodes)
+            .field("views", &self.views)
             .finish()
     }
 }
@@ -81,6 +83,7 @@ impl PartialEq for Scene {
             && shared(&self.animations, &other.animations)
             && shared(&self.graphs, &other.graphs)
             && self.nodes == other.nodes
+            && self.views == other.views
     }
 }
 
@@ -103,6 +106,7 @@ impl Scene {
             animations: Arc::new(Table::new()),
             graphs: Arc::new(Table::new()),
             nodes: Nodes::new(),
+            views: crate::view::ViewLayout::Single,
         }
     }
 
@@ -224,6 +228,10 @@ impl Scene {
 
     pub fn environments(&self) -> &[EnvironmentEntry] {
         self.environments.entries()
+    }
+
+    pub fn views(&self) -> crate::view::ViewLayout {
+        self.views
     }
 
     pub fn node_index(&self, id: &str) -> Option<usize> {

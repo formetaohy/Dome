@@ -42,6 +42,7 @@ pub(super) fn output_plan(
 
 pub(super) struct ViewPlan {
     pub(super) target: Texture,
+    pub(super) rect: ViewRect,
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) camera: Camera,
@@ -116,6 +117,11 @@ pub(super) fn plan_views(
         let height = rect.height;
         let aspect = width as f32 / height as f32;
         let (camera, transform) = camera_for(world, phase, view.camera);
+        let transform = if view.offset == Vec3::ZERO {
+            transform
+        } else {
+            transform * Mat4::from_translation(view.offset)
+        };
         let (light, light_transform) = light_for(world, phase, view.light);
         let (environment, environment_transform) =
             match environment_for(world, phase, view.environment) {
@@ -154,6 +160,7 @@ pub(super) fn plan_views(
         };
         plans.push(ViewPlan {
             target,
+            rect,
             width,
             height,
             camera,

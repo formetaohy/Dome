@@ -79,6 +79,50 @@ impl Access {
         self
     }
 
+    pub fn merge(mut self, other: &Self) -> Self {
+        self.exclusive |= other.exclusive;
+        self.component_reads.extend(&other.component_reads);
+        self.component_writes.extend(&other.component_writes);
+        self.resource_reads.extend(&other.resource_reads);
+        self.resource_writes.extend(&other.resource_writes);
+        self.factories.extend(
+            other
+                .factories
+                .iter()
+                .map(|(key, factory)| (*key, *factory)),
+        );
+        self.write_world |= other.write_world;
+        self
+    }
+
+    pub fn covers(&self, other: &Self) -> bool {
+        if self.exclusive {
+            return true;
+        }
+        if other.exclusive {
+            return false;
+        }
+        if other.write_world && !self.write_world {
+            return false;
+        }
+        other
+            .component_reads
+            .iter()
+            .all(|key| self.allows_read_component(*key))
+            && other
+                .component_writes
+                .iter()
+                .all(|key| self.allows_write_component(*key))
+            && other
+                .resource_reads
+                .iter()
+                .all(|key| self.allows_read_resource(*key))
+            && other
+                .resource_writes
+                .iter()
+                .all(|key| self.allows_write_resource(*key))
+    }
+
     pub fn is_exclusive(&self) -> bool {
         self.exclusive
     }

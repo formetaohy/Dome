@@ -78,6 +78,20 @@ impl SceneComponent for AnimationRef {
 
     const ACCESS: &'static [crate::component::FieldAccess<Self>] = ACCESS;
 
+    fn world_access(access: dome_ecs::Access) -> dome_ecs::Access {
+        access
+            .write_world()
+            .declare_component_write::<AnimationMachine>()
+            .declare_component_write::<LocalTransform>()
+            .declare_component_write::<dome_ecs::WorldTransform>()
+            .declare_component_write::<dome_ecs::EffectiveHidden>()
+            .declare_component_write::<dome_ecs::PreviousTransform>()
+            .read_component::<AuthoredTransform>()
+            .read_component::<dome_ecs::Parent>()
+            .read_component::<dome_ecs::Hidden>()
+            .read_resource::<GraphLibrary>()
+    }
+
     fn dynamic_read(&self, field: &str) -> Option<Value> {
         let name = field.strip_prefix("parameter.")?;
         self.parameters().get(name).map(|value| value_of(*value))

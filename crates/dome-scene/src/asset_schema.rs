@@ -14,7 +14,7 @@ const IMAGE_REF: &[ReferenceKind] = &[ReferenceKind::Image];
 const ANIMATION_REF: &[ReferenceKind] = &[ReferenceKind::Animation];
 const ANIMATION_TARGET_REFS: &[ReferenceKind] = &[ReferenceKind::Node, ReferenceKind::Material];
 
-static ENUM_DOMAINS: [EnumDomain; 7] = [
+static ENUM_DOMAINS: [EnumDomain; 8] = [
     EnumDomain {
         name: "filter_mode",
         values: crate::image::FILTER_NAMES,
@@ -42,6 +42,10 @@ static ENUM_DOMAINS: [EnumDomain; 7] = [
     EnumDomain {
         name: "comparison",
         values: dome_animation::Comparison::NAMES,
+    },
+    EnumDomain {
+        name: "view_layout",
+        values: crate::view::ViewLayout::NAMES,
     },
 ];
 

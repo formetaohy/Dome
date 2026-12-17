@@ -6,7 +6,6 @@ use crate::install::NodeMap;
 use crate::registry::Registry;
 use crate::snapshot::SnapshotAssets;
 use dome_animation::AnimationMachine;
-use dome_audio::{AudioBus, AudioCompressor, AudioFilter, AudioListener, AudioReverb, AudioSource};
 use dome_ecs::{
     Access, AuthoredTransform, EffectiveHidden, Entity, EntityRef, Hidden, LocalTransform,
     MorphWeights, Parent, PreviousTransform, World, WorldTransform, WorldView, propagate,
@@ -14,11 +13,6 @@ use dome_ecs::{
 };
 use dome_material::MaterialOverride;
 use dome_math::Transform;
-use dome_physics::{Character, Collider, Joint, RigidBody};
-use dome_render::{
-    Camera, CaptureProbe, DirectionalLight, Environment, MaterialBinding, MeshInstance, PointLight,
-    Skin, SkinAnchor, SpotLight,
-};
 use dome_scene::Changed;
 use dome_scene::Node;
 use dome_scene::Scene;
@@ -67,43 +61,29 @@ impl SceneSync {
     }
 
     pub fn access(&self) -> Access {
-        Access::new()
+        let base = Access::new()
             .write_world()
             .declare_component_write::<SceneNode>()
             .declare_component_write::<AuthoredTransform>()
             .declare_component_write::<LocalTransform>()
+            .read_component::<Parent>()
+            .read_component::<Hidden>()
             .declare_component_write::<WorldTransform>()
-            .declare_component_write::<PreviousTransform>()
             .declare_component_write::<EffectiveHidden>()
-            .declare_component_write::<Hidden>()
-            .declare_component_write::<Parent>()
+            .declare_component_write::<PreviousTransform>()
             .declare_component_write::<AnimationMachine>()
-            .declare_component_write::<MeshInstance>()
-            .declare_component_write::<MaterialBinding>()
-            .declare_component_write::<MaterialOverride>()
             .declare_component_write::<MorphWeights>()
-            .declare_component_write::<Camera>()
-            .declare_component_write::<DirectionalLight>()
-            .declare_component_write::<PointLight>()
-            .declare_component_write::<SpotLight>()
-            .declare_component_write::<Environment>()
-            .declare_component_write::<CaptureProbe>()
-            .declare_component_write::<Skin>()
-            .declare_component_write::<SkinAnchor>()
-            .declare_component_write::<RigidBody>()
-            .declare_component_write::<Collider>()
-            .declare_component_write::<Character>()
-            .declare_component_write::<Joint>()
-            .declare_component_write::<AudioSource>()
-            .declare_component_write::<AudioListener>()
-            .declare_component_write::<AudioBus>()
-            .declare_component_write::<AudioFilter>()
-            .declare_component_write::<AudioCompressor>()
-            .declare_component_write::<AudioReverb>()
+            .declare_component_write::<dome_ecs::ColorOverride>()
+            .declare_component_write::<dome_ecs::IntensityOverride>()
+            .declare_component_write::<dome_ecs::RangeOverride>()
+            .declare_component_write::<dome_ecs::SpotInnerOverride>()
+            .declare_component_write::<dome_ecs::SpotOuterOverride>()
+            .declare_component_write::<MaterialOverride>()
             .write_resource::<NodeMap>()
             .write_resource::<AnimationLibrary>()
             .write_resource::<GraphLibrary>()
-            .write_resource::<dome_render::SceneDamage>()
+            .write_resource::<dome_render::SceneDamage>();
+        base.merge(&self.registry.access())
     }
 
     pub fn entities(&self) -> Arc<[Entity]> {
@@ -415,10 +395,11 @@ impl SceneSync {
             commands.insert(token, AuthoredTransform(Transform::IDENTITY));
             material_refs.push((id.clone(), EntityRef::Deferred(token)));
         }
+        let registry_access = Access::new().write_world().merge(&registry.access());
         for (entity, _) in &obsolete_nodes {
             let registry = Arc::clone(&registry);
             let entity = *entity;
-            commands.execute(move |world, _| {
+            commands.run(registry_access.clone(), move |world, _| {
                 retire(&registry, world, entity);
                 world.despawn(entity);
             });
@@ -427,7 +408,8 @@ impl SceneSync {
             let scene = Arc::clone(scene);
             let entities = entities_refs.clone();
             let materials = material_refs.clone();
-            commands.execute(move |world, resolver| {
+            let access = Access::new().write_world().write_resource::<NodeMap>();
+            commands.run(access, move |world, resolver| {
                 let entities: Vec<Entity> = entities
                     .iter()
                     .map(|entity| resolver.resolve(*entity))
@@ -447,7 +429,12 @@ impl SceneSync {
             let scene = Arc::clone(scene);
             let snapshot = Arc::clone(&snapshot_assets);
             let changed = changed.clone();
-            commands.execute(move |world, _| {
+            let access = Access::new()
+                .write_world()
+                .write_resource::<AnimationLibrary>()
+                .write_resource::<GraphLibrary>()
+                .read_resource::<NodeMap>();
+            commands.run(access, move |world, _| {
                 let nodes = world
                     .resource::<NodeMap>()
                     .expect("a scene installs the node map its libraries read")
@@ -469,11 +456,15 @@ impl SceneSync {
             });
         }
         for (index, name, action, _) in plan {
+            let registration = registry
+                .registration(name)
+                .expect("a scene component stays in its registry");
+            let access = registration.access.clone();
             let registry = Arc::clone(&registry);
             let scene = Arc::clone(scene);
             let snapshot = Arc::clone(&snapshot_assets);
             let entity = entities_refs[index];
-            commands.execute(move |world, resolver| {
+            commands.run(access, move |world, resolver| {
                 let entity = resolver.resolve(entity);
                 let node = &scene.nodes()[index];
                 match action {
@@ -517,7 +508,10 @@ impl SceneSync {
         let scene = Arc::clone(scene);
         let entities = entities_refs;
         let materials = material_refs;
-        commands.execute(move |world, resolver| {
+        let access = dome_animation::access()
+            .merge(&dome_ecs::propagation_access())
+            .merge(&Access::new().write_resource::<dome_render::SceneDamage>());
+        commands.run(access, move |world, resolver| {
             let resolved_entities = entities
                 .iter()
                 .map(|entity| resolver.resolve(*entity))
@@ -627,7 +621,13 @@ impl<'a> Visual<'a> {
 mod tests {
     use super::*;
     use crate::Registry;
-    use dome_ecs::{LocalTransform, StateHasher, WorldTransform};
+    use crate::component::SceneComponent;
+    use dome_ecs::{LocalTransform, Schedule, StateHasher, WorldTransform};
+    use dome_scene::{
+        ComponentField, ComponentSpec, Effect, FieldRange, ObjectFields, Reach, Schema, Value,
+    };
+    use dome_toml::Toml;
+    use std::sync::Arc;
 
     struct EmptyAssets;
 
@@ -718,5 +718,153 @@ mod tests {
         });
         assert_eq!(digest(&direct), digest(&shared));
         assert_eq!(shared_sync.id("child"), direct_sync.id("child"));
+    }
+
+    static STAMP_SPEC: ComponentSpec = ComponentSpec {
+        name: "stamp",
+        required: false,
+        objects: &[],
+        domains: &[],
+        fields: &[ComponentField::required("value").whole(FieldRange::non_negative())],
+        runtime_fields: &[],
+        observed_fields: &["value"],
+        observed_derived: &[],
+        observed_conditions: &[],
+        reach: Reach::None,
+    };
+
+    static STAMP_ACCESS: &[crate::component::FieldAccess<Stamp>] =
+        &[crate::component::FieldAccess {
+            name: "value",
+            read: |held: &Stamp| Some(Value::Number(held.value as f32)),
+            write: Some(|held: &mut Stamp, axis, value| {
+                dome_scene::field::no_axis(axis, "the stamp value")?;
+                held.value = value.number()? as u32;
+                Ok(Effect::Value)
+            }),
+        }];
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct Stamp {
+        value: u32,
+    }
+
+    impl dome_ecs::State for Stamp {
+        fn feed_state(&self, state: &mut StateHasher) {
+            state.feed_u32(self.value);
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct StampValue(u32);
+
+    impl dome_ecs::State for StampValue {
+        fn feed_state(&self, state: &mut StateHasher) {
+            state.feed_u32(self.0);
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct Other;
+
+    impl dome_ecs::State for Other {
+        fn feed_state(&self, _state: &mut StateHasher) {}
+    }
+
+    impl SceneComponent for Stamp {
+        const SPEC: &'static ComponentSpec = &STAMP_SPEC;
+        const ACCESS: &'static [crate::component::FieldAccess<Self>] = STAMP_ACCESS;
+
+        fn world_access(access: dome_ecs::Access) -> dome_ecs::Access {
+            access.write_world().declare_component_write::<StampValue>()
+        }
+
+        fn install(
+            &self,
+            _scene: &Scene,
+            _node: &str,
+            world: &mut World,
+            entity: Entity,
+            _assets: &dyn Assets,
+        ) {
+            world.insert(entity, StampValue(self.value));
+        }
+
+        fn create(_scene: &Scene) -> Result<Self, String> {
+            Ok(Self { value: 0 })
+        }
+
+        fn from_toml(value: Toml, what: &str) -> Result<Self, String> {
+            let mut fields = ObjectFields::of_component(&STAMP_SPEC, value, what)?;
+            let value = fields.take_whole("value")? as u32;
+            fields.done()?;
+            Ok(Self { value })
+        }
+
+        fn observe(world: &World, entity: Entity) -> Option<Self> {
+            world
+                .get::<StampValue>(entity)
+                .map(|held| Self { value: held.0 })
+        }
+
+        fn remove(world: &mut World, entity: Entity) {
+            world.remove::<StampValue>(entity);
+        }
+    }
+
+    fn stamped_scene() -> Arc<Scene> {
+        let mut registry = Registry::new();
+        registry.register::<Stamp>();
+        let schema: Arc<dyn Schema> = Arc::new(registry);
+        Arc::new(
+            Scene::parse(
+                "format = \"dome_prefab\"\nimages = []\nmeshes = []\nmaterials = []\n[[nodes]]\nid = \"hero\"\nstamp = { value = 1 }\n",
+                ".",
+                "the stamped scene",
+                schema,
+            )
+            .expect("the stamped scene parses"),
+        )
+    }
+
+    #[test]
+    fn custom_component_access_drives_sync_conflicts_and_commands() {
+        let mut registry = Registry::new();
+        registry.register::<Stamp>();
+        let registry = Arc::new(registry);
+        let sync = Arc::new(SceneSync::new(Arc::clone(&registry)));
+        let scene = stamped_scene();
+        assert!(
+            sync.access()
+                .conflicts(&dome_ecs::Access::new().write_component::<StampValue>())
+        );
+        assert!(
+            sync.access()
+                .conflicts(&dome_ecs::Access::new().read_component::<StampValue>())
+        );
+        assert!(
+            !sync
+                .access()
+                .conflicts(&dome_ecs::Access::new().write_component::<Other>())
+        );
+
+        let mut world = World::new();
+        let mut schedule = Schedule::new();
+        let syncing = Arc::clone(&sync);
+        let held = Arc::clone(&scene);
+        schedule.add_parallel(sync.access(), move |view| {
+            syncing.sync_view(&held, view, &EmptyAssets, &Changed::none());
+        });
+        schedule.add_parallel(
+            dome_ecs::Access::new().write_component::<StampValue>(),
+            |view| {
+                for (_, mut value) in view.iter_mut::<StampValue>() {
+                    value.0 += 10;
+                }
+            },
+        );
+        schedule.run(&mut world);
+        let hero = sync.id("hero").expect("the stamped node syncs");
+        assert_eq!(world.get::<StampValue>(hero), Some(&StampValue(11)));
     }
 }
