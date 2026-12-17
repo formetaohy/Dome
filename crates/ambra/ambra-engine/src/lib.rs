@@ -1,10 +1,15 @@
-use ambra::{Hosts, Intrinsic, Keyword, Scripts, Trap, Type, Value};
-use dome_app::{App, Exit, Time};
+use ambra::{
+    EventValue, Hosts, Intrinsic, Keyword, Kind, ScriptEvents, Scripts, Trap, Type, Value,
+};
+use dome_app::{App, Exit, GameEvent, GameEvents, Pick, Time, pointer_source_name};
 use dome_asset::Change;
 use dome_ecs::{Entity, LocalTransform, Parent, World, children};
 use dome_math::{Quat, Vec3};
 use dome_scene::{FieldType, RuntimeAccess, Schema, Value as SceneValue};
-use dome_schema::{NodeMap, Registry, SceneNode, SchemaFragment};
+use dome_schema::{
+    NodeMap, ObserveField, Registry, RuntimeNodes, SceneNode, SchemaFragment,
+    instantiate_prefab as spawn_prefab, instantiate_template as spawn_template,
+};
 use dome_toml::Toml;
 use dome_window::{FrameEdges, Input, button_code, key_code};
 use std::cell::RefCell;
@@ -70,6 +75,9 @@ pub fn install(app: &mut App, root: &Path) -> Result<Faults, String> {
             world.insert_resource(Exit);
         }
     });
+    app.add_system(|world: &mut World| {
+        ingest_events(world);
+    });
     let update = Rc::clone(&scripts);
     let update_faults = faults.clone();
     let update_root = root.to_path_buf();
@@ -110,6 +118,82 @@ pub fn install(app: &mut App, root: &Path) -> Result<Faults, String> {
 fn load(root: &Path, hosts: Hosts) -> Result<Scripts, String> {
     Scripts::load(root, hosts)
         .map_err(|error| format!("the ambra scripts of {} check: {error}", root.display()))
+}
+
+const COLLISION_PARAMS: &[Kind] = &[Kind::Entity, Kind::Entity, Kind::Text, Kind::Bool];
+const PICK_PARAMS: &[Kind] = &[
+    Kind::Text,
+    Kind::Text,
+    Kind::Int,
+    Kind::Entity,
+    Kind::Vector,
+    Kind::Vector,
+    Kind::Vector,
+];
+const PICK_MISS_PARAMS: &[Kind] = &[Kind::Text, Kind::Text, Kind::Int];
+const AUDIO_ENDED_PARAMS: &[Kind] = &[Kind::Entity];
+
+fn event_definitions() -> [(&'static str, &'static [Kind]); 4] {
+    [
+        ("collision", COLLISION_PARAMS),
+        ("pick", PICK_PARAMS),
+        ("pick_miss", PICK_MISS_PARAMS),
+        ("audio_ended", AUDIO_ENDED_PARAMS),
+    ]
+}
+
+fn ingest_events(world: &mut World) {
+    let pending = world
+        .resource_mut::<GameEvents>()
+        .map(GameEvents::take)
+        .unwrap_or_default();
+    if pending.is_empty() {
+        return;
+    }
+    let mut queue = world.remove_resource::<ScriptEvents>().unwrap_or_default();
+    for event in pending {
+        match event {
+            GameEvent::Collision(held) => queue.push(
+                "collision",
+                vec![
+                    EventValue::Entity(held.first),
+                    EventValue::Entity(held.second),
+                    EventValue::Text(Arc::from(held.phase.name())),
+                    EventValue::Bool(held.sensor),
+                ],
+            ),
+            GameEvent::Pick(held) => {
+                let source = Arc::from(pointer_source_name(held.source));
+                let phase = Arc::from(held.phase.name());
+                match held.pick {
+                    Pick::Hit(hit) => queue.push(
+                        "pick",
+                        vec![
+                            EventValue::Text(source),
+                            EventValue::Text(phase),
+                            EventValue::Int(held.view as i64),
+                            EventValue::Entity(hit.entity),
+                            EventValue::Vector(hit.position),
+                            EventValue::Vector(hit.normal),
+                            EventValue::Vector(Vec3::new(hit.uv.x, hit.uv.y, 0.0)),
+                        ],
+                    ),
+                    Pick::Miss | Pick::Stale => queue.push(
+                        "pick_miss",
+                        vec![
+                            EventValue::Text(source),
+                            EventValue::Text(phase),
+                            EventValue::Int(held.view as i64),
+                        ],
+                    ),
+                }
+            }
+            GameEvent::AudioEnded(entity) => {
+                queue.push("audio_ended", vec![EventValue::Entity(entity)]);
+            }
+        }
+    }
+    world.insert_resource(queue);
 }
 
 fn observe_script(scripts: &Scripts) -> Toml {
@@ -479,6 +563,23 @@ pub fn schema(registry: &Arc<Registry>) -> SchemaFragment {
         .iter()
         .map(|intrinsic| Toml::string(intrinsic.name()))
         .collect::<Vec<_>>();
+    let events = event_definitions()
+        .into_iter()
+        .map(|(name, params)| {
+            Toml::object([
+                ("name", Toml::string(name)),
+                (
+                    "params",
+                    Toml::array(
+                        params
+                            .iter()
+                            .map(|kind| Toml::string(kind.name()))
+                            .collect(),
+                    ),
+                ),
+            ])
+        })
+        .collect::<Vec<_>>();
     let mut writable = registry.runtime_paths(RuntimeAccess::Writable);
     writable.extend(
         [
@@ -515,11 +616,29 @@ pub fn schema(registry: &Arc<Registry>) -> SchemaFragment {
         ("keywords", Toml::array(keywords)),
         ("intrinsics", Toml::array(intrinsics)),
         ("hosts", Toml::array(hosts)),
+        ("events", Toml::array(events)),
         ("runtime_writable", strings(&writable)),
         ("runtime_read_only", strings(&read_only)),
-        ("observe_fields", Toml::array(vec![Toml::string("scripts")])),
     ]);
-    SchemaFragment::new("ambra", value, Vec::new())
+    let script = dome_scene::described_object(
+        "observe.script",
+        &[dome_scene::FieldMetadata {
+            name: "globals",
+            kind: FieldType::Object,
+            range: None,
+            domain: None,
+            references: &[],
+            allow_empty: false,
+        }],
+        &["globals"],
+        Toml::object(std::iter::empty::<(&str, Toml)>()),
+    );
+    SchemaFragment::new("ambra", value, vec![script]).with_observe([ObserveField::new(
+        "scripts",
+        FieldType::Objects(dome_scene::LengthRange::any()),
+    )
+    .with_default(Toml::array(Vec::new()))
+    .with_object("observe.script")])
 }
 
 fn type_name(ty: &Type) -> String {
@@ -562,6 +681,12 @@ pub fn hosts_with(registry: &Arc<Registry>) -> Hosts {
                 .world()
                 .resource::<NodeMap>()
                 .and_then(|nodes| nodes.id(id))
+                .or_else(|| {
+                    call.world()
+                        .resource::<RuntimeNodes>()
+                        .and_then(|nodes| nodes.id(id))
+                        .filter(|entity| call.world().is_alive(*entity))
+                })
                 .ok_or_else(|| Trap::new(format!("the ambra script finds no scene node {id}")))?;
             Ok(Value::Entity(entity))
         })
@@ -694,9 +819,190 @@ pub fn hosts_with(registry: &Arc<Registry>) -> Hosts {
                 Ok(Value::from_list(held))
             },
         );
+    add_runtime_hosts(&mut hosts, registry);
+    for (name, params) in event_definitions() {
+        hosts.event(name, params);
+    }
     add_property_hosts(&mut hosts, registry);
     add_input_hosts(&mut hosts);
     hosts
+}
+
+enum Instantiation {
+    Template(String),
+    Prefab(String),
+}
+
+fn instantiate_nodes(
+    call: &mut ambra::Call<'_>,
+    registry: &Arc<Registry>,
+    parent: Option<Entity>,
+    source: Instantiation,
+) -> Result<Entity, Trap> {
+    let previous = call
+        .world()
+        .resource::<RuntimeNodes>()
+        .cloned()
+        .unwrap_or_default();
+    let log = Rc::new(RefCell::new(Vec::<Entity>::new()));
+    let root = Rc::new(RefCell::new(None::<Entity>));
+    let apply_log = Rc::clone(&log);
+    let apply_root = Rc::clone(&root);
+    let apply_registry = Arc::clone(registry);
+    call.update(
+        move |world| {
+            let spawned = match &source {
+                Instantiation::Template(template) => {
+                    spawn_template(world, &apply_registry, template, parent)
+                }
+                Instantiation::Prefab(path) => spawn_prefab(world, &apply_registry, path, parent),
+            }
+            .map_err(Trap::new)?;
+            *apply_root.borrow_mut() = Some(spawned.root);
+            apply_log
+                .borrow_mut()
+                .extend(spawned.entities.iter().copied());
+            for entity in spawned.entities {
+                world.insert(entity, ambra::ScriptSpawned);
+            }
+            Ok(())
+        },
+        move |world| {
+            for entity in log.borrow().iter().copied().rev() {
+                world.despawn(entity);
+            }
+            world.insert_resource(previous);
+        },
+    )?;
+    root.borrow()
+        .ok_or_else(|| Trap::new("the ambra instantiation completes without a root entity"))
+}
+
+fn add_runtime_hosts(hosts: &mut Hosts, registry: &Arc<Registry>) {
+    let template_registry = Arc::clone(registry);
+    hosts.function(
+        "instantiate",
+        &[Type::ENTITY],
+        Type::ENTITY,
+        move |arguments, call| {
+            let id = node_id(call.world(), arguments[0].entity())?;
+            let root =
+                instantiate_nodes(call, &template_registry, None, Instantiation::Template(id))?;
+            Ok(Value::Entity(root))
+        },
+    );
+    let prefab_registry = Arc::clone(registry);
+    hosts.function(
+        "instantiate_prefab",
+        &[Type::TEXT],
+        Type::ENTITY,
+        move |arguments, call| {
+            let root = instantiate_nodes(
+                call,
+                &prefab_registry,
+                None,
+                Instantiation::Prefab(String::from(arguments[0].text())),
+            )?;
+            Ok(Value::Entity(root))
+        },
+    );
+    hosts.function(
+        "set_parent",
+        &[Type::ENTITY, Type::ENTITY],
+        Type::VOID,
+        |arguments, call| {
+            let child = arguments[0].entity();
+            let parent = arguments[1].entity();
+            let world = call.world();
+            if !world.is_alive(child) || !world.is_alive(parent) {
+                return Err(Trap::new(format!(
+                    "the ambra script parents the entities {}, {}, where one is dead",
+                    child.index(),
+                    parent.index(),
+                )));
+            }
+            if child == parent {
+                return Err(Trap::new(format!(
+                    "the ambra script parents the entity {} to itself",
+                    child.index(),
+                )));
+            }
+            if !world.contains::<LocalTransform>(child) || !world.contains::<LocalTransform>(parent)
+            {
+                return Err(Trap::new(format!(
+                    "the ambra script parents the entity {} to {}, which holds no local transform",
+                    child.index(),
+                    parent.index(),
+                )));
+            }
+            let mut at = Some(parent);
+            while let Some(held) = at {
+                if held == child {
+                    return Err(Trap::new(format!(
+                        "the ambra script closes the hierarchy of the entity {} into a cycle",
+                        child.index(),
+                    )));
+                }
+                at = world.get::<Parent>(held).map(Parent::entity);
+            }
+            let previous = world.get::<Parent>(child).map(Parent::entity);
+            call.update(
+                move |world| {
+                    dome_ecs::set_parent(world, child, parent);
+                    Ok(())
+                },
+                move |world| {
+                    if !world.is_alive(child) {
+                        return;
+                    }
+                    match previous {
+                        Some(previous)
+                            if world.is_alive(previous)
+                                && world.contains::<LocalTransform>(previous) =>
+                        {
+                            dome_ecs::set_parent(world, child, previous);
+                        }
+                        _ => {
+                            dome_ecs::clear_parent(world, child);
+                        }
+                    }
+                },
+            )?;
+            Ok(Value::Unit)
+        },
+    );
+    hosts.function(
+        "clear_parent",
+        &[Type::ENTITY],
+        Type::VOID,
+        |arguments, call| {
+            let child = arguments[0].entity();
+            let world = call.world();
+            if !world.is_alive(child) {
+                return Err(Trap::new(format!(
+                    "the ambra script clears the parent of the dead entity {}",
+                    child.index(),
+                )));
+            }
+            let previous = world.get::<Parent>(child).map(Parent::entity);
+            call.update(
+                move |world| {
+                    dome_ecs::clear_parent(world, child);
+                    Ok(())
+                },
+                move |world| {
+                    if let Some(previous) = previous
+                        && world.is_alive(child)
+                        && world.is_alive(previous)
+                        && world.contains::<LocalTransform>(previous)
+                    {
+                        dome_ecs::set_parent(world, child, previous);
+                    }
+                },
+            )?;
+            Ok(Value::Unit)
+        },
+    );
 }
 
 fn add_property_hosts(hosts: &mut Hosts, registry: &Arc<Registry>) {
@@ -1224,6 +1530,313 @@ mod tests {
         let mut failing = Scripts::new(module, hosts);
         let trap = failing.boot(&mut world).expect_err("an unknown key fails");
         assert!(trap.message().contains("KeyMissing"), "{}", trap.message());
+        let _ = std::fs::remove_dir_all(&fault);
+    }
+
+    #[test]
+    fn game_events_bridge_into_script_event_handlers() {
+        let root = temp_scripts(
+            "events",
+            "global collisions: int = 0;\nglobal misses: int = 0;\nglobal ended: int = 0;\n\nevent collision(first: entity, second: entity, phase: string, sensor: bool) {\n    collisions += 1;\n}\n\nevent pick_miss(source: string, phase: string, view: int) {\n    misses += 1;\n}\n\nevent audio_ended(who: entity) {\n    ended += 1;\n}\n\nschedule update {\n}\n",
+        );
+        let registry = Arc::new(Registry::default());
+        let hosts = hosts_with(&registry);
+        let module = ambra::compile_folder(&root, &hosts).expect("the event script checks");
+        let mut scripts = Scripts::new(module, hosts);
+        let mut world = World::new();
+        scripts.boot(&mut world).expect("the event script boots");
+        let first = world.spawn();
+        let second = world.spawn();
+        world.insert_resource(GameEvents::default());
+        world
+            .resource_mut::<GameEvents>()
+            .unwrap()
+            .push(GameEvent::Collision(dome_physics::CollisionEvent {
+                first,
+                second,
+                phase: dome_physics::CollisionPhase::Begin,
+                sensor: false,
+            }));
+        world
+            .resource_mut::<GameEvents>()
+            .unwrap()
+            .push(GameEvent::Pick(dome_app::PickEvent {
+                pick: Pick::Miss,
+                phase: dome_app::PickPhase::Hover,
+                source: dome_window::PointerSource::Touch(3),
+                view: 1,
+                position: [4.0, 5.0],
+            }));
+        world
+            .resource_mut::<GameEvents>()
+            .unwrap()
+            .push(GameEvent::AudioEnded(second));
+        ingest_events(&mut world);
+        let events = world
+            .resource::<ScriptEvents>()
+            .expect("ingest queues events");
+        assert_eq!(events.len(), 3);
+        assert_eq!(events.front().unwrap().name, "collision");
+        let queued = events.front().unwrap().args.clone();
+        assert_eq!(queued[0], EventValue::Entity(first));
+        assert_eq!(queued[1], EventValue::Entity(second));
+        assert_eq!(queued[2], EventValue::Text("begin".into()));
+        assert_eq!(queued[3], EventValue::Bool(false));
+        assert!(world.resource::<GameEvents>().unwrap().is_empty());
+        scripts.update(&mut world).expect("the handlers run");
+        assert_eq!(scripts.globals()[0], Value::Int(1));
+        assert_eq!(scripts.globals()[1], Value::Int(1));
+        assert_eq!(scripts.globals()[2], Value::Int(1));
+        assert!(world.resource::<ScriptEvents>().unwrap().is_empty());
+        let registry = Arc::new(Registry::default());
+        let schema = schema(&registry);
+        let fields = schema
+            .value
+            .object_fields("the ambra schema")
+            .expect("an object");
+        let events = fields
+            .iter()
+            .find(|(name, _)| name == "events")
+            .expect("events")
+            .1
+            .clone()
+            .array_items("events")
+            .expect("an event list");
+        for expected in ["collision", "pick", "pick_miss", "audio_ended"] {
+            assert!(events.iter().any(|event| {
+                event.clone().object_fields("an event").is_ok_and(|fields| {
+                    fields.iter().any(|(name, value)| {
+                        name == "name"
+                            && value.clone().string_value("name").ok().as_deref() == Some(expected)
+                    })
+                })
+            }));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn runtime_project(name: &str) -> (std::path::PathBuf, World, Entity) {
+        let root =
+            std::env::temp_dir().join(format!("dome-ambra-runtime-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("scenes")).expect("the scenes folder opens");
+        std::fs::create_dir_all(root.join("prefabs")).expect("the prefabs folder opens");
+        std::fs::write(
+            root.join("prefabs/unit.prefab.toml"),
+            "format = \"dome_prefab\"\nimages = []\nmeshes = []\nmaterials = []\n[[nodes]]\nid = \"unit\"\ntransform = { translation = [3.0, 0.0, 0.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [1.0, 1.0, 1.0] }\n[[nodes]]\nid = \"gun\"\nparent = \"unit\"\ntransform = { translation = [0.0, 1.0, 0.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [1.0, 1.0, 1.0] }\n",
+        )
+        .expect("the prefab writes");
+        let text = "format = \"dome_scene\"\nmodels = []\nimages = []\nmeshes = []\nmaterials = []\nsounds = []\nenvironments = []\nanimations = []\ngraphs = []\n[[nodes]]\nid = \"camera\"\ntransform = { translation = [0.0, 0.0, 4.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [1.0, 1.0, 1.0] }\ncamera = { vertical_fov = 60.0, near = 0.1, far = 100.0 }\n[[nodes]]\nid = \"template\"\ntransform = { translation = [1.0, 0.0, 0.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [1.0, 1.0, 1.0] }\n[[nodes]]\nid = \"part\"\nparent = \"template\"\ntransform = { translation = [0.0, 2.0, 0.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [1.0, 1.0, 1.0] }\n[[nodes]]\nid = \"slot\"\ntransform = { translation = [5.0, 0.0, 0.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [1.0, 1.0, 1.0] }\n";
+        let path = root.join("scenes/main.scene.toml");
+        std::fs::write(&path, text).expect("the scene writes");
+        let registry = Arc::new(Registry::default());
+        let schema: Arc<dyn Schema> = registry.clone();
+        let scene = Arc::new(Scene::load(&path, &root, schema).expect("the scene parses"));
+        let mut world = World::new();
+        let mut sync = SceneSync::new(Arc::clone(&registry));
+        sync.sync(&scene, &mut world, &NoAssets, &Changed::none());
+        let slot = sync.id("slot").expect("the slot node syncs");
+        (root, world, slot)
+    }
+
+    #[test]
+    fn scripts_instantiate_node_templates_into_parented_hierarchies() {
+        let (root, mut world, _slot) = runtime_project("templates");
+        let script_root = temp_scripts(
+            "runtime-templates",
+            "component Spawned {\n    count: int = 0,\n}\n\nglobal spawned: int = 0;\n\nboot {\n    let template = find(\"template\");\n    let first = instantiate(template);\n    set_position(first, vec3(1.0, 2.0, 3.0));\n    let second = instantiate(template);\n    set_parent(second, first);\n    add(first, Spawned { count: 2 });\n    spawned += 1;\n}\n\nsystem tick(held: write Spawned) {\n    held.count += 1;\n}\n\nschedule update {\n    tick,\n}\n",
+        );
+        let registry = Arc::new(Registry::default());
+        let hosts = hosts_with(&registry);
+        let module =
+            ambra::compile_folder(&script_root, &hosts).expect("the runtime script checks");
+        let mut scripts = Scripts::new(module, hosts);
+        scripts.boot(&mut world).expect("the runtime script boots");
+        let runtime = world
+            .resource::<RuntimeNodes>()
+            .expect("the runtime nodes register");
+        assert_eq!(runtime.len(), 4);
+        let first = runtime
+            .id("template_1_template")
+            .expect("the first template root spawns");
+        let first_part = runtime
+            .id("template_1_part")
+            .expect("the first template child spawns");
+        let second = runtime
+            .id("template_2_template")
+            .expect("the second template root spawns");
+        let second_part = runtime
+            .id("template_2_part")
+            .expect("the second template child spawns");
+        assert_eq!(
+            world
+                .get::<LocalTransform>(first)
+                .expect("the first root holds a transform")
+                .0
+                .translation,
+            Vec3::new(1.0, 2.0, 3.0)
+        );
+        assert_eq!(
+            world
+                .get::<Parent>(second)
+                .expect("the second root parents to the first")
+                .entity(),
+            first
+        );
+        assert_eq!(
+            world
+                .get::<Parent>(first_part)
+                .expect("the first child parents")
+                .entity(),
+            first
+        );
+        assert_eq!(
+            world
+                .get::<Parent>(second_part)
+                .expect("the second child parents")
+                .entity(),
+            second
+        );
+        assert!(world.get::<Parent>(first).is_none());
+        let attached = children(&world, first);
+        assert_eq!(attached.len(), 2);
+        assert!(attached.contains(&second));
+        assert!(attached.contains(&first_part));
+        scripts.update(&mut world).expect("the spawned system runs");
+        let spawned_component = scripts
+            .module()
+            .components
+            .iter()
+            .position(|component| component.name == "Spawned")
+            .expect("the script holds Spawned") as u16;
+        let count = world
+            .dynamic()
+            .read_entity(first, spawned_component, 0)
+            .expect("the first root holds the script component");
+        assert_eq!(Value::from(count), Value::Int(3));
+        let fresh = temp_scripts(
+            "runtime-templates-reload",
+            "component Spawned {\n    bonus: float = 1.5,\n    count: int = 0,\n}\n\nglobal spawned: int = 0;\n\nsystem tick(held: write Spawned) {\n    held.count += 2;\n    held.bonus += 1.0;\n}\n\nschedule update {\n    tick,\n}\n",
+        );
+        let hosts = hosts_with(&registry);
+        let module = ambra::compile_folder(&fresh, &hosts).expect("the fresh script checks");
+        scripts
+            .replace(Scripts::new(module, hosts), &mut world)
+            .expect("the fresh script migrates the runtime nodes");
+        assert!(world.is_alive(first));
+        assert!(world.is_alive(first_part));
+        scripts.update(&mut world).expect("the fresh system runs");
+        let spawned_component = scripts
+            .module()
+            .components
+            .iter()
+            .find(|component| component.name == "Spawned")
+            .expect("the fresh script holds Spawned");
+        let component_index = scripts
+            .module()
+            .components
+            .iter()
+            .position(|component| component.name == "Spawned")
+            .expect("the fresh script holds Spawned") as u16;
+        let field_index = |name: &str| {
+            spawned_component
+                .fields
+                .iter()
+                .position(|field| field.name == name)
+                .unwrap_or_else(|| panic!("the fresh component holds {name}")) as u16
+        };
+        let count = world
+            .dynamic()
+            .read_entity(first, component_index, field_index("count"))
+            .expect("the migrated count exists");
+        let bonus = world
+            .dynamic()
+            .read_entity(first, component_index, field_index("bonus"))
+            .expect("the migrated bonus exists");
+        assert_eq!(Value::from(count), Value::Int(5));
+        assert_eq!(Value::from(bonus), Value::Float(2.5));
+        assert_eq!(scripts.globals()[0], Value::Int(1));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&script_root);
+        let _ = std::fs::remove_dir_all(&fresh);
+    }
+
+    #[test]
+    fn scripts_instantiate_prefabs_and_roll_back_faulted_instances() {
+        let (root, mut world, slot) = runtime_project("prefabs");
+        let script_root = temp_scripts(
+            "runtime-prefab",
+            "boot {\n    let unit = instantiate_prefab(\"prefabs/unit.prefab.toml\");\n    set_parent(unit, find(\"slot\"));\n}\n\nschedule update {\n}\n",
+        );
+        let registry = Arc::new(Registry::default());
+        let hosts = hosts_with(&registry);
+        let module = ambra::compile_folder(&script_root, &hosts).expect("the prefab script checks");
+        let mut scripts = Scripts::new(module, hosts);
+        scripts.boot(&mut world).expect("the prefab script boots");
+        let runtime = world
+            .resource::<RuntimeNodes>()
+            .expect("the runtime nodes register");
+        let unit_root = runtime
+            .id("unit_prefab_1")
+            .expect("the prefab container spawns");
+        let unit = runtime
+            .id("unit_prefab_1_unit")
+            .expect("the prefab node spawns");
+        let gun = runtime
+            .id("unit_prefab_1_gun")
+            .expect("the prefab child spawns");
+        assert_eq!(
+            world
+                .get::<Parent>(unit_root)
+                .expect("the prefab container parents to the slot")
+                .entity(),
+            slot
+        );
+        assert_eq!(
+            world
+                .get::<Parent>(unit)
+                .expect("the prefab node parents to its container")
+                .entity(),
+            unit_root
+        );
+        assert_eq!(
+            world
+                .get::<Parent>(gun)
+                .expect("the prefab child parents to its node")
+                .entity(),
+            unit
+        );
+        assert_eq!(
+            world
+                .get::<LocalTransform>(unit)
+                .expect("the prefab node holds its transform")
+                .0
+                .translation,
+            Vec3::new(3.0, 0.0, 0.0)
+        );
+        let fault = temp_scripts(
+            "runtime-prefab-fault",
+            "boot {\n    let unit = instantiate_prefab(\"prefabs/unit.prefab.toml\");\n    let zero = 0;\n    let bad = 1 / zero;\n}\n\nschedule update {\n}\n",
+        );
+        let hosts = hosts_with(&registry);
+        let module = ambra::compile_folder(&fault, &hosts).expect("the fault script checks");
+        let mut failing = Scripts::new(module, hosts);
+        let before = world.len();
+        let entries = world.resource::<RuntimeNodes>().unwrap().len();
+        let trap = failing.boot(&mut world).expect_err("the boot faults");
+        assert_eq!(trap.message(), "the int divides by zero");
+        assert_eq!(
+            world.len(),
+            before,
+            "the rollback despawns the instantiated nodes"
+        );
+        assert_eq!(
+            world.resource::<RuntimeNodes>().unwrap().len(),
+            entries,
+            "the rollback restores the runtime node registry"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&script_root);
         let _ = std::fs::remove_dir_all(&fault);
     }
 

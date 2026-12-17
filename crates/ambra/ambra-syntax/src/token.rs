@@ -1,4 +1,4 @@
-use crate::span::Span;
+﻿use crate::span::Span;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Keyword {
@@ -31,10 +31,11 @@ pub enum Keyword {
     Vector,
     Entity,
     List,
+    Event,
 }
 
 impl Keyword {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::Component,
         Self::System,
         Self::Schedule,
@@ -64,6 +65,7 @@ impl Keyword {
         Self::Vector,
         Self::Entity,
         Self::List,
+        Self::Event,
     ];
 
     pub fn named(name: &str) -> Option<Self> {
@@ -97,6 +99,7 @@ impl Keyword {
             "vec3" => Self::Vector,
             "entity" => Self::Entity,
             "list" => Self::List,
+            "event" => Self::Event,
             _ => return None,
         })
     }
@@ -132,6 +135,7 @@ impl Keyword {
             Self::Vector => "vec3",
             Self::Entity => "entity",
             Self::List => "list",
+            Self::Event => "event",
         }
     }
 }

@@ -1,4 +1,5 @@
 mod app;
+mod event;
 mod journal;
 mod pick;
 mod scene_loader;
@@ -13,6 +14,7 @@ pub use dome_window::{
     Event, Flow, FrameEdges, Gesture, GestureKind, Handler, Ime, Input, InputState, KeyCode,
     ModifiersState, MouseButton, Pointer, PointerSource, Preedit, TouchPhase, Window, WindowConfig,
 };
+pub use event::{GameEvent, GameEvents, pointer_source_name};
 pub use journal::{Journal, JournalStep, journal_schema, state_digest};
 pub use pick::{PickEvent, PickPhase};
 pub use time::Time;

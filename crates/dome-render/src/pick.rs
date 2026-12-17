@@ -69,6 +69,18 @@ pub(crate) enum PickOutcome {
     Miss,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct PickSnapshot {
+    pub(crate) view: usize,
+    pub(crate) rect: [u32; 4],
+    pub(crate) clip: [u32; 16],
+    pub(crate) eye: [u32; 3],
+    pub(crate) forward: [u32; 3],
+    pub(crate) camera: [u32; 3],
+    pub(crate) vertical: u32,
+    pub(crate) version: [u64; 8],
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct PickFrame {
     pub(crate) view: usize,
@@ -80,6 +92,41 @@ pub(crate) struct PickFrame {
     pub(crate) vertical: f32,
     pub(crate) palette_base: u32,
     pub(crate) frame: u32,
+    pub(crate) version: [u64; 8],
+}
+
+impl PickFrame {
+    pub(crate) fn snapshot(&self) -> PickSnapshot {
+        let mut clip = [0u32; 16];
+        for (column, held) in self.clip.cols.iter().enumerate() {
+            clip[column * 4] = held.x.to_bits();
+            clip[column * 4 + 1] = held.y.to_bits();
+            clip[column * 4 + 2] = held.z.to_bits();
+            clip[column * 4 + 3] = held.w.to_bits();
+        }
+        PickSnapshot {
+            view: self.view,
+            rect: [self.rect.x, self.rect.y, self.rect.width, self.rect.height],
+            clip,
+            eye: [
+                self.eye.x.to_bits(),
+                self.eye.y.to_bits(),
+                self.eye.z.to_bits(),
+            ],
+            forward: [
+                self.forward.x.to_bits(),
+                self.forward.y.to_bits(),
+                self.forward.z.to_bits(),
+            ],
+            camera: [
+                self.camera.vertical_fov.to_bits(),
+                self.camera.near.to_bits(),
+                self.camera.far.to_bits(),
+            ],
+            vertical: self.vertical.to_bits(),
+            version: self.version,
+        }
+    }
 }
 
 pub(crate) struct PickResources<'a> {

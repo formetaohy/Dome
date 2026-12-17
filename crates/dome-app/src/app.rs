@@ -1,3 +1,4 @@
+use crate::event::{GameEvent, GameEvents};
 use crate::journal::{Journal, JournalStep, state_digest};
 use crate::pick::{PickEvent, PickPhase, PointerPicks};
 use crate::time::Time;
@@ -930,6 +931,7 @@ impl App {
         world.insert_resource(FrameEdges::default());
         world.insert_resource(ClearColor::default());
         world.insert_resource(dome_physics::Gravity::default());
+        world.insert_resource(GameEvents::default());
         world
     }
 
@@ -1521,15 +1523,40 @@ impl App {
         if let Some(edges) = restore {
             self.world.insert_resource(edges);
         }
-        self.update.run(&mut self.world);
-        if let Some(collisions) = self.world.resource_mut::<dome_physics::Collisions>() {
-            collisions.take_events();
+        let collisions = self
+            .world
+            .resource_mut::<dome_physics::Collisions>()
+            .map(dome_physics::Collisions::take_events)
+            .unwrap_or_default();
+        let events = self
+            .world
+            .resource_mut::<GameEvents>()
+            .expect("an application keeps its game events");
+        for collision in collisions {
+            events.push(GameEvent::Collision(collision));
         }
+        self.update.run(&mut self.world);
+        self.world
+            .resource_mut::<GameEvents>()
+            .expect("an application keeps its game events")
+            .clear();
         propagate_step(&mut self.world);
         let phase = phase_of(&self.world);
         self.world.with_view(dome_audio::access(), |view| {
             dome_audio::sync_view(view, phase);
         });
+        let ended = self
+            .world
+            .resource_mut::<Audio>()
+            .map(Audio::take_ended)
+            .unwrap_or_default();
+        let events = self
+            .world
+            .resource_mut::<GameEvents>()
+            .expect("an application keeps its game events");
+        for entity in ended {
+            events.push(GameEvent::AudioEnded(entity));
+        }
         if let Some(reason) = self
             .world
             .resource_mut::<Audio>()
@@ -1836,6 +1863,10 @@ impl App {
                     observer(&mut self.world, pick);
                 }
             }
+            self.world
+                .resource_mut::<GameEvents>()
+                .expect("an application keeps its game events")
+                .push(GameEvent::Pick(event));
         }
         Ok(())
     }
@@ -2220,6 +2251,75 @@ mod tests {
             dome_physics::Collider::new(dome_physics::Shape::sphere(0.5)),
         );
         app
+    }
+
+    #[test]
+    fn fixed_physics_collisions_reach_the_game_event_queue_before_update() {
+        let mut app = App::new();
+        let ground = app.world_mut().spawn();
+        app.world_mut().insert(
+            ground,
+            dome_ecs::LocalTransform(dome_math::Transform::IDENTITY),
+        );
+        app.world_mut().insert(
+            ground,
+            dome_physics::RigidBody::new(dome_physics::BodyKind::Static),
+        );
+        app.world_mut().insert(
+            ground,
+            dome_physics::Collider::new(dome_physics::Shape::cuboid(dome_math::Vec3::new(
+                10.0, 0.5, 10.0,
+            ))),
+        );
+        let ball = app.world_mut().spawn();
+        app.world_mut().insert(
+            ball,
+            dome_ecs::LocalTransform(dome_math::Transform::from_translation(
+                dome_math::Vec3::new(0.0, 1.2, 0.0),
+            )),
+        );
+        app.world_mut().insert(
+            ball,
+            dome_physics::RigidBody::new(dome_physics::BodyKind::Dynamic),
+        );
+        app.world_mut().insert(
+            ball,
+            dome_physics::Collider::new(dome_physics::Shape::sphere(0.5)),
+        );
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observed = std::rc::Rc::clone(&seen);
+        app.add_system(move |world: &mut World| {
+            observed.borrow_mut().extend(
+                world
+                    .resource::<GameEvents>()
+                    .expect("an application keeps its game events")
+                    .iter()
+                    .cloned(),
+            );
+        });
+        let elapsed = Elapsed::from(Step::from_hz(60.0));
+        for _ in 0..120 {
+            app.step(elapsed).expect("the step runs");
+        }
+        let seen = seen.borrow();
+        let collision = seen
+            .iter()
+            .find_map(|event| match event {
+                GameEvent::Collision(held) => Some(held),
+                _ => None,
+            })
+            .expect("the falling ball reports its collision");
+        assert_eq!(collision.phase, dome_physics::CollisionPhase::Begin);
+        assert!(
+            (collision.first == ball && collision.second == ground)
+                || (collision.first == ground && collision.second == ball)
+        );
+        assert!(
+            app.world()
+                .resource::<GameEvents>()
+                .expect("an application keeps its game events")
+                .is_empty()
+        );
     }
 
     #[test]

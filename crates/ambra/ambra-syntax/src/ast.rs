@@ -46,6 +46,7 @@ pub enum Item {
     System(SystemDecl),
     Schedule(ScheduleDecl),
     Boot(BootDecl),
+    Event(EventHandlerDecl),
 }
 
 impl Item {
@@ -57,6 +58,7 @@ impl Item {
             Self::System(decl) => decl.name.span,
             Self::Schedule(decl) => decl.span,
             Self::Boot(decl) => decl.body.span,
+            Self::Event(decl) => decl.span,
         }
     }
 
@@ -68,6 +70,7 @@ impl Item {
             Self::System(decl) => decl.span,
             Self::Schedule(decl) => decl.span,
             Self::Boot(decl) => decl.span,
+            Self::Event(decl) => decl.span,
         }
     }
 
@@ -77,7 +80,7 @@ impl Item {
             Self::Global(decl) => &decl.name.name,
             Self::Function(decl) => &decl.name.name,
             Self::System(decl) => &decl.name.name,
-            Self::Schedule(_) => return None,
+            Self::Schedule(_) | Self::Event(_) => return None,
             Self::Boot(_) => "boot",
         })
     }
@@ -135,6 +138,14 @@ pub struct ScheduleDecl {
 #[derive(Clone, Debug)]
 pub struct BootDecl {
     pub span: Span,
+    pub body: Block,
+}
+
+#[derive(Clone, Debug)]
+pub struct EventHandlerDecl {
+    pub span: Span,
+    pub name: Ident,
+    pub params: Vec<ParamDecl>,
     pub body: Block,
 }
 

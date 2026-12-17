@@ -61,6 +61,13 @@ pub struct System {
     pub components: Vec<ComponentParam>,
 }
 
+#[derive(Clone, Debug)]
+pub struct Event {
+    pub name: String,
+    pub function: u32,
+    pub params: Vec<Kind>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Module {
     pub components: Vec<Component>,
@@ -68,6 +75,7 @@ pub struct Module {
     pub constants: Vec<Constant>,
     pub functions: Vec<Function>,
     pub systems: Vec<System>,
+    pub events: Vec<Event>,
     pub boot: Option<u32>,
 }
 

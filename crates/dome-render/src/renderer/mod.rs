@@ -600,7 +600,7 @@ impl Renderer {
         }
         self.pick_frames.clear();
         self.pick_epoch = self.pick_epoch.wrapping_add(1);
-        self.pick_cache.clear();
+        let pick_version = query::pick_version(world);
         self.pick_frames
             .extend(plans.iter().enumerate().map(|(view, plan)| PickFrame {
                 view,
@@ -612,11 +612,20 @@ impl Renderer {
                 vertical: plan.vertical,
                 palette_base: self.palettes.base(),
                 frame: drawn as u32,
+                version: pick_version,
             }));
+        let snapshots = self
+            .pick_frames
+            .iter()
+            .map(PickFrame::snapshot)
+            .collect::<Vec<_>>();
+        self.pick_cache
+            .retain(|key, _| snapshots.contains(&key.snapshot));
         self.graph.build(empty, blended);
         self.graph.compile();
         let mut submission = Submission::new(&self.device, "dome frame");
         let mut bake = None;
+        self.atmospheres.begin_frame();
         for (at, plan) in plans.iter().enumerate() {
             let mut state = if at == 0 {
                 None
@@ -729,6 +738,7 @@ impl Renderer {
                 self.view_states[at] = Some(held);
             }
         }
+        self.atmospheres.finish_frame();
         self.post_pool.retain(|key, _| post_keys.contains(key));
         let (cascade_grace, point_grace) = self.vsm.grace_ranges();
         self.cascade_grace_display = Some(smooth_grace_display(
@@ -1229,6 +1239,194 @@ mod tests {
     }
 
     #[test]
+    fn pick_cache_reuses_static_frames_and_tracks_camera_scene_and_assets() {
+        let Some(gpu) = device() else {
+            return;
+        };
+        let device = gpu.device();
+        let mut renderer = Renderer::new(&gpu, TextureFormat::Rgba8Unorm)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        let mut world = World::new();
+        let camera_entity = camera(&mut world, Vec3::new(0.0, 0.0, 1.5));
+        let light = world.spawn();
+        world.insert(light, WorldTransform(Mat4::IDENTITY));
+        world.insert(
+            light,
+            DirectionalLight {
+                color: Vec3::ONE,
+                intensity: 1.0,
+                shadow_distance: 100.0,
+            },
+        );
+        let vertices = [
+            Vertex {
+                position: [-0.6, -0.6, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.75, 0.5],
+                uv1: [0.25, 0.5],
+                color: [1.0; 4],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                position: [0.6, -0.6, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.75, 0.5],
+                uv1: [0.25, 0.5],
+                color: [1.0; 4],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                position: [0.0, 0.6, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.75, 0.5],
+                uv1: [0.25, 0.5],
+                color: [1.0; 4],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+        ];
+        let cooked = crate::CookedMesh::cook(&vertices, &[0, 1, 2], None, &[], [0.0; 4]);
+        let mesh = renderer
+            .upload_mesh(&cooked)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        renderer
+            .progress_mesh_uploads(u64::MAX)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        let sampler = renderer.sampler(crate::SamplerDesc {
+            min_filter: crate::FilterMode::Nearest,
+            mag_filter: crate::FilterMode::Nearest,
+            mip_filter: crate::MipFilter::Nearest,
+            address_mode_u: crate::AddressMode::Repeat,
+            address_mode_v: crate::AddressMode::Repeat,
+            compare: None,
+        });
+        let mask = renderer.texture(
+            "dome pick cache mask",
+            2,
+            1,
+            1,
+            TextureFormat::Rgba8UnormSrgb,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        );
+        renderer.write_texture(&mask, &[&[255, 255, 255, 255, 255, 255, 255, 0]]);
+        let normal = renderer.texture(
+            "dome pick cache normal",
+            1,
+            1,
+            1,
+            TextureFormat::Rgba8Unorm,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        );
+        renderer.write_texture(&normal, &[&[128, 128, 255, 255]]);
+        let desc = crate::MaterialDesc::new(Vec3::new(0.8, 0.2, 0.2))
+            .alpha_mode(crate::AlphaMode::Mask)
+            .alpha_cutoff(0.5)
+            .image(
+                dome_material::TextureSlot::BaseColor,
+                crate::MaterialImage::new(mask.clone(), sampler.clone())
+                    .coordinate(crate::TextureCoordinate::Second),
+            )
+            .image(
+                dome_material::TextureSlot::Normal,
+                crate::MaterialImage::new(normal.clone(), sampler.clone()),
+            );
+        let material = renderer.material(desc.clone());
+        let object = world.spawn();
+        world.insert(object, WorldTransform(Mat4::IDENTITY));
+        world.insert(
+            object,
+            MeshInstance {
+                mesh,
+                material,
+                tint: Vec3::ONE,
+            },
+        );
+        let output = target(device, 64, 32);
+        let render = |renderer: &mut Renderer, world: &mut World| {
+            renderer
+                .render(
+                    world,
+                    Target::Texture(&output),
+                    [0.25, 0.5, 0.75, 1.0],
+                    None,
+                )
+                .unwrap_or_else(|failure| panic!("{failure}"));
+            renderer
+                .wait()
+                .unwrap_or_else(|failure| panic!("{failure}"));
+        };
+        render(&mut renderer, &mut world);
+        let hit = match wait_pick(&gpu, &mut renderer, 0, Vec2::new(32.0, 16.0)) {
+            Pick::Hit(held) => held,
+            other => panic!("the uv1 mask keeps the surface pickable: {other:?}"),
+        };
+        assert_eq!(hit.entity, object);
+        assert_eq!(hit.material, material);
+        assert!(hit.normal.z > 0.99, "normal {:?}", hit.normal);
+        assert!((hit.uv.x - 0.75).abs() < 0.01, "uv {:?}", hit.uv);
+        assert!(!renderer.pick_cache.is_empty());
+        render(&mut renderer, &mut world);
+        assert!(
+            !renderer.pick_cache.is_empty(),
+            "the static frame keeps its pick cache"
+        );
+        renderer
+            .pick_tagged(21, 0, Vec2::new(32.0, 16.0))
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        assert!(
+            !renderer.picker.busy(),
+            "a static frame answers hover and drag picks from the cache"
+        );
+        assert_eq!(
+            renderer
+                .take_tagged_pick()
+                .unwrap_or_else(|failure| panic!("{failure}")),
+            Some((21, Pick::Hit(hit)))
+        );
+        world.insert(
+            object,
+            WorldTransform(Mat4::from_translation(Vec3::new(0.0, 0.0, 0.2))),
+        );
+        assert_eq!(
+            world
+                .get::<WorldTransform>(object)
+                .expect("the object keeps its transform")
+                .0
+                .translation()
+                .z,
+            0.2
+        );
+        render(&mut renderer, &mut world);
+        assert!(
+            renderer.pick_cache.is_empty(),
+            "a moved scene invalidates cached picks"
+        );
+        let moved = match wait_pick(&gpu, &mut renderer, 0, Vec2::new(32.0, 16.0)) {
+            Pick::Hit(held) => held,
+            other => panic!("the moved surface picks at the new pose: {other:?}"),
+        };
+        assert!(
+            (moved.position.z - 0.2).abs() < 0.05,
+            "position {:?}",
+            moved.position
+        );
+        world.insert(
+            camera_entity,
+            WorldTransform(Mat4::from_translation(Vec3::new(0.0, 0.0, 2.0))),
+        );
+        render(&mut renderer, &mut world);
+        assert!(
+            renderer.pick_cache.is_empty(),
+            "a moved camera invalidates cached picks"
+        );
+        let _ = wait_pick(&gpu, &mut renderer, 0, Vec2::new(32.0, 16.0));
+        renderer.update_material(material, desc);
+        assert!(
+            renderer.pick_cache.is_empty(),
+            "a material update invalidates cached picks"
+        );
+    }
+
+    #[test]
     fn overlapping_primitives_pick_the_nearest_hit_with_depth_face_and_material() {
         let Some(gpu) = device() else {
             return;
@@ -1711,6 +1909,219 @@ mod tests {
             second.shading.luts.scattering.range().identity,
             "views with one atmosphere share its scattering table"
         );
+    }
+
+    #[test]
+    fn atmosphere_cache_evicts_entries_unreferenced_by_the_current_views() {
+        let Some(gpu) = device() else {
+            return;
+        };
+        let device = gpu.device();
+        let mut renderer = Renderer::new(&gpu, TextureFormat::Rgba8Unorm)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        let mut world = World::new();
+        let camera = camera(&mut world, Vec3::new(0.0, 0.0, 1.5));
+        let light = world.spawn();
+        world.insert(light, WorldTransform(Mat4::IDENTITY));
+        world.insert(
+            light,
+            DirectionalLight {
+                color: Vec3::ONE,
+                intensity: 1.0,
+                shadow_distance: 100.0,
+            },
+        );
+        let vertices = [
+            Vertex {
+                position: [-0.6, -0.6, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.0, 0.0],
+                uv1: [0.0, 0.0],
+                color: [1.0; 4],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                position: [0.6, -0.6, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [1.0, 0.0],
+                uv1: [0.0, 0.0],
+                color: [1.0; 4],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                position: [0.0, 0.6, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.5, 1.0],
+                uv1: [0.0, 0.0],
+                color: [1.0; 4],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+        ];
+        let cooked = crate::CookedMesh::cook(&vertices, &[0, 1, 2], None, &[], [0.0; 4]);
+        let mesh = renderer
+            .upload_mesh(&cooked)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        renderer
+            .progress_mesh_uploads(u64::MAX)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        let material =
+            renderer.material(crate::MaterialDesc::new(Vec3::new(0.8, 0.2, 0.2)).unlit(true));
+        let object = world.spawn();
+        world.insert(object, WorldTransform(Mat4::IDENTITY));
+        world.insert(
+            object,
+            MeshInstance {
+                mesh,
+                material,
+                tint: Vec3::ONE,
+            },
+        );
+        let radiance = renderer.texture(
+            "dome atmosphere cache radiance",
+            1,
+            1,
+            1,
+            TextureFormat::Rgba16Float,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        );
+        let panorama = renderer.texture(
+            "dome atmosphere cache panorama",
+            1,
+            1,
+            1,
+            TextureFormat::Rgba16Float,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        );
+        let zero = [0u8; 8];
+        renderer.write_texture(&radiance, &[&zero]);
+        renderer.write_texture(&panorama, &[&zero]);
+        let sampler = renderer.sampler(crate::SamplerDesc {
+            min_filter: crate::FilterMode::Nearest,
+            mag_filter: crate::FilterMode::Nearest,
+            mip_filter: crate::MipFilter::Nearest,
+            address_mode_u: crate::AddressMode::ClampToEdge,
+            address_mode_v: crate::AddressMode::ClampToEdge,
+            compare: None,
+        });
+        let environment = |world: &mut World, elevation: f32| {
+            let entity = world.spawn();
+            world.insert(entity, WorldTransform(Mat4::IDENTITY));
+            world.insert(
+                entity,
+                Environment::new(
+                    radiance.clone(),
+                    panorama.clone(),
+                    sampler.clone(),
+                    1,
+                    [Vec3::ZERO; 9],
+                )
+                .air(crate::environment::Atmosphere {
+                    sun_elevation: elevation,
+                    ..crate::environment::Atmosphere::default()
+                }),
+            );
+            entity
+        };
+        let first = environment(&mut world, 10.0);
+        let second = environment(&mut world, 40.0);
+        let output = target(device, 64, 32);
+        let two = || {
+            vec![
+                RenderView::new(Target::Texture(&output))
+                    .camera(camera)
+                    .environment(first)
+                    .rect(ViewRect::new(0, 0, 32, 32)),
+                RenderView::new(Target::Texture(&output))
+                    .camera(camera)
+                    .environment(second)
+                    .rect(ViewRect::new(32, 0, 32, 32)),
+            ]
+        };
+        renderer
+            .render_views(&mut world, two(), [0.0, 0.0, 0.0, 1.0], None)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        renderer
+            .wait()
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        let one = (256u64 * 64 + 32 * 32) * 8;
+        assert_eq!(renderer.atmosphere_cache_entries(), 2);
+        assert_eq!(renderer.atmosphere_cache_bytes(), one * 2);
+        let first_luts = renderer.shading.luts.transmittance.range().identity;
+        let second_luts = renderer
+            .view_states
+            .get(1)
+            .and_then(Option::as_ref)
+            .expect("the second view keeps its state")
+            .shading
+            .luts
+            .transmittance
+            .range()
+            .identity;
+        assert_ne!(first_luts, second_luts);
+        renderer
+            .render_views(
+                &mut world,
+                vec![
+                    RenderView::new(Target::Texture(&output))
+                        .camera(camera)
+                        .environment(second)
+                        .rect(ViewRect::new(0, 0, 32, 32)),
+                ],
+                [0.0, 0.0, 0.0, 1.0],
+                None,
+            )
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        renderer
+            .wait()
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        assert_eq!(renderer.atmosphere_cache_entries(), 1);
+        assert_eq!(renderer.atmosphere_cache_bytes(), one);
+        let kept = renderer.shading.luts.transmittance.range().identity;
+        assert_eq!(kept, second_luts);
+        let released = renderer
+            .view_pool
+            .get(&(32, 32))
+            .and_then(|pool| pool.first())
+            .expect("the retired second view waits in its resolution pool");
+        assert_eq!(
+            released.shading.luts.transmittance.range().identity,
+            renderer
+                .atmospheres
+                .empty_luts()
+                .transmittance
+                .range()
+                .identity,
+            "a released view state drops the atmosphere tables it held",
+        );
+        renderer
+            .render_views(
+                &mut world,
+                vec![
+                    RenderView::new(Target::Texture(&output))
+                        .camera(camera)
+                        .environment(first)
+                        .rect(ViewRect::new(0, 0, 32, 32)),
+                ],
+                [0.0, 0.0, 0.0, 1.0],
+                None,
+            )
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        renderer
+            .wait()
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        assert_eq!(renderer.atmosphere_cache_entries(), 1);
+        let rebuilt = renderer.shading.luts.transmittance.range().identity;
+        assert_ne!(rebuilt, second_luts);
+        assert_ne!(
+            rebuilt,
+            renderer
+                .atmospheres
+                .empty_luts()
+                .transmittance
+                .range()
+                .identity
+        );
+        assert_eq!(renderer.atmosphere_cache_bytes(), one);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use crate::ast::{
-    Block, ComponentDecl, FunctionDecl, GlobalDecl, Item, Program, ScheduleDecl, Statement,
-    StatementKind, SystemDecl,
+    Block, ComponentDecl, EventHandlerDecl, FunctionDecl, GlobalDecl, Item, Program, ScheduleDecl,
+    Statement, StatementKind, SystemDecl,
 };
 use crate::span::{Diagnostic, Sources, Span};
 
@@ -112,6 +112,7 @@ impl Checker<'_> {
                     }
                     self.block(&decl.body, 0)?;
                 }
+                Item::Event(decl) => self.event(decl)?,
             }
             previous_end = self.sources.end_line(span);
             first_in_source = false;
@@ -179,6 +180,21 @@ impl Checker<'_> {
             || self.sources.line_of(decl.body.span) != header
         {
             return Err(self.error(decl.span, "the system header stays on one line"));
+        }
+        for param in &decl.params {
+            if self.sources.line_of(param.name.span) != header {
+                return Err(self.error(param.name.span, "the parameters stay on one line"));
+            }
+        }
+        self.block(&decl.body, 0)
+    }
+
+    fn event(&self, decl: &EventHandlerDecl) -> Result<(), Diagnostic> {
+        let header = self.sources.line_of(decl.span);
+        if self.sources.line_of(decl.name.span) != header
+            || self.sources.line_of(decl.body.span) != header
+        {
+            return Err(self.error(decl.span, "the event header stays on one line"));
         }
         for param in &decl.params {
             if self.sources.line_of(param.name.span) != header {

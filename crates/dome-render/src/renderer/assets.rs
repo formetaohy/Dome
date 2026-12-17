@@ -47,6 +47,9 @@ impl Renderer {
         environment: Option<&Environment>,
     ) -> Result<(), RenderFailure> {
         self.shading.follow(environment);
+        if let Some(atmosphere) = environment.and_then(|held| held.atmosphere.as_ref()) {
+            self.atmospheres.touch(atmosphere);
+        }
         let identity = self.shading.identity();
         if self.ambient == identity {
             return Ok(());
@@ -65,11 +68,21 @@ impl Renderer {
             let record = atmosphere.record(crate::frame::vertical(), true);
             self.shading.write_live(&self.queue, &record);
             self.shading.set_luts(luts);
-            self.live_bindings_group = self.shading.live_group(&self.sky_live);
+        } else {
+            self.shading.set_luts(self.atmospheres.empty_luts());
         }
+        self.live_bindings_group = self.shading.live_group(&self.sky_live);
         self.sky_shade = self.shading.sky(&self.sky);
         self.ambient = identity;
         Ok(())
+    }
+
+    pub fn atmosphere_cache_entries(&self) -> usize {
+        self.atmospheres.cached()
+    }
+
+    pub fn atmosphere_cache_bytes(&self) -> u64 {
+        self.atmospheres.bytes()
     }
 
     pub fn upload_mesh(&mut self, cooked: &crate::CookedMesh) -> Result<Mesh, GeometryError> {
@@ -163,6 +176,7 @@ impl Renderer {
         mesh: Mesh,
         cooked: &crate::CookedMesh,
     ) -> Result<Mesh, GeometryError> {
+        self.invalidate_picks();
         self.meshes.update(mesh, cooked)
     }
 

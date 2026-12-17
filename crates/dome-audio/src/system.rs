@@ -46,6 +46,7 @@ pub struct Audio {
     pending: Pending,
     revision: u64,
     reopen: bool,
+    ended_events: Vec<Entity>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -81,9 +82,14 @@ impl Audio {
             pending: Pending::Synced,
             revision: 0,
             reopen: true,
+            ended_events: Vec::new(),
         };
         audio.acquire();
         audio
+    }
+
+    pub fn take_ended(&mut self) -> Vec<Entity> {
+        std::mem::take(&mut self.ended_events)
     }
 
     pub fn unavailable(&self) -> Option<&AudioUnavailable> {
@@ -692,8 +698,13 @@ pub fn sync_view(view: &mut WorldView, phase: f32) {
         audio.sync_mixer();
         audio.reconcile();
         for (entity, generation) in audio.take_finished() {
-            if let Some(mut source) = view.get_mut::<AudioSource>(entity) {
-                source.finished(generation);
+            let ended = if let Some(mut source) = view.get_mut::<AudioSource>(entity) {
+                source.finished(generation)
+            } else {
+                false
+            };
+            if ended {
+                audio.ended_events.push(entity);
             }
         }
         audio.retain(view);
@@ -882,6 +893,7 @@ mod tests {
             pending: Pending::Synced,
             revision: 0,
             reopen: true,
+            ended_events: Vec::new(),
         }
     }
 

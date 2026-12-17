@@ -12,6 +12,20 @@ pub struct HostSignature {
 }
 
 #[derive(Clone, Debug)]
+pub struct EventSignature {
+    pub name: String,
+    pub params: Vec<Kind>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CheckedEvent {
+    pub name: String,
+    pub span: Span,
+    pub params: Vec<Kind>,
+    pub locals: u16,
+}
+
+#[derive(Clone, Debug)]
 pub struct CheckedField {
     pub name: String,
     pub kind: Kind,
@@ -64,6 +78,7 @@ pub struct Checked {
     pub globals: Vec<CheckedGlobal>,
     pub functions: Vec<CheckedFunction>,
     pub systems: Vec<CheckedSystem>,
+    pub events: Vec<CheckedEvent>,
     pub runs: Vec<CheckedRun>,
     pub boot: Option<CheckedBoot>,
     pub hosts: usize,

@@ -4,6 +4,7 @@ use crate::assets::Assets;
 use crate::graph_library::GraphLibrary;
 use crate::install::NodeMap;
 use crate::registry::Registry;
+use crate::runtime::RuntimeAssets;
 use crate::snapshot::SnapshotAssets;
 use dome_animation::AnimationMachine;
 use dome_ecs::{
@@ -80,6 +81,7 @@ impl SceneSync {
             .declare_component_write::<dome_ecs::SpotOuterOverride>()
             .declare_component_write::<MaterialOverride>()
             .write_resource::<NodeMap>()
+            .write_resource::<RuntimeAssets>()
             .write_resource::<AnimationLibrary>()
             .write_resource::<GraphLibrary>()
             .write_resource::<dome_render::SceneDamage>();
@@ -408,7 +410,11 @@ impl SceneSync {
             let scene = Arc::clone(scene);
             let entities = entities_refs.clone();
             let materials = material_refs.clone();
-            let access = Access::new().write_world().write_resource::<NodeMap>();
+            let runtime = snapshot_assets.clone();
+            let access = Access::new()
+                .write_world()
+                .write_resource::<NodeMap>()
+                .write_resource::<RuntimeAssets>();
             commands.run(access, move |world, resolver| {
                 let entities: Vec<Entity> = entities
                     .iter()
@@ -418,6 +424,7 @@ impl SceneSync {
                     .iter()
                     .map(|(id, entity)| (id.clone(), resolver.resolve(*entity)))
                     .collect();
+                world.insert_resource(RuntimeAssets(runtime));
                 world.insert_resource(NodeMap::new(
                     scene,
                     Arc::from(entities),

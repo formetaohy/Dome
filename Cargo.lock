@@ -83,6 +83,7 @@ dependencies = [
  "dome-asset",
  "dome-ecs",
  "dome-math",
+ "dome-physics",
  "dome-project",
  "dome-render",
  "dome-scene",

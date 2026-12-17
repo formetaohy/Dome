@@ -211,7 +211,23 @@ mod tests {
         for name in ["get_number", "set_number", "key_down", "text_input"] {
             assert!(hosts.iter().any(|held| held == name), "{name}");
         }
-        assert_eq!(list(field(&ambra, "observe_fields")), ["scripts"]);
+        assert!(
+            !ambra.iter().any(|(name, _)| name == "observe_fields"),
+            "the ambra section declares its observation through the schema fragment"
+        );
+        let observe = field(&fields, "observe")
+            .object_fields("the observe section")
+            .unwrap();
+        assert!(list(field(&observe, "fields")).contains(&String::from("scripts")));
+        assert!(list(field(&observe, "objects")).contains(&String::from("observe.script")));
+        let objects = field(&fields, "objects")
+            .array_items("the objects")
+            .unwrap();
+        assert!(objects.iter().any(|object| {
+            object.clone().object_fields("an object").is_ok_and(|held| {
+                field(&held, "name").string_value("name").unwrap() == "observe.script"
+            })
+        }));
         assert!(
             list(field(&ambra, "runtime_writable"))
                 .iter()
@@ -224,8 +240,20 @@ mod tests {
         );
         let keywords = list(field(&ambra, "keywords"));
         assert!(keywords.iter().any(|keyword| keyword == "component"));
+        assert!(keywords.iter().any(|keyword| keyword == "event"));
         let intrinsics = list(field(&ambra, "intrinsics"));
         assert!(intrinsics.iter().any(|intrinsic| intrinsic == "spawn"));
+        let events = field(&ambra, "events")
+            .array_items("the events")
+            .unwrap()
+            .into_iter()
+            .map(|event| {
+                field(&event.object_fields("an event").unwrap(), "name")
+                    .string_value("name")
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(events, ["collision", "pick", "pick_miss", "audio_ended"]);
         for name in [
             "key",
             "mouse_button",

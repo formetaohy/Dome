@@ -20,11 +20,66 @@ fn empty_object() -> Toml {
     Toml::object(std::iter::empty::<(&str, Toml)>())
 }
 
+#[derive(Clone, Debug)]
+pub struct ObserveField {
+    pub name: &'static str,
+    pub kind: FieldType,
+    pub range: Option<FieldRange>,
+    pub required: bool,
+    pub default: Option<Toml>,
+    pub objects: Vec<&'static str>,
+}
+
+impl ObserveField {
+    pub fn new(name: &'static str, kind: FieldType) -> Self {
+        Self {
+            name,
+            kind,
+            range: None,
+            required: true,
+            default: None,
+            objects: Vec::new(),
+        }
+    }
+
+    pub fn optional(mut self) -> Self {
+        self.required = false;
+        self
+    }
+
+    pub fn with_range(mut self, range: FieldRange) -> Self {
+        self.range = Some(range);
+        self
+    }
+
+    pub fn with_default(mut self, default: Toml) -> Self {
+        self.default = Some(default);
+        self
+    }
+
+    pub fn with_object(mut self, object: &'static str) -> Self {
+        self.objects.push(object);
+        self
+    }
+
+    fn metadata(&self) -> FieldMetadata<'static> {
+        FieldMetadata {
+            name: self.name,
+            kind: self.kind,
+            range: self.range,
+            domain: None,
+            references: &[],
+            allow_empty: false,
+        }
+    }
+}
+
 pub struct SchemaFragment {
     pub name: &'static str,
     pub value: Toml,
     pub objects: Vec<Toml>,
     pub enums: &'static [EnumDomain],
+    pub observe: Vec<ObserveField>,
 }
 
 impl SchemaFragment {
@@ -34,11 +89,17 @@ impl SchemaFragment {
             value,
             objects,
             enums: &[],
+            observe: Vec::new(),
         }
     }
 
     pub fn with_enums(mut self, enums: &'static [EnumDomain]) -> Self {
         self.enums = enums;
+        self
+    }
+
+    pub fn with_observe(mut self, fields: impl IntoIterator<Item = ObserveField>) -> Self {
+        self.observe.extend(fields);
         self
     }
 }
@@ -241,34 +302,98 @@ fn writes_schema(registry: &Registry) -> Toml {
     Toml::object(entries)
 }
 
-fn observe_schema() -> Toml {
-    let fields = [
+const OBSERVE_OBJECTS: &[&str] = &[
+    "observe.node",
+    "observe.transform",
+    "observe.world_transform",
+    "observe.material",
+];
+
+fn object_name(object: &Toml) -> String {
+    object
+        .clone()
+        .object_fields("an object")
+        .expect("an object schema holds fields")
+        .into_iter()
+        .find(|(name, _)| name == "name")
+        .and_then(|(_, value)| value.string_value("name").ok())
+        .expect("an object schema names itself")
+}
+
+fn observe_schema(extension: &[ObserveField]) -> Toml {
+    let mut fields = vec![
         text_field("format"),
         whole_field("frames", FieldRange::non_negative()),
         text_field("digest"),
         array_field("nodes", FieldType::Objects),
         array_field("materials", FieldType::Objects),
     ];
+    let mut required = runtime_observe::DOCUMENT_FIELDS
+        .iter()
+        .map(|name| String::from(*name))
+        .collect::<Vec<_>>();
+    let mut defaults = vec![
+        ("frames", Toml::whole(0)),
+        ("nodes", Toml::array(Vec::new())),
+        ("materials", Toml::array(Vec::new())),
+    ];
+    let mut objects = OBSERVE_OBJECTS
+        .iter()
+        .map(|name| String::from(*name))
+        .collect::<Vec<_>>();
+    for field in extension {
+        assert!(
+            !runtime_observe::DOCUMENT_FIELDS.contains(&field.name),
+            "the observation field {} collides with a document field",
+            field.name,
+        );
+        assert!(
+            !fields.iter().any(|held| held.name == field.name),
+            "the observation field {} stands twice",
+            field.name,
+        );
+        if let Some(default) = &field.default {
+            field
+                .kind
+                .check_value(
+                    default,
+                    field.range,
+                    &format!("the observation default {} of {}", field.name, field.name),
+                )
+                .unwrap_or_else(|error| panic!("{error}"));
+        }
+        fields.push(field.metadata());
+        if field.required {
+            required.push(String::from(field.name));
+        }
+        if let Some(default) = &field.default {
+            defaults.push((field.name, default.clone()));
+        }
+        for object in &field.objects {
+            if !objects.iter().any(|held| held == object) {
+                objects.push(String::from(*object));
+            }
+        }
+    }
     let mut entries = vec![
         ("format", Toml::string(runtime_observe::FORMAT)),
-        ("fields", strings(runtime_observe::DOCUMENT_FIELDS)),
-        ("required_fields", strings(runtime_observe::DOCUMENT_FIELDS)),
         (
-            "defaults",
-            Toml::object([
-                ("frames", Toml::whole(0)),
-                ("nodes", Toml::array(Vec::new())),
-                ("materials", Toml::array(Vec::new())),
-            ]),
+            "fields",
+            Toml::array(
+                fields
+                    .iter()
+                    .map(|field| Toml::string(field.name))
+                    .collect(),
+            ),
         ),
         (
+            "required_fields",
+            Toml::array(required.into_iter().map(Toml::string).collect()),
+        ),
+        ("defaults", Toml::object(defaults)),
+        (
             "objects",
-            strings(&[
-                "observe.node",
-                "observe.transform",
-                "observe.world_transform",
-                "observe.material",
-            ]),
+            Toml::array(objects.into_iter().map(Toml::string).collect()),
         ),
     ];
     entries.extend(field_maps(fields));
@@ -444,6 +569,26 @@ impl Registry {
                 domain.name,
             );
         }
+        let mut observe_fields = Vec::new();
+        let mut declared_objects = objects.iter().map(object_name).collect::<Vec<_>>();
+        declared_objects.extend(
+            fragments
+                .iter()
+                .flat_map(|fragment| fragment.objects.iter().map(object_name)),
+        );
+        for fragment in &fragments {
+            for observe in &fragment.observe {
+                for object in &observe.objects {
+                    assert!(
+                        OBSERVE_OBJECTS.contains(object)
+                            || declared_objects.iter().any(|held| held == object),
+                        "the observation field {} names the unknown object {object}",
+                        observe.name,
+                    );
+                }
+                observe_fields.push(observe.clone());
+            }
+        }
         let mut fields = vec![
             ("format", Toml::string("dome_schema")),
             ("scene", dome_scene::scene_schema()),
@@ -465,7 +610,7 @@ impl Registry {
             ),
         ));
         fields.push(("writes", writes_schema(self)));
-        fields.push(("observe", observe_schema()));
+        fields.push(("observe", observe_schema(&observe_fields)));
         fields.extend(extra);
         fields.push((
             "components",
@@ -1030,6 +1175,97 @@ mod tests {
         ] {
             assert!(names.iter().any(|held| held == name), "{name}");
         }
+    }
+
+    #[test]
+    fn observation_extensions_merge_metadata_and_validate_documents() {
+        let registry = Registry::default();
+        let object = dome_scene::described_object(
+            "observe.probe",
+            &[FieldMetadata {
+                name: "value",
+                kind: FieldType::Whole,
+                range: None,
+                domain: None,
+                references: &[],
+                allow_empty: false,
+            }],
+            &["value"],
+            Toml::object(std::iter::empty::<(&str, Toml)>()),
+        );
+        let fragment = SchemaFragment::new(
+            "probe",
+            Toml::object(std::iter::empty::<(&str, Toml)>()),
+            vec![object],
+        )
+        .with_observe([
+            ObserveField::new("probe", FieldType::Objects(dome_scene::LengthRange::any()))
+                .with_default(Toml::array(Vec::new()))
+                .with_object("observe.probe"),
+            ObserveField::new("label", FieldType::Text).optional(),
+        ]);
+        let schema = registry.schema_with([fragment]);
+        let fields = schema.clone().object_fields("the schema").unwrap();
+        let observe = field(&fields, "observe").object_fields("observe").unwrap();
+        assert_eq!(
+            list(field(&observe, "fields")),
+            [
+                "format",
+                "frames",
+                "digest",
+                "nodes",
+                "materials",
+                "probe",
+                "label"
+            ]
+        );
+        assert_eq!(
+            list(field(&observe, "required_fields")),
+            ["format", "frames", "digest", "nodes", "materials", "probe"]
+        );
+        let defaults = field(&observe, "defaults")
+            .object_fields("defaults")
+            .unwrap();
+        assert!(
+            field(&defaults, "probe")
+                .array_items("probe")
+                .unwrap()
+                .is_empty()
+        );
+        let types = field(&observe, "types").object_fields("types").unwrap();
+        assert_eq!(
+            field(&types, "probe").string_value("probe type").unwrap(),
+            "objects"
+        );
+        assert_eq!(
+            field(&types, "label").string_value("label type").unwrap(),
+            "text"
+        );
+        assert!(list(field(&observe, "objects")).contains(&String::from("observe.probe")));
+        let world = World::new();
+        let document = crate::observe_document(&world, &registry, 0, 0);
+        let mut document_fields = document.object_fields("the observation").unwrap();
+        document_fields.push((
+            String::from("probe"),
+            Toml::array(vec![Toml::object([("value", Toml::whole(3))])]),
+        ));
+        document_fields.push((String::from("label"), Toml::string("ok")));
+        let document = Toml::object(document_fields);
+        crate::validate_observation(&schema, &document)
+            .expect("the extended observation validates");
+        let mut broken = document.clone().object_fields("the observation").unwrap();
+        broken.push((String::from("unknown"), Toml::whole(1)));
+        assert!(crate::validate_observation(&schema, &Toml::object(broken)).is_err());
+        let mut broken = document.clone().object_fields("the observation").unwrap();
+        broken.retain(|(name, _)| name != "probe");
+        assert!(crate::validate_observation(&schema, &Toml::object(broken)).is_err());
+        let mut probe = document.object_fields("the observation").unwrap();
+        probe.retain(|(name, _)| name != "probe");
+        probe.push((
+            String::from("probe"),
+            Toml::array(vec![Toml::string("wrong")]),
+        ));
+        assert!(crate::validate_observation(&schema, &Toml::object(probe)).is_err());
     }
 
     #[test]

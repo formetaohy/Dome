@@ -68,7 +68,7 @@ pub fn compile_folder(root: &Path, hosts: &Hosts) -> Result<Module, ScriptError>
 
 fn assemble(sources: Sources, hosts: &Hosts) -> Result<Module, Diagnostic> {
     let program = Program::parse(sources)?;
-    let checked = ambra_semantic::check(&program, &hosts.signatures())?;
+    let checked = ambra_semantic::check(&program, &hosts.signatures(), &hosts.event_signatures())?;
     ambra_compiler::compile(&program, &checked)
 }
 

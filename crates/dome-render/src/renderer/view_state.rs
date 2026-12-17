@@ -119,10 +119,11 @@ impl Renderer {
         Ok(state)
     }
 
-    pub(super) fn release_view_state(&mut self, state: ViewState) {
+    pub(super) fn release_view_state(&mut self, mut state: ViewState) {
         if state.resolution == (0, 0) {
             return;
         }
+        state.shading.set_luts(self.atmospheres.empty_luts());
         let total: usize = self.view_pool.values().map(Vec::len).sum();
         if let Some(pool) = self.view_pool.get_mut(&state.resolution) {
             if pool.len() < crate::abi::MAX_VIEWS as usize {

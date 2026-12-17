@@ -1,8 +1,12 @@
 use super::*;
 use crate::failure::message_failure;
-use crate::pick::PickOutcome;
+use crate::pick::{PickOutcome, PickSnapshot};
 
-pub(super) type PickCacheKey = (usize, u32, u32);
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct PickCacheKey {
+    pub(super) snapshot: PickSnapshot,
+    point: [u32; 2],
+}
 
 pub(super) struct PickRequest {
     pub(super) tag: u64,
@@ -20,7 +24,21 @@ pub(super) enum PickActive {
         view: usize,
         point: Vec2,
         epoch: u64,
+        key: PickCacheKey,
     },
+}
+
+pub(super) fn pick_version(world: &World) -> [u64; 8] {
+    [
+        world.generation::<MeshInstance>(),
+        world.generation::<WorldTransform>(),
+        world.generation::<Skin>(),
+        world.generation::<MorphWeights>(),
+        world.generation::<EffectiveHidden>(),
+        world.generation::<dome_material::MaterialOverride>(),
+        world.generation::<MaterialBinding>(),
+        world.generation::<dome_ecs::Parent>(),
+    ]
 }
 
 impl Renderer {
@@ -115,6 +133,7 @@ impl Renderer {
                 view,
                 point,
                 epoch,
+                key,
             }) => {
                 let Some(outcome) = self.picker.take(&self.device)? else {
                     self.pick_active = Some(PickActive::Pending {
@@ -122,12 +141,13 @@ impl Renderer {
                         view,
                         point,
                         epoch,
+                        key,
                     });
                     return Ok(None);
                 };
                 let pick = self.outcome_pick(outcome);
                 if epoch == self.pick_epoch {
-                    self.pick_cache.insert(pick_key(view, point), pick);
+                    self.pick_cache.insert(key, pick);
                 }
                 self.pump_pick()?;
                 Ok(Some((tag, pick)))
@@ -186,7 +206,7 @@ impl Renderer {
             });
             return Ok(());
         }
-        let key = pick_key(request.view, request.point);
+        let key = self.pick_key(request.view, request.point);
         if let Some(cached) = self.pick_cache.get(&key).copied() {
             self.pick_active = Some(PickActive::Ready {
                 tag: request.tag,
@@ -208,8 +228,16 @@ impl Renderer {
             view: request.view,
             point: request.point,
             epoch,
+            key,
         });
         Ok(())
+    }
+
+    fn pick_key(&self, view: usize, point: Vec2) -> PickCacheKey {
+        PickCacheKey {
+            snapshot: self.pick_frames[view].snapshot(),
+            point: [point.x.to_bits(), point.y.to_bits()],
+        }
     }
 
     fn launch_pick(&mut self, view: usize, point: Vec2) -> Result<(), RenderFailure> {
@@ -248,8 +276,4 @@ impl Renderer {
         self.picker
             .pick(&self.device, &self.queue, &frame, &resources, point)
     }
-}
-
-fn pick_key(view: usize, point: Vec2) -> PickCacheKey {
-    (view, point.x.to_bits(), point.y.to_bits())
 }

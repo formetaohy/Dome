@@ -1,7 +1,7 @@
-use crate::ast::{
-    Access, AssignOp, BinaryOp, Block, BootDecl, ComponentDecl, Expr, ExprKind, FieldDecl,
-    FunctionDecl, GlobalDecl, Ident, Item, Numbering, ParamDecl, Phase, Program, ScheduleDecl,
-    Statement, StatementKind, SystemDecl, TypeExpr, TypeExprKind, UnaryOp,
+﻿use crate::ast::{
+    Access, AssignOp, BinaryOp, Block, BootDecl, ComponentDecl, EventHandlerDecl, Expr, ExprKind,
+    FieldDecl, FunctionDecl, GlobalDecl, Ident, Item, Numbering, ParamDecl, Phase, Program,
+    ScheduleDecl, Statement, StatementKind, SystemDecl, TypeExpr, TypeExprKind, UnaryOp,
 };
 use crate::span::{Diagnostic, Sources, Span};
 use crate::token::{Keyword, Punctuation, Token, TokenKind};
@@ -67,8 +67,9 @@ impl<'a> Parser<'a> {
             Some(Keyword::System) => self.system().map(Item::System),
             Some(Keyword::Schedule) => self.schedule().map(Item::Schedule),
             Some(Keyword::Boot) => self.boot().map(Item::Boot),
+            Some(Keyword::Event) => self.event_handler().map(Item::Event),
             _ => Err(self.error_here(
-                "a declaration starts with component, global, fn, system, schedule or boot",
+                "a declaration starts with component, global, fn, event, system, schedule or boot",
             )),
         }
     }
@@ -158,6 +159,36 @@ impl<'a> Parser<'a> {
         let params = self.params()?;
         let body = self.block()?;
         Ok(SystemDecl {
+            span: self.span_pair(start, body.span),
+            name,
+            params,
+            body,
+        })
+    }
+
+    fn event_handler(&mut self) -> Result<EventHandlerDecl, Diagnostic> {
+        let start = self.expect_keyword(Keyword::Event)?;
+        let name = self.expect_name()?;
+        self.expect(Punctuation::LeftParen)?;
+        let mut params = Vec::new();
+        while self.peek_punctuation() != Some(Punctuation::RightParen) {
+            let param_name = self.expect_name()?;
+            self.expect(Punctuation::Colon)?;
+            let ty = self.type_expr()?;
+            params.push(ParamDecl {
+                name: param_name,
+                access: None,
+                ty,
+            });
+            if self.peek_punctuation() == Some(Punctuation::Comma) {
+                self.at += 1;
+            } else {
+                break;
+            }
+        }
+        self.expect(Punctuation::RightParen)?;
+        let body = self.block()?;
+        Ok(EventHandlerDecl {
             span: self.span_pair(start, body.span),
             name,
             params,

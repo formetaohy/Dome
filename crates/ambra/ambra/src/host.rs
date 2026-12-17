@@ -1,6 +1,6 @@
 use crate::effects::Effects;
 use ambra_bytecode::Kind;
-use ambra_semantic::{HostSignature, Intrinsic, Type};
+use ambra_semantic::{EventSignature, HostSignature, Intrinsic, Type};
 use ambra_vm::{Trap, Value};
 use dome_ecs::{Component, Entity, World};
 
@@ -14,6 +14,7 @@ struct Entry {
 #[derive(Default)]
 pub struct Hosts {
     entries: Vec<Entry>,
+    events: Vec<EventSignature>,
 }
 
 pub struct Call<'a> {
@@ -116,6 +117,37 @@ impl Hosts {
             .iter()
             .map(|entry| entry.signature.clone())
             .collect()
+    }
+
+    pub fn event(&mut self, name: &str, params: &[Kind]) -> &mut Self {
+        self.holds_event_name(name);
+        self.events.push(EventSignature {
+            name: String::from(name),
+            params: params.to_vec(),
+        });
+        self
+    }
+
+    pub fn event_signatures(&self) -> Vec<EventSignature> {
+        self.events.clone()
+    }
+
+    fn holds_event_name(&self, name: &str) {
+        let mut held = name.chars();
+        assert!(
+            held.next().is_some_and(|first| first.is_ascii_lowercase()),
+            "the host event {name} starts with a small letter",
+        );
+        assert!(
+            held.all(|held| held.is_ascii_lowercase() || held.is_ascii_digit() || held == '_')
+                && !name.ends_with('_')
+                && !name.contains("__"),
+            "the host event {name} holds no snake_case name",
+        );
+        assert!(
+            !self.events.iter().any(|entry| entry.name == name),
+            "the host holds the event {name} twice",
+        );
     }
 
     pub(crate) fn call(

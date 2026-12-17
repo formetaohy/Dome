@@ -1,21 +1,36 @@
 use crate::Type;
 use crate::checked::{
-    Checked, CheckedBoot, CheckedComponent, CheckedField, CheckedFunction, CheckedGlobal,
-    CheckedRun, CheckedSystem, HostSignature,
+    Checked, CheckedBoot, CheckedComponent, CheckedEvent, CheckedField, CheckedFunction,
+    CheckedGlobal, CheckedRun, CheckedSystem, EventSignature, HostSignature,
 };
 use crate::symbol::{ExprInfo, Intrinsic, StmtInfo};
 use ambra_bytecode::{Access, ComponentParam, Kind, Phase};
 use ambra_syntax::{
-    ComponentDecl, Diagnostic, ExprId, FunctionDecl, GlobalDecl, Item, ParamDecl, Program,
-    ScheduleDecl, Sources, Span, StmtId, SystemDecl, TypeExpr, TypeExprKind,
+    ComponentDecl, Diagnostic, EventHandlerDecl, ExprId, FunctionDecl, GlobalDecl, Item, ParamDecl,
+    Program, ScheduleDecl, Sources, Span, StmtId, SystemDecl, TypeExpr, TypeExprKind,
 };
 use std::collections::HashMap;
 
-pub fn check(program: &Program, hosts: &[HostSignature]) -> Result<Checked, Diagnostic> {
-    let mut checker = Checker::new(program, hosts);
+pub fn check(
+    program: &Program,
+    hosts: &[HostSignature],
+    events: &[EventSignature],
+) -> Result<Checked, Diagnostic> {
+    let mut checker = Checker::new(program, hosts, events);
     checker.declare(program)?;
     checker.bodies(program)?;
     Ok(checker.finish())
+}
+
+fn describe_kinds(kinds: &[Kind]) -> String {
+    if kinds.is_empty() {
+        return String::from("no values");
+    }
+    kinds
+        .iter()
+        .map(|kind| kind.name())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 pub(crate) fn snake_case(name: &str) -> bool {
@@ -55,6 +70,7 @@ pub(crate) enum Body {
     Function,
     System { entity: bool },
     Boot,
+    Event,
 }
 
 #[derive(Clone)]
@@ -88,9 +104,11 @@ pub(crate) struct Checker<'a> {
     pub(crate) function_index: HashMap<String, u16>,
     pub(crate) signatures: Vec<Signature>,
     pub(crate) systems: Vec<CheckedSystem>,
+    pub(crate) events: Vec<CheckedEvent>,
     pub(crate) runs: Vec<CheckedRun>,
     pub(crate) boot: Option<CheckedBoot>,
     pub(crate) host_index: HashMap<String, u16>,
+    pub(crate) event_signatures: HashMap<String, EventSignature>,
     pub(crate) infos: HashMap<ExprId, ExprInfo>,
     pub(crate) statements: HashMap<StmtId, StmtInfo>,
     pub(crate) locals: Vec<Local>,
@@ -100,6 +118,7 @@ pub(crate) struct Checker<'a> {
     pub(crate) loops: usize,
     function_setups: Vec<Setup>,
     system_setups: Vec<Setup>,
+    event_setups: Vec<Setup>,
     schedules: Vec<Schedule>,
     boot_setup: Option<Setup>,
     names: HashMap<String, Span>,
@@ -111,11 +130,15 @@ struct Schedule {
 }
 
 impl<'a> Checker<'a> {
-    fn new(program: &'a Program, hosts: &'a [HostSignature]) -> Self {
+    fn new(program: &'a Program, hosts: &'a [HostSignature], events: &'a [EventSignature]) -> Self {
         let host_index = hosts
             .iter()
             .enumerate()
             .map(|(index, host)| (host.name.clone(), index as u16))
+            .collect();
+        let event_signatures = events
+            .iter()
+            .map(|event| (event.name.clone(), event.clone()))
             .collect();
         Self {
             sources: &program.sources,
@@ -128,9 +151,11 @@ impl<'a> Checker<'a> {
             function_index: HashMap::new(),
             signatures: Vec::new(),
             systems: Vec::new(),
+            events: Vec::new(),
             runs: Vec::new(),
             boot: None,
             host_index,
+            event_signatures,
             infos: HashMap::new(),
             statements: HashMap::new(),
             locals: Vec::new(),
@@ -140,6 +165,7 @@ impl<'a> Checker<'a> {
             loops: 0,
             function_setups: Vec::new(),
             system_setups: Vec::new(),
+            event_setups: Vec::new(),
             schedules: Vec::new(),
             boot_setup: None,
             names: HashMap::new(),
@@ -152,6 +178,7 @@ impl<'a> Checker<'a> {
             globals: self.globals,
             functions: self.functions,
             systems: self.systems,
+            events: self.events,
             runs: self.runs,
             boot: self.boot,
             hosts: self.hosts.len(),
@@ -292,7 +319,7 @@ impl<'a> Checker<'a> {
                     ));
                 }
             }
-            Item::Schedule(_) | Item::Boot(_) => {}
+            Item::Schedule(_) | Item::Boot(_) | Item::Event(_) => {}
         }
         Ok(())
     }
@@ -318,7 +345,80 @@ impl<'a> Checker<'a> {
             Item::System(decl) => self.declare_system(decl),
             Item::Schedule(decl) => self.declare_schedule(decl),
             Item::Boot(_) => self.declare_boot(),
+            Item::Event(decl) => self.declare_event(decl),
         }
+    }
+
+    fn declare_event(&mut self, decl: &EventHandlerDecl) -> Result<(), Diagnostic> {
+        let name = decl.name.name.clone();
+        if !snake_case(&name) {
+            return Err(self.error(
+                decl.name.span,
+                format!("the event {name} holds no snake_case name"),
+            ));
+        }
+        let signature = self.event_signatures.get(&name).cloned().ok_or_else(|| {
+            self.error(decl.name.span, format!("the host declares no event {name}"))
+        })?;
+        let mut params = Vec::new();
+        let mut locals = Vec::new();
+        let mut names: Vec<Option<String>> = Vec::new();
+        for param in &decl.params {
+            if !snake_case(&param.name.name) {
+                return Err(self.error(
+                    param.name.span,
+                    format!("the parameter {} holds no snake_case name", param.name.name),
+                ));
+            }
+            if names
+                .iter()
+                .any(|held| held.as_deref() == Some(param.name.name.as_str()))
+            {
+                return Err(self.error(
+                    param.name.span,
+                    format!("the name {} stands twice", param.name.name),
+                ));
+            }
+            if param.access.is_some() {
+                return Err(self.error(param.ty.span, "an event parameter names no access"));
+            }
+            let ty = self.value_type(&param.ty)?;
+            let Type::Value(kind) = ty else {
+                return Err(self.error(
+                    param.ty.span,
+                    format!(
+                        "an event parameter holds one scalar, not {}",
+                        self.describe(ty)
+                    ),
+                ));
+            };
+            params.push(kind);
+            locals.push(Local::Value(ty));
+            names.push(Some(param.name.name.clone()));
+        }
+        if params != signature.params {
+            return Err(self.error(
+                decl.name.span,
+                format!(
+                    "the event {name} passes {} where its handler takes {}",
+                    describe_kinds(&signature.params),
+                    describe_kinds(&params),
+                ),
+            ));
+        }
+        self.events.push(CheckedEvent {
+            name,
+            span: decl.name.span,
+            params,
+            locals: 0,
+        });
+        self.event_setups.push(Setup {
+            locals,
+            names,
+            result: Type::VOID,
+            body: Body::Event,
+        });
+        Ok(())
     }
 
     fn declare_schedule(&mut self, decl: &ScheduleDecl) -> Result<(), Diagnostic> {
@@ -636,6 +736,7 @@ impl<'a> Checker<'a> {
     fn bodies(&mut self, program: &Program) -> Result<(), Diagnostic> {
         let mut functions = 0;
         let mut systems = 0;
+        let mut events = 0;
         for item in &program.items {
             match item {
                 Item::Function(decl) => {
@@ -678,6 +779,14 @@ impl<'a> Checker<'a> {
                         .as_mut()
                         .expect("a boot declaration holds its body")
                         .locals = self.locals.len() as u16;
+                }
+                Item::Event(decl) => {
+                    let setup = self.event_setups[events].clone();
+                    self.begin(setup);
+                    self.block(&decl.body)?;
+                    self.end();
+                    self.events[events].locals = self.locals.len() as u16;
+                    events += 1;
                 }
                 _ => {}
             }

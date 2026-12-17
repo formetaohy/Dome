@@ -35,8 +35,9 @@ pub use registry::{
     AudioSourceRef, CAMERA, Registry,
 };
 pub use runtime::{
-    WriteScript, observe_document, observe_materials, observe_runtime, read_runtime_property,
-    set_runtime_property,
+    RuntimeAssets, RuntimeNodes, SpawnedNodes, WriteScript, instantiate_prefab,
+    instantiate_template, observe_document, observe_materials, observe_runtime,
+    read_runtime_property, set_runtime_property, validate_observation,
 };
-pub use schema::SchemaFragment;
+pub use schema::{ObserveField, SchemaFragment};
 pub use sync::SceneSync;

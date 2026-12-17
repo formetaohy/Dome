@@ -19,6 +19,7 @@ mod point_light;
 mod skin;
 mod spot_light;
 
+use crate::assets::Assets;
 use crate::body::BodyRef;
 use crate::character::CharacterRef;
 use crate::collider::ColliderRef;
@@ -34,6 +35,7 @@ pub use audio_source::AudioSourceRef;
 pub use camera::CAMERA;
 use dome_ecs::{Access, Entity, Hidden, World};
 use dome_render::{Camera, DirectionalLight, PointLight, SpotLight};
+use dome_scene::Node;
 use dome_scene::Scene;
 use dome_scene::Value;
 use dome_scene::field::Axis;
@@ -208,6 +210,47 @@ impl Registry {
 
     pub(crate) fn registrations(&self) -> &[ComponentRegistration] {
         &self.registrations
+    }
+
+    pub fn validate_node(
+        &self,
+        scene: &Scene,
+        node: &Node,
+        template_id: &str,
+    ) -> Result<(), String> {
+        for (name, component) in node.components() {
+            if matches!(name, "joint" | "skin" | "animation") {
+                return Err(format!(
+                    "the runtime node {} holds the {name} component, which needs the scene it belongs to",
+                    node.id,
+                ));
+            }
+            if self.registration(name).is_none() {
+                return Err(format!(
+                    "the node {} holds the component {name}, which the registry does not hold",
+                    node.id,
+                ));
+            }
+            component.validate(scene, template_id)?;
+        }
+        Ok(())
+    }
+
+    pub fn install_node(
+        &self,
+        scene: &Scene,
+        node: &Node,
+        template_id: &str,
+        world: &mut World,
+        entity: Entity,
+        assets: &dyn Assets,
+    ) {
+        for (_, component) in node.components() {
+            let registration = self
+                .registration(component.name())
+                .expect("a validated component stays in the registry");
+            (registration.runtime)(component).replace(scene, template_id, world, entity, assets);
+        }
     }
 
     pub(crate) fn observe(

@@ -9,7 +9,7 @@ use dome_gpu::{
     Submission, Texture, TextureFormat, TextureUsages,
 };
 use dome_math::Vec3;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 
 use super::bake::BakeFailure;
@@ -28,6 +28,9 @@ const MIE_SCATTERING_KM: f32 = 0.003_996;
 const MIE_ABSORPTION_KM: f32 = 0.004_44;
 const OZONE_ABSORPTION_KM: Vec3 = Vec3::new(0.000_65, 0.001_881, 0.000_085);
 const RECORD_BYTES: u64 = size_of::<AtmosphereRecord>() as u64;
+const LUT_BYTES: u64 = (TRANSMITTANCE_WIDTH as u64 * TRANSMITTANCE_HEIGHT as u64
+    + SCATTERING_WIDTH as u64 * SCATTERING_HEIGHT as u64)
+    * 8;
 const FULLSCREEN_VERTICES: u32 = 3;
 const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
@@ -229,6 +232,7 @@ pub(crate) struct AtmosphereBaker {
     background_group: BindGroup,
     empty: AtmosphereLuts,
     tables: HashMap<AtmosphereKey, AtmosphereTables>,
+    used: HashSet<AtmosphereKey>,
 }
 
 impl AtmosphereBaker {
@@ -312,11 +316,33 @@ impl AtmosphereBaker {
             background_group,
             empty,
             tables: HashMap::new(),
+            used: HashSet::new(),
         }
     }
 
     pub(crate) fn empty_luts(&self) -> AtmosphereLuts {
         self.empty.clone()
+    }
+
+    pub(crate) fn begin_frame(&mut self) {
+        self.used.clear();
+    }
+
+    pub(crate) fn touch(&mut self, atmosphere: &Atmosphere) {
+        self.used.insert(AtmosphereKey::of(atmosphere));
+    }
+
+    pub(crate) fn finish_frame(&mut self) {
+        let used = &self.used;
+        self.tables.retain(|key, _| used.contains(key));
+    }
+
+    pub(crate) fn cached(&self) -> usize {
+        self.tables.len()
+    }
+
+    pub(crate) fn bytes(&self) -> u64 {
+        self.tables.len() as u64 * LUT_BYTES
     }
 
     fn make_tables(&self) -> AtmosphereTables {
@@ -384,6 +410,7 @@ impl AtmosphereBaker {
         atmosphere: &Atmosphere,
     ) -> Result<AtmosphereLuts, BakeFailure> {
         let key = AtmosphereKey::of(atmosphere);
+        self.used.insert(key);
         if !self.tables.contains_key(&key) {
             self.write_setup(atmosphere);
             let tables = self.make_tables();

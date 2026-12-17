@@ -144,10 +144,12 @@ impl AudioSource {
         self.generation
     }
 
-    pub(crate) fn finished(&mut self, generation: u64) {
+    pub(crate) fn finished(&mut self, generation: u64) -> bool {
         if self.generation == generation {
             self.playing = false;
+            return true;
         }
+        false
     }
 }
 

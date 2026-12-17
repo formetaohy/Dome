@@ -1,4 +1,7 @@
-use ambra::{Hosts, ScriptState, ScriptValue, Scripts, Type, Value, compile, compile_folder};
+use ambra::{
+    EventValue, Hosts, Kind, ScriptEvents, ScriptState, ScriptValue, Scripts, Type, Value, compile,
+    compile_folder,
+};
 use ambra_bytecode::Op;
 use dome_ecs::{Entity, StateHasher, World};
 use std::cell::RefCell;
@@ -15,6 +18,10 @@ fn hosts() -> (Hosts, Rc<RefCell<Vec<String>>>) {
     });
     hosts.function("delta", &[], Type::FLOAT, |_, _call| Ok(Value::Float(1.0)));
     hosts.function("damage", &[], Type::FLOAT, |_, _call| Ok(Value::Float(1.0)));
+    hosts.event(
+        "collision",
+        &[Kind::Entity, Kind::Entity, Kind::Text, Kind::Bool],
+    );
     (hosts, messages)
 }
 
@@ -976,6 +983,281 @@ fn a_script_reads_the_components_of_a_vec3() {
     .expect_err("a vec3 field holds no place");
     assert!(
         error.message().contains("holds no place"),
+        "{}",
+        error.message()
+    );
+}
+
+const EVENT_WITH_SYSTEM: &str = r#"
+component Spawned {
+    value: int = 0,
+}
+
+global hits: int = 0;
+
+event collision(first: entity, second: entity, phase: string, sensor: bool) {
+    hits += 1;
+    if phase == "begin" && !sensor {
+        let born = spawn();
+        add(born, Spawned { value: hits });
+    }
+}
+
+system tick() {
+    hits += 10;
+}
+
+schedule update {
+    tick,
+}
+"#;
+
+#[test]
+fn event_handlers_subscribe_host_events_and_run_deterministically() {
+    let (hosts, _messages) = hosts();
+    let module = compile("events.ama", EVENT_WITH_SYSTEM, &hosts)
+        .expect("the event handler binds a host event");
+    assert_eq!(module.events.len(), 1);
+    assert_eq!(module.events[0].name, "collision");
+    assert_eq!(
+        module.events[0].params,
+        [Kind::Entity, Kind::Entity, Kind::Text, Kind::Bool]
+    );
+    let mut scripts = Scripts::new(module, hosts);
+    let mut world = World::new();
+    scripts.boot(&mut world).expect("the script boots");
+    let first = world.spawn();
+    let second = world.spawn();
+    let events = world
+        .resource::<ScriptEvents>()
+        .expect("the boot installs events");
+    assert!(events.is_empty());
+    world.resource_mut::<ScriptEvents>().unwrap().push(
+        "collision",
+        vec![
+            EventValue::Entity(first),
+            EventValue::Entity(second),
+            EventValue::Text("begin".into()),
+            EventValue::Bool(false),
+        ],
+    );
+    world.resource_mut::<ScriptEvents>().unwrap().push(
+        "collision",
+        vec![
+            EventValue::Entity(second),
+            EventValue::Entity(first),
+            EventValue::Text("end".into()),
+            EventValue::Bool(true),
+        ],
+    );
+    scripts.update(&mut world).expect("the events dispatch");
+    assert!(world.resource::<ScriptEvents>().unwrap().is_empty());
+    assert_eq!(scripts.globals()[0], Value::Int(12));
+    let spawned = world.dynamic().column(component(&scripts, "Spawned")).len();
+    assert_eq!(spawned, 1);
+    let entity = world
+        .dynamic()
+        .entities(component(&scripts, "Spawned"))
+        .next()
+        .expect("the handler spawns its entity");
+    assert_eq!(
+        value(&world, &scripts, entity, "Spawned", "value"),
+        Value::Int(1)
+    );
+    scripts.update(&mut world).expect("the next update runs");
+    assert_eq!(scripts.globals()[0], Value::Int(22));
+}
+
+#[test]
+fn event_handler_traps_roll_back_effects_globals_and_keep_the_event_queued() {
+    let script = r#"
+component Mark {
+    value: int = 0,
+}
+
+global attempts: int = 0;
+
+event collision(first: entity, second: entity, phase: string, sensor: bool) {
+    attempts += 1;
+    let born = spawn();
+    add(born, Mark { value: 9 });
+    let zero = 0;
+    let bad = 1 / zero;
+}
+
+schedule update {
+}
+"#;
+    let (hosts, _messages) = hosts();
+    let module = compile("rollback.ama", script, &hosts).expect("the fault script checks");
+    let mut scripts = Scripts::new(module, hosts);
+    let mut world = World::new();
+    scripts.boot(&mut world).expect("the script boots");
+    let holder = world.spawn();
+    world.resource_mut::<ScriptEvents>().unwrap().push(
+        "collision",
+        vec![
+            EventValue::Entity(holder),
+            EventValue::Entity(holder),
+            EventValue::Text("begin".into()),
+            EventValue::Bool(false),
+        ],
+    );
+    let trap = scripts
+        .update(&mut world)
+        .expect_err("the handler divides by zero");
+    assert_eq!(trap.message(), "the int divides by zero");
+    assert_eq!(scripts.globals()[0], Value::Int(0));
+    assert_eq!(world.dynamic().column(component(&scripts, "Mark")).len(), 0);
+    assert_eq!(
+        world.len(),
+        1,
+        "the trap reclaims the entity its handler spawned"
+    );
+    assert_eq!(
+        world.resource::<ScriptEvents>().unwrap().len(),
+        1,
+        "the faulted event stays queued"
+    );
+    let trap = scripts
+        .update(&mut world)
+        .expect_err("the queued event faults again");
+    assert_eq!(trap.message(), "the int divides by zero");
+    assert_eq!(
+        world.resource::<ScriptEvents>().unwrap().len(),
+        1,
+        "the failed event never pops"
+    );
+}
+
+#[test]
+fn event_queue_keeps_order_in_the_world_digest() {
+    let mut first = World::new();
+    let entity = first.spawn();
+    let mut second = World::new();
+    let twin = second.spawn();
+    for (world, id) in [(&mut first, entity), (&mut second, twin)] {
+        let mut queue = ScriptEvents::default();
+        queue.push(
+            "collision",
+            vec![
+                EventValue::Entity(id),
+                EventValue::Entity(id),
+                EventValue::Text("begin".into()),
+                EventValue::Bool(false),
+            ],
+        );
+        queue.push("audio_ended", vec![EventValue::Entity(id)]);
+        world.insert_resource(queue);
+    }
+    let mut reversed = World::new();
+    let other = reversed.spawn();
+    let mut queue = ScriptEvents::default();
+    queue.push("audio_ended", vec![EventValue::Entity(other)]);
+    queue.push(
+        "collision",
+        vec![
+            EventValue::Entity(other),
+            EventValue::Entity(other),
+            EventValue::Text("begin".into()),
+            EventValue::Bool(false),
+        ],
+    );
+    reversed.insert_resource(queue);
+    assert_eq!(digest(&first), digest(&second));
+    assert_ne!(digest(&first), digest(&reversed));
+}
+
+#[test]
+fn event_handlers_migrate_by_name_across_a_reload() {
+    let old = r#"
+global hits: int = 0;
+
+event collision(first: entity, second: entity, phase: string, sensor: bool) {
+    hits += 1;
+}
+
+system tick() {
+    hits += 1;
+}
+
+schedule update {
+    tick,
+}
+"#;
+    let new = r#"
+global hits: int = 0;
+
+event collision(first: entity, second: entity, phase: string, sensor: bool) {
+    hits += 10;
+}
+
+system tick() {
+    hits += 2;
+}
+
+schedule update {
+    tick,
+}
+"#;
+    let (old_hosts, _) = hosts();
+    let module = compile("reload-events.ama", old, &old_hosts).expect("the old script checks");
+    let mut scripts = Scripts::new(module, old_hosts);
+    let mut world = World::new();
+    scripts.boot(&mut world).expect("the old script boots");
+    let entity = world.spawn();
+    world.resource_mut::<ScriptEvents>().unwrap().push(
+        "collision",
+        vec![
+            EventValue::Entity(entity),
+            EventValue::Entity(entity),
+            EventValue::Text("begin".into()),
+            EventValue::Bool(false),
+        ],
+    );
+    scripts.update(&mut world).expect("the old handler runs");
+    assert_eq!(scripts.globals()[0], Value::Int(2));
+    let (fresh_hosts, _) = hosts();
+    let module = compile("reload-events.ama", new, &fresh_hosts).expect("the new script checks");
+    world.resource_mut::<ScriptEvents>().unwrap().push(
+        "collision",
+        vec![
+            EventValue::Entity(entity),
+            EventValue::Entity(entity),
+            EventValue::Text("end".into()),
+            EventValue::Bool(true),
+        ],
+    );
+    scripts
+        .replace(Scripts::new(module, fresh_hosts), &mut world)
+        .expect("the new handlers take over");
+    scripts.update(&mut world).expect("the new handler runs");
+    assert_eq!(scripts.globals()[0], Value::Int(14));
+    assert!(world.resource::<ScriptEvents>().unwrap().is_empty());
+}
+
+#[test]
+fn event_handlers_require_a_host_signature() {
+    let (hosts, _) = hosts();
+    let error = compile(
+        "unknown.ama",
+        "event missing() {\n}\n\nsystem tick() {\n}\n\nschedule update {\n    tick,\n}\n",
+        &hosts,
+    )
+    .expect_err("an unknown event fails to check");
+    assert!(
+        error.message().contains("no event missing"),
+        "{}",
+        error.message()
+    );
+    let error = compile(
+        "wrong.ama",
+        "event collision(first: entity) {\n}\n\nsystem tick() {\n}\n\nschedule update {\n    tick,\n}\n",
+        &hosts,
+    )
+    .expect_err("a mismatched handler fails to check");
+    assert!(
+        error.message().contains("the event collision passes"),
         "{}",
         error.message()
     );

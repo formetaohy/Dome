@@ -1,5 +1,6 @@
 use crate::compile::ScriptError;
 use crate::effects::Effects;
+use crate::event::ScriptEvents;
 use crate::host::Hosts;
 use crate::query::Matches;
 use crate::runner::Runner;
@@ -33,6 +34,9 @@ pub fn reset(world: &mut World) {
         world.despawn(entity);
     }
     world.remove_resource::<ScriptState>();
+    if let Some(events) = world.resource_mut::<ScriptEvents>() {
+        events.clear();
+    }
 }
 
 impl Scripts {
@@ -90,6 +94,7 @@ impl Scripts {
     }
 
     pub fn boot(&mut self, world: &mut World) -> Result<(), Trap> {
+        ensure_events(world);
         let previous = world.reset_dynamic(&self.layout);
         let Some(function) = self.module.boot else {
             self.publish(world);
@@ -202,11 +207,76 @@ impl Scripts {
     }
 
     pub fn update(&mut self, world: &mut World) -> Result<(), Trap> {
-        self.phase(world, Phase::Update)
+        ensure_events(world);
+        let events = self.dispatch_events(world);
+        let phase = self.phase(world, Phase::Update);
+        match (events, phase) {
+            (Err(trap), _) => Err(trap),
+            (Ok(()), result) => result,
+        }
     }
 
     pub fn fixed(&mut self, world: &mut World) -> Result<(), Trap> {
+        ensure_events(world);
         self.phase(world, Phase::Fixed)
+    }
+
+    fn dispatch_events(&mut self, world: &mut World) -> Result<(), Trap> {
+        let mut fault = None;
+        while let Some(event) = world
+            .resource::<ScriptEvents>()
+            .and_then(|events| events.front().cloned())
+        {
+            let handlers = self
+                .module
+                .events
+                .iter()
+                .filter(|handler| handler.name == event.name)
+                .map(|handler| (handler.function, handler.params.clone()))
+                .collect::<Vec<_>>();
+            if handlers.is_empty() {
+                world
+                    .resource_mut::<ScriptEvents>()
+                    .expect("an application keeps its script events")
+                    .pop_front();
+                continue;
+            }
+            let savepoint = self.vm.savepoint();
+            let outcome = (|| -> Result<(), Trap> {
+                let arguments = event
+                    .args
+                    .iter()
+                    .map(crate::event::EventValue::value)
+                    .collect::<Vec<_>>();
+                for (function, params) in &handlers {
+                    check_arguments(&event.name, &event.args, params)?;
+                    let mut runner = Runner {
+                        world,
+                        hosts: &mut self.hosts,
+                        effects: &mut self.effects,
+                    };
+                    self.vm
+                        .call(&self.module, *function, &arguments, &mut runner)?;
+                }
+                Ok(())
+            })();
+            match self.settle(world, savepoint, outcome) {
+                Ok(()) => {
+                    world
+                        .resource_mut::<ScriptEvents>()
+                        .expect("an application keeps its script events")
+                        .pop_front();
+                }
+                Err(trap) => {
+                    fault = Some(trap);
+                    break;
+                }
+            }
+        }
+        match fault {
+            Some(trap) => Err(trap),
+            None => Ok(()),
+        }
     }
 
     fn publish(&self, world: &mut World) {
@@ -290,6 +360,36 @@ impl Scripts {
             }
         }
     }
+}
+
+fn ensure_events(world: &mut World) {
+    if !world.contains_resource::<ScriptEvents>() {
+        world.insert_resource(ScriptEvents::default());
+    }
+}
+
+fn check_arguments(
+    name: &str,
+    args: &[crate::event::EventValue],
+    params: &[Kind],
+) -> Result<(), Trap> {
+    if args.len() != params.len() {
+        return Err(Trap::new(format!(
+            "the event {name} passes {} where its handler takes {}",
+            args.len(),
+            params.len(),
+        )));
+    }
+    for (at, (arg, kind)) in args.iter().zip(params).enumerate() {
+        if arg.kind() != *kind {
+            return Err(Trap::new(format!(
+                "the event {name} passes {} as argument {at} where {} belongs",
+                arg.kind().name(),
+                kind.name(),
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn holds_global(ty: GlobalType, value: &Value) -> bool {

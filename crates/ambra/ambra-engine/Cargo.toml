@@ -23,5 +23,6 @@ dome-window = { workspace = true }
 
 [dev-dependencies]
 dome-animation = { workspace = true }
+dome-physics = { workspace = true }
 dome-project = { workspace = true }
 dome-render = { workspace = true }

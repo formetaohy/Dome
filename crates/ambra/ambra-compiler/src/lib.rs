@@ -103,6 +103,28 @@ pub fn compile(program: &Program, checked: &Checked) -> Result<Module, Diagnosti
             components: system.params.clone(),
         });
     }
+    let mut events = 0;
+    for item in &program.items {
+        if let Item::Event(decl) = item {
+            let event = &checked.events[events];
+            let function = module.functions.len() as u32;
+            module.functions.push(build(
+                checked,
+                &mut constants,
+                &program.sources,
+                &event.name,
+                event.locals,
+                false,
+                &decl.body,
+            )?);
+            module.events.push(ambra_bytecode::Event {
+                name: event.name.clone(),
+                function,
+                params: event.params.clone(),
+            });
+            events += 1;
+        }
+    }
     module.constants = constants;
     Ok(module)
 }
