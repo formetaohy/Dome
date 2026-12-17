@@ -2,7 +2,7 @@ use dome_scene::{FieldMetadata, FieldType, ObjectFields, ObjectSpec};
 use dome_schema::SchemaFragment;
 use dome_toml::Toml;
 
-pub(crate) const FORMAT: &str = "dome_project";
+pub const FORMAT: &str = "dome_project";
 
 const fn text(name: &'static str) -> FieldMetadata<'static> {
     FieldMetadata {
@@ -33,7 +33,7 @@ static SPEC: ObjectSpec = ObjectSpec {
     scene_section: None,
 };
 
-pub(crate) fn schema() -> SchemaFragment {
+pub fn schema() -> SchemaFragment {
     let value = dome_scene::format_object(
         SPEC.format
             .expect("the project root spec declares its format"),

@@ -44,6 +44,75 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
+name = "ambra"
+version = "0.1.1"
+dependencies = [
+ "ambra-bytecode",
+ "ambra-compiler",
+ "ambra-semantic",
+ "ambra-syntax",
+ "ambra-vm",
+ "dome-ecs",
+ "dome-math",
+]
+
+[[package]]
+name = "ambra-bytecode"
+version = "0.1.1"
+dependencies = [
+ "dome-ecs",
+ "dome-math",
+]
+
+[[package]]
+name = "ambra-compiler"
+version = "0.1.1"
+dependencies = [
+ "ambra-bytecode",
+ "ambra-semantic",
+ "ambra-syntax",
+]
+
+[[package]]
+name = "ambra-engine"
+version = "0.1.1"
+dependencies = [
+ "ambra",
+ "dome-animation",
+ "dome-app",
+ "dome-asset",
+ "dome-ecs",
+ "dome-math",
+ "dome-project",
+ "dome-render",
+ "dome-scene",
+ "dome-schema",
+ "dome-time",
+]
+
+[[package]]
+name = "ambra-semantic"
+version = "0.1.1"
+dependencies = [
+ "ambra-bytecode",
+ "ambra-syntax",
+ "dome-math",
+]
+
+[[package]]
+name = "ambra-syntax"
+version = "0.1.1"
+
+[[package]]
+name = "ambra-vm"
+version = "0.1.1"
+dependencies = [
+ "ambra-bytecode",
+ "dome-ecs",
+ "dome-math",
+]
+
+[[package]]
 name = "android-activity"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -468,8 +537,10 @@ dependencies = [
 name = "dome-cli"
 version = "0.1.1"
 dependencies = [
+ "ambra-engine",
  "dome-app",
  "dome-asset",
+ "dome-project",
  "dome-scene",
  "dome-schema",
  "dome-toml",
@@ -535,6 +606,15 @@ dependencies = [
  "dome-ecs",
  "dome-math",
  "dome-time",
+]
+
+[[package]]
+name = "dome-project"
+version = "0.1.1"
+dependencies = [
+ "dome-scene",
+ "dome-schema",
+ "dome-toml",
 ]
 
 [[package]]

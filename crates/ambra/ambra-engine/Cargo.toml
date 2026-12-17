@@ -1,0 +1,25 @@
+[package]
+name = "ambra-engine"
+version.workspace = true
+edition.workspace = true
+description = "The Ambra engine bindings, script installation and hot reload the game project runs"
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ambra = { workspace = true }
+dome-app = { workspace = true }
+dome-asset = { workspace = true }
+dome-ecs = { workspace = true }
+dome-math = { workspace = true }
+dome-schema = { workspace = true }
+dome-scene = { workspace = true }
+dome-time = { workspace = true }
+
+[dev-dependencies]
+dome-animation = { workspace = true }
+dome-project = { workspace = true }
+dome-render = { workspace = true }

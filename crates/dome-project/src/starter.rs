@@ -2,6 +2,24 @@ use crate::project::{ENTRY, write as write_text};
 use dome_scene::Folder;
 use std::path::Path;
 
+pub const STARTER_SCRIPT: &str = r#"component Spin {
+    speed: float = 1.0,
+}
+
+boot {
+    let cube = find("cube");
+    add(cube, Spin {});
+}
+
+system turn(spin: read Spin) {
+    rotate_y(self, spin.speed * delta());
+}
+
+schedule update {
+    turn,
+}
+"#;
+
 const SCENE: &str = r#"format = "dome_scene"
 models = []
 images = []
@@ -52,5 +70,9 @@ mesh = { mesh = "cube", material = "grey", tint = [1.0, 1.0, 1.0] }
 "#;
 
 pub(crate) fn scaffold(root: &Path) -> Result<(), String> {
-    write_text(&root.join(Folder::Scene.name()).join(ENTRY), SCENE)
+    write_text(&root.join(Folder::Scene.name()).join(ENTRY), SCENE)?;
+    write_text(
+        &root.join(Folder::Script.name()).join("main.ama"),
+        STARTER_SCRIPT,
+    )
 }

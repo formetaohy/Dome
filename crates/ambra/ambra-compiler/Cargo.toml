@@ -1,0 +1,15 @@
+[package]
+name = "ambra-compiler"
+version.workspace = true
+edition.workspace = true
+description = "The Ambra compiler that lowers a checked program into the module a virtual machine runs"
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ambra-bytecode = { workspace = true }
+ambra-semantic = { workspace = true }
+ambra-syntax = { workspace = true }

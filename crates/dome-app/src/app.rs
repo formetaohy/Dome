@@ -510,6 +510,9 @@ impl LiveScene {
         }
         let refresh = if load.blocking {
             if !self.assets.loading() {
+                if self.change.any() && !self.changed_asset && self.wanted.is_none() {
+                    return Some(self.reloaded());
+                }
                 return None;
             }
             match self.assets.wait(
@@ -563,6 +566,9 @@ impl LiveScene {
                                 load.timeout,
                             ),
                         );
+                        return Some(self.reloaded());
+                    }
+                    if self.change.any() && !self.changed_asset && self.wanted.is_none() {
                         return Some(self.reloaded());
                     }
                     return None;

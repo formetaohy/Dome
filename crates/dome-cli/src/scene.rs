@@ -1,5 +1,5 @@
-use crate::project::Project;
 use dome_app::SceneConfig;
+use dome_project::Project;
 
 pub(crate) fn of(project: &Project) -> SceneConfig {
     SceneConfig {

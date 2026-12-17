@@ -1,7 +1,7 @@
 use crate::command::HeadlessCommand;
 use crate::failure::Failure;
-use crate::project::Project;
 use dome_app::{App, AppConfig, HeadlessConfig};
+use dome_project::Project;
 
 pub(crate) fn run(command: HeadlessCommand) -> Result<(), Failure> {
     let project = Project::open(&command.root).map_err(Failure::Run)?;
@@ -28,6 +28,7 @@ pub(crate) fn run(command: HeadlessCommand) -> Result<(), Failure> {
         views,
         ..Default::default()
     })?;
+    let faults = ambra_engine::install(&mut app, &project.scripts()).map_err(Failure::Run)?;
     let shot = app.run_headless(HeadlessConfig {
         width: capture.width,
         height: capture.height,
@@ -39,6 +40,9 @@ pub(crate) fn run(command: HeadlessCommand) -> Result<(), Failure> {
         screenshot: capture.screenshot.is_some(),
         ..Default::default()
     })?;
+    if let Some(fault) = faults.take() {
+        return Err(Failure::Run(fault));
+    }
     if let Some(path) = observe {
         std::fs::write(&path, app.observe().write()).map_err(|error| {
             Failure::Run(format!("the run observes into {}: {error}", path.display()))

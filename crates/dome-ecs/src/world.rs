@@ -2,6 +2,7 @@ use crate::access::Access;
 use crate::column::{Column, Mut};
 use crate::command::CommandBuffer;
 use crate::component::Component;
+use crate::dynamic::{Dynamic, Layout};
 use crate::view::WorldView;
 
 use crate::entity::{Entity, EntityAllocator};
@@ -153,6 +154,7 @@ pub struct World {
     pub(crate) types: Vec<TypeId>,
     pub(crate) index: HashMap<TypeId, usize>,
     pub(crate) resources: HashMap<TypeId, ResidentCell>,
+    dynamic: Dynamic,
     pub(crate) queries: QueryCache,
     dead: Vec<Entity>,
     despawn_generation: u64,
@@ -352,6 +354,7 @@ impl World {
             for column in &mut self.columns {
                 column.0.get_mut().remove_entity(*dead);
             }
+            self.dynamic.remove_entity(*dead);
             self.note(*dead);
             self.entities.release(*dead);
         }
@@ -815,6 +818,7 @@ impl World {
             let erased: &dyn ErasedColumn = unsafe { &**self.columns[at].0.get() };
             erased.feed_state(state);
         }
+        self.dynamic.feed_state(state);
         state.feed_u64(self.journal.len() as u64);
         for entity in &self.journal {
             state.feed_entity(*entity);
@@ -836,6 +840,22 @@ impl World {
             state.feed_text(name);
             (held.feed)(held.value.as_ref(), state);
         }
+    }
+
+    pub fn reset_dynamic(&mut self, layout: &[Layout]) -> Dynamic {
+        self.dynamic.reset(layout)
+    }
+
+    pub fn restore_dynamic(&mut self, held: Dynamic, layout: &[Layout]) {
+        self.dynamic.restore(held, layout);
+    }
+
+    pub fn dynamic(&self) -> &Dynamic {
+        &self.dynamic
+    }
+
+    pub fn dynamic_mut(&mut self) -> &mut Dynamic {
+        &mut self.dynamic
     }
 
     pub fn contains_resource<T: Resource>(&self) -> bool {

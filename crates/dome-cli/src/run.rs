@@ -2,10 +2,10 @@ use crate::build;
 use crate::command::{Command, parse, schema as command_schema};
 use crate::failure::Failure;
 use crate::headless;
-use crate::manifest;
+
 use crate::play;
-use crate::project::Project;
 use crate::validate;
+use dome_project::Project;
 use dome_schema::Registry;
 use dome_toml::Toml;
 use std::process::ExitCode;
@@ -27,7 +27,7 @@ pub fn run(items: impl IntoIterator<Item = String>) -> ExitCode {
 fn schema_document() -> Toml {
     Registry::default().schema_with([
         dome_app::journal_schema(),
-        manifest::schema(),
+        dome_project::schema(),
         command_schema(),
     ])
 }

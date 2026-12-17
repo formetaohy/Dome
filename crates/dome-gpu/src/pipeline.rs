@@ -399,6 +399,7 @@ impl PipelinePrewarm {
         }
     }
 
+    #[cfg(feature = "testing")]
     pub(crate) fn pause(&self) {
         let mut state = self
             .state
@@ -407,6 +408,7 @@ impl PipelinePrewarm {
         state.paused = true;
     }
 
+    #[cfg(feature = "testing")]
     pub(crate) fn resume(&self) {
         let mut state = self
             .state

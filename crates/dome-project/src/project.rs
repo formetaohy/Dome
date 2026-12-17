@@ -47,6 +47,16 @@ impl Project {
             format!("the project {} reads no manifest: {error}", root.display())
         })?;
         let manifest = Manifest::parse(&text, &format!("the project manifest {}", path.display()))?;
+        for folder in Folder::ALL {
+            let held = root.join(folder.name());
+            if !held.is_dir() {
+                return Err(format!(
+                    "the project {} holds no {} folder",
+                    root.display(),
+                    folder.name(),
+                ));
+            }
+        }
         let entry = root.join(Folder::Scene.name()).join(ENTRY);
         if !entry.is_file() {
             return Err(format!(
@@ -73,6 +83,14 @@ impl Project {
     pub fn entry(&self) -> PathBuf {
         self.root.join(Folder::Scene.name()).join(ENTRY)
     }
+
+    pub fn folder(&self, folder: Folder) -> PathBuf {
+        self.root.join(folder.name())
+    }
+
+    pub fn scripts(&self) -> PathBuf {
+        self.folder(Folder::Script)
+    }
 }
 
 fn vacant(root: &Path) -> bool {
@@ -92,4 +110,40 @@ pub(crate) fn write(path: &Path, text: &str) -> Result<(), String> {
 fn absolute(path: &Path) -> Result<PathBuf, String> {
     std::path::absolute(path)
         .map_err(|error| format!("the project root {} resolves: {error}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dome_scene::Scene;
+    use dome_schema::Registry;
+    use std::sync::Arc;
+
+    #[test]
+    fn a_created_project_holds_every_folder_its_entry_scene_and_its_starter_script() {
+        let root = std::env::temp_dir().join(format!("dome-project-create-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let project = Project::create(&root, "probe").expect("the project creates");
+        assert_eq!(project.name(), "probe");
+        for folder in Folder::ALL {
+            assert!(project.folder(folder).is_dir(), "{}", folder.name());
+        }
+        assert!(project.scripts().join("main.ama").is_file());
+        let opened = Project::open(&root).expect("the created project opens");
+        assert_eq!(opened.entry(), root.join("scenes").join(ENTRY));
+        Scene::load(opened.entry(), opened.root(), Arc::new(Registry::default()))
+            .expect("the entry scene parses");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_project_without_its_scripts_folder_keeps_no_layout() {
+        let root = std::env::temp_dir().join(format!("dome-project-layout-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let project = Project::create(&root, "probe").expect("the project creates");
+        fs::remove_dir_all(project.scripts()).expect("the scripts folder removes");
+        let error = Project::open(&root).err().expect("a missing folder fails");
+        assert!(error.contains("scripts"), "{error}");
+        let _ = fs::remove_dir_all(&root);
+    }
 }

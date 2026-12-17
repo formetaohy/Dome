@@ -1,5 +1,5 @@
-use crate::project::Project;
 use dome_asset::validate_assets;
+use dome_project::Project;
 use dome_scene::{Folder, Scene, Schema};
 use dome_schema::Registry;
 use std::collections::{HashMap, HashSet};
@@ -33,17 +33,31 @@ pub(crate) fn validate(root: &Path, sort: DetailSort) -> Result<String, String> 
     if !root.is_dir() {
         return Err(format!("the folder {} holds no folder", root.display()));
     }
-    if Project::holds(&root) {
-        Project::open(&root)?;
-    }
+    let project = if Project::holds(&root) {
+        Some(Project::open(&root)?)
+    } else {
+        None
+    };
     let mut documents = Vec::new();
     let mut visited = HashSet::new();
     for folder in [Folder::Scene, Folder::Prefab] {
         let held = root.join(folder.name());
         if held.is_dir() {
-            collect(&held, 0, &mut visited, &mut documents)?;
+            collect(&held, "toml", 0, &mut visited, &mut documents)?;
         }
     }
+    let scripts_root = match &project {
+        Some(project) => Some(project.scripts()),
+        None => {
+            let held = root.join(Folder::Script.name());
+            held.is_dir().then_some(held)
+        }
+    };
+    let mut scripts = Vec::new();
+    if let Some(folder) = &scripts_root {
+        collect(folder, "ama", 0, &mut visited, &mut scripts)?;
+    }
+    scripts.sort();
     if documents.is_empty() {
         return Err(format!(
             "the folder {} holds no scene under {} or {}",
@@ -55,6 +69,11 @@ pub(crate) fn validate(root: &Path, sort: DetailSort) -> Result<String, String> 
     documents.sort();
     let schema: Arc<dyn Schema> = Arc::new(Registry::default());
     let mut failures = Vec::new();
+    if let Some(folder) = &scripts_root
+        && let Err(error) = ambra_engine::validate(folder)
+    {
+        failures.push(error);
+    }
     let mut scenes = Vec::new();
     for document in &documents {
         let name = document
@@ -82,21 +101,30 @@ pub(crate) fn validate(root: &Path, sort: DetailSort) -> Result<String, String> 
         1 => String::from("1 scene validates"),
         count => format!("{count} scenes validate"),
     };
-    let assets = summary(&root, &documents, &scenes, sort)?;
+    let assets = summary(&root, &documents, &scripts, &scenes, sort)?;
     Ok(format!("{headline}\n{assets}"))
 }
 
-const KIND_NAMES: [&str; 5] = ["documents", "models", "images", "sounds", "environments"];
+const KIND_NAMES: [&str; 6] = [
+    "documents",
+    "models",
+    "images",
+    "sounds",
+    "environments",
+    "scripts",
+];
 
 const DOCUMENT: usize = 0;
 const MODEL: usize = 1;
 const IMAGE: usize = 2;
 const SOUND: usize = 3;
 const ENVIRONMENT: usize = 4;
+const SCRIPT: usize = 5;
 
 fn summary(
     root: &Path,
     documents: &[PathBuf],
+    scripts: &[PathBuf],
     scenes: &[Arc<Scene>],
     sort: DetailSort,
 ) -> Result<String, String> {
@@ -110,6 +138,9 @@ fn summary(
     };
     for document in documents {
         add(document.clone(), DOCUMENT)?;
+    }
+    for script in scripts {
+        add(script.clone(), SCRIPT)?;
     }
     for scene in scenes {
         for model in scene.models() {
@@ -129,8 +160,8 @@ fn summary(
             }
         }
     }
-    let mut counts = [0usize; 5];
-    let mut kind_bytes = [0u64; 5];
+    let mut counts = [0usize; 6];
+    let mut kind_bytes = [0u64; 6];
     let mut bytes = 0u64;
     let mut detail = Vec::with_capacity(files.len());
     let canonical_root = root
@@ -164,7 +195,7 @@ fn summary(
         }),
     }
     let mut lines = vec![format!(
-        "assets: {} files {} bytes (documents {} files {} bytes, models {} files {} bytes, images {} files {} bytes, sounds {} files {} bytes, environments {} files {} bytes)",
+        "assets: {} files {} bytes (documents {} files {} bytes, models {} files {} bytes, images {} files {} bytes, sounds {} files {} bytes, environments {} files {} bytes, scripts {} files {} bytes)",
         files.len(),
         bytes,
         counts[DOCUMENT],
@@ -177,6 +208,8 @@ fn summary(
         kind_bytes[SOUND],
         counts[ENVIRONMENT],
         kind_bytes[ENVIRONMENT],
+        counts[SCRIPT],
+        kind_bytes[SCRIPT],
     )];
     let mut grouped = usize::MAX;
     for (shown, len, kind) in detail {
@@ -203,6 +236,7 @@ fn summary(
 
 fn collect(
     folder: &Path,
+    extension: &str,
     depth: usize,
     visited: &mut HashSet<PathBuf>,
     out: &mut Vec<PathBuf>,
@@ -227,10 +261,10 @@ fn collect(
     for entry in entries {
         let path = entry.path();
         if path.is_dir() {
-            collect(&path, depth + 1, visited, out)?;
+            collect(&path, extension, depth + 1, visited, out)?;
             continue;
         }
-        if path.extension().is_some_and(|held| held == "toml") {
+        if path.extension().is_some_and(|held| held == extension) {
             out.push(path);
         }
     }
@@ -294,7 +328,7 @@ mesh = { mesh = \"cube\", material = \"grey\", tint = [1.0, 1.0, 1.0] }
         assert_eq!(
             summary,
             format!(
-                "1 scene validates\nassets: 1 files {bytes} bytes (documents 1 files {bytes} bytes, models 0 files 0 bytes, images 0 files 0 bytes, sounds 0 files 0 bytes, environments 0 files 0 bytes)\nscenes/main.scene.toml {bytes}"
+                "1 scene validates\nassets: 1 files {bytes} bytes (documents 1 files {bytes} bytes, models 0 files 0 bytes, images 0 files 0 bytes, sounds 0 files 0 bytes, environments 0 files 0 bytes, scripts 0 files 0 bytes)\nscenes/main.scene.toml {bytes}"
             )
         );
         assert!(
@@ -444,7 +478,7 @@ mesh = {{ mesh = \"cube\", material = \"big_mat\", tint = [1.0, 1.0, 1.0] }}
         assert_eq!(
             summary,
             format!(
-                "1 scene validates\nassets: 3 files {} bytes (documents 1 files {doc} bytes, models 0 files 0 bytes, images 2 files {} bytes, sounds 0 files 0 bytes, environments 0 files 0 bytes)\nassets/big.png {big}\nscenes/main.scene.toml {doc}\nassets/small.png {small}",
+                "1 scene validates\nassets: 3 files {} bytes (documents 1 files {doc} bytes, models 0 files 0 bytes, images 2 files {} bytes, sounds 0 files 0 bytes, environments 0 files 0 bytes, scripts 0 files 0 bytes)\nassets/big.png {big}\nscenes/main.scene.toml {doc}\nassets/small.png {small}",
                 big + doc + small,
                 big + small
             )
@@ -453,7 +487,7 @@ mesh = {{ mesh = \"cube\", material = \"big_mat\", tint = [1.0, 1.0, 1.0] }}
         assert_eq!(
             by_path,
             format!(
-                "1 scene validates\nassets: 3 files {} bytes (documents 1 files {doc} bytes, models 0 files 0 bytes, images 2 files {} bytes, sounds 0 files 0 bytes, environments 0 files 0 bytes)\nassets/big.png {big}\nassets/small.png {small}\nscenes/main.scene.toml {doc}",
+                "1 scene validates\nassets: 3 files {} bytes (documents 1 files {doc} bytes, models 0 files 0 bytes, images 2 files {} bytes, sounds 0 files 0 bytes, environments 0 files 0 bytes, scripts 0 files 0 bytes)\nassets/big.png {big}\nassets/small.png {small}\nscenes/main.scene.toml {doc}",
                 big + doc + small,
                 big + small
             )
@@ -462,7 +496,7 @@ mesh = {{ mesh = \"cube\", material = \"big_mat\", tint = [1.0, 1.0, 1.0] }}
         assert_eq!(
             by_kind,
             format!(
-                "1 scene validates\nassets: 3 files {} bytes (documents 1 files {doc} bytes, models 0 files 0 bytes, images 2 files {} bytes, sounds 0 files 0 bytes, environments 0 files 0 bytes)\ndocuments:\nscenes/main.scene.toml {doc}\ndocuments total: {doc} bytes\nimages:\nassets/big.png {big}\nassets/small.png {small}\nimages total: {} bytes",
+                "1 scene validates\nassets: 3 files {} bytes (documents 1 files {doc} bytes, models 0 files 0 bytes, images 2 files {} bytes, sounds 0 files 0 bytes, environments 0 files 0 bytes, scripts 0 files 0 bytes)\ndocuments:\nscenes/main.scene.toml {doc}\ndocuments total: {doc} bytes\nimages:\nassets/big.png {big}\nassets/small.png {small}\nimages total: {} bytes",
                 big + doc + small,
                 big + small,
                 big + small
@@ -487,5 +521,35 @@ mesh = {{ mesh = \"cube\", material = \"big_mat\", tint = [1.0, 1.0, 1.0] }}
         );
         assert_eq!(doc + (big + small), big + doc + small);
         fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod project_script_tests {
+    use super::*;
+    use dome_project::Project;
+
+    #[test]
+    fn a_project_validates_its_starter_scripts_and_reports_broken_ones() {
+        let root =
+            std::env::temp_dir().join(format!("dome-validate-project-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let project = Project::create(&root, "probe").expect("the project creates");
+        let summary = validate(project.root(), DetailSort::Size).expect("the starter validates");
+        assert!(summary.contains("scripts 1 files"), "{summary}");
+        assert!(summary.contains("scripts/main.ama"), "{summary}");
+        let script = project.scripts().join("main.ama");
+        let bytes = fs::metadata(&script).unwrap().len();
+        assert!(
+            summary.contains(&format!("scripts/main.ama {bytes}")),
+            "{summary}"
+        );
+        fs::write(&script, "component Broken {\n    Speed: float,\n}\n").unwrap();
+        let error = validate(project.root(), DetailSort::Size).expect_err("the bad script fails");
+        assert!(
+            error.contains("snake_case") || error.contains("PascalCase"),
+            "{error}"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }

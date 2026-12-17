@@ -1,0 +1,14 @@
+[package]
+name = "ambra-bytecode"
+version.workspace = true
+edition.workspace = true
+description = "The instructed Ambra module a compiler writes and the virtual machine runs"
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+dome-ecs = { workspace = true }
+dome-math = { workspace = true }

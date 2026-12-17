@@ -2,6 +2,7 @@ mod access;
 mod column;
 mod command;
 mod component;
+mod dynamic;
 mod entity;
 mod hierarchy;
 mod morph;
@@ -18,6 +19,7 @@ pub use access::Access;
 pub use column::{Added, Changed, Column, Iter, IterMut, Removed};
 pub use command::{Applied, CommandBuffer, Commands, DeferredEntity, EntityRef, EntityResolver};
 pub use component::Component;
+pub use dynamic::{Dynamic, DynamicColumn, Kind, Layout, Value};
 
 pub use entity::{Entity, EntityAllocator};
 pub use hierarchy::{

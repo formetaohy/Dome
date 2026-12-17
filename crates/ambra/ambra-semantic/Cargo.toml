@@ -1,0 +1,15 @@
+[package]
+name = "ambra-semantic"
+version.workspace = true
+edition.workspace = true
+description = "The Ambra checker: its types, names, symbols and the declarations it verifies"
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+dome-math = { workspace = true }
+ambra-bytecode = { workspace = true }
+ambra-syntax = { workspace = true }

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 const QUIET: Duration = Duration::from_millis(60);
 const IDLE: Duration = Duration::from_secs(3600);
+const EXTENSION: &str = "ama";
 
 struct Tracked {
     kind: Kind,
@@ -167,7 +168,8 @@ impl Worker {
         self.publish(Change::default(), Vec::new());
     }
 
-    fn set(&mut self, desired: BTreeMap<PathBuf, Kind>) {
+    fn set(&mut self, mut desired: BTreeMap<PathBuf, Kind>) {
+        self.scripts(&mut desired);
         for (path, kind) in &desired {
             match self.files.get_mut(path) {
                 Some(tracked) => {
@@ -185,6 +187,18 @@ impl Worker {
         self.desired = desired;
         self.reexpand();
         self.publish(Change::default(), Vec::new());
+    }
+
+    fn scripts(&self, desired: &mut BTreeMap<PathBuf, Kind>) {
+        let Ok(entries) = fs::read_dir(self.project.join(Folder::Script.name())) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if is_script(&path) {
+                desired.insert(path, Kind::Script);
+            }
+        }
     }
 
     fn reexpand(&mut self) {
@@ -273,6 +287,11 @@ impl Worker {
             }
         };
         for path in event.paths {
+            if is_script(&path) && !self.files.contains_key(&path) {
+                let mut fresh = Tracked::new(Kind::Script, &path);
+                fresh.digest = None;
+                self.files.insert(path.clone(), fresh);
+            }
             if self.files.contains_key(&path) {
                 self.dirty.insert(path);
                 continue;
@@ -343,4 +362,8 @@ impl Worker {
         });
         (self.wake)();
     }
+}
+
+fn is_script(path: &Path) -> bool {
+    path.is_file() && path.extension().is_some_and(|kind| kind == EXTENSION)
 }

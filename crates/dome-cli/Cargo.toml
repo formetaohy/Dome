@@ -18,6 +18,8 @@ path = "src/main.rs"
 
 [dependencies]
 dome-app = { workspace = true }
+ambra-engine = { workspace = true }
+dome-project = { workspace = true }
 dome-asset = { workspace = true }
 dome-scene = { workspace = true }
 dome-schema = { workspace = true }

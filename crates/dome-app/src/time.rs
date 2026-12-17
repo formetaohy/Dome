@@ -36,6 +36,10 @@ impl Time {
         self.elapsed
     }
 
+    pub fn delta(&self) -> f32 {
+        self.span.map_or(0.0, Elapsed::seconds)
+    }
+
     pub fn alpha(&self) -> f32 {
         self.accumulator.as_secs_f32() / self.step.duration().as_secs_f32()
     }

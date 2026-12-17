@@ -9,16 +9,18 @@ pub enum Folder {
     Asset,
     Scene,
     Prefab,
+    Script,
 }
 
 impl Folder {
-    pub const ALL: [Self; 3] = [Self::Asset, Self::Scene, Self::Prefab];
+    pub const ALL: [Self; 4] = [Self::Asset, Self::Scene, Self::Prefab, Self::Script];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Asset => "assets",
             Self::Scene => "scenes",
             Self::Prefab => "prefabs",
+            Self::Script => "scripts",
         }
     }
 

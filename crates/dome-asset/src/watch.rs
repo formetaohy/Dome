@@ -14,11 +14,12 @@ pub struct Change {
     pub prefab: bool,
     pub model: bool,
     pub asset: bool,
+    pub script: bool,
 }
 
 impl Change {
     pub fn any(self) -> bool {
-        self.scene || self.prefab || self.model || self.asset
+        self.scene || self.prefab || self.model || self.asset || self.script
     }
 
     pub fn absorb(&mut self, other: Self) {
@@ -26,6 +27,7 @@ impl Change {
         self.prefab |= other.prefab;
         self.model |= other.model;
         self.asset |= other.asset;
+        self.script |= other.script;
     }
 }
 
@@ -42,6 +44,7 @@ enum Kind {
     Prefab,
     Model(String),
     Asset,
+    Script,
 }
 
 impl Kind {
@@ -52,6 +55,7 @@ impl Kind {
             Self::Prefab => change.prefab = true,
             Self::Model(_) => change.model = true,
             Self::Asset => change.asset = true,
+            Self::Script => change.script = true,
         }
         change
     }
@@ -165,5 +169,58 @@ impl Drop for Watch {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Report, Watch};
+    use dome_scene::Scene;
+    use dome_schema::Registry;
+    use std::fs;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    const SCENE: &str =
+        "format = \"dome_prefab\"\nimages = []\nmeshes = []\nmaterials = []\nnodes = []\n";
+    const SCRIPT: &str = "fn update() {\n}\n";
+
+    fn settled(watch: &mut Watch) -> Option<Report> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if let Some(report) = watch.changed() {
+                return Some(report);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        None
+    }
+
+    #[test]
+    fn a_watch_reports_changed_and_created_ama_scripts() {
+        let root = std::env::temp_dir().join(format!("dome-watch-script-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("scripts")).expect("the scripts folder opens");
+        let scene_path = root.join("main.scene.toml");
+        fs::write(&scene_path, SCENE).expect("the scene writes");
+        let script = root.join("scripts/main.ama");
+        fs::write(&script, SCRIPT).expect("the script writes");
+        let scene = Scene::parse(
+            SCENE,
+            &root,
+            "the watch scene",
+            Arc::new(Registry::default()),
+        )
+        .expect("the watch scene parses");
+        let mut watch = Watch::new(&scene_path, &scene, || {});
+        fs::write(&script, format!("{SCRIPT}fn tick() {{\n}}\n")).expect("the script changes");
+        let report = settled(&mut watch).expect("the watch reports the script it witnesses");
+        assert!(report.change.script, "{:?}", report.change);
+        assert!(!report.change.scene && !report.change.model && !report.change.asset);
+        let fresh = root.join("scripts/extra.ama");
+        fs::write(&fresh, SCRIPT).expect("a script appears");
+        let report = settled(&mut watch).expect("the watch reports the script that appears");
+        assert!(report.change.script, "{:?}", report.change);
+        let _ = fs::remove_dir_all(&root);
     }
 }

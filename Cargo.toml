@@ -2,7 +2,15 @@
 resolver = "3"
 members = [
     "crates/*",
+    "crates/ambra/ambra-syntax",
+    "crates/ambra/ambra-bytecode",
+    "crates/ambra/ambra-semantic",
+    "crates/ambra/ambra-compiler",
+    "crates/ambra/ambra-vm",
+    "crates/ambra/ambra",
+    "crates/ambra/ambra-engine",
 ]
+exclude = ["crates/ambra"]
 
 [workspace.package]
 version = "0.1.1"
@@ -35,6 +43,13 @@ unicode-segmentation = "1"
 wgpu = "30"
 windows = "0.62"
 winit = { version = "0.30.13", default-features = false }
+ambra = { version = "0.1.1", path = "crates/ambra/ambra" }
+ambra-bytecode = { version = "0.1.1", path = "crates/ambra/ambra-bytecode" }
+ambra-compiler = { version = "0.1.1", path = "crates/ambra/ambra-compiler" }
+ambra-engine = { version = "0.1.1", path = "crates/ambra/ambra-engine" }
+ambra-semantic = { version = "0.1.1", path = "crates/ambra/ambra-semantic" }
+ambra-syntax = { version = "0.1.1", path = "crates/ambra/ambra-syntax" }
+ambra-vm = { version = "0.1.1", path = "crates/ambra/ambra-vm" }
 dome-animation = { version = "0.1.1", path = "crates/dome-animation" }
 dome-app = { version = "0.1.1", path = "crates/dome-app" }
 dome-asset = { version = "0.1.1", path = "crates/dome-asset" }
@@ -46,6 +61,7 @@ dome-image = { version = "0.1.1", path = "crates/dome-image" }
 dome-math = { version = "0.1.1", path = "crates/dome-math" }
 dome-material = { version = "0.1.1", path = "crates/dome-material" }
 dome-physics = { version = "0.1.1", path = "crates/dome-physics" }
+dome-project = { version = "0.1.1", path = "crates/dome-project" }
 dome-render = { version = "0.1.1", path = "crates/dome-render" }
 dome-scene = { version = "0.1.1", path = "crates/dome-scene" }
 dome-schema = { version = "0.1.1", path = "crates/dome-schema" }
